@@ -41,6 +41,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] C01 · CLI discovery and versioned JSON
 
 - [x] L01 · Predictable names and collision checks
+- [x] J02 · Server-rendered journal readers with Tailwind and daisyUI
 
 ## What to ship first
 

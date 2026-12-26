@@ -20,3 +20,9 @@ Each test gets a fixed UTC clock and a fresh in-memory SQLite database. The migr
 Use `visible_posts(.None)` for the reader list and `visible_posts(.Some(id))` for one reader lookup. Both exclude drafts. A hidden post and an unknown ID produce the same empty result. Only the editor uses `post_for_editor(id)`. It and the single-record writes report `sql.Error.NotFound` for an unknown ID.
 
 Run `blood test journal/test/post_model_tests.blood` from `framework/` to check both query shapes, edit validation, publication changes and rollback.
+
+## Reader requests
+
+[Routes](config/routes.blood) dispatch `GET /posts` and `GET /posts/{id}` to the [posts controller](app/controllers/posts.blood). It applies the same reader scope to both pages. The [views](app/views/posts.blood) render escaped HTML and link to the local stylesheet at `/assets/vamp.css`.
+
+Run `blood test journal/test/posts_tests.blood` from `framework/`. These tests use Blood's in-process HTTP dispatcher. They check the actual reader pages and headers without opening a socket.

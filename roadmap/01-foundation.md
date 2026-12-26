@@ -49,6 +49,8 @@ Build the smallest useful framework around Night Journal. The independent exampl
 
 ## J02 Render both reader URLs through the actual router
 
+- [x] Verified reader HTML and the private direct-link regression. See [journal tests](../framework/journal/README.md) and [local styles](../framework/journal/STYLING.md).
+
 **Requires** J01
 
 **Files** `framework/web/{response,request_test}.blood`, `framework/journal/config/routes.blood`, `framework/journal/app/{controllers,views}/posts.blood`, `framework/journal/test/posts_tests.blood`, affected manifests and lock.
