@@ -1,0 +1,39 @@
+namespace vamp
+
+test "version follows the v1 contract byte for byte" {
+    let response = dispatch(["version", "--json"])
+    assert response.json
+    assert exit_code(response.status) == 0
+    assert render(response) == "{\"v\":1,\"ok\":true,\"command\":\"version\",\"data\":{\"version\":\"0.0.1\"},\"errors\":[],\"next\":[]}\n"
+    assert render(dispatch(["--version"])) == "vamp 0.0.1\n"
+}
+
+test "machine replies round trip arbitrary text in one compact document" {
+    let cases: Vec<Vec<str>> = [["commands"], ["help", "commands"], ["bad\nword\""], ["--invalid"]]
+    for args in cases {
+        let words = args.clone()
+        words.push("--json")
+        let reply = dispatch(words)
+        let text = render(reply)
+        assert text.ends_with("\n") && text.lines().len() == 1
+        assert std.json.decode<Envelope>(text)? == reply.body
+        assert render(dispatch(words)) == text
+    }
+}
+
+test "human help shows examples, options and one correction" {
+    let help = render(dispatch([]))
+    assert help.contains("vamp") && help.contains("--json")
+    assert help.contains("commands") && help.contains("version")
+    assert render(dispatch(["help", "version"])).contains("vamp version")
+    assert render(dispatch(["versoin"])).contains("vamp version")
+}
+
+test "diagnostics omit absent fields and retain one-based locations" {
+    let error = Diagnostic { code: "VAMP_TEST", message: "fixture", path: .Some("main.blood"), line: .Some(2), column: .Some(1) }
+    let text = std.json.encode(error)
+    assert !text.contains("hint")
+    assert std.json.decode<Diagnostic>(text)? == error
+    assert exit_code(Status.Failed) == 1
+    assert exit_code(Status.Conflict) == 3
+}

@@ -1,0 +1,81 @@
+namespace vamp
+
+@derive(Copy)
+priv enum Status { Success, Failed, Usage, Conflict }
+
+priv fn exit_code(status: Status) -> u8 {
+    match status {
+        .Success => 0,
+        .Failed => 1,
+        .Usage => 2,
+        .Conflict => 3,
+    }
+}
+
+@derive(std.Json, Eq)
+priv struct Diagnostic {
+    code: str
+    message: str
+    @std.Json(omit_empty) path: Option<str> = .None
+    @std.Json(omit_empty) line: Option<u64> = .None
+    @std.Json(omit_empty) column: Option<u64> = .None
+    @std.Json(omit_empty) hint: Option<str> = .None
+}
+
+@derive(std.Json, Eq)
+priv struct Data {
+    @std.Json(omit_empty) version: str = ""
+    @std.Json(omit_empty) commands: Vec<CommandInfo> = []
+}
+
+@derive(std.Json, Eq)
+priv struct Envelope {
+    v: u8 = 1
+    ok: bool
+    command: str
+    data: Data = .{}
+    errors: Vec<Diagnostic> = []
+    next: Vec<str> = []
+}
+
+/// Process status and display options stay outside the versioned wire format.
+priv struct Reply {
+    status: Status
+    body: Envelope
+    json: bool = false
+}
+
+priv fn success(command: str, move data: Data) -> Reply {
+    Reply { status: .Success, body: Envelope { ok: true, command: command.clone(), data } }
+}
+
+priv struct UsageError { code: str, message: str, next: str }
+
+priv fn usage_error(command: str, move input: UsageError) -> Reply {
+    let UsageError { code, message, next } = input
+    let error = Diagnostic { code, message, hint: .Some("Try $next") }
+    let body = Envelope { ok: false, command: command.clone(), errors: [error], next: [next] }
+    Reply { status: .Usage, body }
+}
+
+priv fn render(reply: Reply) -> str {
+    let body = reply.body
+    if reply.json { return "${std.json.encode(body)}\n" }
+    let text = ""
+    for error in body.errors {
+        text.push("${error.code}  ${error.message}\n")
+        if error.hint is .Some(hint) { text.push("$hint\n") }
+    }
+    if !body.data.version.is_empty() { text.push("vamp ${body.data.version}\n") }
+    let help = body.command == "help"
+    if help && !body.data.commands.is_empty() {
+        text.push("Usage  vamp COMMAND [--json]\n")
+    }
+    for info in body.data.commands {
+        text.push("  ${info.usage}  ${info.description}\n")
+        if help && body.data.commands.len() == 1 {
+            for example in info.examples { text.push("  $example\n") }
+        }
+    }
+    text
+}
