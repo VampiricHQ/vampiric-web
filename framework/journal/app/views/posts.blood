@@ -59,3 +59,56 @@ priv fn error_page(status: u16) -> http.Response {
         """)
     http.Response.html(status, move page)
 }
+
+priv fn draft_form(id: Option<i64>, draft: Draft, token: str, published: bool, invalid: bool) -> http.Response {
+    let title = if id is .Some { "Edit post" } else { "New post" }
+    let action = match id {
+        .None => "/editor/posts",
+        .Some(key) => "/editor/posts/$key",
+    }
+    let token_input = html"""
+        <input type="hidden" name="token" value="$token">
+        """
+    let title_input = if invalid {
+        html"""
+            <input id="title" name="title" class="input input-error w-full" value="${draft.title}"
+              aria-invalid="true" aria-describedby="title-error" autofocus>
+            <p class="text-error" id="title-error">Enter a title.</p>
+            """
+    } else {
+        html"""
+            <input id="title" name="title" class="input w-full" value="${draft.title}">
+            """
+    }
+    let controls = if id is .Some && !invalid {
+        let change = if published { "$action/withdraw" } else { "$action/publish" }
+        let label = if published { "Return to drafts" } else { "Publish saved draft" }
+        html"""
+            <form method="post" action="$change" class="mt-4">
+              $token_input
+              <button class="btn" type="submit">$label</button>
+            </form>
+            """
+    } else {
+        html.Html.empty()
+    }
+    let page = journal_page(title, html"""
+        <h1 class="mb-6 font-serif text-4xl leading-tight tracking-tight sm:text-5xl">$title</h1>
+        <form method="post" action="$action">
+          $token_input
+          <fieldset class="fieldset">
+            <legend class="fieldset-legend">Post content</legend>
+            <label for="title" class="text-sm font-semibold">Title</label>
+            $title_input
+            <label for="body" class="mt-4 text-sm font-semibold">Body</label>
+            <textarea id="body" name="body" class="textarea min-h-48 w-full">${draft.body}</textarea>
+          </fieldset>
+          <div class="mt-6 flex flex-wrap gap-3 sm:gap-4">
+            <button class="btn" type="submit">Save as draft</button>
+            <a class="btn btn-ghost" href="/posts">All posts</a>
+          </div>
+        </form>
+        $controls
+        """)
+    http.Response.html(if invalid { 422 } else { 200 }, move page)
+}

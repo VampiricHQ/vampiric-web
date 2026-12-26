@@ -143,3 +143,125 @@ test "editing is opt-in on a bound loopback port and uses the supplied token sou
         }
     }
 }
+
+priv const LOCAL_HOST: str = "Host: 127.0.0.1:3000\r\n"
+priv const FORM_HEADERS: str = "Host: 127.0.0.1:3000\r\nOrigin: http://127.0.0.1:3000\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+
+fn editor_fixture() -> AppConfig {
+    AppConfig { editor: .Some(LocalEditor { host: "127.0.0.1:3000", token: "test-token" }) }
+}
+
+fn editor_text(move response: http.Response) -> str needs { std.r#test.Asserts } {
+    assert response.content_type == vamp_web.HTML_CONTENT_TYPE
+    assert response.headers.contains("Cache-Control: no-store")
+    assert response.headers.contains("X-Frame-Options: DENY")
+    match move response.body {
+        .Text(text) => text,
+        _ => {
+            std.r#test.fail_msg("expected an HTML editor form")
+            ""
+        },
+    }
+}
+
+fn editor_post(path: str, body: str, expected: u16) -> http.Response needs { http.App, std.r#test.Asserts } {
+    let response = http.call(.Post, path, FORM_HEADERS, body)
+    vamp_web.assert_status("POST", path, expected, response.status)
+    response
+}
+
+test "a rejected draft keeps the escaped body and a corrected save redirects once" {
+    provide { TestDatabase, Journal(editor_fixture()) } {
+        let _ = sql.migrate(migrations())?
+        let new_post = http.call(.Get, "/editor/posts/new", LOCAL_HOST)
+        vamp_web.assert_status("GET", "/editor/posts/new", 200, new_post.status)
+        let form = editor_text(move new_post)
+        assert form.contains("name=\"token\" value=\"test-token\"")
+        assert form.contains("action=\"/editor/posts\"")
+
+        let invalid = editor_post("/editor/posts", "title=++&body=%3Cem%3Edraft%3C%2Fem%3E&token=test-token", 422)
+        let attempted = editor_text(move invalid)
+        assert attempted.contains("&lt;em&gt;draft&lt;/em&gt;")
+        assert !attempted.contains("<em>draft</em>")
+        assert attempted.contains("aria-describedby=\"title-error\"")
+        assert attempted.contains("id=\"title-error\"")
+        assert attempted.contains("autofocus")
+        assert sql"SELECT count(*) FROM posts".scalar<i64>()? == 0
+
+        let saved = editor_post("/editor/posts", "token=test-token&title=First+snow&body=By+morning", 303)
+        assert saved.headers.contains("Location: /editor/posts/1/edit")
+        for _i in 0..2 {
+            let edit = http.call(.Get, "/editor/posts/1/edit", LOCAL_HOST)
+            vamp_web.assert_status("GET", "/editor/posts/1/edit", 200, edit.status)
+            let page = editor_text(move edit)
+            assert page.contains("First snow")
+            assert page.contains("By morning")
+        }
+        assert sql"SELECT count(*) FROM posts".scalar<i64>()? == 1
+        assert !reader("/posts", 200).contains("First snow")
+        let _ = reader("/posts/1", 404)
+    }
+}
+
+test "the local editor publishes, withdraws and saves edits privately" {
+    provide { TestDatabase, Journal(editor_fixture()) } {
+        seed_posts(false)?
+        let published = editor_post("/editor/posts/42/publish", "token=test-token", 303)
+        assert published.headers.contains("Location: /editor/posts/42/edit")
+        assert reader("/posts", 200).contains("First snow")
+        assert reader("/posts/42", 200).contains("By morning")
+        let _ = editor_post("/editor/posts/42/withdraw", "token=test-token", 303)
+        assert !reader("/posts", 200).contains("First snow")
+        let _ = reader("/posts/42", 404)
+        let _ = editor_post("/editor/posts/42/publish", "token=test-token", 303)
+        let _ = editor_post("/editor/posts/42", "title=&body=wrong&token=test-token", 422)
+        assert reader("/posts/42", 200).contains("By morning")
+        let _ = editor_post("/editor/posts/42", "title=Changed&body=New&token=test-token", 303)
+        assert post_for_editor(42)?.title == "Changed"
+        let _ = reader("/posts/42", 404)
+        assert !reader("/posts", 200).contains("Changed")
+        assert http.call(.Get, "/editor/posts/999/edit", LOCAL_HOST).status == 404
+        let _ = editor_post("/editor/posts/999", "title=Missing&body=&token=test-token", 404)
+        let _ = editor_post("/editor/posts/999/publish", "token=test-token", 404)
+    }
+}
+
+test "editor refuses foreign hosts, origins and invalid tokens before any write" {
+    provide { TestDatabase, Journal(editor_fixture()) } {
+        seed_posts(false)?
+        for host in ["example.org", "127.0.0.1:3001", "127.0.0.1.example.org:3000"] {
+            let denied = http.call(.Get, "/editor/posts/42/edit", "Host: $host")
+            vamp_web.assert_status("GET", "/editor/posts/42/edit", 403, denied.status)
+        }
+        let path = "/editor/posts/42/publish"
+        for origin in ["https://example.org", "http://127.0.0.1:3001", "https://127.0.0.1:3000", "null"] {
+            let headers = "${LOCAL_HOST}Origin: $origin\r\nContent-Type: application/x-www-form-urlencoded"
+            let denied = http.call(.Post, path, headers, "token=test-token")
+            vamp_web.assert_status("POST", path, 403, denied.status)
+        }
+        assert http.call(.Post, path, LOCAL_HOST, "token=test-token").status == 403
+        let bad_host = "Host: 127.0.0.1:3001\r\nOrigin: http://127.0.0.1:3000\r\nContent-Type: application/x-www-form-urlencoded"
+        assert http.call(.Post, path, bad_host, "token=test-token").status == 403
+        let _ = editor_post(path, "", 403)
+        let _ = editor_post(path, "token=wrong", 403)
+        let _ = editor_post(path, "token=test-token&body=hidden", 400)
+        assert !post_for_editor(42)?.published
+        assert visible_posts(.None)?.is_empty()
+    }
+}
+
+test "unsupported, oversized and ambiguous forms leave the published page intact" {
+    provide { TestDatabase, Journal(editor_fixture()) } {
+        seed_posts(false)?
+        let _ = publish_post(42)?
+        let path = "/editor/posts/42"
+        let plain = "${LOCAL_HOST}Origin: http://127.0.0.1:3000\r\nContent-Type: text/plain"
+        assert http.call(.Post, path, plain, "token=test-token&title=X&body=Y").status == 415
+        let _ = editor_post(path, std.text.repeat("a", vamp_web.MAX_FORM_BYTES + 1), 413)
+        for extra in ["&title=Y", "&%74itle=Y", "&token=test-token", "&published=1", "&id=7", "%zz", "%FF"] {
+            let _ = editor_post(path, "token=test-token&title=X&body=Y$extra", 400)
+        }
+        assert reader("/posts", 200).contains("First snow")
+        assert reader("/posts/42", 200).contains("By morning")
+    }
+}

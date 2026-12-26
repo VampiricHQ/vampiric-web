@@ -11,3 +11,71 @@ priv fn posts_show(segment: str) -> http.Response needs { sql.Db } {
     if posts.is_empty() { return error_page(404) }
     http.Response.html(200, render_post(posts[0]))
 }
+
+priv fn post_failure(err: sql.Error) -> http.Response {
+    if err is .NotFound { error_page(404) } else { error_page(500) }
+}
+
+priv fn editor_request(req: http.Request, local: LocalEditor) -> http.Response needs { sql.Db } {
+    if (req.header("Host") ?? "") != local.host { return http.Response.status(403) }
+    if req.route_id == POSTS_NEW {
+        return draft_form(.None, Draft { title: "", body: "" }, local.token, false, false)
+    }
+    let id: Option<i64> = if req.route_id == POSTS_CREATE {
+        .None
+    } else {
+        .Some(vamp_web.positive_id(req.param(0) ?? "") ?? return error_page(404))
+    }
+    if req.route_id == POSTS_EDIT {
+        let row = try {
+            post_for_editor(id ?? return error_page(404))?
+        } catch {
+            err => return post_failure(err),
+        }
+        let draft = Draft { title: row.title, body: row.body }
+        return draft_form(id, draft, local.token, row.published, false)
+    }
+    if (req.header("Origin") ?? "") != "http://${local.host}" { return http.Response.status(403) }
+    let text = try {
+        vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes())?
+    } catch {
+        vamp_web.FormError.Unsupported => return http.Response.status(415),
+        vamp_web.FormError.TooLarge => return http.Response.status(413),
+        vamp_web.FormError.Invalid => return http.Response.status(400),
+    }
+    let pairs = http.parse_query_pairs(text) ?? return http.Response.status(400)
+    if !pairs.any({ p => p.0 == "token" && p.1 == local.token }) { return http.Response.status(403) }
+    if req.route_id == POSTS_CREATE || req.route_id == POSTS_UPDATE {
+        let fields = vamp_web.checked_fields(pairs, ["token", "title", "body"]) ?? return http.Response.status(400)
+        let draft = Draft { title: fields[1].clone(), body: fields[2].clone() }
+        return save_editor_draft(id, draft, local.token)
+    }
+    let _ = vamp_web.checked_fields(pairs, ["token"]) ?? return http.Response.status(400)
+    let key = id ?? return error_page(404)
+    try {
+        if req.route_id == POSTS_PUBLISH {
+            let _ = publish_post(key)?
+        } else if req.route_id == POSTS_WITHDRAW {
+            let _ = withdraw_post(key)?
+        } else {
+            return error_page(404)
+        }
+        redirect_to_edit(key)
+    } catch {
+        err => post_failure(err),
+    }
+}
+
+priv fn save_editor_draft(id: Option<i64>, draft: Draft, token: str) -> http.Response needs { sql.Db } {
+    try {
+        let row = save_draft(id, draft)?
+        redirect_to_edit(row.id)
+    } catch {
+        DraftError.BlankTitle => draft_form(id, draft, token, false, true),
+        err => post_failure(err),
+    }
+}
+
+priv fn redirect_to_edit(id: i64) -> http.Response {
+    http.Response.status(303).with_header("Location", "/editor/posts/$id/edit")
+}

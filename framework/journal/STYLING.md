@@ -4,6 +4,8 @@ Blood renders the views. Readers load one local [stylesheet](public/assets/vamp.
 
 The [CSS entry point](app/assets/vamp.css) uses Tailwind CSS 4 and daisyUI 5. It scans only the Blood views. Keep complete utility names in the markup so [Tailwind can detect them](https://tailwindcss.com/docs/detecting-classes-in-source-files). Use daisyUI semantic colors and component classes for the default light and system dark themes. A new app can reuse this entry point with its own `app/views/` and rebuild after generating views.
 
+The [daisyUI include list](https://daisyui.com/docs/config/#include) keeps the bundle small. When a view needs another component, add its module name to the list before rebuilding.
+
 ## Rebuild on Linux x86-64
 
 From `framework/journal/`, follow the [standalone build](https://daisyui.com/docs/install/standalone/) with the pinned [Tailwind executable](https://github.com/tailwindlabs/tailwindcss/releases/tag/v4.3.5) and [daisyUI plugin](https://github.com/saadeghi/daisyui/releases/tag/v5.8.3). Keep both tools in a disposable directory. The checksums below are the upstream release asset digests. Stop if either check fails.
