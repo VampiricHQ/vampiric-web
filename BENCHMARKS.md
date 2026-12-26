@@ -1,6 +1,6 @@
 # Benchmark plan
 
-**Under construction.** Vampiric is still taking shape. There are no measured scores or rankings.
+**Under construction.** Vampiric is still taking shape. The [local search experiment](benchmarks/search/README.md) records tool timings and response sizes. Framework and model rankings remain open.
 
 ## Web frameworks
 
