@@ -1,0 +1,117 @@
+namespace vamp
+
+@derive(Eq)
+priv struct ObservedFile {
+    path: str
+    content: Option<str>
+}
+
+@derive(Eq)
+priv struct Snapshot {
+    files: Vec<ObservedFile>
+    migrations: Vec<str>
+}
+
+priv fn plan_problem(path: str, reason: str) -> Diagnostic {
+    Diagnostic { code: "VAMP_PLAN_CONFLICT", message: reason.clone(), path: .Some(path.clone()) }
+}
+
+priv fn safe_relative(path: str) -> bool {
+    if path.is_empty() || path.len() > 1024 { return false }
+    for component in path.split("/") {
+        if component.is_empty() || component == "." || component == ".." ||
+           component.eq_ignore_ascii_case(".git") || component.ends_with(".") || component.len() > 255 { return false }
+        for i in 0..component.len() {
+            let b = component.byte(i)
+            if !std.text.is_ascii_alpha(b) && !std.text.is_ascii_digit(b) && b != '.' && b != '_' && b != '-' { return false }
+        }
+    }
+    true
+}
+
+/// Detect aliases even for directory components which do not yet exist.
+priv fn incompatible(left: str, right: str) -> bool {
+    let a = left.split("/")
+    let b = right.split("/")
+    for i in 0..a.len() {
+        if i == b.len() { return true }
+        if !a[i].eq_ignore_ascii_case(b[i]) { return false }
+        if a[i] != b[i] { return true }
+    }
+    a.len() != b.len()
+}
+
+priv fn inspect_path(root: str, path: str, directory: bool) -> bool
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if !safe_relative(path) { fail plan_problem(path, "Expected a canonical app-relative path") }
+    let parts = path.split("/")
+    let dir = root.clone()
+    for i in 0..parts.len() {
+        let exists = false
+        for entry in std.sys.Fs.list(dir)? {
+            if !entry.name.eq_ignore_ascii_case(parts[i]) { continue }
+            if entry.name != parts[i] { fail plan_problem(path, "Case collision with ${entry.name}") }
+            let kind: std.sys.FileKind = if directory || i + 1 < parts.len() { .Dir } else { .File }
+            if entry.kind != kind { fail plan_problem(path, "Unexpected file type or symlink at ${entry.name}") }
+            exists = true
+        }
+        if !exists { return false }
+        dir = std.path.join(dir, parts[i])
+    }
+    true
+}
+
+priv fn state_entries(root: str, path: str, suffix: str) -> Vec<str>
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let names: Vec<str> = []
+    if inspect_path(root, path, true)? {
+        for entry in std.sys.Fs.list(std.path.join(root, path))? {
+            if !entry.name.ends_with(suffix) { continue }
+            if entry.kind != .File || !safe_relative(entry.name) {
+                fail plan_problem(path, "Inspect invalid entry ${entry.name}")
+            }
+            names.push(entry.name.clone())
+        }
+    }
+    names.sort_by { a, b => a.cmp(b) }
+    names
+}
+
+/// A file omitted from the read set must never be treated as absent.
+priv fn original(state: Snapshot, path: str) -> Option<str> fails { Diagnostic } {
+    for file in state.files {
+        if file.path == path { return file.content.clone() }
+    }
+    fail plan_problem(path, "Missing from the preview snapshot")
+}
+
+priv fn snapshot(root: str, paths: Vec<str>) -> Snapshot needs { std.sys.Fs } fails { Diagnostic } {
+    try {
+        let parent = root.clone()
+        while !parent.is_empty() {
+            if std.sys.Fs.lstat(parent)?.kind != .Dir { fail plan_problem(root, "Use a real app directory") }
+            let next = std.path.parent(parent) ?? ""
+            if next == parent { break }
+            parent = next
+        }
+        let targets = paths.clone()
+        for leaf in state_entries(root, ".vamp/generators", ".json")? { targets.push(".vamp/generators/$leaf") }
+        targets.sort_by { a, b => a.cmp(b) }
+        let files: Vec<ObservedFile> = []
+        for path in targets {
+            if !files.is_empty() && files[files.len() - 1].path == path { continue }
+            for existing in files {
+                if incompatible(path, existing.path) { fail plan_problem(path, "Conflicts with ${existing.path}") }
+            }
+            let content: Option<str> = if inspect_path(root, path, false)? {
+                let bytes = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(root, path), 4194304)?
+                .Some(bytes.to_str() ?? fail plan_problem(path, "Expected UTF-8 text"))
+            } else { .None }
+            files.push(ObservedFile { path: path.clone(), content })
+        }
+        Snapshot { files, migrations: state_entries(root, "db/migrate", ".blood")? }
+    } catch {
+        std.sys.IoError { path, .. } => fail plan_problem(path, "Cannot inspect target or target exceeds 4 MiB"),
+        _ => ?,
+    }
+}
