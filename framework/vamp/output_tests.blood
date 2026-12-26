@@ -1,11 +1,11 @@
 namespace vamp
 
 test "version follows the v1 contract byte for byte" {
-    let response = dispatch(["version", "--json"])
+    let response = immediate(["version", "--json"])
     assert response.json
     assert exit_code(response.status) == 0
     assert render(response) == "{\"v\":1,\"ok\":true,\"command\":\"version\",\"data\":{\"version\":\"0.0.1\"},\"errors\":[],\"next\":[]}\n"
-    assert render(dispatch(["--version"])) == "vamp 0.0.1\n"
+    assert render(immediate(["--version"])) == "vamp 0.0.1\n"
 }
 
 test "machine replies round trip arbitrary text in one compact document" {
@@ -13,20 +13,20 @@ test "machine replies round trip arbitrary text in one compact document" {
     for args in cases {
         let words = args.clone()
         words.push("--json")
-        let reply = dispatch(words)
+        let reply = immediate(words)
         let text = render(reply)
         assert text.ends_with("\n") && text.lines().len() == 1
         assert std.json.decode<Envelope>(text)? == reply.body
-        assert render(dispatch(words)) == text
+        assert render(immediate(words)) == text
     }
 }
 
 test "human help shows examples, options and one correction" {
-    let help = render(dispatch([]))
+    let help = render(immediate([]))
     assert help.contains("vamp") && help.contains("--json")
     assert help.contains("commands") && help.contains("version")
-    assert render(dispatch(["help", "version"])).contains("vamp version")
-    assert render(dispatch(["versoin"])).contains("vamp version")
+    assert render(immediate(["help", "version"])).contains("vamp version")
+    assert render(immediate(["versoin"])).contains("vamp version")
 }
 
 test "diagnostics omit absent fields and retain one-based locations" {

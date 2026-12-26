@@ -72,3 +72,50 @@ test "tool runner can be replaced without compiler access" {
         assert std.json.decode<Vec<str>>(output.stdout)? == ["--json", "test", "news/test/title with spaces.blood"]
     }
 }
+
+test "check diagnostics point at the editable location and omit source snippets" {
+    let app = Project { root: "/repo/news room", workspace: "/repo", member: "news room", name: "news", entry: "news.main", pin: "0.0.24" }
+    let text = r#"{"ok":false,"diagnostics":["[load] rejected unbound_name at news room/app/post.blood:7:19\n --> news room/app/post.blood:7:19\n7 | private contents"]}"#
+    let reply = adapt_report(app, "check", ChildReport { status: 1, stdout: text })
+    assert !reply.body.ok && exit_code(reply.status) == 1
+    let issue = reply.body.errors[0]
+    assert issue.path == .Some("app/post.blood")
+    assert issue.line == .Some(7) && issue.column == .Some(19)
+    assert !render(reply).contains("private contents")
+    let malformed = adapt_report(app, "check", ChildReport { status: 0, stdout: "sensitive content" })
+    assert !malformed.body.ok && !render(malformed).contains("sensitive content")
+}
+
+test "test reports distinguish empty selections and retain focused replay information" {
+    let app = Project { root: "/news", workspace: "/news", member: ".", name: "news", entry: "news.main", pin: "0.0.24" }
+    let none = adapt_report(app, "test", ChildReport { status: 0, stdout: r#"{"ok":true,"picked":0}"# })
+    assert !none.body.ok && none.body.errors[0].code == "VAMP_NO_TESTS"
+    let failed = adapt_report(app, "test", ChildReport { status: 1, stdout: r#"{"ok":false,"picked":1,"choices":[{"name":"news.hidden","observation":{"stop":"Failed","detail":"assertion failed","rerun":"blood test 'news.hidden' --replay bt1_fixture"}}]}"# })
+    assert failed.body.next[0].contains("bt1_fixture")
+    assert failed.body.errors[0].message.contains("news.hidden")
+}
+
+test "test flags and discovery are validated before opening a project" {
+    let bad: Vec<Vec<str>> = [["test", "-k"], ["test", "--failed", "--list"], ["test", "--failed", "file.blood"], ["build", "-o", "other"]]
+    for argv in bad {
+        let plan = dispatch(argv)
+        assert plan.action is .Print(_)
+        if plan.action is .Print(reply) { assert exit_code(reply.status) == 2 }
+    }
+    let list = dispatch(["test", "test/post suite.blood", "-k", "post scope", "--list", "--json"])
+    assert list.json && list.action is .Tool(_)
+    if list.action is .Tool(tool) {
+        assert tool.options.path == .Some("test/post suite.blood")
+        assert tool.options.filter == .Some("post scope") && tool.options.list
+    }
+}
+
+test "lint failures preserve the source span and omit source snippets" {
+    let app = Project { root: "/repo/app", workspace: "/repo", member: "app", name: "app", entry: "app.main", pin: "0.0.24" }
+    let text = r#"{"count":1,"findings":[{"severity":"warning","rule":"silent_catch","span":{"file":"app/main.blood","line":8,"col":4,"snippet":"never print this"},"message":"Ignored failure"}]}"#
+    let reply = adapt_report(app, "lint", ChildReport { status: 1, stdout: text })
+    assert !reply.body.ok
+    assert reply.body.errors[0].path == .Some("main.blood")
+    assert reply.body.errors[0].line == .Some(8)
+    assert render(reply).contains("Ignored failure") && !render(reply).contains("never print this")
+}

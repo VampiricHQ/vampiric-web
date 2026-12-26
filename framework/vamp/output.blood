@@ -26,6 +26,12 @@ priv struct Diagnostic {
 priv struct Data {
     @std.Json(omit_empty) version: str = ""
     @std.Json(omit_empty) commands: Vec<CommandInfo> = []
+    @std.Json(omit_empty) summary: str = ""
+    @std.Json(omit_empty) child_status: Option<u8> = .None
+    @std.Json(omit_empty) count: Option<u64> = .None
+    @std.Json(omit_empty) tests: Vec<str> = []
+    @std.Json(omit_empty) binary: str = ""
+    @std.Json(omit_empty) doctor: Option<Doctor> = .None
 }
 
 @derive(std.Json, Eq)
@@ -67,6 +73,11 @@ priv fn render(reply: Reply) -> str {
         if error.hint is .Some(hint) { text.push("$hint\n") }
     }
     if !body.data.version.is_empty() { text.push("vamp ${body.data.version}\n") }
+    if !body.data.summary.is_empty() { text.push("${body.data.summary}\n") }
+    for name in body.data.tests { text.push("$name\n") }
+    if body.data.doctor is .Some(info) {
+        text.push("App  ${info.root}\nBlood  ${info.compiler}  pinned ${info.pin}\nClang  ${info.clang}\nLockfile  ${info.lockfile}\n")
+    }
     let help = body.command == "help"
     if help && !body.data.commands.is_empty() {
         text.push("Usage  vamp COMMAND [--json]\n")

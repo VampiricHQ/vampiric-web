@@ -41,6 +41,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] L01 · Predictable names and collision checks
 - [x] J02 · Server-rendered journal readers with Tailwind and daisyUI
 - [x] G01 · Typed generator fields and registry
+- [x] C02 · Scoped check, lint, test, doctor and atomic builds
 
 ## What to ship first
 
