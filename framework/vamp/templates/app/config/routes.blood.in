@@ -1,0 +1,133 @@
+namespace __APP__
+
+priv struct Endpoint {
+    method: http.Method
+    pattern: str
+    name: str
+    handler: str
+    editor: bool = false
+}
+
+priv struct ResourceRoutes {
+    resource: vamp_web.ResourceInfo
+    endpoints: Vec<Endpoint>
+}
+
+priv struct Route {
+    method: http.Method
+    info: vamp_web.RouteInfo
+}
+
+priv struct RouteTable {
+    routes: Vec<Route>
+    resources: Vec<vamp_web.ResourceInfo>
+}
+
+priv fn registered_resources() -> Vec<ResourceRoutes> {
+    let resources: Vec<ResourceRoutes> = []
+    // vamp:begin routes
+    // vamp:end routes
+    resources
+}
+
+priv service Handlers {
+    fn dispatch(req: http.Request, resource: str, action: str, config: AppConfig) -> http.Response
+}
+
+priv layer Handlers.Local: Handlers needs { sql.Db, std.sys.Clock } {
+    fn dispatch(req: http.Request, resource: str, action: str, config: AppConfig) -> http.Response {
+        // vamp:begin handlers
+        // vamp:end handlers
+        http.Response.status(404)
+    }
+}
+
+priv fn app_routes(editor: bool) -> RouteTable {
+    let table = RouteTable {
+        resources: [],
+        routes: [Route {
+            method: .Get, info: vamp_web.RouteInfo {
+                method: "GET", pattern: "/assets/vamp.css", name: "stylesheet",
+                handler: "Application.handle", origin: "config/routes.blood",
+            },
+        }],
+    }
+    for resource in registered_resources() {
+        table.resources.push(resource.resource.clone())
+        for endpoint in resource.endpoints {
+            if endpoint.editor && !editor { continue }
+            table.routes.push(Route {
+                method: endpoint.method, info: vamp_web.RouteInfo {
+                    method: endpoint.method.name(), pattern: endpoint.pattern.clone(),
+                    name: endpoint.name.clone(), handler: endpoint.handler.clone(),
+                    editor: endpoint.editor, resource: resource.resource.name.clone(), origin: "config/routes.blood",
+                },
+            })
+        }
+    }
+    table
+}
+
+priv fn register_routes(mut router: http.RouterBuilder, table: RouteTable) fails { http.RouteConflict } {
+    let names: Vec<str> = []
+    for resource in table.resources {
+        if names.contains(resource.name) {
+            fail .InvalidPattern { index: names.len(), path: resource.name.clone(), reason: "duplicate resource" }
+        }
+        names.push(resource.name.clone())
+    }
+    let actions: Vec<str> = []
+    for i in 0..table.routes.len() {
+        let row = table.routes[i]
+        if actions.contains(row.info.name) {
+            fail .InvalidPattern { index: i, path: row.info.pattern.clone(), reason: "duplicate route name" }
+        }
+        actions.push(row.info.name.clone())
+        let id = (i + 1).to_u32()
+        if row.method == .Post {
+            router.add(row.method, row.info.pattern, id, .{ max_body: .Some(vamp_web.MAX_FORM_BYTES) })?
+        } else {
+            router.add(row.method, row.info.pattern, id)?
+        }
+    }
+}
+
+priv fn editor_allowed(req: http.Request, editor: LocalEditor) -> bool {
+    if (req.header("Host") ?? "") != editor.host { return false }
+    if req.head.method == .Get || req.head.method == .Head { return true }
+    if req.head.method != .Post || (req.header("Origin") ?? "") != "http://${editor.host}" { return false }
+    let text = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? return false
+    let pairs = http.parse_query_pairs(text) ?? return false
+    let found = false
+    for pair in pairs {
+        if pair.0 == "token" {
+            if found || pair.1 != editor.token { return false }
+            found = true
+        }
+    }
+    found
+}
+
+priv layer Application(config: AppConfig, table: RouteTable): http.App needs { sql.Db, std.sys.Clock } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        register_routes(mut router, table)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(response) { return response }
+        let id = req.route_id.to_u64()
+        if id == 0 || id > table.routes.len() { return http.Response.status(404) }
+        let info = table.routes[id - 1].info
+        if info.name == "stylesheet" {
+            return http.Response.text(200, config.css.clone()).with_header("Content-Type", "text/css; charset=utf-8")
+        }
+        if info.editor {
+            let .Some(local) = config.editor else { return http.Response.status(404) }
+            if !editor_allowed(req, local) { return http.Response.status(403) }
+            return provide { Handlers.Local } { Handlers.dispatch(req, info.resource, info.name, config) }
+                .with_header("Cache-Control", "no-store")
+                .with_header("X-Frame-Options", "DENY")
+        }
+        provide { Handlers.Local } { Handlers.dispatch(req, info.resource, info.name, config) }
+    }
+}
