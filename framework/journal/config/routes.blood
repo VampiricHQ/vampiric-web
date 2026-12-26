@@ -2,17 +2,22 @@ namespace journal
 
 priv const POSTS_INDEX: u32 = 1
 priv const POSTS_SHOW: u32 = 2
+priv const STYLESHEET: u32 = 3
 
-priv layer Journal: http.App needs { sql.Db } {
+priv layer Journal(config: AppConfig): http.App needs { sql.Db } {
     fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
         router.add(.Get, "/posts", POSTS_INDEX)?
         router.add(.Get, "/posts/{id}", POSTS_SHOW)?
+        if !config.css.is_empty() { router.add(.Get, "/assets/vamp.css", STYLESHEET)? }
     }
 
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(response) { return response }
         if req.route_id == POSTS_INDEX { return posts_index() }
         if req.route_id == POSTS_SHOW { return posts_show(req.param(0) ?? "") }
+        if req.route_id == STYLESHEET {
+            return http.Response.text(200, config.css.clone()).with_header("Content-Type", "text/css; charset=utf-8")
+        }
         error_page(404)
     }
 }

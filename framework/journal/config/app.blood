@@ -1,0 +1,20 @@
+namespace journal
+
+priv struct AppConfig {
+    css: str = "",
+    editor: Option<LocalEditor> = .None,
+}
+
+priv struct LocalEditor {
+    host: str,
+    token: str,
+}
+
+/// Call once after binding the local development listener. A missing port disables editing.
+priv fn local_config(port: u16, editor: bool, css: str) -> AppConfig
+    needs { std.sys.Random } fails { std.os.Errno } {
+    if !editor || port == 0 { return AppConfig { css: css.clone() } }
+    let bytes = std.sys.Random.bytes(32)?
+    let local = LocalEditor { host: "127.0.0.1:$port", token: std.enc.hex_str(bytes) }
+    AppConfig { css: css.clone(), editor: .Some(local) }
+}
