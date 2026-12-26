@@ -4,6 +4,8 @@ The executable is `vamp`. Start command parsing as soon as F01 passes. Add comma
 
 ## C01 Build the command registry and response contract
 
+- [x] Verified help, discovery, version, exit codes and machine output outside an app. See [CLI usage](../framework/vamp/README.md).
+
 **Requires** F01
 
 **Files** `framework/vamp/{main,commands,output,commands_tests,output_tests}.blood`, package manifest and lock, `framework/test/cli_smoke_tests.blood`.

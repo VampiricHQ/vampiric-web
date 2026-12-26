@@ -38,6 +38,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] J01 · Private drafts and shared SQLite reader query
 
 - [x] S01 · Native worker pool concurrency probe
+- [x] C01 · CLI discovery and versioned JSON
 
 ## What to ship first
 

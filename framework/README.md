@@ -17,4 +17,4 @@ blood build journal.main -o ./journal-app
 ./journal-app
 ```
 
-Both smoke commands print their name and the framework version. The journal does not open a port yet. Remove the two binaries after testing. Their paths are ignored.
+The [CLI](vamp/README.md) shows help. The journal prints its name and framework version. The journal does not open a port yet. Remove the two binaries after testing. Their paths are ignored.

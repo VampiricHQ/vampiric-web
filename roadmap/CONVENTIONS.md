@@ -1,6 +1,6 @@
 # One convention for a maintainer and a coding agent
 
-**Proposed app contract.** This is the experience to build. No `vamp` binary ships today. The [implementation cards](09-agents.md) describe how to make each example true.
+**Proposed app contract.** This is the experience to build. The development CLI supports [discovery](../framework/vamp/README.md). The [implementation cards](09-agents.md) describe how to make each example true.
 
 A maintainer sees `GET /posts/42` in a bug report. Before opening an editor they can predict the controller, model, view and test. An agent can ask for the same four locations and one check. Neither needs the chat that created the app.
 

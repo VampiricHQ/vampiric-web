@@ -1,6 +1,6 @@
 # The vamp command line
 
-**Proposed interface.** The command name is fixed. The catalog assigns every command and generator to a task. Only advertise a command once it works. The CLI, application templates, documentation and examples should agree on spelling and behavior.
+**Target interface.** See the [working commands](../framework/vamp/README.md). The command name is fixed. The catalog assigns every command and generator to a task. Only advertise a command once it works. The CLI, application templates, documentation and examples should agree on spelling and behavior.
 
 ## First ten minutes
 
