@@ -50,3 +50,16 @@ test "a cancelled rebuild reports a cancellation before it can replace the binar
         }
     }
 }
+
+test "server and dev dispatch preserve flags, port zero and JSON output" {
+    for name in ["server", "dev"] {
+        let plan = dispatch([name.clone(), "--port", "0", "--editor", "--json"])
+        assert plan.json && plan.action is .Server(_)
+        if plan.action is .Server(request) {
+            assert request.name == name
+            assert request.options.port == 0 && request.options.editor
+        }
+    }
+    let error = immediate(["server", "--port", "65536", "--json"])
+    assert exit_code(error.status) == 2
+}

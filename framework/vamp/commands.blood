@@ -12,7 +12,7 @@ priv struct CommandInfo {
 }
 
 @derive(Copy)
-priv enum Handler { Version, Help, Commands, Tool, Generate }
+priv enum Handler { Version, Help, Commands, Tool, Generate, Server }
 
 priv struct Command {
     info: CommandInfo
@@ -39,6 +39,7 @@ priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
         } },
     ]
     for command in move tool_commands() { entries.push(command) }
+    for command in move server_commands() { entries.push(command) }
     for info in move generator_help(available) { entries.push(Command { info, handler: .Generate }) }
     entries
 }
@@ -91,7 +92,7 @@ priv struct HelpArgs {
 @derive(cli.Command, Copy)
 priv struct NoArgs {}
 
-priv enum Action { Print(Reply), Tool(ToolRequest), Generate(GenerationRequest) }
+priv enum Action { Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), Server(ServerRequest) }
 priv struct Invocation { json: bool, action: Action }
 
 priv fn help_topic(entries: Vec<Command>, topic: Vec<str>) -> Reply {
@@ -113,6 +114,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
     try {
         match command.handler {
             .Generate => parse_generation(name, args),
+            .Server => .Server(ServerRequest { name: name.clone(), options: cli.parse<ServerOptions>(args)? }),
             .Help => .Print(help_topic(entries, cli.parse<HelpArgs>(args)?.command)),
             .Version => {
                 let _ = cli.parse<NoArgs>(args)?

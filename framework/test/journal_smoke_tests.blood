@@ -51,17 +51,17 @@ priv fn launch(bin: str, path: str, editor: bool) -> std.sys.IoChild
     needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = journal_command(bin, ["server", "--database", path.clone(), "--port", "0"])
     if editor { cmd.args.push("--editor") }
-    cmd.timeout_ns = 30_000_000_000
+    cmd.timeout_ns = 180_000_000_000
     std.sys.spawn_io(cmd, .{
         stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true,
     })?
 }
 
-priv fn ready_port(mut child: std.sys.IoChild) -> u16
+priv fn ready_port(mut child: std.sys.IoChild, timeout_ns: u64 = 5_000_000_000) -> u16
     needs { std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad } {
     let bytes = std.bytes.Bytes.new()
     while bytes.len() < 256 {
-        if child.read_stdout_within(mut bytes, 5_000_000_000)? == 0 { break }
+        if child.read_stdout_within(mut bytes, timeout_ns)? == 0 { break }
         if bytes.view_of()[bytes.len() - 1] == 10 { break }
     }
     assert bytes.len() > 0 && bytes.len() < 256

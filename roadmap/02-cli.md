@@ -45,6 +45,8 @@ The executable is `vamp`. Start command parsing as soon as F01 passes. Add comma
 
 ## C03 Start the compiled app and restart on edits
 
+- [x] Verified [server commands](../framework/vamp/README.md), cancellation and rebuilding through real child processes. A failed rebuild keeps the serving child alive.
+
 **Requires** C02 J04
 
 **Files** `framework/vamp/{commands,server,server_tests}.blood`, `framework/test/journal_smoke_tests.blood`, `framework/journal/{main,config/app}.blood`.

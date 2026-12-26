@@ -133,3 +133,100 @@ fails { std.sys.IoError, std.json.Bad, std.NotFound } {
     assert missing.status == .Code(1)
     assert !std.json.decode<CliResponse>(missing.stdout)?.ok
 }
+
+@timeout(ms: 480_000)
+test "vamp serves the journal through its app command and rebuilds only after a successful edit" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        build_example("vamp.main", cli, "cli-server")?
+        exercise_dev(cli)?
+        let path = temp.join("cli journal.db")?
+        let journal = temp.join("journal")?
+        build_example("journal.main", journal, "cli-journal")?
+        let migrate = journal_command(journal, ["db", "migrate", "--database", path.clone()])
+        assert std.sys.Process.run_status(migrate)?.status == .Code(0)
+        let editor = launch(cli, path, true)?
+        defer editor.abort()
+        let port = ready_port(mut editor, 140_000_000_000)?
+        let collision = journal_command(cli, ["server", "--port", "$port", "--database", path.clone(), "--json"])
+        collision.timeout_ns = 140_000_000_000
+        let busy = std.sys.Process.run_status(collision)?
+        assert busy.status == .Code(1) && busy.stderr.contains("bind")
+        assert !std.json.decode<CliResponse>(busy.stdout)?.ok
+        let key = token(fetch(port, "/editor/posts/new", 200)?)?
+        let edit = submit(port, "/editor/posts", "token=$key&title=First+snow&body=By+morning")?
+        let id = edit.strip_prefix("/editor/posts/")?.strip_suffix("/edit")?
+        readers(port, id, false)?
+        assert submit(port, "/editor/posts/$id/publish", "token=$key")? == edit
+        readers(port, id, true)?
+        assert submit(port, "/editor/posts/$id/withdraw", "token=$key")? == edit
+        readers(port, id, false)?
+        stop(mut editor)?
+    }
+}
+
+// The marker distinguishes builds. The actual network test is in journal_smoke_tests.
+priv fn dev_fixture(marker: u16) -> str {
+    let source = r#"namespace app
+pub fn main() needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    provide { std.sys.Signals.Live } {
+        let signals = std.sys.Signals.open([.Term, .Int])?
+        defer signals.close()?
+        std.sys.Stdio.write_out("{\"event\":\"ready\",\"port\":MARKER}\n")?
+        let _ = std.sys.Signals.wait(signals, .Some(60_000_000_000))?
+    }
+}
+"#
+    source.replace("MARKER", "$marker")
+}
+
+priv fn wait_for_diagnostic(mut child: std.sys.IoChild, text: str)
+    needs { std.r#test.Asserts } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 16_384 {
+        if child.read_stderr_within(mut bytes, 20_000_000_000)? == 0 { break }
+        if (bytes.to_str() ?? "").contains(text) { return }
+    }
+    std.r#test.fail_msg("Missing $text")
+}
+
+priv fn exercise_dev(executable: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, std.os.Errno } {
+    let app = std.r#test.TempDir.new()?
+    defer app.close_quiet()
+    std.sys.write_text(app.join("package.blood")?, "Package {\n name: \"app\"\n entry: \"app.main\"\n toolchain: \"0.0.24\"\n}")?
+    let source = app.join("main.blood")?
+    std.sys.write_text(source, dev_fixture(1234))?
+    let cmd = std.sys.command(executable)
+    cmd.cwd = app.path()
+    cmd.args = ["server", "--database", "local.db", "--json"]
+    cmd.timeout_ns = 90_000_000_000
+    let missing = std.sys.Process.run_status(cmd)?
+    assert missing.status == .Code(1) && missing.stdout.contains("VAMP_DATABASE_MISSING")
+    std.sys.write_text(app.join("local.db")?, "test")?
+    cmd.args = ["dev", "--database", "local.db", "--port", "0"]
+    let child = std.sys.spawn_io(cmd, .{
+        stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true,
+    })?
+    defer child.abort()
+    assert ready_port(mut child, 45_000_000_000)? == 1234
+    let binary = app.join("tmp/bin/app")?
+    let good = std.sys.Fs.read(binary)?
+    std.sys.write_text(source, "namespace app\nfn broken(")?
+    wait_for_diagnostic(mut child, "Serving the previous build")?
+    assert child.try_wait()? is .None && std.sys.Fs.read(binary)? == good
+    std.sys.write_text(source, dev_fixture(1235))?
+    std.sys.write_text(source, dev_fixture(1236))?
+    assert ready_port(mut child, 45_000_000_000)? == 1236
+    std.sys.write_text(source, dev_fixture(1237))?
+    wait_for_diagnostic(mut child, "Rebuilding")?
+    stop(mut child)?
+}
