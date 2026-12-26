@@ -1,5 +1,32 @@
 namespace journal
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("journal ${vamp_web.version()}\n")?
+priv fn usage() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_err_bytes_no_sigpipe("usage: journal db migrate --database PATH\n")?
+    2
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.is_empty() {
+        std.sys.Stdio.write_out_no_sigpipe("journal ${vamp_web.version()}\n")?
+        return 0
+    }
+    let options = try {
+        boot_options(args)?
+    } catch {
+        Usage {} => return usage()?,
+    }
+    if options.action != .Migrate { return usage()? }
+    try {
+        provide { std.sys.SystemFs, std.sys.Clock.Live, sql.sqlite.Open(options.database, .{}) } {
+            let applied = sql.migrate(migrations())?
+            std.sys.Stdio.write_out_no_sigpipe("{\"applied\":$applied}\n")?
+            0u8
+        }
+    } catch {
+        _ => {
+            std.sys.Stdio.write_err_bytes_no_sigpipe("database migration failed\n")?
+            1u8
+        },
+    }
 }

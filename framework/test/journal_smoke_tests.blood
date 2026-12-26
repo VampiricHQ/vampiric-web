@@ -1,0 +1,51 @@
+namespace vamp_test
+
+priv fn build_journal(path: str) needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let cmd = std.sys.command("blood")
+    cmd.args = ["build", "journal.main", "-o", path.clone()]
+    cmd.timeout_ns = 180_000_000_000
+    let build = std.sys.Process.run_status(cmd)?
+    std.r#test.assert_eq(build.stderr, build.status, .Code(0))
+}
+
+priv fn journal_command(bin: str, args: [str]) -> std.sys.Command {
+    let cmd = std.sys.command(bin)
+    cmd.args = args.to_vec()
+    cmd.cwd = "journal"
+    cmd.timeout_ns = 10_000_000_000
+    cmd
+}
+
+test "journal rejects malformed commands and applies migrations only on request" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("journal")?
+        let path = temp.join("local journal.db")?
+        build_journal(bin)?
+        let invalid: Vec<Vec<str>> = [
+            ["start"],
+            ["server", "--database"],
+            ["db", "migrate", "--database", ""],
+            ["db", "migrate", "--database", path.clone(), "--editor"],
+            ["server", "--port", "65536", "--database", path.clone()],
+            ["server", "--port", "12x", "--database", path.clone()],
+            ["server", "--port", "0", "--database", path.clone(), "--other"],
+        ]
+        for args in invalid {
+            let rejected = std.sys.Process.run_status(journal_command(bin, args))?
+            std.r#test.assert_eq("invalid args must exit with usage error", rejected.status, .Code(2))
+            assert rejected.stderr.contains("usage")
+            assert rejected.stdout.is_empty()
+        }
+        assert !std.sys.Fs.exists(path)?
+
+        let migrate = journal_command(bin, ["db", "migrate", "--database", path.clone()])
+        let first = std.sys.Process.run_status(migrate)?
+        std.r#test.assert_eq(first.stderr, first.status, .Code(0))
+        assert first.stdout == "{\"applied\":1}\n"
+        let again = std.sys.Process.run_status(migrate)?
+        assert again.status == .Code(0)
+        assert again.stdout == "{\"applied\":0}\n"
+    }
+}

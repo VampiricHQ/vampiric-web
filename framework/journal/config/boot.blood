@@ -1,0 +1,51 @@
+namespace journal
+
+@derive(Copy, Eq)
+priv enum Action { Migrate, Serve }
+
+priv struct BootOptions {
+    action: Action,
+    database: str,
+    port: u16,
+    editor: bool,
+}
+
+@derive(Copy)
+priv struct Usage {}
+
+priv fn boot_options(args: [str]) -> BootOptions fails { Usage } {
+    if args.is_empty() { fail Usage {} }
+    let action: Action = if args[0] == "server" {
+        .Serve
+    } else if args.len() >= 2 && args[0] == "db" && args[1] == "migrate" {
+        .Migrate
+    } else {
+        fail Usage {}
+    }
+    let i: u64 = if action == .Serve { 1 } else { 2 }
+    let database = ""
+    let port: Option<u16> = .None
+    let editor = false
+    while i < args.len() {
+        let flag = args[i]
+        i += 1
+        if flag == "--editor" && action == .Serve && !editor {
+            editor = true
+            continue
+        }
+        if i == args.len() { fail Usage {} }
+        let value = args[i]
+        i += 1
+        if flag == "--database" && database.is_empty() {
+            if value.trim().is_empty() || value.starts_with("--") { fail Usage {} }
+            database = value.clone()
+        } else if flag == "--port" && action == .Serve && port is .None {
+            port = try std.num.parse_u16(value)
+            if port is .None { fail Usage {} }
+        } else {
+            fail Usage {}
+        }
+    }
+    if database.is_empty() { fail Usage {} }
+    BootOptions { action, database, port: port ?? 3000, editor }
+}
