@@ -17,6 +17,8 @@ Two projects have similar names. [Blood 0.0.24](https://github.com/anomalyco/blo
 
 ## N01 Describe which targets this application can build
 
+- [x] Verified [target probes](../framework/test/target_smoke_tests.blood) on Linux x64. Arm64 needs a linker, iOS needs a compatible host and Android needs an SDK. A Wasm build alone carries no launch claim.
+
 **Requires** C02
 
 **Files** `framework/vamp/{targets,targets_tests,commands,output}.blood`, `framework/test/target_smoke_tests.blood`, `framework/vamp/README.md`

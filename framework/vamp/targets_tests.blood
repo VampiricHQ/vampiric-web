@@ -60,3 +60,30 @@ test "every compiler spelling is unique and maps to one role and explicit output
     }
     assert seen.len() == 8
 }
+
+test "target doctor rejects unknown options before opening a project" {
+    let invalid = immediate(["doctor", "--target", "not-a-target", "--json"])
+    assert exit_code(invalid.status) == 2
+    assert invalid.body.errors[0].code == "VAMP_UNKNOWN_TARGET"
+    assert immediate(["doctor", "--target"]).body.errors[0].code == "VAMP_MISSING_VALUE"
+    assert immediate(["targets", "--target", "linux-x64"]).body.errors[0].code == "VAMP_UNKNOWN_OPTION"
+    assert dispatch(["doctor", "--target", "linux-arm64"]).action is .Tool(_)
+    assert dispatch(["doctor"]).action is .Tool(_)
+}
+
+test "failed builds distinguish a linker, missing SDK and source without disclosing child text" {
+    let cross = target_fixture("linux-arm64")?
+    let linker = target_build_failure(cross, r#"{"error":"host_refused","message":"native link failed /secret/path"}"#)
+    assert linker.state == "missing_linker"
+    assert !std.json.encode(linker).contains("/secret/path")
+    let sdk = target_build_failure(cross, r#"{"error":"host_refused","message":"no complete Android NDK found"}"#)
+    assert sdk.state == "missing_sdk"
+    let source = target_build_failure(cross, r#"{"ok":false,"diagnostics":["secret excerpt"]}"#)
+    assert source.state == "source_failed"
+    assert !std.json.encode(source).contains("secret excerpt")
+}
+
+test "mixed architecture object lists cannot receive a build pass" {
+    let spec = target_fixture("ios-sim-arm64")?
+    assert !artifact_matches(spec, "Format: Mach-O arm64\nArch: aarch64\nFormat: Mach-O 64-bit x86-64\nArch: x86_64")
+}

@@ -58,7 +58,10 @@ priv struct TestOptions {
     failed: bool = false
 }
 
-priv struct ToolRequest { name: str, options: TestOptions }
+@derive(cli.Command)
+priv struct DoctorOptions { target: Option<str> }
+
+priv struct ToolRequest { name: str, options: TestOptions, target: Option<str> = .None }
 
 priv fn tool_commands() -> Vec<Command> {
     [
@@ -71,8 +74,12 @@ priv fn tool_commands() -> Vec<Command> {
             requires_app: true, examples: ["vamp lint"],
         } },
         Command { handler: .Tool, info: CommandInfo {
-            path: "doctor", usage: "vamp doctor", description: "Inspect the local build environment.",
-            requires_app: true, examples: ["vamp doctor --json"],
+            path: "doctor", usage: "vamp doctor [--target NAME]", description: "Inspect the environment or build an isolated target probe.",
+            arguments: ["[--target NAME]"], requires_app: true, examples: ["vamp doctor --json", "vamp doctor --target linux-arm64"],
+        } },
+        Command { handler: .Tool, info: CommandInfo {
+            path: "targets", usage: "vamp targets", description: "List known targets and their local prerequisites.",
+            requires_app: true, examples: ["vamp targets --json"],
         } },
         Command { handler: .Tool, info: CommandInfo {
             path: "build", usage: "vamp build", description: "Build the application in tmp/bin/.",
@@ -274,6 +281,7 @@ priv fn build_app(app: Project) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRu
 priv fn execute_tool(tool: ToolRequest) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } {
     try {
         let app = locate_project(std.sys.Fs.resolve(".")?)?
+        if tool.name == "targets" || tool.target is .Some { return target_doctor(app, tool.target)? }
         if tool.name == "doctor" { return doctor(app) }
         if tool.name == "build" { return build_app(app)? }
         let args: Vec<str> = if tool.name == "test" {
