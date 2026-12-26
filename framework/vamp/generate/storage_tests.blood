@@ -1,0 +1,36 @@
+namespace vamp
+
+test "migration names, field order and string defaults survive both quoting layers" {
+    let spec = parse_resource(["Post", "order:str", "rank:i64=-1", "published:bool=false", "caption:str=O'Brien \"Hi\" $$5"])?
+    let source = migration_source("garden", spec, "001")
+    assert source.starts_with("namespace garden\n")
+    assert source.contains("fn create_posts_001() -> sql.Migration")
+    assert source.contains("version: 1, name: \"create_posts\"")
+    assert source.contains(r#"\"order\" TEXT NOT NULL"#)
+    assert source.contains("DEFAULT -1")
+    assert source.contains("DEFAULT 0")
+    assert source.contains(r#"O''Brien \"Hi\" $$5"#)
+    assert migration_source("garden", spec, "012").contains("version: 12,")
+}
+
+test "reader policy starts closed and assignment excludes defaulted fields" {
+    let spec = parse_resource(["Post", "title:str", "body:str", "published:bool=false"])?
+    let source = model_source("garden", spec)
+    assert source.contains("fn visible_posts(id: Option<i64>)")
+    assert source.contains("fn post_for_editor(id: i64)")
+    assert source.contains("fn save_post(id: Option<i64>, input: PostInput)")
+    assert source.contains("sql\"1 = 0\"")
+    assert source.contains("input.title.trim().is_empty()")
+    assert source.contains("input.body")
+    assert !source.contains("input.published") && !source.contains("input.id")
+}
+
+test "a default-only model inserts defaults without an invalid empty update" {
+    let spec = parse_resource(["Person", "--plural", "people", "active:bool=true"])?
+    let source = model_source("garden", spec)
+    assert source.contains("fn visible_people(")
+    assert source.contains("DEFAULT VALUES")
+    assert !source.contains("UPDATE ")
+    assert !source.contains("input.active")
+    assert migration_source("garden", spec, "003").contains("create_people_003")
+}

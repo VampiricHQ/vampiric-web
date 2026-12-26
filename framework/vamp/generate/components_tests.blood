@@ -1,0 +1,89 @@
+namespace vamp
+
+test "create-table grammar and canonical record spelling agree for migration planning" {
+    for pair in [("CreatePosts", "Post"), ("CreateBlogPosts", "BlogPost"), ("CreateStories", "Story"),
+                 ("CreateBoxes", "Box"), ("CreateArticles", "Article")] {
+        let name = component_resource("generate migration", [pair.0.clone(), "title:str"])?
+        assert name.names.record == pair.1
+        assert name.fields.len() == 1
+    }
+    assert component_resource("generate migration", ["Person", "--plural", "people"])?.names.plural == "people"
+    assert (try component_resource("generate migration", ["CreatePost"])) is .Err(_)
+    assert (try component_resource("generate migration", ["Create"])) is .Err(_)
+    assert component_resource("generate model", ["CreatePosts"])?.names.record == "CreatePosts"
+}
+
+test "sequence checks migration names against registered functions and reuses the recorded number" {
+    let empty = "priv fn migrations() {\n    [\n        // vamp:begin migrations\n        // vamp:end migrations\n    ]\n}\n"
+    let files: Vec<str> = ["001_create_posts.blood", "002_create_pages.blood"]
+    let registry = empty.replace("// vamp:end migrations", "create_posts_001(),\n        create_pages_002(),\n        // vamp:end migrations")
+    assert migration_number([], empty, .None)? == 1
+    assert migration_number(files, registry, .None)? == 3
+    assert migration_number(files, registry, .Some(1))? == 1
+    assert (try migration_number(["002_create_pages.blood"], registry, .None)) is .Err(_)
+    assert (try migration_number(files, empty, .None)) is .Err(_)
+    assert (try migration_number([], registry, .None)) is .Err(_)
+    assert (try migration_number(files, registry.replace("create_pages_002(),", "create_pages_002(),\n create_pages_002(),"), .None)) is .Err(_)
+    assert (try migration_number(files, registry, .Some(9))) is .Err(_)
+    assert (try migration_number(["001_create_pages.blood", "001_create_posts.blood"], registry, .None)) is .Err(_)
+    assert migration_digits(1) == "001" && migration_digits(1024) == "1024"
+}
+
+test "one route declaration and its handler land in their own blocks only" {
+    let source = "    // vamp:begin routes\n    // vamp:end routes\n        // vamp:begin handlers\n        // vamp:end handlers\n"
+    let spec = parse_resource(["Post", "title:str"])?
+    let posts = resource_registration(spec)
+    let state = Snapshot { files: [ObservedFile { path: "config/routes.blood", content: .Some(source) }], migrations: [] }
+    let plan = make_plan(state, posts)
+    assert plan.errors.is_empty()
+    let updated = plan.edits[0].after ?? ""
+    assert updated.contains("resources.push(posts_routes())")
+    assert updated.contains("return posts_handle(req, action, config)")
+    assert updated.count("// vamp:key ") == 2
+    let pair = updated.split_once("// vamp:end routes")?
+    assert pair.before.contains("posts_routes") && !pair.before.contains("posts_handle")
+    assert pair.after.contains("posts_handle") && !pair.after.contains("posts_routes")
+    for item in posts { verify_owned(updated, item)? }
+}
+
+priv fn component_root() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/project/db")?
+    std.sys.Fs.make_dir_all("/project/config")?
+    std.sys.write_text("/project/package.blood", "Package {\n name: \"blog\"\n entry: \"blog.main\"\n toolchain: \"0.0.24\"\n}")?
+    std.sys.write_text("/project/db/migrations.blood", "namespace blog\n    // vamp:begin migrations\n    // vamp:end migrations\n")?
+    std.sys.write_text("/project/config/routes.blood", "namespace blog\n    // vamp:begin routes\n    // vamp:end routes\n        // vamp:begin handlers\n        // vamp:end handlers\n")?
+}
+
+priv fn generate_component(kind: str, record: str, preview: bool) -> Reply needs { std.sys.Fs } {
+    let command = "generate $kind"
+    let request = GenerationRequest {
+        name: command, args: [record.clone(), "title:str", "rank:i64=0", "published:bool=false"], dry_run: preview,
+    }
+    execute_generation("/project", generators(), request)
+}
+
+test "migration and model creation stop on edits and keep migration numbers across later resources" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        assert generate_component("migration", "CreatePosts", true).body.ok
+        assert !std.sys.Fs.exists("/project/db/migrate")?
+        for name in ["CreatePosts", "CreatePages"] {
+            assert generate_component("migration", name, false).body.ok
+        }
+        let repeat = generate_component("migration", "CreatePosts", false)
+        assert repeat.body.ok && repeat.body.data.changes.len() == 3
+        for change in repeat.body.data.changes { assert change.operation == "unchanged" }
+        assert std.sys.Fs.list("/project/db/migrate")?.len() == 2
+        let path = "/project/db/migrate/001_create_posts.blood"
+        assert std.sys.Fs.read_text(path)?.contains("CREATE TABLE")
+        assert std.sys.Fs.read_text("/project/db/migrations.blood")?.count("create_posts_001(),") == 1
+        assert generate_component("model", "Post", false).body.ok
+        let model = "/project/app/models/post.blood"
+        assert std.sys.Fs.read_text(model)?.contains("visible_posts")
+        std.sys.write_text(model, "hand edit")?
+        assert !generate_component("model", "Post", false).body.ok
+        assert std.sys.Fs.read_text(model)? == "hand edit"
+        std.sys.Fs.remove(path)?
+        assert !generate_component("migration", "CreateComments", true).body.ok
+    }
+}
