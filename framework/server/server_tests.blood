@@ -1,0 +1,44 @@
+namespace vamp_server
+
+priv fn invalid_limits(config: Config) -> bool needs { std.sys.Net } {
+    match (try bind(config)) {
+        .Ok(pair) => {
+            let (server, handle) = move pair
+            server.close()
+            handle.release()
+            false
+        },
+        .Err(err) => err.kind == .Invalid,
+    }
+}
+
+test "reject unusable limits before listening" {
+    provide { std.sys.Net.Live } {
+        assert invalid_limits(.{ max_connections: 0 })
+        assert invalid_limits(.{ read_ms: 0 })
+        assert invalid_limits(.{ write_ms: 0 })
+    }
+}
+
+test "loopback assigns port zero and owns it until closed" {
+    provide { std.sys.Net.Live } {
+        let (server, handle) = bind(.{})?
+        defer handle.release()
+        let port = handle.port()
+        assert port != 0 && !handle.is_ready()
+        match (try bind(.{ port })) {
+            .Ok(pair) => {
+                let (another, duplicate) = move pair
+                another.close()
+                duplicate.release()
+                std.r#test.fail_msg("a second bind succeeded")
+            },
+            .Err(_) => (),
+        }
+        server.close()
+        assert handle.is_done()
+        let (replacement, second) = bind(.{ port })?
+        replacement.close()
+        second.release()
+    }
+}
