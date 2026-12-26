@@ -6,6 +6,8 @@ These are future checks. Run framework tests from `framework/`. Build the CLI th
 
 ## G01 Define generator names and field syntax
 
+- [x] Verified app and resource names, typed defaults, quoting, diagnostics and test-only registration. See [generator contracts](../framework/vamp/generate/README.md).
+
 **Requires** C01 L01
 
 **Files** `framework/vamp/commands.blood`, `framework/vamp/generate/spec.blood`, `framework/vamp/generate/spec_tests.blood`
