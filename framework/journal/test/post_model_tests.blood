@@ -1,0 +1,120 @@
+namespace journal
+
+fn seed_posts(reversed: bool) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate(migrations())?
+    let ids = if reversed { [7i64, 42] } else { [42i64, 7] }
+    for id in ids {
+        let title = if id == 42 { "First snow" } else { "Second draft" }
+        let body = if id == 42 { "By morning" } else { "Still hidden" }
+        let _ = sql"INSERT INTO posts (id, title, body) VALUES ($id, $title, $body)".exec()?
+    }
+}
+
+test "list and detail follow one publication rule in either fixture order" {
+    for reversed in [false, true] {
+        provide { TestDatabase } {
+            seed_posts(reversed)?
+            assert visible_posts(.None)?.is_empty()
+            assert visible_posts(.Some(42))?.is_empty()
+
+            let post = publish_post(42)?
+            assert post.published
+            assert post.title == "First snow"
+            assert post.body == "By morning"
+            let published = [post]
+            assert visible_posts(.None)? == published
+            assert visible_posts(.Some(42))? == published
+            assert visible_posts(.Some(7))?.is_empty()
+            assert visible_posts(.Some(999))?.is_empty()
+
+            let draft = withdraw_post(42)?
+            assert !draft.published
+            assert visible_posts(.None)?.is_empty()
+            assert visible_posts(.Some(42))?.is_empty()
+            assert post_for_editor(42)? == draft
+        }
+    }
+}
+
+test "reader list is ordered by id and a single lookup stays scoped" {
+    provide { TestDatabase } {
+        seed_posts(false)?
+        let newer = publish_post(42)?
+        let older = publish_post(7)?
+        assert visible_posts(.None)? == [older, newer.clone()]
+        assert visible_posts(.Some(42))? == [newer]
+    }
+}
+
+test "saving a new or published post as a draft binds text and makes it private" {
+    provide { TestDatabase } {
+        let _ = sql.migrate(migrations())?
+        let original = save_draft(.None, Draft { title: "Winter's here", body: "Before" })?
+        assert original.title == "Winter's here"
+        assert !original.published
+        assert visible_posts(.None)?.is_empty()
+        let _ = publish_post(original.id)?
+        let edited = save_draft(.Some(original.id), Draft { title: "It's snowing", body: "After" })?
+        assert edited.id == original.id
+        assert edited.title == "It's snowing"
+        assert edited.body == "After"
+        assert !edited.published
+        assert post_for_editor(edited.id)? == edited
+        assert visible_posts(.None)?.is_empty()
+        assert visible_posts(.Some(edited.id))?.is_empty()
+    }
+}
+
+test "a blank title rejects both new and edited drafts without a write" {
+    provide { TestDatabase } {
+        let _ = sql.migrate(migrations())?
+        let blank = Draft { title: " \t\n ", body: "Keep this" }
+        let rejected = try {
+            let _ = save_draft(.None, blank)?
+            false
+        } catch { DraftError.BlankTitle => true, _ => ? }
+        assert rejected
+        assert sql"SELECT count(*) FROM posts".scalar<i64>()? == 0
+
+        let row = save_draft(.None, Draft { title: "Published", body: "Original" })?
+        let before = publish_post(row.id)?
+        let unchanged = try {
+            let _ = save_draft(.Some(row.id), blank)?
+            false
+        } catch { DraftError.BlankTitle => true, _ => ? }
+        assert unchanged
+        assert post_for_editor(row.id)? == before
+    }
+}
+
+test "unknown ids do not insert or update any post" {
+    provide { TestDatabase } {
+        seed_posts(false)?
+        assert (try post_for_editor(999)) == .Err(sql.Error.NotFound)
+        assert (try publish_post(999)) == .Err(sql.Error.NotFound)
+        assert (try withdraw_post(999)) == .Err(sql.Error.NotFound)
+        let missing = try {
+            let _ = save_draft(.Some(999), Draft { title: "Lost", body: "" })?
+            false
+        } catch { sql.Error.NotFound => true, _ => ? }
+        assert missing
+        assert sql"SELECT count(*) FROM posts".scalar<i64>()? == 2
+        assert visible_posts(.None)?.is_empty()
+    }
+}
+
+test "a failed write transaction does not publish a draft" {
+    provide { TestDatabase } {
+        seed_posts(false)?
+        let result = try sql.tx_write(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } {
+                let _ = publish_post(42)?
+                let _ = sql"UPDATE posts SET published = 2 WHERE id = 7".exec()?
+            }
+        })
+        assert result == .Err(sql.Error.Constraint)
+        assert !post_for_editor(42)?.published
+        assert visible_posts(.None)?.is_empty()
+        assert visible_posts(.Some(42))?.is_empty()
+    }
+}

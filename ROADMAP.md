@@ -35,6 +35,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 ## Verified work
 
 - [x] [F01 · Blood workspace and native entry points](roadmap/01-foundation.md#f01-bootstrap-a-pinned-blood-workspace)
+- [x] J01 · Private drafts and shared SQLite reader query
 
 ## What to ship first
 

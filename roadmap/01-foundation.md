@@ -30,6 +30,8 @@ Build the smallest useful framework around Night Journal. The independent exampl
 
 ## J01 Persist a Post and enforce one reader scope
 
+- [x] Verified both reader lookups, validation, transitions and rollback in SQLite. See [journal operations](../framework/journal/README.md).
+
 **Requires** F01
 
 **Files** Under `framework/journal/` add `db/migrate/001_create_posts.blood`, `db/migrations.blood`, `app/models/post.blood`, `test/post_model_tests.blood`. Update its manifest, workspace grants and lock.
