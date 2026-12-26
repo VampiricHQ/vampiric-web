@@ -48,6 +48,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] J05 · Independent Page reader, editor and archive policy
 - [x] C03 · CLI server and development restart on changes
 - [x] S02 · Bounded listener, truthful readiness and graceful drain
+- [x] H01 · Shared title validation for native and portable Blood targets
 
 ## What to ship first
 

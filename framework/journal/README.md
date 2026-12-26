@@ -11,7 +11,7 @@ blood test journal/test/migrations_tests.blood
 blood test
 ```
 
-Each test gets a fixed UTC clock and a fresh in-memory SQLite database. The migration suite applies the registry twice, checks that new posts default to private and rejects an invalid publication flag. No database file or listener is needed.
+Model tests use a fixed UTC clock and a fresh in-memory SQLite database. The migration suite applies the registry twice, checks that new posts default to private and rejects an invalid publication flag. The upgrade test uses an isolated database file.
 
 ## Reader and editor operations
 
@@ -19,7 +19,7 @@ Each test gets a fixed UTC clock and a fresh in-memory SQLite database. The migr
 
 Use `visible_posts(.None)` for the reader list and `visible_posts(.Some(id))` for one reader lookup. Both exclude drafts. A hidden post and an unknown ID produce the same empty result. Only the editor uses `post_for_editor(id)`. It and the single-record writes report `sql.Error.NotFound` for an unknown ID.
 
-Run `blood test journal/test/post_model_tests.blood` from `framework/` to check both query shapes, edit validation, publication changes and rollback.
+The [shared title rule](../journal_rules/title.blood) checks for a blank title without changing the submitted text. The model enforces it before a write, even when no browser enhancement runs. From `framework/`, run `blood test journal_rules/` for the pure examples and `blood test --engine native journal/test/post_model_tests.blood journal/test/posts_tests.blood` for the model and HTTP behavior.
 
 ## Reader requests
 
