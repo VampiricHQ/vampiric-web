@@ -1,7 +1,19 @@
 namespace server_probe
 
 @timeout(ms: 20_000)
-test "the native reactor answers a loopback ping and drains" {
-    let observed = provide { Loopback, http.ClientFetch(LOOPBACK_CLIENT) } { probe()? }
+test "the reactor answers ping but cannot pass the worker probe without a lane" {
+    let observed = provide { Loopback, http.ClientFetch(LOOPBACK_CLIENT) } { serve()? }
     assert observed.ping
+    assert !observed.entered
+    assert !observed.second_worker
+    assert !observed.released
+}
+
+@timeout(ms: 20_000)
+test "a held worker leaves the reactor and another worker responsive" {
+    let observed = provide { Loopback, http.ClientFetch(LOOPBACK_CLIENT) } { probe()? }
+    assert observed.entered
+    assert observed.ping
+    assert observed.second_worker
+    assert observed.released
 }
