@@ -27,6 +27,13 @@ priv fn component_generators() -> Vec<Generator> {
     [
         Generator { info: component_info("migration", "Add a pending create-table migration."), plan: migration_files },
         Generator { info: component_info("model", "Generate a typed model with a private reader query."), plan: model_files },
+        Generator { info: component_info("controller", "Add typed reader operations."), plan: controller_files },
+        Generator { info: component_info("view", "Render the list and detail with escaped Blood HTML."), plan: view_files },
+        Generator { info: component_info("route", "Register both reader routes and handlers."), plan: route_files },
+        Generator { info: component_info("helper", "Add a presentation helper."), plan: helper_files },
+        Generator { info: component_info("test", "Test both reader query shapes."), plan: test_files },
+        Generator { info: component_info("fixture", "Add deterministic input and record builders."), plan: fixture_files },
+        Generator { info: component_info("policy", "Add an opt-in reader rule and a denial test."), plan: policy_files },
     ]
 }
 
@@ -38,6 +45,19 @@ priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
     needs { std.sys.Fs } fails { Diagnostic } {
     let project = locate_project(root)?
     let ctx = RenderContext { app: project.name.clone() }
+    if name == "generate route" || name == "generate test" {
+        let state = snapshot(root, ["db/migrations.blood"])?
+        let source = original(state, "db/migrations.blood")? ?? fail plan_problem("db/migrations.blood", "Missing migration registry")
+        let _ = migration_number(state.migrations, source, .None)?
+        for file in state.migrations {
+            if file.ends_with("_create_${spec.names.plural}.blood") {
+                ctx.number = (file.split_once("_") ?? fail plan_problem(file, "Invalid migration name")).before
+            }
+        }
+        if ctx.number.is_empty() && name == "generate test" {
+            fail plan_problem("db/migrate", "Run vamp generate migration ${spec.names.record} with matching fields first")
+        }
+    }
     if needs_migration(name) {
         let receipt = receipt_path(name, spec)?
         let state = snapshot(root, [receipt.clone(), "db/migrations.blood"])?
@@ -50,4 +70,95 @@ priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
         ctx.number = migration_digits(migration_number(state.migrations, source, number)?)
     }
     ctx
+}
+
+priv fn controller_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
+    [Proposal { path: spec.names.controller.clone(), content: controller_source(ctx, spec) }]
+}
+
+priv fn view_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
+    [Proposal { path: spec.names.view.clone(), content: reader_source(ctx, spec) }]
+}
+
+priv fn route_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
+    let files = resource_registration(spec)
+    files.push(Proposal { path: "config/routes/${spec.names.plural}.blood", content: routing_source(ctx, spec, false) })
+    files
+}
+
+priv fn helper_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
+    let source = r#"namespace __APP__
+
+priv fn __NAME___path(id: i64) -> str { "/__PLURAL__/$id" }
+"#
+    [Proposal { path: "app/helpers/${spec.names.plural}.blood", content: render_component(source, ctx, spec) }]
+}
+
+priv fn test_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
+    [Proposal { path: spec.names.request_test.clone(), content: model_test_source(ctx, spec) }]
+}
+
+priv fn fixture_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
+    [Proposal { path: "test/fixtures/${spec.names.plural}_tests.blood", content: fixture_source(ctx.app, spec) }]
+}
+
+priv fn policy_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
+    [Proposal { path: "app/policies/${spec.names.singular}.blood", content: policy_source(ctx.app, spec) },
+     Proposal { path: "test/policies/${spec.names.singular}_tests.blood", content: policy_test_source(ctx.app, spec) }]
+}
+
+priv fn existing_spec(record: Receipt, path: str) -> ResourceSpec fails { Diagnostic } {
+    let invalid = plan_problem(path, "Review invalid resource fields in the receipt")
+    let args: Vec<str> = [record.model.clone(), "--plural", record.plural.clone()]
+    for token in record.fields {
+        if (try token.split_once("=")) is .Ok(parts) && parts.before.ends_with(":str") {
+            let text = std.json.decode<str>(parts.after) ?? fail invalid
+            args.push("${parts.before}=${text.replace("$$$$", "$$")}")
+        } else { args.push(token.clone()) }
+    }
+    let prior = parse_resource(args) ?? fail invalid
+    if normalized_fields(prior) != record.fields { fail invalid }
+    prior
+}
+
+/// Reuse recorded fields when an agent requests one more file for the same resource.
+priv fn linked_spec(root: str, name: str, input: ResourceSpec) -> ResourceSpec
+    needs { std.sys.Fs } fails { Diagnostic } {
+    let names = input.names
+    let linked: Vec<str> = ["generate model", "generate controller", "generate view", "generate route", "generate fixture", "generate policy", "generate test"]
+    if !linked.contains(name) { return input.clone() }
+    let required = if name == "generate model" { "migration" } else { "model" }
+    let path = receipt_path("generate $required", input)?
+    let paths: Vec<str> = [path.clone()]
+    if required == "model" { paths.push(names.model.clone()) }
+    if name == "generate route" {
+        paths.push(names.controller.clone())
+        paths.push(names.view.clone())
+    }
+    let state = snapshot(root, paths)?
+    if required == "model" {
+        let source = original(state, names.model)? ?? ""
+        if !source.contains("struct ${names.record} {") || !source.contains("fn visible_${names.plural}(") {
+            fail plan_problem(names.model, "Run vamp generate model ${names.record} with the declared fields first")
+        }
+    }
+    if name == "generate route" {
+        let controller = original(state, names.controller)? ?? ""
+        if !controller.contains("fn ${names.plural}_index(") || !controller.contains("fn ${names.plural}_show(") {
+            fail plan_problem(names.controller, "Run vamp generate controller ${names.record} first")
+        }
+        let views = original(state, names.view)? ?? ""
+        if !views.contains("fn render_${names.plural}(") || !views.contains("fn render_${names.singular}(") {
+            fail plan_problem(names.view, "Run vamp generate view ${names.record} first")
+        }
+    }
+    if original(state, path)? is .Some(bytes) {
+        let previous = std.json.decode<Receipt>(bytes) ?? fail plan_problem(path, "Review the invalid generator receipt")
+        if previous.model != names.record || previous.plural != names.plural ||
+            (!input.fields.is_empty() && normalized_fields(input) != previous.fields) {
+            fail plan_problem(path, "Use the existing ${names.record} spelling and fields, or inspect the recorded schema")
+        }
+        return existing_spec(previous, path)?
+    }
+    input.clone()
 }

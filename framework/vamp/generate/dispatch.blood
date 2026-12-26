@@ -26,10 +26,11 @@ priv fn execute_generation(root: str, available: Vec<Generator>, request: Genera
     needs { std.sys.Fs } {
     let name = request.name
     try {
-        let resource = component_resource(name, request.args)?
+        let decoded = component_resource(name, request.args)?
+        let resource = linked_spec(root, name, decoded)?
         let ctx = context_for(root, name, resource)?
-        let proposals = propose(available, name, request.args, ctx)?
-        let migration: Option<u64> = try ctx.number.parse_u64()
+        let proposals = propose_resource(available, name, resource, ctx)?
+        let migration: Option<u64> = if needs_migration(name) { try ctx.number.parse_u64() } else { .None }
         let work = prepare(root, Batch { name: name.clone(), resource, proposals, migration })?
         if !request.dry_run && work.plan.errors.is_empty() { apply_plan(root, work)? }
         plan_reply(name, work.plan)
