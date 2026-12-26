@@ -86,3 +86,23 @@ priv fn resource_names(record: str, irregular: Option<str>) -> ResourceNames fai
         actions: ["index", "show", "new", "create", "edit", "update", "destroy"]
     }
 }
+
+priv fn resource_paths(names: ResourceNames) -> Vec<str> {
+    [names.model.clone(), names.controller.clone(), names.view.clone(), names.request_test.clone()]
+}
+
+/// Compare relative paths before touching the disk, including on case-sensitive hosts.
+priv fn name_conflict(candidate: ResourceNames, resources: Vec<ResourceNames>, files: Vec<str>) -> Option<str> {
+    let paths = resource_paths(candidate)
+    for existing in resources {
+        for path in resource_paths(existing) {
+            if paths.contains(path) { return .Some(path.clone()) }
+        }
+    }
+    for file in files {
+        for path in paths {
+            if std.text.eq_ignore_ascii_case(file, path) { return .Some(file.clone()) }
+        }
+    }
+    .None
+}

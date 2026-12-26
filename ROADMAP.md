@@ -40,6 +40,8 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] S01 · Native worker pool concurrency probe
 - [x] C01 · CLI discovery and versioned JSON
 
+- [x] L01 · Predictable names and collision checks
+
 ## What to ship first
 
 | Milestone | Work | Evidence required before moving on |
