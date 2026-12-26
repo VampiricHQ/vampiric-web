@@ -2,7 +2,7 @@
 
 **Goal** — Bring the everyday [Rails 8.1 workflows](https://guides.rubyonrails.org/) to Blood. A maintainer should be able to predict where a rule lives. A coding agent should be able to locate it, change it and prove the result without reading the entire app. The framework is Vampiric Web. Its one executable is **`vamp`**.
 
-**Today** — The [visibility](examples/visibility/) and [effects](examples/effects/) examples, [offline demo](demo/) and site exist. The implementation tasks below are planned. No framework, CLI, parallel server, benchmark result or production release ships yet.
+**Today** — The [visibility](examples/visibility/) and [effects](examples/effects/) examples, [offline demo](demo/) and site exist. The implementation tasks below are planned. The [development workspace](framework/README.md) builds two native executables. The project is pre-release. See the checked tasks below for verified features.
 
 [App conventions and sample transcript](roadmap/CONVENTIONS.md) · [Command and generator catalog](roadmap/CLI.md) · [Agent showcase](roadmap/10-proof.md#t04-give-visitors-a-reproducible-agent-walkthrough)
 
@@ -31,6 +31,10 @@ Each brief supplies prerequisites, target files, ordered changes, checks, expect
 | Check the plan after editing it | `blood run tools/roadmap/main.blood -- --check` |
 
 The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated by spaces. With no IDs it prints F01. It never marks work complete or executes proposed commands. A goal path is ordered by dependencies. Independent branches can progress together. Coordinate edits to shared files such as the workspace manifest, lock and command registry.
+
+## Verified work
+
+- [x] [F01 · Blood workspace and native entry points](roadmap/01-foundation.md#f01-bootstrap-a-pinned-blood-workspace)
 
 ## What to ship first
 

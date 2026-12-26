@@ -4,6 +4,8 @@ Build the smallest useful framework around Night Journal. The independent exampl
 
 ## F01 Bootstrap a pinned Blood workspace
 
+- [x] Implemented and verified in Blood 0.0.24. Both entry points report the shared version. See [build instructions](../framework/README.md).
+
 **Requires** none
 
 **Files** `framework/workspace.blood`, `framework/{web,vamp,journal,test}/package.blood`, `framework/web/version{,_tests}.blood`, `framework/{vamp,journal}/main.blood`, `.gitignore`, `framework/README.md`. Read `examples/visibility/{main,package}.blood` first.
