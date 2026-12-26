@@ -4,7 +4,7 @@ bundle TestDatabase = { std.sys.Clock.Fixed, sql.sqlite.Memory }
 
 test "a fresh database applies each migration once" {
     provide { TestDatabase } {
-        assert sql.migrate(migrations())? == 1
+        assert sql.migrate(migrations())? == migrations().len()
         assert sql.migrate(migrations())? == 0
     }
 }
@@ -17,5 +17,24 @@ test "posts default to private and reject invalid publication flags" {
         let invalid = try sql"UPDATE posts SET published = 2 WHERE id = 42".exec()
         assert invalid == .Err(sql.Error.Constraint)
         assert sql"SELECT published FROM posts WHERE id = 42".scalar<i64>()? == 0
+    }
+}
+
+test "version two upgrades a journal file without losing existing posts" {
+    provide { std.sys.SystemFs, std.sys.Clock.Fixed } {
+        let dir = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "journal")?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = dir.join("upgrade.sqlite3")?
+        provide { sql.sqlite.Open(path, .{}) } {
+            assert sql.migrate([create_posts_001()])? == 1
+            let _ = save_draft(.None, Draft { title: "First snow", body: "By morning" })?
+        }
+        provide { sql.sqlite.Open(path, .{}) } {
+            assert sql.migrate(migrations())? == 1
+            assert sql.migrate(migrations())? == 0
+            assert sql"SELECT count(*) FROM pages".scalar<i64>()? == 0
+            assert post_for_editor(1)?.body == "By morning"
+            assert visible_posts(.None)?.is_empty()
+        }
     }
 }

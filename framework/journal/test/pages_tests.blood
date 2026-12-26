@@ -1,0 +1,42 @@
+namespace journal
+
+test "pages appear immediately, ordered by id, until archived" {
+    provide { TestDatabase } {
+        seed_posts(false)?
+        let first = save_page(.None, PageInput { title: "Author's note", body: "About this site" })?
+        let second = save_page(.None, PageInput { title: "Archive", body: "Older entries" })?
+        assert first.archived_at == .None
+        assert visible_pages(.None)? == [first.clone(), second.clone()]
+        assert visible_pages(.Some(first.id))? == [first.clone()]
+        let archived = archive_page(second.id)?
+        assert archived.archived_at == .Some(0)
+        assert visible_pages(.None)? == [first]
+        assert visible_pages(.Some(second.id))?.is_empty()
+        assert visible_pages(.Some(999))?.is_empty()
+        assert visible_posts(.None)?.is_empty()
+    }
+}
+
+test "blank page titles, archived edits and missing archives do not alter rows" {
+    provide { TestDatabase } {
+        let _ = sql.migrate(migrations())?
+        let blank = try {
+            let _ = save_page(.None, PageInput { title: "   ", body: "Retain this" })?
+            false
+        } catch { PageError.BlankTitle => true, _ => ? }
+        assert blank
+        assert sql"SELECT count(*) FROM pages".scalar<i64>()? == 0
+        let page = save_page(.None, PageInput { title: "About", body: "Version one" })?
+        let changed = save_page(.Some(page.id), PageInput { title: "Contact", body: "Version two" })?
+        assert changed.id == page.id
+        assert changed.body == "Version two"
+        let _ = archive_page(page.id)?
+        let blocked = try {
+            let _ = save_page(.Some(page.id), PageInput { title: "Restored?", body: "" })?
+            false
+        } catch { sql.Error.NotFound => true, _ => ? }
+        assert blocked
+        assert (try archive_page(999)) == .Err(sql.Error.NotFound)
+        assert visible_pages(.None)?.is_empty()
+    }
+}
