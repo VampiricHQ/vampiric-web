@@ -1,0 +1,97 @@
+namespace journal
+
+// Keep complete model operations together. No transaction handle crosses a task boundary.
+priv enum Query {
+    Posts(Option<i64>),
+    PostForEditor(i64),
+    SavePost { id: Option<i64>, draft: Draft },
+    Publish(i64),
+    Withdraw(i64),
+    Pages(Option<i64>),
+    SavePage { id: Option<i64>, input: PageInput },
+    Archive(i64),
+}
+
+priv enum Records {
+    Posts(Vec<Post>),
+    Post(Post),
+    Pages(Vec<Page>),
+    Page(Page),
+    BlankTitle,
+}
+
+priv service Store {
+    fn query(move op: Query) -> Records fails { sql.Error }
+}
+
+priv fn execute_query(move op: Query) -> Records needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    match move op {
+        .Posts(id) => .Posts(visible_posts(id)?),
+        .PostForEditor(id) => .Post(post_for_editor(id)?),
+        .SavePost { id, draft } => try {
+            Records.Post(save_draft(id, draft)?)
+        } catch {
+            DraftError.BlankTitle => .BlankTitle,
+            _ => ?,
+        },
+        .Publish(id) => .Post(publish_post(id)?),
+        .Withdraw(id) => .Post(withdraw_post(id)?),
+        .Pages(id) => .Pages(visible_pages(id)?),
+        .SavePage { id, input } => try {
+            Records.Page(save_page(id, input)?)
+        } catch {
+            PageError.BlankTitle => .BlankTitle,
+            _ => ?,
+        },
+        .Archive(id) => .Page(archive_page(id)?),
+    }
+}
+
+priv layer InlineStore: Store needs { sql.Db, std.sys.Clock } {
+    fn query(move op: Query) -> Records fails { sql.Error } { execute_query(move op)? }
+}
+
+priv struct StoreJob {
+    query: Query,
+    reply: std.sync.Sink<std.Result<Records, sql.Error>>,
+}
+
+priv fn drop_job(move job: StoreJob) {
+    let StoreJob { reply, .. } = move job
+    reply.release()
+}
+
+priv fn serve_store(queue: std.sync.Channel<StoreJob>) needs { sql.Db, std.sys.Clock } {
+    loop {
+        let next: Option<StoreJob> = try queue.recv()
+        let job = next ?? return
+        let StoreJob { query, reply } = move job
+        let result = try execute_query(move query)
+        let _ = reply.try_send(move result)
+        reply.release()
+    }
+}
+
+priv layer QueuedStore(queue: std.sync.Channel<StoreJob>): Store {
+    fn query(move op: Query) -> Records fails { sql.Error } {
+        let reply = std.sync.Channel.new<std.Result<Records, sql.Error>>(1)
+        defer reply.release()
+        let job = StoreJob { query: move op, reply: reply.sink() }
+        match queue.try_send(move job) {
+            .Ok(_) => (),
+            .Err(.Full { item }) => {
+                drop_job(move item)
+                fail sql.Error.Busy
+            },
+            .Err(.Closed { item }) => {
+                drop_job(move item)
+                fail sql.Error.Busy
+            },
+        }
+        match reply.recv_timeout(3_000_000_000) {
+            .Ok(.Ok(rows)) => rows,
+            .Ok(.Err(err)) => fail err,
+            .Err(_) => fail sql.Error.Timeout,
+        }
+    }
+}
