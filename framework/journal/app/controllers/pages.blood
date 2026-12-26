@@ -1,0 +1,39 @@
+namespace journal
+
+priv fn pages_index() -> http.Response needs { sql.Db } {
+    let pages = visible_pages(.None) ?? return error_page(500)
+    http.Response.html(200, render_pages(pages))
+}
+
+priv fn pages_show(segment: str) -> http.Response needs { sql.Db } {
+    let id = vamp_web.positive_id(segment) ?? return error_page(404)
+    let pages = visible_pages(.Some(id)) ?? return error_page(500)
+    if pages.is_empty() { return error_page(404) }
+    http.Response.html(200, render_page(pages[0]))
+}
+
+priv fn pages_edit(id: i64, token: str) -> http.Response needs { sql.Db } {
+    let pages = visible_pages(.Some(id)) ?? return error_page(500)
+    if pages.is_empty() { return error_page(404) }
+    let input = PageInput { title: pages[0].title.clone(), body: pages[0].body.clone() }
+    page_form(.Some(id), input, token, false)
+}
+
+priv fn save_editor_page(id: Option<i64>, input: PageInput, token: str) -> http.Response needs { sql.Db } {
+    try {
+        let page = save_page(id, input)?
+        http.Response.status(303).with_header("Location", "/editor/pages/${page.id}/edit")
+    } catch {
+        PageError.BlankTitle => page_form(id, input, token, true),
+        err => record_failure(err),
+    }
+}
+
+priv fn pages_archive(id: i64) -> http.Response needs { sql.Db, std.sys.Clock } {
+    try {
+        let _ = archive_page(id)?
+        http.Response.status(303).with_header("Location", "/pages")
+    } catch {
+        err => record_failure(err),
+    }
+}

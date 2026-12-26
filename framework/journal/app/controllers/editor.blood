@@ -1,0 +1,47 @@
+namespace journal
+
+priv fn record_failure(err: sql.Error) -> http.Response {
+    if err is .NotFound { error_page(404) } else { error_page(500) }
+}
+
+priv fn editor_request(req: http.Request, local: LocalEditor) -> http.Response needs { sql.Db, std.sys.Clock } {
+    if (req.header("Host") ?? "") != local.host { return http.Response.status(403) }
+    if req.route_id == POSTS_NEW {
+        return draft_form(.None, Draft { title: "", body: "" }, local.token, false, false)
+    }
+    if req.route_id == PAGES_NEW {
+        return page_form(.None, PageInput { title: "", body: "" }, local.token, false)
+    }
+    let id: Option<i64> = if req.route_id == POSTS_CREATE || req.route_id == PAGES_CREATE {
+        .None
+    } else {
+        .Some(vamp_web.positive_id(req.param(0) ?? "") ?? return error_page(404))
+    }
+    if req.route_id == POSTS_EDIT { return posts_edit(id ?? return error_page(404), local.token) }
+    if req.route_id == PAGES_EDIT { return pages_edit(id ?? return error_page(404), local.token) }
+    if (req.header("Origin") ?? "") != "http://${local.host}" { return http.Response.status(403) }
+    let text = try {
+        vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes())?
+    } catch {
+        vamp_web.FormError.Unsupported => return http.Response.status(415),
+        vamp_web.FormError.TooLarge => return http.Response.status(413),
+        vamp_web.FormError.Invalid => return http.Response.status(400),
+    }
+    let pairs = http.parse_query_pairs(text) ?? return http.Response.status(400)
+    if !pairs.any({ p => p.0 == "token" && p.1 == local.token }) { return http.Response.status(403) }
+    let save_post = req.route_id == POSTS_CREATE || req.route_id == POSTS_UPDATE
+    let save_public_page = req.route_id == PAGES_CREATE || req.route_id == PAGES_UPDATE
+    if save_post || save_public_page {
+        let fields = vamp_web.checked_fields(pairs, ["token", "title", "body"]) ?? return http.Response.status(400)
+        if save_post {
+            let draft = Draft { title: fields[1].clone(), body: fields[2].clone() }
+            return save_editor_draft(id, draft, local.token)
+        }
+        let input = PageInput { title: fields[1].clone(), body: fields[2].clone() }
+        return save_editor_page(id, input, local.token)
+    }
+    let _ = vamp_web.checked_fields(pairs, ["token"]) ?? return http.Response.status(400)
+    let key = id ?? return error_page(404)
+    if req.route_id == PAGES_ARCHIVE { return pages_archive(key) }
+    posts_transition(req.route_id, key)
+}

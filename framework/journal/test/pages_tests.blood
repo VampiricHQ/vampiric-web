@@ -40,3 +40,70 @@ test "blank page titles, archived edits and missing archives do not alter rows" 
         assert visible_pages(.None)?.is_empty()
     }
 }
+
+test "an archived page disappears from both reader routes without affecting drafts" {
+    provide { TestDatabase, Journal(.{}) } {
+        seed_posts(false)?
+        let active = save_page(.None, PageInput { title: "Contact & hours", body: "<b>Morning</b>" })?
+        let gone = save_page(.None, PageInput { title: "Old news", body: "Expired" })?
+        let _ = archive_page(gone.id)?
+        let list = reader("/pages", 200)
+        assert list.contains("Contact &amp; hours")
+        assert list.contains("href=\"/pages/${active.id}\"")
+        assert !list.contains("Old news")
+        let page = reader("/pages/${active.id}", 200)
+        assert page.contains("&lt;b&gt;Morning&lt;/b&gt;")
+        assert !page.contains("<b>Morning</b>")
+        let missing = reader("/pages/999", 404)
+        assert reader("/pages/${gone.id}", 404) == missing
+        assert reader("/pages/0", 404) == missing
+        assert reader("/pages/999999999999999999999999", 404) == missing
+        assert !reader("/posts", 200).contains("First snow")
+        assert reader("/posts/42", 404) == reader("/posts/999", 404)
+        assert http.call(.Get, "/editor/pages/new", LOCAL_HOST).status == 404
+    }
+}
+
+test "page edits are immediately public and a rejected edit preserves the prior page" {
+    provide { TestDatabase, Journal(editor_fixture()) } {
+        let _ = sql.migrate(migrations())?
+        let new_page = http.call(.Get, "/editor/pages/new", LOCAL_HOST)
+        vamp_web.assert_status("GET", "/editor/pages/new", 200, new_page.status)
+        let form = editor_text(move new_page)
+        assert form.contains("action=\"/editor/pages\"")
+        assert !form.contains("Save as draft")
+        let saved = editor_post("/editor/pages", "token=test-token&title=About&body=Original", 303)
+        assert saved.headers.contains("Location: /editor/pages/1/edit")
+        assert reader("/pages/1", 200).contains("Original")
+        let invalid = editor_post("/editor/pages/1", "title=+&body=%3Cem%3Enote%3C%2Fem%3E&token=test-token", 422)
+        let rejected = editor_text(move invalid)
+        assert rejected.contains("aria-describedby=\"title-error\"")
+        assert rejected.contains("&lt;em&gt;note&lt;/em&gt;")
+        assert reader("/pages/1", 200).contains("Original")
+        let _ = editor_post("/editor/pages/1", "title=Hours&body=Today&token=test-token", 303)
+        assert reader("/pages", 200).contains("Hours")
+        assert reader("/pages/1", 200).contains("Today")
+        let edit = http.call(.Get, "/editor/pages/1/edit", LOCAL_HOST)
+        assert editor_text(move edit).contains("action=\"/editor/pages/1/archive\"")
+        let archived = editor_post("/editor/pages/1/archive", "token=test-token", 303)
+        assert archived.headers.contains("Location: /pages")
+        assert !reader("/pages", 200).contains("Hours")
+        let _ = reader("/pages/1", 404)
+        assert http.call(.Get, "/editor/pages/1/edit", LOCAL_HOST).status == 404
+        let _ = editor_post("/editor/pages/1/archive", "token=test-token", 404)
+    }
+}
+
+test "page editor shares the local write protections" {
+    provide { TestDatabase, Journal(editor_fixture()) } {
+        let _ = sql.migrate(migrations())?
+        let path = "/editor/pages"
+        let fields = "token=test-token&title=News&body=Yesterday"
+        let _ = editor_post(path, "$fields&archived_at=1", 400)
+        let _ = editor_post(path, "title=News&body=Yesterday", 403)
+        let _ = editor_post(path, "$fields&title=Duplicate", 400)
+        let foreign = "${LOCAL_HOST}Origin: http://127.0.0.1:3001\r\nContent-Type: application/x-www-form-urlencoded"
+        assert http.call(.Post, path, foreign, fields).status == 403
+        assert visible_pages(.None)?.is_empty()
+    }
+}

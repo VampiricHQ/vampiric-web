@@ -9,11 +9,20 @@ priv const POSTS_CREATE: u32 = 6
 priv const POSTS_UPDATE: u32 = 7
 priv const POSTS_PUBLISH: u32 = 8
 priv const POSTS_WITHDRAW: u32 = 9
+priv const PAGES_INDEX: u32 = 10
+priv const PAGES_SHOW: u32 = 11
+priv const PAGES_NEW: u32 = 12
+priv const PAGES_EDIT: u32 = 13
+priv const PAGES_CREATE: u32 = 14
+priv const PAGES_UPDATE: u32 = 15
+priv const PAGES_ARCHIVE: u32 = 16
 
-priv layer Journal(config: AppConfig): http.App needs { sql.Db } {
+priv layer Journal(config: AppConfig): http.App needs { sql.Db, std.sys.Clock } {
     fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
         router.add(.Get, "/posts", POSTS_INDEX)?
         router.add(.Get, "/posts/{id}", POSTS_SHOW)?
+        router.add(.Get, "/pages", PAGES_INDEX)?
+        router.add(.Get, "/pages/{id}", PAGES_SHOW)?
         if !config.css.is_empty() { router.add(.Get, "/assets/vamp.css", STYLESHEET)? }
         if config.editor is .Some {
             let policy = http.RoutePolicy { max_body: .Some(vamp_web.MAX_FORM_BYTES) }
@@ -23,6 +32,11 @@ priv layer Journal(config: AppConfig): http.App needs { sql.Db } {
             router.add(.Post, "/editor/posts/{id}", POSTS_UPDATE, policy)?
             router.add(.Post, "/editor/posts/{id}/publish", POSTS_PUBLISH, policy)?
             router.add(.Post, "/editor/posts/{id}/withdraw", POSTS_WITHDRAW, policy)?
+            router.add(.Get, "/editor/pages/new", PAGES_NEW)?
+            router.add(.Get, "/editor/pages/{id}/edit", PAGES_EDIT)?
+            router.add(.Post, "/editor/pages", PAGES_CREATE, policy)?
+            router.add(.Post, "/editor/pages/{id}", PAGES_UPDATE, policy)?
+            router.add(.Post, "/editor/pages/{id}/archive", PAGES_ARCHIVE, policy)?
         }
     }
 
@@ -30,6 +44,8 @@ priv layer Journal(config: AppConfig): http.App needs { sql.Db } {
         if http.unmatched_response(req) is .Some(response) { return response }
         if req.route_id == POSTS_INDEX { return posts_index() }
         if req.route_id == POSTS_SHOW { return posts_show(req.param(0) ?? "") }
+        if req.route_id == PAGES_INDEX { return pages_index() }
+        if req.route_id == PAGES_SHOW { return pages_show(req.param(0) ?? "") }
         if req.route_id == STYLESHEET {
             return http.Response.text(200, config.css.clone()).with_header("Content-Type", "text/css; charset=utf-8")
         }
