@@ -53,3 +53,115 @@ test "receipt captures the normalized inputs and records a keyed fragment separa
         assert (try prepare("/root", batch)) is .Err(_)
     }
 }
+
+test "failed second write and failed receipt creation restore original bytes and directories" {
+    for index in [1u64, 2u64] {
+        provide { std.sys.MemFs } {
+            demo_files()?
+            let state = prepare("/root", demo_batch()?)?
+            let original_bytes = std.sys.Fs.read_text("/root/config/routes.blood")?
+            let names = std.sys.Fs.list("/root")?
+            let refused = try {
+                transaction("/root", state, |step| {
+                    if step == index { Option.Some(plan_problem("test", "injected failure")) } else { Option.None }
+                })?
+                false
+            } catch { Diagnostic { .. } => true }
+            assert refused
+            assert std.sys.Fs.list("/root")? == names
+            assert std.sys.Fs.read_text("/root/config/routes.blood")? == original_bytes
+        }
+    }
+}
+
+test "exclusive generation, stale plans and interrupted recovery fail closed" {
+    provide { std.sys.MemFs } {
+        demo_files()?
+        let batch = demo_batch()?
+        let first = prepare("/root", batch)?
+        let contender = prepare("/root", batch)?
+        std.sys.Fs.create_dir("/root/.vamp-apply")?
+        assert (try apply_plan("/root", first)) is .Err(_)
+        assert (try prepare("/root", batch)) is .Err(_)
+        std.sys.Fs.remove("/root/.vamp-apply")?
+        apply_plan("/root", first)?
+        assert (try apply_plan("/root", contender)) is .Err(_)
+        let repeat = prepare("/root", batch)?
+        for edit in repeat.plan.edits { assert edit.change.operation == "unchanged" }
+        apply_plan("/root", repeat)?
+        assert prepare("/root", batch)?.state == repeat.state
+        std.sys.write_text("/root/app/models/post.blood", "edited")?
+        assert (try prepare("/root", batch)) is .Err(_)
+        assert std.sys.Fs.read_text("/root/app/models/post.blood")? == "edited"
+    }
+}
+
+test "rollback preserves a concurrent edit and its recovery files" {
+    provide { std.sys.MemFs } {
+        demo_files()?
+        let work = prepare("/root", demo_batch()?)?
+        let path = "/root/config/routes.blood"
+        let message = try {
+            transaction("/root", work, |step| {
+                if step == 2 {
+                    std.sys.write_text(path, "hand edit") ?? ()
+                    Option.Some(plan_problem(path, "cancelled"))
+                } else { Option.None }
+            })?
+            ""
+        } catch { Diagnostic { code, .. } => code }
+        assert message == "VAMP_RECOVERY"
+        assert std.sys.Fs.read_text(path)? == "hand edit"
+        assert std.sys.Fs.exists("/root/.vamp-apply/journal.json")?
+        assert std.sys.Fs.exists("/root/.vamp-apply/original-1")?
+    }
+}
+
+test "publish a complete staged app only when the destination is absent" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/parent/.staged/app")?
+        std.sys.write_text("/parent/.staged/app/main.blood", "checked")?
+        std.sys.Fs.create_dir("/parent/blog")?
+        assert (try publish_app("/parent", ".staged", "blog")) is .Err(_)
+        std.sys.Fs.remove("/parent/blog")?
+        publish_app("/parent", ".staged", "blog")?
+        assert std.sys.Fs.read_text("/parent/blog/app/main.blood")? == "checked"
+        assert !std.sys.Fs.exists("/parent/.staged")?
+    }
+}
+
+test "two concurrent invocations publish only one complete generation" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        std.sys.Fs.create_dir("$root/config")?
+        std.sys.write_text("$root/config/routes.blood", "// vamp:begin routes\n// vamp:end routes\n")?
+        let a = prepare(root, demo_batch()?)?
+        let b = prepare(root, demo_batch()?)?
+        scope {
+            let other = fork { (try apply_plan(root, a)) is .Ok(_) }
+            let local = (try apply_plan(root, b)) is .Ok(_)
+            let second = std.tasks.Task.join_ok(move other)
+            assert local != second
+        }
+        let after = prepare(root, demo_batch()?)?
+        assert after.plan.edits.len() == 3
+        for edit in after.plan.edits { assert edit.change.operation == "unchanged" }
+        assert !std.sys.Fs.exists("$root/.vamp-apply")?
+    }
+}
+
+test "the CLI preview lists its receipt and apply reruns without a second registration" {
+    provide { std.sys.MemFs } {
+        demo_files()?
+        let request = GenerationRequest { name: "generate sample", args: ["Post", "title:str"], dry_run: true }
+        assert execute_generation("/root", sample_generators(), request).body.data.changes.len() == 2
+        assert !std.sys.Fs.exists("/root/.vamp")?
+        request.dry_run = false
+        assert execute_generation("/root", sample_generators(), request).body.ok
+        let again = execute_generation("/root", sample_generators(), request)
+        assert again.body.ok
+        for change in again.body.data.changes { assert change.operation == "unchanged" }
+    }
+}

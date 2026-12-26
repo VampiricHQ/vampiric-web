@@ -36,3 +36,28 @@ of 3 means at least one conflict. Inspect the path in `errors` before retrying.
 The CLI keeps original and proposed bytes out of both renderings.
 
 Run `blood test vamp/generate/plan_tests.blood` for the preview contract.
+
+## Applying changes
+
+Keep `.vamp/generators/*.json` in version control. Each receipt records the
+template revision, normalized fields and defaults, reserved migration number
+when applicable, paths, keys and output digests. Never put secrets into
+generator defaults. A repeat request must match both the receipt and its
+outputs. Manual edits around a registration survive.
+
+Apply acquires an exclusive `.vamp-apply/` directory, rechecks the snapshot,
+saves originals, writes the operation journal and publishes the receipt last.
+New files use exclusive creation. Replacing registrations requires atomic
+filesystem exchange. The operation fails on hosts without this support.
+Other Vampiric writers use the same lock. Keep the app tree stable while a
+generator runs, especially its parent directories.
+
+If the command returns `VAMP_RECOVERY`, first check whether a generator is
+still running. After it exits, compare `.vamp-apply/journal.json` in order
+with the matching zero-based `original-N` and `next-N` entries and the
+live tree. Save a copy outside the app. Reconcile edits and the receipt
+before removing the stale transaction directory and rerunning preview.
+Never commit the transaction directory. It can contain application source.
+
+Run `blood test --engine native vamp/generate/apply_tests.blood` for competing
+writers, rejected reruns and recovery after injected failures.

@@ -50,6 +50,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] S02 · Bounded listener, truthful readiness and graceful drain
 - [x] H01 · Shared title validation for native and portable Blood targets
 - [x] C04 · App-owned schema status, prepare, migrate and seed
+- [x] G03 · Exclusive generation, rollback and versioned receipts
 
 ## What to ship first
 

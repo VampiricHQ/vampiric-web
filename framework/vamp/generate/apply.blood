@@ -1,0 +1,163 @@
+namespace vamp
+
+priv fn recovery_error() -> Diagnostic {
+    Diagnostic { code: "VAMP_RECOVERY", path: .Some(".vamp-apply"),
+        message: "An apply is active or interrupted. Review .vamp-apply/journal.json and originals before retrying." }
+}
+
+priv fn exclusive(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, text)?
+}
+
+priv fn ensure_parents(root: str, path: str, mut created: Vec<str>)
+    needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
+    let parts = path.split("/")
+    for i in 1..parts.len() {
+        let dir = std.text.join(parts.slice(0, i), "/")
+        if !inspect_path(root, dir, true)? {
+            let full = std.path.join(root, dir)
+            std.sys.Fs.create_dir(full)?
+            created.push(full)
+        }
+    }
+}
+
+priv fn check_original(root: str, edit: Edit) needs { std.sys.Fs } fails { Diagnostic } {
+    let path = edit.change.path
+    let state = snapshot(root, [path.clone()])?
+    if original(state, path)? != edit.before { fail plan_problem(path, "Target changed since preview. Retry the preview") }
+}
+
+priv fn stage_files(stage: str, plan: Plan) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let log: Vec<Change> = []
+    for i in 0..plan.edits.len() {
+        let edit = plan.edits[i]
+        log.push(edit.change.clone())
+        if edit.before is .Some(bytes) { exclusive("$stage/original-$i", bytes)? }
+        if edit.after is .Some(bytes) { exclusive("$stage/next-$i", bytes)? }
+    }
+    exclusive("$stage/journal.json", std.json.encode(log))?
+}
+
+priv fn matches_bytes(path: str, expected: Option<str>) -> bool needs { std.sys.Fs } {
+    if expected is .Some(text) {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 4_194_304) ?? return false
+        return (bytes.to_str() ?? return false) == text
+    }
+    !(std.sys.Fs.exists(path) ?? true)
+}
+
+/// Keep displaced material inside the transaction directory until every edit
+/// commits. Never discard a file that differs from what the generator placed.
+priv fn restore_one(root: str, stage: str, edit: Edit, index: u64) -> bool needs { std.sys.Fs } {
+    let path = std.path.join(root, edit.change.path)
+    let backup = "$stage/original-$index"
+    if edit.after is .None {
+        let previous = edit.before ?? return false
+        exclusive(path, previous) ?? return false
+        return true
+    }
+    if !(inspect_path(root, edit.change.path, false) ?? false) || !matches_bytes(path, edit.after) { return false }
+    if edit.before is .Some(_) {
+        std.sys.Fs.exchange(path, backup) ?? return false
+        if !matches_bytes(backup, edit.after) {
+            if matches_bytes(path, edit.before) { std.sys.Fs.exchange(path, backup) ?? return false }
+            return false
+        }
+    } else {
+        let removed = "$stage/undo-$index"
+        std.sys.Fs.rename(path, removed) ?? return false
+        if !matches_bytes(removed, edit.after) { return false }
+    }
+    true
+}
+
+priv fn locked_apply(root: str, work: Prepared, before: u64 -> Option<Diagnostic>)
+    needs { std.sys.Fs } fails { Diagnostic } {
+    let stage = std.path.join(root, ".vamp-apply")
+    let completed: Vec<u64> = []
+    let created: Vec<str> = []
+    let problem: Option<Diagnostic> = try {
+        let targets: Vec<str> = []
+        for file in work.state.files { targets.push(file.path.clone()) }
+        if snapshot(root, targets)? != work.state { fail plan_problem(".", "App changed since preview. Regenerate the plan") }
+        stage_files(stage, work.plan)?
+        for i in 0..work.plan.edits.len() {
+            let edit = work.plan.edits[i]
+            if edit.before == edit.after { continue }
+            let path = std.path.join(root, edit.change.path)
+            if before(i) is .Some(interrupted) { fail interrupted.clone() }
+            check_original(root, edit)?
+            ensure_parents(root, edit.change.path, mut created)?
+            if edit.before is .None {
+                let fd = std.sys.Fs.open(path, .CreateNew)?
+                defer std.sys.Fs.close_quiet(move fd)
+                completed.push(i)
+                let bytes = edit.after ?? fail plan_problem(edit.change.path, "Missing new content")
+                std.sys.Fs.write_all(fd, bytes)?
+            } else {
+                let displaced = "$stage/next-$i"
+                if edit.after is .Some(_) {
+                    std.sys.Fs.exchange(displaced, path)?
+                } else {
+                    std.sys.Fs.rename(path, displaced)?
+                }
+                if !matches_bytes(displaced, edit.before) {
+                    if edit.after is .Some(_) && matches_bytes(path, edit.after) {
+                        std.sys.Fs.exchange(displaced, path) ?? fail recovery_error()
+                    }
+                    fail recovery_error()
+                }
+                completed.push(i)
+            }
+        }
+        .None
+    } catch {
+        std.sys.IoError { path, .. } => .Some(plan_problem(path, "Apply failed. Check permissions and available space")),
+        Diagnostic { code, message, path, .. } => .Some(Diagnostic { code, message, path }),
+    }
+    if problem is .Some(error) {
+        let restored = error.code != "VAMP_RECOVERY"
+        for offset in 0..completed.len() {
+            let i = completed[completed.len() - 1 - offset]
+            if !restore_one(root, stage, work.plan.edits[i], i) { restored = false }
+        }
+        for offset in 0..created.len() {
+            if (try std.sys.Fs.remove(created[created.len() - 1 - offset])) is .Err(_) { restored = false }
+        }
+        if !restored { fail recovery_error() }
+        std.sys.Fs.remove_tree(stage) ?? fail recovery_error()
+        fail error
+    }
+    std.sys.Fs.remove_tree(stage) ?? fail recovery_error()
+}
+
+priv fn transaction(root: str, work: Prepared, before: u64 -> Option<Diagnostic>)
+    needs { std.sys.Fs } fails { Diagnostic } {
+    if !work.plan.errors.is_empty() { fail work.plan.errors[0].clone() }
+    let _ = snapshot(root, [])?
+    std.sys.Fs.create_dir_mode(std.path.join(root, ".vamp-apply"), 448) ?? fail recovery_error()
+    locked_apply(root, work, before)?
+}
+
+priv fn apply_plan(root: str, work: Prepared) needs { std.sys.Fs } fails { Diagnostic } {
+    transaction(root, work, |_step| { Option.None })?
+}
+
+priv fn publish_app(parent: str, staged: str, app: str) needs { std.sys.Fs } fails { Diagnostic } {
+    if !valid_identifier(app) || !safe_relative(staged) || staged.contains("/") || staged == app {
+        fail plan_problem(app, "Invalid app destination or stage")
+    }
+    let _ = snapshot(parent, [])?
+    try {
+        if !inspect_path(parent, staged, true)? || inspect_path(parent, app, true)? {
+            fail plan_problem(app, "Expected an absent app destination and complete stage")
+        }
+        std.sys.Fs.rename(std.path.join(parent, staged), std.path.join(parent, app))?
+    } catch {
+        std.sys.IoError { .. } => fail plan_problem(app, "Could not publish the prepared app"),
+        _ => ?,
+    }
+}
