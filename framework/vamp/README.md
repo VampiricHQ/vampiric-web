@@ -47,3 +47,9 @@ Use `vamp server --port 0 --database PATH` with a migrated database. The app bin
 From the journal app, run `vamp db status --json` for the ordered migration list. A missing database has pending migrations and stays absent. Run `vamp db prepare` to create the database and apply pending versions. Use `db create` for an empty database, `db migrate` for pending migrations and `db seed` for a fictional draft in a prepared database. Repeating these commands preserves existing data.
 
 The default database is `tmp/development.sqlite3`. Use `--environment test` for `tmp/test.sqlite3`. Each environment reserves its default file. `--database PATH` accepts a custom file relative to the app root or an absolute path. Use separate custom files for each environment. Writes announce the target on stderr before launching the app. If another prepare holds the database lock, retry when it finishes.
+
+## Find the code behind a request
+
+Use `vamp context Post --json` or `vamp context --route 'GET /posts/42' --json` to find the reader rule, view, migrations and one focused test. Follow the suggested test command in `next`. The route selector uses the app router and returns the pattern without concrete parameters. The app reports all declared routes, including optional local editor routes marked with `editor`.
+
+Use `vamp routes --resource Page --limit 5` to narrow a list, `vamp stats` for counts and `vamp about` for versions. The default route limit is 25. Choose 1 through 100. `truncated` counts omitted routes. A failed build returns its diagnostic and marks the result incomplete. The CLI includes only conventional paths it can find and skips the old binary.
