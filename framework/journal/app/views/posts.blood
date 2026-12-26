@@ -1,6 +1,7 @@
 namespace journal
 
 priv fn post_frame(id: i64) -> vamp_web.Frame { .Record("post", id) }
+priv fn post_editor_frame() -> vamp_web.Frame { .Named("post_editor") }
 
 priv fn render_posts(posts: [Post], hint: Option<str>) -> http.Response {
     let rows: Vec<html.Html> = []
@@ -11,12 +12,18 @@ priv fn render_posts(posts: [Post], hint: Option<str>) -> http.Response {
     framed_page("Posts", .Named("posts"), hint, list, 200)
 }
 
-priv fn render_post(post: Post, hint: Option<str>) -> http.Response {
+priv fn render_post(post: Post, hint: Option<str>, can_edit: bool) -> http.Response {
     let article = journal_article(post.title, post.body, href: "/posts", label: "All posts")
-    framed_page(post.title, post_frame(post.id), hint, article, 200)
+    let target = post_frame(post.id)
+    if !can_edit { return framed_page(post.title, target, hint, article, 200) }
+    let local = html"""
+        $article
+        <a class="link underline-offset-4" href="/editor/posts/${post.id}/edit" data-vamp-target="${post_editor_frame().id()}">Edit</a>
+        """
+    framed_page(post.title, target, hint, local, 200).with_header("Cache-Control", "no-store")
 }
 
-priv fn draft_form(id: Option<i64>, draft: Draft, token: str, published: bool, invalid: bool) -> http.Response {
+priv fn draft_form(id: Option<i64>, draft: Draft, token: str, published: bool, invalid: bool, hint: Option<str>) -> http.Response {
     let action = match id {
         .None => "/editor/posts",
         .Some(key) => "/editor/posts/$key",
@@ -30,7 +37,8 @@ priv fn draft_form(id: Option<i64>, draft: Draft, token: str, published: bool, i
         submit: "Save as draft",
         back: "/posts",
         back_label: "All posts",
+        target: .Some(post_editor_frame()),
         transition: if id is .Some { .Some((change, label)) } else { .None },
     }
-    text_form(form, draft.title, draft.body, token, invalid)
+    text_form(form, draft.title, draft.body, token, invalid, hint)
 }

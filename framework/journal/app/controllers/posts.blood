@@ -5,21 +5,21 @@ priv fn posts_index(hint: Option<str>) -> http.Response needs { sql.Db } {
     render_posts(posts, hint)
 }
 
-priv fn posts_show(segment: str, hint: Option<str>) -> http.Response needs { sql.Db } {
+priv fn posts_show(segment: str, hint: Option<str>, can_edit: bool) -> http.Response needs { sql.Db } {
     let id = vamp_web.positive_id(segment) ?? return error_page(404)
     let posts = visible_posts(.Some(id)) ?? return error_page(500)
     if posts.is_empty() { return error_page(404) }
-    render_post(posts[0], hint)
+    render_post(posts[0], hint, can_edit)
 }
 
-priv fn posts_edit(id: i64, token: str) -> http.Response needs { sql.Db } {
+priv fn posts_edit(id: i64, token: str, hint: Option<str>) -> http.Response needs { sql.Db } {
     let row = try {
         post_for_editor(id)?
     } catch {
         err => return record_failure(err),
     }
     let draft = Draft { title: row.title, body: row.body }
-    draft_form(.Some(id), draft, token, row.published, false)
+    draft_form(.Some(id), draft, token, row.published, false, hint)
 }
 
 priv fn posts_transition(route_id: u32, key: i64) -> http.Response needs { sql.Db } {
@@ -37,12 +37,12 @@ priv fn posts_transition(route_id: u32, key: i64) -> http.Response needs { sql.D
     }
 }
 
-priv fn save_editor_draft(id: Option<i64>, draft: Draft, token: str) -> http.Response needs { sql.Db } {
+priv fn save_editor_draft(id: Option<i64>, draft: Draft, token: str, hint: Option<str>) -> http.Response needs { sql.Db } {
     try {
         let row = save_draft(id, draft)?
         redirect_to_edit(row.id)
     } catch {
-        DraftError.BlankTitle => draft_form(id, draft, token, false, true),
+        DraftError.BlankTitle => draft_form(id, draft, token, false, true, hint),
         err => record_failure(err),
     }
 }

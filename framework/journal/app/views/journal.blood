@@ -78,9 +78,10 @@ priv struct TextForm {
     back: str,
     back_label: str,
     transition: Option<(str, str)>,
+    target: Option<vamp_web.Frame> = .None,
 }
 
-priv fn text_form(form: TextForm, title: str, body: str, token: str, invalid: bool) -> http.Response {
+priv fn text_form(form: TextForm, title: str, body: str, token: str, invalid: bool, hint: Option<str> = .None) -> http.Response {
     let token_input = html"""
         <input type="hidden" name="token" value="$token">
         """
@@ -105,8 +106,10 @@ priv fn text_form(form: TextForm, title: str, body: str, token: str, invalid: bo
     } else {
         html.Html.empty()
     }
-    let page = journal_page(form.heading, html"""
+    let heading = html"""
         <h1 class="mb-6 font-serif text-4xl leading-tight tracking-tight sm:text-5xl">${form.heading}</h1>
+        """
+    let fields = html"""
         <form method="post" action="${form.action}">
           $token_input
           <fieldset class="fieldset">
@@ -122,6 +125,17 @@ priv fn text_form(form: TextForm, title: str, body: str, token: str, invalid: bo
           </div>
         </form>
         $controls
-        """)
-    http.Response.html(if invalid { 422 } else { 200 }, move page)
+        """
+    let status: u16 = if invalid { 422 } else { 200 }
+    if form.target is .Some(target) {
+        let editor = html"""
+            $heading
+            <details open>
+              <summary class="link underline-offset-4">Show or hide editor</summary>
+              $fields
+            </details>
+            """
+        return framed_page(form.heading, target, hint, editor, status)
+    }
+    http.Response.html(status, journal_page(form.heading, html"$heading$fields"))
 }
