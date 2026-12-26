@@ -8,18 +8,19 @@ Use the same test case for all three. Give a coding agent the draft bug. Inspect
 
 ## Proposed workflow
 
-The following is a design sketch. Only `blood test` exists today. The command name is provisional.
+The [planned CLI](roadmap/CLI.md) is `vamp`. This workflow is a design sketch. To run the current example, use the [Blood instructions](README.md#run-it-in-blood).
 
 ```text
-vampiric new journal
+vamp new journal
 cd journal
-vampiric generate scaffold Post title:str body:str published:bool=false
-vampiric db migrate
-vampiric server
-blood test
+vamp generate scaffold Post title:str body:str published:bool=false
+vamp db prepare
+vamp context Post
+vamp test test/posts_tests.blood
+vamp server --editor
 ```
 
-A generator can see that `published` is a Boolean. It cannot know what a reader should see. We want a developer to write that decision in one place and exercise it through both reader routes.
+A generator can see that `published` is a Boolean. It cannot know what a reader should see. Generated readers start closed. The developer supplies the publication rule and action in the journal, then exercises the rule through both reader routes. See the [worked changes](roadmap/CONVENTIONS.md).
 
 ## What lands in the application
 
@@ -30,7 +31,7 @@ A generator can see that `published` is a Boolean. It cannot know what a reader 
 | `app/controllers/posts.blood` | List from the shared query. Look up a single ID within that same query. |
 | `app/views/posts.blood` | Typed, escaped HTML for the list, post and form. |
 | `config/routes.blood` | Reader routes. Keep the local editor separate. |
-| `test/posts.blood` | A fresh in-memory database per test. Assert status, links and response body. |
+| `test/posts_tests.blood` | A fresh in-memory database per test. Assert status, links and response body. |
 
 A first save with an empty title should preserve the body and show a useful error beside the field. A successful save should survive a restart. Only an explicit publish action changes visibility.
 
@@ -40,8 +41,8 @@ A first save with an empty title should preserve the body and show a useful erro
 - Build a second resource with a different publication rule. If it requires editing the generator, move the rule into the app.
 - Ask a Rails developer to fix the broken direct link. Record the first confusing step, files touched and time to a green test. Compare with the plain Blood example.
 
-Keep queues, accounts, live updates, deployment tooling and a general-purpose ORM out of the first experiment.
+Build the journal by hand first. Run the [parallel worker experiment](roadmap/04-server.md#s01-prove-the-worker-pool-runs) alongside it. The [roadmap](ROADMAP.md) adds live updates after the working HTTP app, with jobs, accounts, storage and release tooling in later tasks.
 
 ## Naming
 
-Vampiric Web is a working name for this framework. A separate [workflow engine](https://github.com/jessejamesrich/vampiric) already uses the Blood package name `vampiric`. Check available names before distributing a CLI or package.
+Vampiric Web is the framework. Use `vamp` for every command, generator and build. The proposed Blood library is `vamp_web`. Check distribution names before releasing a package.

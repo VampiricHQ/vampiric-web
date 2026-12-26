@@ -1,0 +1,72 @@
+# Vampiric Web roadmap
+
+**Goal** — Bring the everyday [Rails 8.1 workflows](https://guides.rubyonrails.org/) to Blood. A maintainer should be able to predict where a rule lives. A coding agent should be able to locate it, change it and prove the result without reading the entire app. The framework is Vampiric Web. Its one executable is **`vamp`**.
+
+**Today** — The [visibility](examples/visibility/) and [effects](examples/effects/) examples, [offline demo](demo/) and site exist. The implementation tasks below are planned. No framework, CLI, parallel server, benchmark result or production release ships yet.
+
+[App conventions and sample transcript](roadmap/CONVENTIONS.md) · [Command and generator catalog](roadmap/CLI.md) · [Agent showcase](roadmap/10-proof.md#t04-give-visitors-a-reproducible-agent-walkthrough)
+
+## Give one task to a coding agent
+
+Start with [F01](roadmap/01-foundation.md#f01-bootstrap-a-pinned-blood-workspace). Give the agent this instruction directly.
+
+> Implement only F01 in `roadmap/01-foundation.md`. Use Blood for all code, tools and tests. Run the listed checks and report changed paths, results and blockers. Stop after F01.
+
+The Markdown files are the source of truth. For a self-contained prompt, the optional Blood helper runs from the checkout root.
+
+```sh
+blood run tools/roadmap/main.blood -- F01
+```
+
+Each brief supplies prerequisites, target files, ordered changes, checks, expected results and a stopping point. Ask for the changed paths and test output. Accept it only after the tests ran and the requested behavior is visible. A reported limitation stays open. Keep the accepted IDs with the work log or issue tracker.
+
+| To do this | Run this now |
+| --- | --- |
+| See the whole build order | `blood run tools/roadmap/main.blood -- --list` |
+| See only the prerequisites and task for a working scaffold | `blood run tools/roadmap/main.blood -- --path G06` |
+| See the path to live reader pages in Night Journal | `blood run tools/roadmap/main.blood -- --path S07` |
+| Bring real-time updates to a generated app | `blood run tools/roadmap/main.blood -- --path S12` |
+| Find the next tasks after accepting F01 | `blood run tools/roadmap/main.blood -- --ready F01` |
+| Hand off the worker experiment | `blood run tools/roadmap/main.blood -- S01` |
+| Check the plan after editing it | `blood run tools/roadmap/main.blood -- --check` |
+
+The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated by spaces. With no IDs it prints F01. It never marks work complete or executes proposed commands. A goal path is ordered by dependencies. Independent branches can progress together. Coordinate edits to shared files such as the workspace manifest, lock and command registry.
+
+## What to ship first
+
+| Milestone | Work | Evidence required before moving on |
+| --- | --- | --- |
+| 1 · Working development loop | F01, then J01, C01, L01 and S01 in parallel | Both executables build, one real query works, names are stable and a held worker leaves the reactor responsive |
+| 2 · First useful app | J02–J05, C02–C05, L03 | Save and restart. A private direct link and a missing ID agree. Break the rule and see the exact test to run. Page has a different policy |
+| 3 · Live readers and bounded workers | S02–S08, independently of the generator | Publish and withdraw with two Blood subscribers. Race requests, cap overload, drain, reconnect and compare one worker with several on a multicore host. Verify automatic browser updates separately |
+| 4 · Generate and safely change an app | G01–G09, L02, L04, C07, T01 | Create an app outside the checkout. Preview and apply a scaffold, migrate, rename a field, fix the compiler error and pass independent tests |
+| 5 · Prove the agent workflow | L05–L06, T02–T04 and their prerequisites | Reproduce the draft fix, compare matched runs and give the noon change to a different maintainer without the chat |
+| 6 · Broader Rails workflows | C06, D, W, A, B, S09–S12, P, T05–T06 | Each supported feature has a generator or documented entry, focused tests, failure behavior, an independent example and an explicit support boundary |
+
+The table prioritizes outcomes. Use the task's **Requires** line for exact dependencies. For example, scheduling at noon need not wait for a queue. The query checks the clock. Jobs can notify subscribers later.
+
+## Feature map
+
+| Implementation cards | Rails workflow | What Blood and Vampiric bring |
+| --- | --- | --- |
+| [F01 · J01–J05](roadmap/01-foundation.md) | App boot, MVC, migrations, Active Model, request tests | Native entry points, explicit providers, shared reader query, escaped HTML and a real restart |
+| [C01–C07](roadmap/02-cli.md) | Rails command line, tasks, console, development reload | One command registry, typed arguments, compact diagnostics and app inspection |
+| [G01–G09](roadmap/03-generation.md) | New, generate, scaffold, destroy, conventions and macros | Previewable file plans, checked registrations, inspectable derives and a stale-field compile test |
+| [S01–S12](roadmap/04-server.md) | Web server, live HTML, Action Cable workflows | Bounded native workers, scoped lifetimes, after-commit SSE, multi-process refresh and authorized channels |
+| [D01–D09](roadmap/05-data.md) | Active Record queries, associations, callbacks, migrations, fixtures, multiple DBs, composite keys and encryption | Typed SQL, explicit transactions, SQLite then PostgreSQL, forward migrations and provider tests |
+| [W01–W06 · A01–A03](roadmap/06-web.md) | Action View, controllers, routing, middleware, assets, API-only, I18n, authentication and credentials | Typed views, native client derivation, local effects and explicit policy checks |
+| [B01–B11](roadmap/07-services.md) | Active Job, Mailer, Mailbox, Storage, Text, fragments and HTTP caching | Test providers, durable work, private file access and visibility-aware invalidation |
+| [P01–P08](roadmap/08-delivery.md) | Instrumentation, deployment packaging, plugins, engines, upgrades and templates | A native release bundle, source-linked diagnostics and rehearsed recovery |
+| [L01–L06](roadmap/09-agents.md) | Convention over configuration for people and tools | Predictable files, small context responses, change-aware checks and protected hand edits |
+| [T01–T06](roadmap/10-proof.md) | Test suites, CI, system tests and benchmarks | Independent acceptance, repeatable agent comparisons, local replay, maintainability handoff and optional docs tools |
+
+## Product decisions to test
+
+**Use Blood throughout.** The framework, CLI, generators, applications, developer tools, browser logic, benchmarks and test harnesses must be written in Blood. HTML, CSS, SQL and data files are application assets. Keep complete HTML responses and native streaming clients working if the pinned browser target cannot provide live updates using Blood alone.
+
+- **Prefer one ordinary place to edit.** A model owns the reader query. Typed routes, clients and tool metadata come from the same declarations. The agent can discard any derived index and still understand the app.
+- **Keep the fast path local.** A short app guide, `vamp context`, a precise diagnostic and a focused test work without a model subscription. Test the guide and CLI on a small model. Measure accepted changes, input, output, cached tokens and retries [separately](BENCHMARKS.md).
+- **Show the evidence.** Let a visitor replay the draft leak from brief to browser result. Publish the files read, smallest corrective diff and test outcomes from a reviewed run. Keep comparisons empty until matched runs exist.
+- **Separate concurrent I/O from parallel CPU work.** The first worker experiment can fail. Preserve a measured inline baseline. Label hardware and runtime limits, and show overload and data isolation before making a speed claim.
+- **Keep Rails familiarity at the workflow level.** Use typed effects instead of implicit global dependencies, checked derives for repetitive code, a typed runner for app tasks and forward compensating migrations. Ruby syntax, Rails internals and gem compatibility are outside this target.
+- **Keep the experiment local.** Pin [Blood 0.0.24](https://github.com/anomalyco/blood/tree/v0.0.24) initially. Treat the [upstream safety limits](https://github.com/anomalyco/blood/blob/v0.0.24/.github/SECURITY.md), driver support and independent review as release gates. Use fictional data. A working container is only a local rehearsal.

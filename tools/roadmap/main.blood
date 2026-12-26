@@ -1,0 +1,178 @@
+namespace roadmap
+
+struct Problem { message: str }
+
+struct Task {
+    id: str
+    title: str
+    deps: Vec<str>
+    body: str
+}
+
+fn parse(section: str) -> Task fails { Problem } {
+    let lines = section.lines()
+    let title = lines.get(0) ?? ""
+    let id = title.split(" ").get(0) ?? ""
+    if id.len() != 3 || !std.text.is_ascii_upper(id.byte(0)) ||
+        !std.text.is_ascii_digit(id.byte(1)) || !std.text.is_ascii_digit(id.byte(2)) ||
+        title.trim() == id {
+        fail Problem { message: "Invalid task heading '$title'" }
+    }
+    let fields: Vec<str> = []
+    let deps: Vec<str> = []
+    let step: u64 = 1
+    for line in lines {
+        for label in ["Requires", "Files", "Verify", "Stop"] {
+            let prefix = "**$label** "
+            if line.starts_with(prefix) {
+                fields.push(label.clone())
+                let value = (line.strip_prefix(prefix) ?? "").trim()
+                if value.is_empty() { fail Problem { message: "$id has an empty $label field" } }
+                if label == "Requires" && value != "none" {
+                    deps = value.split_whitespace()
+                }
+            }
+        }
+        if !line.is_empty() && std.text.is_ascii_digit(line.byte(0)) {
+            if !line.starts_with("$step. ") { fail Problem { message: "$id expected step $step" } }
+            step += 1
+        }
+    }
+    if fields != ["Requires", "Files", "Verify", "Stop"] || step < 3 {
+        fail Problem { message: "$id needs Requires, Files, numbered steps, Verify and Stop" }
+    }
+    Task { id, title, deps: deps, body: "## $section" }
+}
+
+fn add_chapter(mut tasks: Vec<Task>, source: str) fails { Problem } {
+    let parts = source.replace("\r\n", "\n").split("\n## ")
+    if parts.len() < 2 { fail Problem { message: "Missing task headings" } }
+    for i in 1..parts.len() {
+        let task = parse(parts[i].trim())?
+        for previous in tasks {
+            if previous.id == task.id { fail Problem { message: "Duplicate task ${task.id}" } }
+        }
+        tasks.push(task)
+    }
+}
+
+fn load() -> Vec<Task> needs { std.sys.Fs } fails { Problem } {
+    let tasks: Vec<Task> = []
+    let files = std.sys.Fs.list("roadmap") ?? fail Problem { message: "Run from the repository root" }
+    for file in files {
+        let name = file.name
+        if name.ends_with(".md") && name.len() > 6 && name.byte(2) == '-' &&
+            std.text.is_ascii_digit(name.byte(0)) && std.text.is_ascii_digit(name.byte(1)) {
+            let source = std.sys.Fs.read_text("roadmap/$name") ?? fail Problem { message: "Cannot read $name" }
+            add_chapter(mut tasks, source)?
+        }
+    }
+    tasks
+}
+
+fn lookup(tasks: Vec<Task>, id: str) -> Task fails { Problem } {
+    for task in tasks {
+        if task.id == id { return task.clone() }
+    }
+    fail Problem { message: "Unknown task $id" }
+}
+
+fn ready(task: Task, completed: Vec<str>) -> bool {
+    for id in task.deps {
+        if !completed.contains(id) { return false }
+    }
+    true
+}
+
+/// Keep chapter order among tasks that become available together.
+fn build_order(tasks: Vec<Task>) -> Vec<str> fails { Problem } {
+    let _ = lookup(tasks, "F01")?
+    for task in tasks {
+        if task.deps.is_empty() != (task.id == "F01") {
+            fail Problem { message: "F01 must be the only starting task" }
+        }
+        for dep in task.deps { let _ = lookup(tasks, dep)? }
+    }
+    let order: Vec<str> = []
+    while order.len() < tasks.len() {
+        let batch: Vec<str> = []
+        for task in tasks {
+            if !order.contains(task.id) && ready(task, order) { batch.push(task.id.clone()) }
+        }
+        if batch.is_empty() { fail Problem { message: "Dependency cycle in roadmap" } }
+        for id in batch { order.push(id.clone()) }
+    }
+    order
+}
+
+fn brief(tasks: Vec<Task>, task: Task) -> str fails { Problem } {
+    let out = "Implement only ${task.id} in Vampiric Web. Use Blood for all code, tooling and tests.\n"
+    out.push("Read the listed files and relevant tests first. Paths start at the repo root unless marked app-relative.\n")
+    for dep in task.deps {
+        let previous = lookup(tasks, dep)?
+        out.push("Verify prerequisite — ${previous.title}\n")
+    }
+    out.push("Use Blood 0.0.24. Confirm uncertain APIs with blood show. Run workspace checks from framework/.\n")
+    out.push("Run vamp in a disposable app when requested. Use fictional data, loopback and temporary databases.\n")
+    out.push("Start with a failing test. Run the listed checks, blood check, blood lint and blood test.\n")
+    out.push("Report the ID, changed paths, check results and blockers. Preserve unrelated edits and stop after this task.\n\n")
+    // Resolve local Markdown links relative to the checkout for a pasted brief.
+    out.push(task.body.replace("](../", "](").replace("](CONVENTIONS.md", "](roadmap/CONVENTIONS.md"))
+    out
+}
+
+fn render(tasks: Vec<Task>, args: Vec<str>) -> str fails { Problem } {
+    let usage = "Usage: blood run tools/roadmap/main.blood -- ID | --list | --path ID | --ready [DONE ...] | --check"
+    let mode = args.get(0) ?? fail Problem { message: usage }
+    if mode == "--path" {
+        if args.len() != 2 { fail Problem { message: usage } }
+    } else if mode != "--ready" && args.len() != 1 {
+        fail Problem { message: usage }
+    }
+    let order = build_order(tasks)?
+    if mode == "--check" { return "${tasks.len()} tasks, one starting task, all dependencies resolve, no cycles" }
+    if mode != "--list" && mode != "--ready" && mode != "--path" {
+        return brief(tasks, lookup(tasks, mode)?)?
+    }
+    let selected = args.slice(1, args.len())
+    for id in selected {
+        let task = lookup(tasks, id)?
+        if mode == "--ready" && !ready(task, selected) {
+            fail Problem { message: "$id requires ${std.text.join(task.deps, " ")}" }
+        }
+    }
+    if mode == "--path" {
+        let backwards = order.clone()
+        backwards.reverse()
+        for id in backwards {
+            if selected.contains(id) {
+                for dep in lookup(tasks, id)?.deps {
+                    if !selected.contains(dep) { selected.push(dep.clone()) }
+                }
+            }
+        }
+    }
+    let lines: Vec<str> = []
+    for id in order {
+        let task = lookup(tasks, id)?
+        if mode == "--path" && !selected.contains(id) { continue }
+        if mode == "--ready" && (selected.contains(id) || !ready(task, selected)) { continue }
+        let deps = if task.deps.is_empty() { "start" } else { std.text.join(task.deps, ", ") }
+        lines.push("${task.title}  [$deps]")
+    }
+    std.text.join(lines, "\n")
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    try {
+        let result = render(load()?, std.os.args())?
+        if !result.is_empty() { std.sys.Stdio.write_out("$result\n")? }
+        0
+    } catch {
+        Problem { message } => {
+            std.sys.Stdio.eprintln(message)
+            2
+        }
+        std.sys.IoError { .. } => 1
+    }
+}

@@ -10,6 +10,16 @@ We’re building Vampiric in [Blood](https://blood-lang.org/) to be great for co
 
 **Status · Open-source design experiment.** The [Blood example](examples/visibility/) and [interactive mockup](demo/) work today. The server, SQLite integration and generator are planned. Blood itself is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.24). Use fictional data locally.
 
+## Build the framework
+
+The [implementation roadmap](ROADMAP.md) maps Rails workflows to Blood, from a working journal to a parallel server and live reader updates. The planned CLI is **`vamp`**. Explore the [app conventions](roadmap/CONVENTIONS.md) and [command catalog](roadmap/CLI.md).
+
+Give a coding agent [task F01](roadmap/01-foundation.md#f01-bootstrap-a-pinned-blood-workspace) directly. The framework, CLI, generated apps and development tools use Blood. To print a self-contained brief with Blood 0.0.24, run this from the checkout root.
+
+```sh
+blood run tools/roadmap/main.blood -- F01
+```
+
 ## What does agentic-first mean?
 
 Imagine asking a coding agent to fix a draft that anyone can read by guessing its URL. A month later, you want posts to go live at noon. We’re designing the framework around both changes.
@@ -75,7 +85,7 @@ We’ll borrow the [Rails scaffold workflow](https://guides.rubyonrails.org/comm
 
 1. **Build the journal by hand.** Persist a draft in SQLite. Show a validation error for a blank title without losing the body. Keep the editor local.
 2. **Test the actual responses.** Check both URLs across all three states. A hidden post must leave no text in the response body. Break the detail lookup and make the failure easy to understand.
-3. **Build a second resource.** Add pages with a different visibility rule. Extract only the repeated pieces. If a simple starter app is more useful than a generator, keep the starter.
+3. **Build a second resource.** Add pages with a different visibility rule. Extract only the repeated pieces into a scaffold. Keep the publishing rule editable in the app.
 
 [Read the proposed workflow](DESIGN.md) · [Contribute an experiment](CONTRIBUTING.md) · [Brand guide](brand/README.md) · [Printable reference](brand/guide.pdf) · [Omarchy theme](https://github.com/maplepreneur/omarchy-vampiric-theme) · [Read the Blood primer](https://publish.obsidian.md/maplepreneur/blog/what-can-blood-replace-today)
 
