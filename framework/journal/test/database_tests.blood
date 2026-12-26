@@ -1,0 +1,58 @@
+namespace journal
+
+test "applied history must match the ordered registry before the next write" {
+    provide { TestDatabase } {
+        let first = create_posts_001()
+        let second = sql.Migration { version: 2, name: "bad", up: "INSERT INTO absent (id) VALUES (1)" }
+        let plan = [first.clone(), second.clone()]
+        assert (try sql.migrate(plan)) is .Err(_)
+        assert migration_history([first.clone()])?.len() == 1
+        assert (try migration_history([])) == .Err(sql.Error.MigrationMismatch { version: 1 })
+        assert (try migration_history([first.clone(), first.clone()])) is .Err(_)
+        assert (try migration_history([second.clone(), first.clone()])) is .Err(_)
+        let changed = sql.Migration { version: 1, name: "renamed", up: first.up.clone() }
+        assert (try migration_history([changed])) == .Err(sql.Error.MigrationMismatch { version: 1 })
+        let fixed = sql.Migration { version: 2, name: "fixed", up: "CREATE TABLE extra (id INTEGER PRIMARY KEY)" }
+        assert sql.migrate([first.clone(), fixed.clone()])? == 1
+        assert migration_history([first.clone(), fixed.clone()])?.len() == 2
+    }
+}
+
+test "fictional seeds are explicit and idempotent" {
+    provide { TestDatabase } {
+        let _ = sql.migrate(migrations())?
+        assert sql"SELECT COUNT(*) FROM posts".scalar<i64>()? == 0
+        seed_journal()?
+        seed_journal()?
+        assert sql"SELECT COUNT(*) FROM posts".scalar<i64>()? == 1
+        assert visible_posts(.None)?.is_empty()
+    }
+}
+
+test "database verbs report pending rows before creation and protect applied history" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let file = dir.join("test.db")?
+        let status = database_action(.Status, file)?
+        assert !status.exists && status.migrations[0].state == "pending"
+        assert !std.sys.Fs.exists(file)?
+        assert database_action(.Create, file)?.exists
+        assert std.sys.Fs.exists(file)?
+        assert database_action(.Create, file)?.applied == 0
+        if std.sys.Fs.try_lock_path(file)? is .Some(lock) {
+            defer lock.release()
+            assert (try database_action(.Prepare, file)) is .Err(.Busy)
+            assert database_action(.Status, file)?.migrations[0].state == "pending"
+        } else {
+            assert false
+        }
+        assert database_action(.Prepare, file)?.applied > 0
+        assert database_action(.Prepare, file)?.applied == 0
+        assert database_action(.Status, file)?.migrations[0].state == "applied"
+        provide { sql.sqlite.Open(file, .{}) } {
+            let _ = sql"UPDATE schema_migrations SET checksum = 'changed' WHERE version = 1".exec()?
+        }
+        assert (try database_action(.Prepare, file)) is .Err(.MigrationMismatch { version: 1 })
+    }
+}

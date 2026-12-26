@@ -11,20 +11,94 @@ priv struct AppliedMigration {
     checksum: str,
 }
 
-/// Read the migration ledger without invoking the mutating migrator on server startup.
-priv fn schema_ready() -> bool needs { sql.Db } fails { sql.Error } {
-    if sql"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'".scalar<i64>()? == 0 {
-        return false
-    }
-    let applied = sql"SELECT version, name, checksum FROM schema_migrations ORDER BY version".query_as<AppliedMigration>()?
-    let expected = migrations()
-    if applied.len() != expected.len() { return false }
+priv fn migration_status(expected: [sql.Migration], applied: [AppliedMigration]) -> Vec<vamp_web.MigrationInfo>
+    fails { sql.Error } {
+    let rows: Vec<vamp_web.MigrationInfo> = []
+    let last = 0i64
     for i in 0..expected.len() {
         let entry = expected[i]
-        if applied[i].version != entry.version || applied[i].name != entry.name ||
-            applied[i].checksum != sql.Migration.checksum(entry.up) {
-            return false
+        if entry.version <= last || entry.name.trim().is_empty() || entry.up.trim().is_empty() { fail .Usage }
+        if i < applied.len() {
+            let actual = applied[i]
+            if actual.version != entry.version || actual.name != entry.name ||
+                actual.checksum != sql.Migration.checksum(entry.up) {
+                fail .MigrationMismatch { version: actual.version }
+            }
         }
+        rows.push(vamp_web.MigrationInfo {
+            id: entry.version, name: entry.name.clone(), state: if i < applied.len() { "applied" } else { "pending" },
+        })
+        last = entry.version
+    }
+    if applied.len() > expected.len() { fail .MigrationMismatch { version: applied[expected.len()].version } }
+    rows
+}
+
+/// Validate the full applied prefix, including registrations missing from this build.
+priv fn migration_history(expected: [sql.Migration]) -> Vec<vamp_web.MigrationInfo> needs { sql.Db } fails { sql.Error } {
+    if sql"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'".scalar<i64>()? == 0 {
+        return migration_status(expected, [])?
+    }
+    let applied = sql"SELECT version, name, checksum FROM schema_migrations ORDER BY version".query_as<AppliedMigration>()?
+    migration_status(expected, applied)?
+}
+
+priv fn schema_ready() -> bool needs { sql.Db } fails { sql.Error } {
+    let history = try { migration_history(migrations())? } catch {
+        sql.Error.MigrationMismatch { .. } => return false,
+        _ => ?,
+    }
+    for row in history {
+        if row.state != "applied" { return false }
     }
     true
+}
+
+priv fn database_action(action: Action, path: str) -> vamp_web.DatabaseReport
+    needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    let present = std.sys.Fs.exists(path) ?? fail sql.Error.Connection
+    let entries = migrations()
+    let pending = migration_status(entries, [])?
+    if action == .Status {
+        if !present { return vamp_web.DatabaseReport { exists: false, migrations: pending } }
+        provide { sql.sqlite.Open(path, .{}) } {
+            return vamp_web.DatabaseReport { migrations: migration_history(entries)? }
+        }
+    }
+    if !present && action == .Seed { fail .Usage }
+    // sql.migrate assumes one migrator. Keep its read and write phases under the same lock.
+    let lock = std.sys.Fs.try_lock_path(path) ?? fail sql.Error.Connection
+    let .Some(guard) = lock else { fail .Busy }
+    defer guard.release()
+    provide { sql.sqlite.Open(path, .{}) } {
+        let rows = migration_history(entries)?
+        let applied = 0u64
+        if action == .Migrate || action == .Prepare { applied = sql.migrate(entries)? }
+        if action == .Seed {
+            for row in rows {
+                if row.state != "applied" { fail .Usage }
+            }
+            seed_journal()?
+        }
+        vamp_web.DatabaseReport { applied, migrations: migration_history(entries)? }
+    }
+}
+
+priv fn dispatch_database(options: BootOptions) -> u8
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let report = try {
+        database_action(options.action, options.database)?
+    } catch {
+        sql.Error.MigrationMismatch { version } => vamp_web.DatabaseReport { error: "Applied migration $version differs from the registry." },
+        sql.Error.Busy => vamp_web.DatabaseReport { error: "Database busy. Retry after the other operation completes." },
+        sql.Error.Usage => vamp_web.DatabaseReport { error: "Check the migration order and prepare the database before seeding." },
+        reason => vamp_web.DatabaseReport { error: "Database operation failed ($reason)." },
+    }
+    // Keep the original journal db migrate output for direct callers.
+    if report.error.is_empty() && options.action == .Migrate {
+        std.sys.Stdio.write_out_no_sigpipe("{\"applied\":${report.applied}}\n")?
+    } else {
+        std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(report)}\n")?
+    }
+    if report.error.is_empty() { 0 } else { 1 }
 }
