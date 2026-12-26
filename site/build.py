@@ -8,9 +8,9 @@ site = Path(__file__).resolve().parent
 root = site.parent
 out = root / '_site'
 repo = 'https://github.com/maplepreneur/vampiric-web'
-release = 'https://github.com/anomalyco/blood/releases/tag/v0.0.23'
+release = 'https://github.com/anomalyco/blood/releases/tag/v0.0.24'
 pages = [
-    ('', 'Getting started', 'Run the three tests with Blood 0.0.23 and see how a draft moves between two reader routes.'),
+    ('', 'Getting started', 'Run the three tests with Blood 0.0.24 and see how a draft moves between two reader routes.'),
     ('journal', 'Night Journal', 'Follow a post from draft to published and back again in the interactive browser demo.'),
     ('conventions', 'Proposed layout', 'Explore how a scaffold could connect a model, typed HTML views, routes and a migration.'),
     ('contributing', 'Contributing', 'Help shape Vampiric Web by trying the example and reporting where the workflow gets in the way.'),

@@ -12,13 +12,13 @@ We want to go from an empty folder to an editable, server-rendered application w
 
 The goal is an open-source web framework for Blood. Generated code should be ordinary Blood that you can read, change and compile into a native program.
 
-**Status · Design experiment.** The [Blood example](examples/visibility/) and [interactive mockup](demo/) work today. The server, SQLite integration and generator are planned. Blood itself is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.23). Use fictional data locally.
+**Status · Design experiment.** The [Blood example](examples/visibility/) and [interactive mockup](demo/) work today. The server, SQLite integration and generator are planned. Blood itself is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.24). Use fictional data locally.
 
 ## Why Blood?
 
 A publishing rule might need a clock and a database. Blood lets a handler name the services it needs and lets a test supply its own versions. That gives us a way to test a scheduled post at noon without waiting for noon or touching real data.
 
-Pair those typed effects with generated HTTP clients, a native build and reusable test results. We think the combination can make it easier to find a broken change early, whether a person or an AI agent made it.
+Blood can also derive routes and typed clients from a single service declaration. Our experiment is to carry those checks through a Rails-style scaffold. Rename a field and the build should tell you which form still uses it. We’ll start with server-rendered HTML and measure the cost of changing a working app. We’d keep production apps on Rails today.
 
 [Compare Blood with Go, Rust, Elixir, JavaScript, Python, Ruby, Java and PHP](WHY-BLOOD.md) · [Run the effect test](examples/effects/main.blood)
 
@@ -40,7 +40,7 @@ Open [demo/index.html](demo/index.html) from a local copy in any browser. Publis
 
 ### Run it in Blood
 
-With [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) on your path, run these commands from the repository root.
+With [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) on your path, run these commands from the repository root.
 
 ```sh
 cd examples/visibility
@@ -65,7 +65,7 @@ The framework comparison and model leaderboard are **coming soon**. We’ll eval
 
 ## What the framework would do
 
-We’ll borrow the [Rails scaffold workflow](https://guides.rubyonrails.org/command_line.html#generating-scaffolds) and build on Blood’s [HTTP](https://github.com/anomalyco/blood/blob/v0.0.23/pkg/http/README.md) and [SQL](https://github.com/anomalyco/blood/blob/v0.0.23/pkg/sql/README.md) packages. Blood already supplies routing, form parsing and migrations. The opportunity is to connect them with a predictable layout, typed views, useful form errors and tests that exercise a request without a live server.
+We’ll borrow the [Rails scaffold workflow](https://guides.rubyonrails.org/command_line.html#generating-scaffolds) and build on Blood’s [HTTP](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/README.md) and [SQL](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/sql/README.md) packages. Blood already supplies routing, form parsing and migrations. The opportunity is to connect them with a predictable layout, typed views, useful form errors and tests that exercise a request without a live server.
 
 1. **Build the journal by hand.** Persist a draft in SQLite. Show a validation error for a blank title without losing the body. Keep the editor local.
 2. **Test the actual responses.** Check both URLs across all three states. A hidden post must leave no text in the response body. Break the detail lookup and make the failure easy to understand.
