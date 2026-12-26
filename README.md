@@ -53,6 +53,6 @@ We’ll borrow the [Rails scaffold workflow](https://guides.rubyonrails.org/comm
 2. **Test the actual responses.** Check both URLs across all three states. A hidden post must leave no text in the response body. Break the detail lookup and make the failure easy to understand.
 3. **Build a second resource.** Add pages with a different visibility rule. Extract only the repeated pieces. If a simple starter app is more useful than a generator, keep the starter.
 
-[Read the proposed workflow](DESIGN.md) · [Contribute an experiment](CONTRIBUTING.md) · [Use the artwork](brand/README.md) · [Read the Blood primer](https://publish.obsidian.md/maplepreneur/blog/what-can-blood-replace-today)
+[Read the proposed workflow](DESIGN.md) · [Contribute an experiment](CONTRIBUTING.md) · [Brand guide](brand/README.md) · [Printable reference](brand/guide.pdf) · [Read the Blood primer](https://publish.obsidian.md/maplepreneur/blog/what-can-blood-replace-today)
 
 An independent [Maplepreneur](https://github.com/maplepreneur) project at Voxel North. Released under the [MIT License](LICENSE).

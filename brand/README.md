@@ -2,6 +2,8 @@
 
 ![The winged V, its light and dark variants, six colours and eight developer icons](previews/identity.png)
 
+[Download the two-page reference](guide.pdf) · [Edit the usage sheet](previews/usage.svg) · [CSS tokens](tokens.css)
+
 Use **Vampiric Web** on first mention. Use *Vampiric* in a conversation about the framework. Lead with **A web framework for Blood**. Until a framework release exists, call it an experiment and link to the example people can run.
 
 ## Logo
