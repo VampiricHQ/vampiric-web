@@ -2,6 +2,10 @@
 
 # Vampiric Web
 
+*The lifeblood of your next app.*
+
+[Website](https://vampiric-web.voxel-north-technologies-inc.workers.dev/) · [Documentation](https://vampiric-web.voxel-north-technologies-inc.workers.dev/docs/) · [Try Night Journal](https://vampiric-web.voxel-north-technologies-inc.workers.dev/demo/) · [Website source](site/)
+
 **What would the first ten minutes of Rails feel like in [Blood](https://blood-lang.org/)?**
 
 We want to go from an empty folder to an editable, server-rendered application with one command for each familiar job. Generate a resource. Run a migration. Submit a form. Read a failing test that points to the exact page you need to fix.
@@ -9,6 +13,14 @@ We want to go from an empty folder to an editable, server-rendered application w
 The goal is an open-source web framework for Blood. Generated code should be ordinary Blood that you can read, change and compile into a native program.
 
 **Status · Design experiment.** The [Blood example](examples/visibility/) and [interactive mockup](demo/) work today. The server, SQLite integration and generator are planned. Blood itself is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.23). Use fictional data locally.
+
+## Why Blood?
+
+A publishing rule might need a clock and a database. Blood lets a handler name the services it needs and lets a test supply its own versions. That gives us a way to test a scheduled post at noon without waiting for noon or touching real data.
+
+Pair those typed effects with generated HTTP clients, a native build and reusable test results. We think the combination can make it easier to find a broken change early, whether a person or an AI agent made it.
+
+[Compare Blood with Go, Rust, Elixir, JavaScript, Python, Ruby, Java and PHP](WHY-BLOOD.md) · [Run the effect test](examples/effects/main.blood)
 
 ## Start with a bug
 
@@ -44,6 +56,12 @@ Draft   /posts []   /posts/42 404
 Published   /posts [First snow]   /posts/42 200
 Draft   /posts []   /posts/42 404
 ```
+
+## Benchmarks and AI efficiency
+
+[![Under construction. Vampiric loading.](brand/previews/benchmarks.svg)](https://vampiric-web.voxel-north-technologies-inc.workers.dev/benchmarks/)
+
+The framework comparison and model leaderboard are **coming soon**. We’ll evaluate application performance separately from model accuracy, token use and time to a working change. The [benchmark plan](BENCHMARKS.md) includes an experiment with a coding skill and a documentation MCP server.
 
 ## What the framework would do
 
