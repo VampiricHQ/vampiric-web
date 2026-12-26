@@ -1,15 +1,19 @@
 namespace journal
 
-priv fn render_posts(posts: [Post]) -> html.Html {
+priv fn post_frame(id: i64) -> vamp_web.Frame { .Record("post", id) }
+
+priv fn render_posts(posts: [Post], hint: Option<str>) -> http.Response {
     let rows: Vec<html.Html> = []
     for post in posts {
-        rows.push(journal_link("/posts/${post.id}", post.title))
+        rows.push(journal_link("/posts/${post.id}", post.title, post_frame(post.id)))
     }
-    journal_list("Posts", "No published posts yet.", rows)
+    let list = journal_list("Posts", "No published posts yet.", rows)
+    framed_page("Posts", .Named("posts"), hint, list, 200)
 }
 
-priv fn render_post(post: Post) -> html.Html {
-    journal_article(post.title, post.body, href: "/posts", label: "All posts")
+priv fn render_post(post: Post, hint: Option<str>) -> http.Response {
+    let article = journal_article(post.title, post.body, href: "/posts", label: "All posts")
+    framed_page(post.title, post_frame(post.id), hint, article, 200)
 }
 
 priv fn draft_form(id: Option<i64>, draft: Draft, token: str, published: bool, invalid: bool) -> http.Response {

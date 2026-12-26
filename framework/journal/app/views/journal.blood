@@ -20,9 +20,17 @@ priv fn journal_page(title: str, content: html.Html) -> html.Html {
         """
 }
 
-priv fn journal_link(path: str, title: str) -> html.Html {
+priv fn framed_page(title: str, target: vamp_web.Frame, hint: Option<str>, content: html.Html, status: u16) -> http.Response {
+    let fragment = html"""
+        <section id="${target.id()}" data-vamp-frame>$content</section>
+        """
+    let body = if target.matches(hint) { move fragment } else { journal_page(title, fragment) }
+    http.Response.html(status, move body).with_header("Vary", "Vamp-Frame")
+}
+
+priv fn journal_link(path: str, title: str, key: vamp_web.Frame) -> html.Html {
     html"""
-        <li class="list-row px-0 py-5">
+        <li id="${key.id()}" class="list-row px-0 py-5">
           <a class="link list-col-grow min-w-0 font-serif text-xl underline-offset-4 sm:text-2xl" href="$path">$title</a>
         </li>
         """
@@ -34,22 +42,22 @@ priv fn journal_list(heading: str, empty: str, rows: [html.Html]) -> html.Html {
     } else {
         html"<ul class=\"list\">${html.Html.concat(rows)}</ul>"
     }
-    journal_page(heading, html"""
+    html"""
         <h1 class="mb-6 font-serif text-4xl leading-tight tracking-tight sm:text-5xl">$heading</h1>
         $entries
-        """)
+        """
 }
 
 priv struct BackLink { href: str, label: str }
 
 priv fn journal_article(title: str, body: str, back: BackLink) -> html.Html {
-    journal_page(title, html"""
+    html"""
         <article>
           <h1 class="mb-6 font-serif text-4xl leading-tight tracking-tight sm:text-5xl">$title</h1>
           <p class="font-serif text-xl leading-relaxed whitespace-pre-wrap">$body</p>
         </article>
         <nav class="mt-8 border-t border-base-300 pt-6"><a class="link underline-offset-4" href="${back.href}">${back.label}</a></nav>
-        """)
+        """
 }
 
 priv fn error_page(status: u16) -> http.Response {
