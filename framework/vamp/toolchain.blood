@@ -1,0 +1,49 @@
+namespace vamp
+
+priv struct ChildReport {
+    status: u8
+    stdout: str
+}
+
+priv service ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic }
+}
+
+priv layer ToolRunner.Local: ToolRunner needs { std.sys.Process } {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        let output = try { std.sys.run_bytes(cmd, 4_194_304)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => fail Diagnostic { code: "VAMP_TIMEOUT", message: "Tool timed out." },
+            std.sys.IoError { .. } => fail Diagnostic { code: "VAMP_TOOL_MISSING", message: "Could not run ${cmd.program}." },
+        }
+        child_report(output)?
+    }
+}
+
+priv fn child_report(output: std.sys.BytesOutput) -> ChildReport fails { Diagnostic } {
+    if output.timed_out { fail Diagnostic { code: "VAMP_TIMEOUT", message: "Tool timed out." } }
+    if output.truncated { fail Diagnostic { code: "VAMP_OUTPUT_LIMIT", message: "Tool output exceeded 4 MiB. Narrow the selection." } }
+    if output.spawn is .Some(_) { fail Diagnostic { code: "VAMP_TOOL_MISSING", message: "Tool could not start." } }
+    let .Code(status) = output.status else {
+        fail Diagnostic { code: "VAMP_CANCELLED", message: "Tool interrupted." }
+    }
+    ChildReport { status, stdout: std.text.from_utf8_lossy(output.stdout) }
+}
+
+priv fn tool_command(cwd: str, program: str, move args: Vec<str>) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = std.sys.command(program)
+    cmd.cwd = cwd.clone()
+    cmd.args = args
+    cmd.timeout_ns = 120_000_000_000
+    let env: Vec<str> = ["BLOOD_TOOLCHAIN_AUTO=0"]
+    for key in ["PATH", "HOME", "TMPDIR", "XDG_CACHE_HOME", "BLOOD_HOME"] {
+        if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
+    }
+    cmd.env = .Some(env)
+    cmd
+}
+
+priv fn run_blood(app: Project, args: Vec<str>) -> ChildReport needs { ToolRunner, std.sys.Env } fails { Diagnostic } {
+    let argv: Vec<str> = ["--json"]
+    for arg in args { argv.push(arg.clone()) }
+    ToolRunner.run(tool_command(app.workspace, "blood", move argv))?
+}
