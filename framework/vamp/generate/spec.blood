@@ -1,0 +1,119 @@
+namespace vamp
+
+@derive(Eq, Show)
+priv enum FieldDefault {
+    Text(str)
+    Number(i64)
+    Flag(bool)
+}
+
+@derive(Eq, Copy)
+priv enum FieldKind { Text, Integer, Boolean }
+
+priv struct FieldSpec {
+    name: str
+    kind: FieldKind
+    initial: Option<FieldDefault>
+}
+
+priv struct ResourceSpec {
+    names: ResourceNames
+    fields: Vec<FieldSpec>
+}
+
+priv struct SpecError {
+    argument: str
+    hint: str
+}
+
+priv fn bad_field(token: str, hint: str) -> SpecError {
+    SpecError { argument: token.clone(), hint: hint.clone() }
+}
+
+priv fn typed_default(token: str, kind: FieldKind, literal: str) -> FieldDefault fails { SpecError } {
+    match kind {
+        .Text => {
+            for i in 0..literal.len() {
+                if literal.byte(i) < 32 {
+                    fail bad_field(token, "Use printable text for a string default")
+                }
+            }
+            .Text(literal.clone())
+        },
+        .Integer => {
+            let n = literal.parse_i64() ?? fail bad_field(token, "Use a signed 64-bit integer such as count:i64=0")
+            .Number(n)
+        },
+        .Boolean => match literal {
+            "true" => .Flag(true),
+            "false" => .Flag(false),
+            _ => fail bad_field(token, "Use true or false, for example published:bool=false"),
+        },
+    }
+}
+
+priv fn parse_field(token: str) -> FieldSpec fails { SpecError } {
+    let parts = token.split_once(":") ?? fail bad_field(token, "Use name:type or name:type=default")
+    if parts.before == "id" || !valid_identifier(parts.before) {
+        fail bad_field(token, "Use a lowercase field name such as post_title. The id field is automatic")
+    }
+    let default_pair: Option<std.text.Pair> = try parts.after.split_once("=")
+    let type_name = match default_pair {
+        .Some(pair) => pair.before.clone(),
+        .None => parts.after.clone(),
+    }
+    let kind: FieldKind = match type_name {
+        "str" => .Text,
+        "i64" => .Integer,
+        "bool" => .Boolean,
+        _ => fail bad_field(token, "Use str, i64 or bool, for example title:str"),
+    }
+    let initial: Option<FieldDefault> = match default_pair {
+        .Some(pair) => .Some(typed_default(token, kind, pair.after)?),
+        .None => .None,
+    }
+    FieldSpec { name: parts.before, kind, initial }
+}
+
+@derive(cli.Command)
+priv struct ResourceArgs {
+    plural: Option<str>
+    @cli.Command(positional: true)
+    tokens: Vec<str>
+}
+
+priv fn parse_resource(args: Vec<str>) -> ResourceSpec fails { SpecError } {
+    let parsed = cli.parse<ResourceArgs>(args) ?? fail bad_field(std.text.join(args, " "), "Use Post title:str [--plural posts]")
+    let record = parsed.tokens.get(0) ?? fail bad_field("", "Supply a model such as Post")
+    let names = try {
+        resource_names(record, parsed.plural)?
+    } catch {
+        InvalidName { input, hint } => fail SpecError { argument: input, hint },
+    }
+    let fields: Vec<FieldSpec> = []
+    for i in 1..parsed.tokens.len() {
+        let token = parsed.tokens[i]
+        let field = parse_field(token)?
+        for other in fields {
+            if other.name == field.name { fail bad_field(token, "Declare each field only once") }
+        }
+        fields.push(field)
+    }
+    ResourceSpec { names, fields }
+}
+
+priv fn sql_literal(value: FieldDefault) -> str {
+    match value {
+        .Text(s) => "'${s.replace("'", "''")}'",
+        .Number(n) => "$n",
+        .Flag(b) => if b { "1" } else { "0" },
+    }
+}
+
+priv fn blood_literal(value: FieldDefault) -> str {
+    match value {
+        .Text(s) => std.json.encode(s).replace("$$", "$$$$"),
+        .Number(n) => "$n",
+        .Flag(b) => "$b",
+    }
+}
