@@ -4,7 +4,17 @@
 
 [Download the two-page reference](guide.pdf) · [Edit the usage sheet](previews/usage.svg) · [CSS tokens](tokens.css)
 
-Use **Vampiric Web** on first mention. Use *Vampiric* in a conversation about the framework. Lead with **A web framework for Blood**. Until a framework release exists, call it an experiment and link to the example people can run.
+Use **Vampiric Web** on first mention and *Vampiric* after that.
+
+## Positioning
+
+**The agentic-first web framework.**
+
+We’re building Vampiric in [Blood](https://blood-lang.org/) to be great for coding agents, fast for clients and easy for builders to maintain.
+
+Pair the headline with a real task. A coding agent fixes a draft that leaks through a direct link. A reader gets a complete HTML page. The next builder can find the one rule that controls both routes. Use [Night Journal](https://vampiric-web.voxel-north-technologies-inc.workers.dev/docs/#agent) to show what people can try now. Describe the framework as an open-source experiment and treat speed and maintainability as goals until we have measurements.
+
+Keep *The lifeblood of your next app* as a secondary tagline for a sign-off or a campaign.
 
 ## Logo
 

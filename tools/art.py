@@ -75,8 +75,8 @@ for sign,c in [(-1,blue),(1,pink)]:
 hero+=f'<circle cx="1115" cy="214" r="85" fill="{night}" stroke="{panel}" stroke-width="3"/>'
 hero+=at(1053,147,124,symbol())
 hero+='<g transform="translate(69 80)">'+lockup()+'</g>'
-hero+=text(84,275,'A web framework for Blood',40)+text(86,330,'One visibility rule. Two reader routes.',24,blue)
-write('previews/project',1280,420,'Vampiric Web · A web framework for Blood',hero)
+hero+=text(84,275,'The agentic-first web framework',36)+text(86,330,'An open-source experiment in Blood.',24,blue)
+write('previews/project',1280,420,'Vampiric Web · The agentic-first web framework',hero)
 png('previews/project',1920)
 board=rect(0,0,1200,880,night)
 board+='<g transform="translate(53 39)">'+lockup()+'</g>'

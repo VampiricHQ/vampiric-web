@@ -1,18 +1,24 @@
-![Vampiric Web. Two reader routes share one visibility rule.](brand/previews/project.png)
+![Vampiric Web. The agentic-first web framework. An open-source experiment in Blood.](brand/previews/project.png)
 
 # Vampiric Web
 
-*The lifeblood of your next app.*
+**The agentic-first web framework.**
+
+We’re building Vampiric in [Blood](https://blood-lang.org/) to be great for coding agents, fast for clients and easy for builders to maintain.
 
 [Website](https://vampiric-web.voxel-north-technologies-inc.workers.dev/) · [Documentation](https://vampiric-web.voxel-north-technologies-inc.workers.dev/docs/) · [Try Night Journal](https://vampiric-web.voxel-north-technologies-inc.workers.dev/demo/) · [Website source](site/)
 
-**What would the first ten minutes of Rails feel like in [Blood](https://blood-lang.org/)?**
+**Status · Open-source design experiment.** The [Blood example](examples/visibility/) and [interactive mockup](demo/) work today. The server, SQLite integration and generator are planned. Blood itself is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.24). Use fictional data locally.
 
-We want to go from an empty folder to an editable, server-rendered application with one command for each familiar job. Generate a resource. Run a migration. Submit a form. Read a failing test that points to the exact page you need to fix.
+## What does agentic-first mean?
 
-The goal is an open-source web framework for Blood. Generated code should be ordinary Blood that you can read, change and compile into a native program.
+Imagine asking a coding agent to fix a draft that anyone can read by guessing its URL. A month later, you want posts to go live at noon. We’re designing the framework around both changes.
 
-**Status · Design experiment.** The [Blood example](examples/visibility/) and [interactive mockup](demo/) work today. The server, SQLite integration and generator are planned. Blood itself is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.24). Use fictional data locally.
+- **For agents**, use Rails-style conventions so the agent knows where to look. A failing test should name the route and show the expected and actual response.
+- **For clients**, send usable HTML in the first response. Measure how quickly a reader sees the post and how many bytes the browser downloads.
+- **For builders**, keep the publishing rule in one ordinary Blood function. You should be able to add scheduling without asking the original agent how the app works.
+
+[Give the bug to a coding agent](https://vampiric-web.voxel-north-technologies-inc.workers.dev/docs/#agent) · [See how we’ll test these goals](BENCHMARKS.md)
 
 ## Why Blood?
 

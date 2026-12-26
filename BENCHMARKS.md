@@ -7,6 +7,7 @@
 Use Night Journal as the shared application for Vampiric Web in Blood, Ruby on Rails, Express, Spring Boot, Laravel, Go with net/http, Rust with Axum, Django, Next.js and Phoenix in Elixir. Record versions, compiler flags and dependencies. Match the response contract, fixtures, database, warmup, concurrency and hardware. Test correctness before timing anything.
 
 - Check that a draft stays off the list and returns the same response as a missing ID. Publish it and withdraw it again. Verify response bodies as well as status codes.
+- Measure the client experience in a fixed browser with the same viewport, device profile and network settings. Record bytes transferred and time until the post text appears. Report cold and warm cache visits separately.
 - Report cold start separately from warmed request latency, throughput and memory. Record the median and tail latency with the run count and error rate. An in-memory predicate is not a substitute for measuring an HTTP app.
 - Publish the harness, raw observations and hardware configuration before drawing conclusions.
 
@@ -21,3 +22,9 @@ Inspired by [Agents on Rails](https://rubyonrails.org/ai), use working applicati
 - **Documentation experiment.** Repeat the same tasks unaided, with the Vampiric coding skill, with the docs MCP server, and with both. Count retrieval tokens and time. Keep all four conditions visible.
 
 The skill, MCP server and evaluation harness are planned work. The public comparison and leaderboard will stay unranked until the tests are repeatable.
+
+## Maintaining an agent’s change
+
+Give a builder the working app after an agent fixes the draft bug. Withhold the original chat. Ask the builder to schedule a post for noon and explain where the publishing decision lives.
+
+Check both routes just before noon, at noon and after withdrawal with a fixed clock. Record time to passing tests, files touched and any duplicated rules. Keep notes on where the builder got stuck. A small diff alone can’t tell us whether the change was easy to understand.

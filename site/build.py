@@ -65,10 +65,11 @@ def page(title, desc, main, current=''):
 <footer><div class="wrap">{logo}<a href="/docs/contributing/">Contribute</a><a href="{repo}/tree/main/brand">Brand guide</a><a href="{repo}/blob/main/LICENSE">MIT License</a><a href="https://blood-lang.org/">Blood {icon('external')}</a></div></footer>
 </body></html>"""
 
-def copybutton():
-    return f'<button class="copy" aria-label="Copy code" title="Copy code">{icon("copy")}<span aria-live="polite"></span></button>'
+def copybutton(label='Copy code'):
+    return f'<button class="copy" aria-label="{label}" title="{label}">{icon("copy")}<span aria-live="polite"></span></button>'
 
 def fill(content):
+    content = content.replace('@taskcopy', copybutton('Copy agent task'))
     return re.sub(r'@icon\(([a-z]+)\)',lambda m:icon(m[1]),content).replace('@copy',copybutton()).replace('@repo',repo).replace('@blood',release)
 
 source = (root/'examples/visibility/main.blood').read_text()
@@ -84,7 +85,7 @@ def highlight(line):
     return ''.join(escape(w) if i%2==0 else f'<span class="{token(w)}">{escape(w)}</span>' for i,w in enumerate(bits))
 
 home=fill((site/'pages/home.html').read_text()).replace('@sample','\n'.join(highlight(line) for line in sample.splitlines()))
-write('index.html',page('Vampiric Web — A Rails-inspired web framework for Blood','The lifeblood of your next app. Try Night Journal, run the Blood example and follow the open-source framework as it takes shape.',home,'Overview'))
+write('index.html',page('Vampiric Web — The agentic-first web framework for Blood','An open-source experiment in Blood. Give a coding agent a bug, run the tests and review the fix. Our goals are fast pages and code builders can maintain.',home,'Overview'))
 
 for i,(slug,title,description) in enumerate(pages):
     links=''
