@@ -1,0 +1,67 @@
+namespace vamp_test
+
+priv fn wasm_command(tool: str, args: [str]) -> str
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let cmd = std.sys.command(tool)
+    cmd.args = args.to_vec()
+    cmd.timeout_ns = 90_000_000_000
+    let output = std.sys.Process.run_status(cmd)?
+    std.r#test.assert_eq("$tool failed ${output.stderr}", output.status, .Code(0))
+    output.stdout.trim()
+}
+
+priv fn check_module(description: str) needs { std.r#test.Asserts } {
+    let expected: Vec<str> = [
+        "memory", "__wasm_call_ctors", "blood_alloc", "blood_free", "__blood_last_trap_ptr",
+        "journal_version", "journal_title_fixture_v1",
+    ]
+    assert !description.contains("Import[")
+    assert description.contains("Export[${expected.len()}]:")
+    for name in expected {
+        std.r#test.assert_eq("missing Wasm export $name", description.contains(" -> \"$name\""), true)
+    }
+}
+
+priv fn wasm_invoke(module: str, name: str, args: [str]) -> str
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let argv: Vec<str> = [
+        "run", "-W", "max-memory-size=4194304,trap-on-grow-failure=y",
+        "--invoke", name.clone(), module.clone(),
+    ]
+    for arg in args { argv.push(arg.clone()) }
+    wasm_command("wasmtime", argv)?
+}
+
+@timeout(ms: 180_000)
+test "the linked Wasm module agrees with every native journal title example" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        if std.sys.Env.var("VAMP_TEST_WASM") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_WASM=1 to build and execute the optional WebAssembly probe")
+        }
+        let linker = std.sys.Env.var("BLOOD_WASM_LD") ?? "wasm-ld"
+        let compiler = std.sys.Env.var("BLOOD_CC") ?? "clang"
+        for tool in [compiler.clone(), linker, "wasmtime", "wasm-objdump"] {
+            if std.sys.which(tool, .BinaryOnly) is .None {
+                std.r#test.fail_msg("VAMP_TEST_WASM=1 requires $tool")
+            }
+        }
+        assert wasm_command(compiler, ["--print-targets"])?.contains("wasm32")
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let module = temp.join("journal.wasm")?
+        let _ = wasm_command("blood", [
+            "build", "journal_wasm.root", "--slot", "wasm-parity",
+            "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", module.clone(),
+        ])?
+        check_module(wasm_command("wasm-objdump", ["-x", module.clone()])?)
+        assert wasm_invoke(module, "journal_version", [])? == "1"
+        let examples = journal_rules.title_examples()
+        for i in 0..examples.len() {
+            let native = journal_rules.check_title(examples[i].title)
+            let code = if native is .Blank { "1" } else { "0" }
+            let actual = wasm_invoke(module, "journal_title_fixture_v1", ["$i"])?
+            std.r#test.assert_eq("fixture $i", actual, code)
+        }
+        assert wasm_invoke(module, "journal_title_fixture_v1", ["${examples.len()}"])? == "2"
+    }
+}
