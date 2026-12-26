@@ -1,0 +1,50 @@
+# Vampiric Web brand guide
+
+![The winged V, its light and dark variants, six colours and eight developer icons](previews/identity.png)
+
+Use **Vampiric Web** on first mention. Use *Vampiric* in a conversation about the framework. Lead with **A web framework for Blood**. Until a framework release exists, call it an experiment and link to the example people can run.
+
+## Logo
+
+Two bat wings fold into a V. The gap between the fangs and the pink drop keeps the silhouette legible. Leave at least one drop’s width of space around the mark. Keep the wings, teeth and drop together. Use flat colour and the original proportions.
+
+| Surface | Asset | Minimum width |
+| --- | --- | --- |
+| Dark header | [Wordmark SVG](logo/wordmark-on-dark.svg) · [PNG](logo/wordmark-on-dark.png) | 210 px |
+| Light header | [Wordmark SVG](logo/wordmark-on-light.svg) · [PNG](logo/wordmark-on-light.png) | 210 px |
+| Navigation or sticker | [Primary](logo/mark.svg) · [Ink](logo/ink.svg) · [Paper](logo/paper.svg) | 32 px |
+| Repository or profile | [Avatar](logo/avatar.png) · [Editable SVG](logo/avatar.svg) | 48 px |
+| Browser tab | [Small cut](logo/favicon.svg) · [16 px](logo/icon-16.png) · [32 px](logo/icon-32.png) | 16 px |
+
+The small version simplifies the inner teeth and rounds the drop. On a busy surface use the avatar with its own night background. For a README, use the [project banner](previews/project.png).
+
+## Colour
+
+The colours come from the [Dracula palette](https://draculatheme.com/contribute). Use the [CSS variables](tokens.css) in a product surface. Put text and icons on Night. Use dark labels on bright buttons and underline links in prose.
+
+| Token | Hex | Use |
+| --- | --- | --- |
+| Night | `#282A36` | Main canvas and button labels |
+| Panel | `#44475A` | Dividers and raised controls |
+| Paper | `#F8F8F2` | Reading text and one-colour marks |
+| Lilac | `#BD93F9` | Wings, selected route and headings |
+| Pink | `#FF79C6` | Drop and primary action |
+| Cyan | `#8BE9FD` | Focus, links and request paths |
+| Mint | `#50FA7B` | Passing checks, always paired with text |
+| Yellow | `#F1FA8C` | Warnings and short callouts |
+
+## Type and voice
+
+Use [Dank Mono](https://philpl.gumroad.com/l/dank-mono) for headings, prose, forms, code and labels. Use bold at 32/36 for the title, regular at 16/24 for a paragraph, and 13/20 for a short label. Italic marks the *Web* in the wordmark. Use sentence case for controls.
+
+The SVG wordmarks reference a local installation. Use the PNG exports where the font cannot be guaranteed. The demo falls back to the system monospace font. No font files are distributed.
+
+Name the action and show the result. A useful message reads “Draft at /posts/42 · expected 404, got 200.” A reader can see which request to fix. Keep bat imagery in the artwork and familiar words in the API.
+
+## Developer icons
+
+Use the [eight SVGs](icons/) at 24 px. Each has a 24-unit view box, rounded joins and a 1.75-unit stroke. Inline the SVG so `currentColor` follows the label. The [route](icons/route.svg) connects handlers, [scaffold](icons/scaffold.svg) generates a resource, [model](icons/model.svg) stores it and [view](icons/view.svg) renders it. [Controller](icons/controller.svg), [migration](icons/migration.svg), [terminal](icons/terminal.svg) and [test](icons/test.svg) complete the set. Give every icon-only control an accessible name.
+
+## Rebuild
+
+Run `python3 tools/art.py` from the repository root with Python 3, `rsvg-convert` and Dank Mono installed. Editable geometry, SVG files and PNG exports are included. This project’s vector artwork and code are available under the [MIT License](../LICENSE). The separate Maplepreneur pixel illustrations and the Dank Mono font are outside this kit.
