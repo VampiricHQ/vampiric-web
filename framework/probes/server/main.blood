@@ -4,7 +4,7 @@ priv const PING: u32 = 1
 priv const HOLD: u32 = 2
 priv const WORK: u32 = 3
 
-priv layer Routes: http.Exchange {
+priv layer Routes: http.Exchange needs { Gate } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Get, "/ping", PING, .Discard)?
         b.add_with_plan(.Get, "/hold", HOLD, .Worker {})?
@@ -15,17 +15,43 @@ priv layer Routes: http.Exchange {
         if meta.route_id == PING { return .Reply(http.Response.text(200, "pong")) }
         .Reply(http.Response.text(500, "unexpected inline dispatch"))
     }
+
+    fn check_head(meta: http.RequestMeta, _req: http.Request) -> http.ExchangeHeadVerdict {
+        if meta.body_plan is .Worker { Gate.requested() }
+        .Proceed
+    }
+
+    fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) {
+        if meta.body_plan is .Worker && reason == .Overflow { Gate.rejected() }
+    }
+}
+
+@derive(Copy)
+priv struct Counts {
+    active: u64,
+    admitted: u64,
+    rejected: u64,
+    finished: u64,
 }
 
 priv shareable service Gate {
     fn hold() -> bool;
     fn await_entry() -> bool;
     fn release();
+    fn requested();
+    fn rejected();
+    fn start();
+    fn finish();
+    fn counts() -> Counts;
 }
 
 priv layer ProbeGate: Gate {
     let entered: std.sync.WaitFlag = std.sync.WaitFlag.new()
     let released: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    let requested_count: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let rejected_count: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let active: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let finished: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
 
     fn hold() -> bool {
         entered.notify_all()
@@ -34,10 +60,27 @@ priv layer ProbeGate: Gate {
 
     fn await_entry() -> bool { entered.wait_cancel(.Some(2_000_000_000)) }
     fn release() { released.notify_all() }
+    fn requested() { let _ = requested_count.fetch_add(1, .AcqRel) }
+    fn rejected() { let _ = rejected_count.fetch_add(1, .AcqRel) }
+    fn start() { let _ = active.fetch_add(1, .AcqRel) }
+    fn finish() {
+        let _ = active.fetch_sub(1, .AcqRel)
+        let _ = finished.fetch_add(1, .AcqRel)
+    }
+    fn counts() -> Counts {
+        // All probe requests are valid bodyless GETs. A refused admission reports Overflow.
+        let rejected = rejected_count.load(.Acquire)
+        Counts {
+            active: active.load(.Acquire), admitted: requested_count.load(.Acquire) - rejected,
+            rejected, finished: finished.load(.Acquire),
+        }
+    }
 }
 
 priv layer Workers: http.WorkerHandler needs { Gate } {
     fn handle(meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        Gate.start()
+        defer Gate.finish()
         if meta.route_id == HOLD {
             if !Gate.hold() { return .Reply(http.Response.text(504, "gate timeout")) }
             return .Reply(http.Response.text(200, "released"))
@@ -80,29 +123,10 @@ priv fn exercise(port: u16) -> Observation needs { http.Client, std.tasks.Tasks,
 const LOOPBACK_CLIENT: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
 
 layer Loopback = {
-    std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live,
+    std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live, std.sys.SystemProcess, std.sys.Signals.Live,
     std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
-    std.tasks.PoolTasks, Routes, ProbeGate, Workers,
+    std.tasks.PoolTasks, ProbeGate, Routes, Workers,
     http.WorkerLane.None, http.Ticker.None, http.PipeLane.None, http.SseHub.None
-}
-
-fn serve() -> Observation
-    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks, http.Client, http.Exchange,
-            http.WorkerLane, http.Ticker, http.PipeLane, http.SseHub, Gate }
-    fails { std.sys.IoError, ServerFailed } {
-    let (server, handle) = http.BoundServer.bind(.{ port: 0, drain_ms: 500 })?
-    defer handle.release()
-    let port = handle.port()
-    scope {
-        let client = fork {
-            defer handle.shutdown()
-            exercise(port)
-        }
-        let outcome: Option<()> = try server.run()
-        let observed = std.tasks.Task.join_ok(move client)
-        if outcome is .None { fail ServerFailed {} }
-        observed
-    }
 }
 
 @derive(Copy)
@@ -110,17 +134,25 @@ pub struct ServerFailed {}
 
 fn probe() -> Observation
     needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks, http.Client, http.Exchange,
-            http.Ticker, http.PipeLane, http.SseHub, Gate, http.WorkerHandler }
+            http.Ticker, http.PipeLane, http.SseHub, Gate, http.WorkerHandler, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError, ServerFailed, http.WorkerLimitExceeded } {
     let limit = http.WorkerPool.max_workers()
     if limit < 2 { fail http.WorkerLimitExceeded { requested: 2, limit } }
     let pool = http.WorkerPool.new(.{ workers: 2, offload: .{ max_in_flight: 4 } })?
     defer pool.release()
+    let signals = std.sys.Signals.open([.Usr1])?
+    defer { let _ = try signals.close() }
+    let (server, handle) = vamp_server.bind(.{ drain_ms: 500 })?
+    defer handle.release()
     scope {
-        let workers = fork { pool.run() }
-        defer std.tasks.Task.join_ok(move workers)
-        defer pool.close()
-        provide { http.WorkerLane.FromPool(pool) } { serve()? }
+        let client = fork {
+            defer handle.shutdown()
+            exercise(handle.port())
+        }
+        let ok: Option<()> = try vamp_server.serve_workers(move server, signals, pool)
+        let observed = std.tasks.Task.join_ok(move client)
+        if ok is .None { fail ServerFailed {} }
+        observed
     }
 }
 

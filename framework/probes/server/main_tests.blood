@@ -1,5 +1,24 @@
 namespace server_probe
 
+priv fn serve() -> Observation
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks, http.Client, http.Exchange,
+            http.WorkerLane, http.Ticker, http.PipeLane, http.SseHub, Gate }
+    fails { std.sys.IoError, ServerFailed } {
+    let (server, handle) = vamp_server.bind(.{ port: 0, drain_ms: 500 })?
+    defer handle.release()
+    let port = handle.port()
+    scope {
+        let client = fork {
+            defer handle.shutdown()
+            exercise(port)
+        }
+        let outcome: Option<()> = try server.run()
+        let observed = std.tasks.Task.join_ok(move client)
+        if outcome is .None { fail ServerFailed {} }
+        observed
+    }
+}
+
 @timeout(ms: 20_000)
 test "the reactor answers ping but cannot pass the worker probe without a lane" {
     let observed = provide { Loopback, http.ClientFetch(LOOPBACK_CLIENT) } { serve()? }
@@ -11,7 +30,7 @@ test "the reactor answers ping but cannot pass the worker probe without a lane" 
 
 @timeout(ms: 20_000)
 test "a held worker leaves the reactor and another worker responsive" {
-    let observed = provide { Loopback, http.ClientFetch(LOOPBACK_CLIENT) } { probe()? }
+    let observed = provide { Loopback, std.sys.Stdio.Capture, http.ClientFetch(LOOPBACK_CLIENT) } { probe()? }
     assert observed.entered
     assert observed.ping
     assert observed.second_worker
