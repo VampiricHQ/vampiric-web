@@ -72,6 +72,7 @@ The table prioritizes outcomes. Use the task's **Requires** line for exact depen
 | [W01–W06 · A01–A03](roadmap/06-web.md) | Action View, controllers, routing, middleware, assets, API-only, I18n, authentication and credentials | Typed views, native client derivation, local effects and explicit policy checks |
 | [B01–B11](roadmap/07-services.md) | Active Job, Mailer, Mailbox, Storage, Text, fragments and HTTP caching | Test providers, durable work, private file access and visibility-aware invalidation |
 | [P01–P08](roadmap/08-delivery.md) | Instrumentation, deployment packaging, plugins, engines, upgrades and templates | A native release bundle, source-linked diagnostics and rehearsed recovery |
+| [N01–N04](roadmap/12-native.md) | One project across deployment targets | Target checks, per-platform server bundles and typed desktop and mobile readers |
 | [L01–L06](roadmap/09-agents.md) | Convention over configuration for people and tools | Predictable files, small context responses, change-aware checks and protected hand edits |
 | [T01–T06](roadmap/10-proof.md) | Test suites, CI, system tests and benchmarks | Independent acceptance, repeatable agent comparisons, local replay, maintainability handoff and optional docs tools |
 
