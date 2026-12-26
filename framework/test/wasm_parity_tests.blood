@@ -13,7 +13,7 @@ priv fn wasm_command(tool: str, args: [str]) -> str
 priv fn check_module(description: str) needs { std.r#test.Asserts } {
     let expected: Vec<str> = [
         "memory", "__wasm_call_ctors", "blood_alloc", "blood_free", "__blood_last_trap_ptr",
-        "journal_version", "journal_title_fixture_v1",
+        "journal_version", "journal_title_fixture_v1", "journal_title_utf8_v1", "journal_buffer_probe_v1",
     ]
     assert !description.contains("Import[")
     assert description.contains("Export[${expected.len()}]:")
@@ -34,7 +34,7 @@ priv fn wasm_invoke(module: str, name: str, args: [str]) -> str
 
 @timeout(ms: 180_000)
 test "the linked Wasm module agrees with every native journal title example" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.SystemStdio } {
         if std.sys.Env.var("VAMP_TEST_WASM") != .Some("1") {
             std.r#test.skip("set VAMP_TEST_WASM=1 to build and execute the optional WebAssembly probe")
         }
@@ -54,7 +54,11 @@ test "the linked Wasm module agrees with every native journal title example" {
             "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", module.clone(),
         ])?
         check_module(wasm_command("wasm-objdump", ["-x", module.clone()])?)
+        let bytes = std.sys.Fs.stat(module)?.len
+        let start = std.sys.Clock.now()
         assert wasm_invoke(module, "journal_version", [])? == "1"
+        let elapsed = std.sys.Clock.now() - start
+        std.sys.Stdio.eprintln("journal.wasm bytes=$bytes wasmtime_version_call_ns=$elapsed")
         let examples = journal_rules.title_examples()
         for i in 0..examples.len() {
             let native = journal_rules.check_title(examples[i].title)
@@ -63,5 +67,13 @@ test "the linked Wasm module agrees with every native journal title example" {
             std.r#test.assert_eq("fixture $i", actual, code)
         }
         assert wasm_invoke(module, "journal_title_fixture_v1", ["${examples.len()}"])? == "2"
+        assert wasm_invoke(module, "journal_title_utf8_v1", ["0", "0"])? == "1"
+        let expected = ["1", "1", "0", "3", "3", "0", "4"]
+        for i in 0..expected.len() {
+            let actual = wasm_invoke(module, "journal_buffer_probe_v1", ["$i", "4096"])?
+            std.r#test.assert_eq("buffer fixture $i", actual, expected[i])
+        }
+        assert wasm_invoke(module, "journal_buffer_probe_v1", ["7", "1"])? == "2"
+        assert wasm_invoke(module, "journal_buffer_probe_v1", ["2", "4097"])? == "2"
     }
 }

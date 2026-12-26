@@ -9,3 +9,13 @@ test "v1 fixture numbers are stable and unknown numbers are rejected" {
     assert title_fixture(5) == 2
     assert title_fixture(4_294_967_295) == 2
 }
+
+test "v1 UTF-8 input has a byte bound and returns separate errors for malformed and oversized data" {
+    assert title_utf8([]) == 1
+    assert title_utf8([32, 10, 9]) == 1
+    assert title_utf8([0xc3, 0xa9]) == 0
+    assert title_utf8([0xc3]) == 3
+    assert title_utf8([0xff]) == 3
+    assert title_utf8(std.bytes.of_str(std.text.repeat("é", 512))) == 0
+    assert title_utf8(std.bytes.of_str(std.text.repeat("x", 1025))) == 4
+}

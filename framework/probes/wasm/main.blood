@@ -1,18 +1,50 @@
 namespace journal_wasm
 
-@export("journal_title_fixture_v1")
-pub fn title_fixture(index: u32) -> u32 {
-    let examples = journal_rules.title_examples()
-    let number = index.to_u64()
-    if number >= examples.len() { return 2 }
-    match journal_rules.check_title(examples[number].title) {
+priv fn title_code(title: str) -> u32 {
+    match journal_rules.check_title(title) {
         .Valid => 0,
         .Blank => 1,
     }
 }
 
-/// Root every public probe export and return the ABI revision after a self-check.
 @export("journal_version")
-pub fn root() -> u32 {
-    if title_fixture(0) == 1 { 1 } else { 0 }
+pub fn version() -> u32 { 1 }
+
+@export("journal_title_fixture_v1")
+pub fn title_fixture(index: u32) -> u32 {
+    let examples = journal_rules.title_examples()
+    let number = index.to_u64()
+    if number >= examples.len() { return 2 }
+    title_code(examples[number].title)
+}
+
+/// Borrow a valid buffer for this call only. Bound the bytes before UTF-8 decoding.
+@export("journal_title_utf8_v1")
+pub fn title_utf8(data: [u8]) -> u32 {
+    if data.len() > 1024 { return 4 }
+    let title = std.bytes.to_str(data) ?? return 3
+    title_code(title)
+}
+
+/// Exercise the byte entry repeatedly inside one instance, including malformed buffers
+/// which the scalar Wasmtime CLI cannot pass as strings.
+@export("journal_buffer_probe_v1")
+pub fn root(fixture: u32, rounds: u32) -> u32 {
+    if version() != 1 || title_fixture(0) != 1 { return 2 }
+    if rounds == 0 || rounds > 4096 { return 2 }
+    let input: Vec<u8> = match fixture {
+        0 => [],
+        1 => [32, 10, 9],
+        2 => std.bytes.of_str("Café"),
+        3 => [0xc3],
+        4 => [0xff],
+        5 => std.bytes.of_str(std.text.repeat("é", 512)),
+        6 => std.bytes.of_str(std.text.repeat("x", 1025)),
+        _ => return 2,
+    }
+    let first = title_utf8(input)
+    for _i in 1..rounds {
+        if title_utf8(input) != first { return 2 }
+    }
+    first
 }
