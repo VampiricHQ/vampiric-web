@@ -1,0 +1,48 @@
+namespace journal
+
+fn reader(path: str, expected: u16) -> str needs { http.App, std.r#test.Asserts } {
+    let response = http.call(.Get, path)
+    vamp_web.assert_status("GET", path, expected, response.status)
+    assert response.content_type == vamp_web.HTML_CONTENT_TYPE
+    match move response.body {
+        .Text(text) => text,
+        _ => {
+            std.r#test.fail_msg("GET $path expected an HTML response body")
+            ""
+        },
+    }
+}
+
+test "draft 42 is absent from the list and indistinguishable from an unknown post" {
+    provide { TestDatabase, Journal } {
+        seed_posts(false)?
+        let list = reader("/posts", 200)
+        let detail = reader("/posts/42", 404)
+        assert !list.contains("First snow")
+        assert !list.contains("By morning")
+        assert !list.contains("href=\"/posts/42\"")
+        assert detail == reader("/posts/999", 404)
+        assert !detail.contains("First snow")
+        assert !detail.contains("By morning")
+    }
+}
+
+test "published 42 appears on both reader routes until withdrawn" {
+    provide { TestDatabase, Journal } {
+        seed_posts(true)?
+        let _ = publish_post(42)?
+        let list = reader("/posts", 200)
+        let detail = reader("/posts/42", 200)
+        assert list.contains("First snow")
+        assert list.contains("href=\"/posts/42\"")
+        assert !list.contains("Second draft")
+        assert detail.contains("First snow")
+        assert detail.contains("By morning")
+        let _ = withdraw_post(42)?
+        let withdrawn = reader("/posts", 200)
+        assert !withdrawn.contains("First snow")
+        assert !withdrawn.contains("By morning")
+        assert !withdrawn.contains("href=\"/posts/42\"")
+        assert reader("/posts/42", 404) == reader("/posts/999", 404)
+    }
+}

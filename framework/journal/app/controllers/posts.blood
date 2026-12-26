@@ -1,0 +1,13 @@
+namespace journal
+
+priv fn posts_index() -> http.Response needs { sql.Db } {
+    let posts = visible_posts(.None) ?? return error_page(500)
+    http.Response.html(200, render_posts(posts))
+}
+
+priv fn posts_show(segment: str) -> http.Response needs { sql.Db } {
+    let id = vamp_web.positive_id(segment) ?? return error_page(404)
+    let posts = visible_posts(.Some(id)) ?? return error_page(500)
+    if posts.is_empty() { return error_page(404) }
+    http.Response.html(200, render_post(posts[0]))
+}
