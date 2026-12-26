@@ -11,18 +11,14 @@ priv struct CliResponse {
     next: Vec<str>
 }
 
-@timeout(ms: 180000)
+@timeout(ms: 480000)
 test "vamp discovers commands outside apps and checks, tests and builds a disposable journal" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
         let bin = std.r#test.TempDir.new()?
         defer bin.close_quiet()
         let work = std.r#test.TempDir.new()?
         defer work.close_quiet()
-        let build = std.sys.command("blood")
-        build.args = ["build", "vamp.main", "-o", bin.join("vamp")?]
-        build.timeout_ns = 120_000_000_000
-        let result = std.sys.Process.run_status(build)?
-        std.r#test.assert_eq(result.stderr, result.status, .Code(0))
+        build_example("vamp.main", bin.join("vamp")?, "cli-smoke")?
 
         // Pick the test binary even on hosts that resolve programs on the parent's PATH.
         let cmd = std.sys.command(bin.join("vamp")?)

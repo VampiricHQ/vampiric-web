@@ -1,8 +1,26 @@
 namespace journal
 
-priv fn usage() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_err_bytes_no_sigpipe("usage: journal db migrate --database PATH\n")?
-    2
+priv fn report(status: u8, message: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_err_bytes_no_sigpipe("$message\n")?
+    status
+}
+
+priv fn run_server(move server: http.BoundServer, port: u16, signals: std.sys.SignalWatcher) -> u8
+    needs { http.Exchange, http.Ticker, http.SseHub, http.WorkerLane, http.PipeLane,
+            std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
+    fails { std.sys.IoError, http.RouteConflict } {
+    // Binding alone cannot detect a collision in the route table.
+    try {
+        let _ = http.compile_exchange()?
+        std.sys.Stdio.write_out_no_sigpipe("{\"event\":\"ready\",\"port\":$port}\n")?
+    } catch {
+        _ => {
+            server.close()
+            return report(1, "journal could not announce readiness")?
+        },
+    }
+    server.run_on_signals(signals)?
+    0
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
@@ -14,19 +32,43 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
     let options = try {
         boot_options(args)?
     } catch {
-        Usage {} => return usage()?,
+        Usage {} => return report(2, "usage: journal db migrate --database PATH | server --database PATH [--port N] [--editor]")?,
     }
-    if options.action != .Migrate { return usage()? }
-    try {
-        provide { std.sys.SystemFs, std.sys.Clock.Live, sql.sqlite.Open(options.database, .{}) } {
-            let applied = sql.migrate(migrations())?
-            std.sys.Stdio.write_out_no_sigpipe("{\"applied\":$applied}\n")?
-            0u8
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let pending = "database missing or stale, run journal db migrate --database PATH"
+        if options.action == .Serve && !std.sys.Fs.exists(options.database)? {
+            return report(1, pending)?
         }
-    } catch {
-        _ => {
-            std.sys.Stdio.write_err_bytes_no_sigpipe("database migration failed\n")?
-            1u8
-        },
+        try {
+            provide { sql.sqlite.Open(options.database, .{}) } {
+                if options.action == .Migrate {
+                    let applied = sql.migrate(migrations())?
+                    std.sys.Stdio.write_out_no_sigpipe("{\"applied\":$applied}\n")?
+                    return 0
+                }
+                if !schema_ready()? { return report(1, pending)? }
+                let css = std.sys.Fs.read_text("public/assets/vamp.css") ?? return report(1, "missing public/assets/vamp.css in journal directory")?
+                provide { std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.Random.Live } {
+                    let signals = std.sys.Signals.open([.Int, .Term])?
+                    defer { let _ = try signals.close() }
+                    let (server, handle) = http.BoundServer.bind(.{ port: options.port }) ?? return report(1, "cannot bind journal loopback port")?
+                    defer handle.release()
+                    let config = try {
+                        local_config(handle.port(), options.editor, css)?
+                    } catch {
+                        std.os.Errno { .. } => {
+                            server.close()
+                            return report(1, "cannot initialize editor")?
+                        },
+                    }
+                    provide { Journal(config), http.Exchange.FromApp, http.Ticker.None,
+                              http.WorkerLane.None, http.SseHub.None, http.PipeLane.None } {
+                        run_server(move server, handle.port(), signals)?
+                    }
+                }
+            }
+        } catch {
+            _ => report(1, "journal operation failed")?,
+        }
     }
 }

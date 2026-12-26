@@ -44,6 +44,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] C02 · Scoped check, lint, test, doctor and atomic builds
 - [x] J03 · Loopback editor, strict forms and explicit publication
 - [x] G02 · Read-only generation previews with keyed changes
+- [x] J04 · Native journal boot, migrations and restart on loopback
 
 ## What to ship first
 

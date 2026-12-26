@@ -86,6 +86,8 @@ Build the smallest useful framework around Night Journal. The independent exampl
 
 ## J04 Run Night Journal on a real socket and restart it
 
+- [x] Verified [native startup and shutdown](../framework/README.md) with a temporary SQLite file, ephemeral port, restart and reader transitions.
+
 **Requires** J03
 
 **Files** `framework/journal/main.blood`, `framework/journal/config/app.blood`, `framework/journal/db/migrations.blood`, `framework/test/journal_smoke_tests.blood`, `framework/README.md`.
