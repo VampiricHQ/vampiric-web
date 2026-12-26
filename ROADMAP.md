@@ -55,6 +55,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] S03 · HTTP workers with a bounded SQLite owner and retryable overload
 - [x] C05 · Focused resource and route context, stats and about
 - [x] H02 · Portable title validation verified in Wasmtime against native results
+- [x] G04 · Independent apps from vamp new with local packages and a default skill
 
 ## What to ship first
 

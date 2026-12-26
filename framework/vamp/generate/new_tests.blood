@@ -1,0 +1,71 @@
+namespace vamp
+
+priv layer ToolRunner.NoCompiler: ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        fail Diagnostic { code: "MISSING", message: "No compiler in preview" }
+    }
+}
+
+priv fn local_fixture() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/work")?
+    std.sys.Fs.make_dir_all("/source/web")?
+    std.sys.Fs.make_dir_all("/source/server")?
+    for folder in ["web", "server"] {
+        std.sys.write_text("/source/$folder/package.blood", "Package {\n    name: \"vamp_$folder\"\n}")?
+        std.sys.write_text("/source/$folder/lib.blood", "namespace vamp_$folder\n")?
+        std.sys.write_text("/source/$folder/lib_tests.blood", "private compiler tests")?
+        std.sys.write_text("/source/$folder/.env", "secret")?
+    }
+}
+
+test "new previews a portable project and skill without reading unrelated dependency files" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.NoCompiler } {
+        local_fixture()?
+        let request = NewRequest { app: "my_blog", local: "/source/web", dry_run: true }
+        let first = create_app("/work", request)
+        assert first.body.ok
+        assert first.body == create_app("/work", request).body
+        let report = std.json.encode(first.body)
+        for path in ["my_blog/AGENTS.md", "my_blog/.agents/skills/vamp-app/SKILL.md", "my_blog/package.lock",
+                     "my_blog/public/assets/vamp.css", "my_blog/vendor/vamp_server/package.blood",
+                     "my_blog/vendor/vamp_web/lib.blood", "my_blog/.vamp/generators/new.json"] {
+            assert report.contains(path)
+        }
+        assert !report.contains(".env") && !report.contains("lib_tests") && !report.contains("/source")
+        assert std.sys.Fs.list("/work")?.is_empty()
+        request.dry_run = false
+        let failed = create_app("/work", request)
+        assert !failed.body.ok && failed.body.errors[0].code == "MISSING"
+        assert std.sys.Fs.list("/work")?.is_empty()
+    }
+}
+
+test "new refuses existing destinations, invalid vendoring and unsafe names before publishing" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.NoCompiler } {
+        local_fixture()?
+        std.sys.Fs.create_dir("/work/Blog")?
+        std.sys.write_text("/work/Blog/keep", "handwritten")?
+        let request = NewRequest { app: "blog", local: "/source/web", dry_run: true }
+        assert !create_app("/work", request).body.ok
+        assert std.sys.Fs.read_text("/work/Blog/keep")? == "handwritten"
+        request.app = "other"
+        std.sys.Fs.symlink("lib.blood", "/source/web/alias.blood")?
+        assert !create_app("/work", request).body.ok
+        request.local = "/missing"
+        assert !create_app("/work", request).body.ok
+        assert std.sys.Fs.list("/work")?.len() == 1
+        for name in ["../bad", "Blog", "fn", "a.b", "main"] {
+            assert dispatch(["new", name.clone(), "--local", "/source/web"]).action is .Print(_)
+        }
+    }
+}
+
+test "new CLI options are parsed before touching disk" {
+    let setup = dispatch(["new", "garden", "--local", "/libraries/web", "--dry-run", "--json"])
+    assert setup.json
+    let .New(request) = setup.action else { fail std.NotFound {} }
+    assert request.app == "garden" && request.local == "/libraries/web" && request.dry_run
+    assert dispatch(["new", "garden"]).action is .Print(_)
+    let files = bundled_app("garden")
+    for file in files { assert !file.content.contains("__APP__") }
+}

@@ -1,0 +1,54 @@
+namespace vamp_test
+
+priv fn app_invoke(exe: str, root: str, args: [str]) -> std.sys.Output
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(exe)
+    cmd.cwd = root.clone()
+    cmd.args = args.to_vec()
+    cmd.timeout_ns = 300_000_000_000
+    std.sys.Process.run_status(cmd)?
+}
+
+@timeout(ms: 900000)
+test "the installed vamp builds a clean independent app with offline styles and compact guidance" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "new-smoke")?
+        let work = temp.join("project space")?
+        std.sys.Fs.create_dir(work)?
+        let web = std.sys.Fs.resolve("web")?
+        let options: Vec<str> = ["new", "garden", "--local", web.clone(), "--json"]
+        let preview = options.clone()
+        preview.push("--dry-run")
+        let dry = app_invoke(bin, work, preview)?
+        std.r#test.assert_eq(dry.stdout, dry.status, .Code(0))
+        assert dry.stdout == app_invoke(bin, work, preview)?.stdout
+        assert std.sys.Fs.list(work)?.is_empty()
+        let missing = app_invoke(bin, work, ["new", "garden", "--local", "$work/missing", "--json"])?
+        assert missing.status != .Code(0) && std.sys.Fs.list(work)?.is_empty()
+        let applied = app_invoke(bin, work, options)?
+        std.r#test.assert_eq(applied.stdout, applied.status, .Code(0))
+        let planned = std.json.decode<CliResponse>(dry.stdout)?
+        let result = std.json.decode<CliResponse>(applied.stdout)?
+        assert std.json.encode(planned.data) == std.json.encode(result.data)
+        let app = "$work/garden"
+        let guide = std.sys.Fs.read_text("$app/AGENTS.md")?
+        assert guide.contains("vamp context") && guide.len() <= 2048
+        assert std.sys.Fs.read_text("$app/.agents/skills/vamp-app/SKILL.md")?.contains("name: vamp-app")
+        assert std.sys.Fs.read_text("$app/public/assets/vamp.css")? == std.sys.Fs.read_text("journal/public/assets/vamp.css")?
+        assert std.sys.Fs.exists("$app/package.lock")? && std.sys.Fs.exists("$app/.vamp/generators/new.json")?
+        assert !std.sys.Fs.exists("$app/:memory:")? && !std.sys.Fs.exists("$app/tmp")?
+        assert !std.sys.Fs.exists("$app/app/models/post.blood")?
+        assert app_invoke(bin, work, options)?.status != .Code(0)
+        assert std.sys.Fs.read_text("$app/AGENTS.md")? == guide
+        for command in ["check", "lint", "test", "build"] {
+            let run = app_invoke(bin, app, [command.clone(), "--json"])?
+            std.r#test.assert_eq(run.stdout, run.status, .Code(0))
+        }
+        assert std.sys.Fs.exists("$app/tmp/bin/garden")?
+        assert !std.sys.Fs.exists("$app/:memory:")?
+        assert std.sys.Fs.list(work)?.len() == 1
+    }
+}
