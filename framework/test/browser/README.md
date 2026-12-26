@@ -1,0 +1,13 @@
+# Night Journal browser tests
+
+Run this opt-in test from `framework/` with matching `chromium` and `chromedriver` executables on `PATH`.
+
+```sh
+VAMP_TEST_BROWSER=1 blood test --engine native test/browser/keyboard_tests.blood
+```
+
+Without the flag, Blood reports the browser test as skipped. With the flag, missing browser tools fail the test. Use a short temporary directory on Linux if Chromium reports that its socket path is too long.
+
+The test builds its own journal binary, migrates a fresh database and starts a local editor and ChromeDriver on OS-assigned loopback ports. It creates a disposable headless profile with scripts disabled. In light and dark modes it closes and reopens the form with Enter and Space, submits a blank title and checks that the open form focuses the invalid field. This tests the HTML fallback. It does not prove Wasm can access the DOM.
+
+Verified on Linux with Chromium and ChromeDriver 159.0.8154.112.
