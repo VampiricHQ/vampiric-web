@@ -20,6 +20,12 @@ Two bat wings fold into a V. The gap between the fangs and the pink drop keeps t
 
 The small version simplifies the inner teeth and rounds the drop. On a busy surface use the avatar with its own night background. For a README, use the [project banner](previews/project.png).
 
+## Pair the logo with pixel art
+
+The winged V identifies the project. The [castle](../site/art/castle.png) gives it a setting. Keep the mark, wordmark and developer icons smooth at every size. Reserve pixels for scenes, weather and reflected light. The lilac wings, pink drop and deep night sky make them feel related.
+
+On a thumbnail, put the wordmark and headline against a quiet stretch of sky. Keep the moon and clock tower clear. For a stream, use one [castle loop](https://github.com/maplepreneur/omarchy-vampiric-theme/blob/main/motion/README.md) behind still type. For a link preview, use the matching still. At browser-tab size use the small cut of the V on its own.
+
 ## Colour
 
 The colours come from the [Dracula palette](https://draculatheme.com/contribute). Use the [CSS variables](tokens.css) in a product surface. Put text and icons on Night. Use dark labels on bright buttons and underline links in prose.
