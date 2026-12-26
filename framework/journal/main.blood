@@ -24,12 +24,16 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
             return report(1, pending)?
         }
         try {
-            provide { sql.sqlite.Open(options.database, .{}) } {
+            provide { sql.sqlite.Open(options.database, .{ busy_ms: JOURNAL_BUSY_MS }) } {
                 if !schema_ready()? { return report(1, pending)? }
                 let css = std.sys.Fs.read_text("public/assets/vamp.css") ?? return report(1, "missing public/assets/vamp.css in journal directory")?
-                provide { std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.Random.Live } {
+                provide { std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Live,
+                          std.sys.Random.Live, std.tasks.PoolTasks } {
                     let signals = std.sys.Signals.open([.Int, .Term])?
                     defer { let _ = try signals.close() }
+                    let pool = http.WorkerPool.new(.{ workers: 1, offload: .{ max_in_flight: 4 } })
+                        ?? return report(1, "worker pool unavailable")?
+                    defer pool.release()
                     let (server, handle) = vamp_server.bind(.{ port: options.port }) ?? return report(1, "cannot bind journal loopback port")?
                     defer handle.release()
                     let config = try {
@@ -40,9 +44,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
                             return report(1, "cannot initialize editor")?
                         },
                     }
-                    provide { Journal(config), std.tasks.PoolTasks, http.Exchange.FromApp, http.Ticker.None,
-                              http.WorkerLane.None, http.SseHub.None, http.PipeLane.None } {
-                        vamp_server.serve(move server, signals)?
+                    config.workers = true
+                    provide { http.Ticker.None, http.WorkerLane.None, http.SseHub.None, http.PipeLane.None } {
+                        serve_journal(move server, signals, config, pool)?
                         0
                     }
                 }

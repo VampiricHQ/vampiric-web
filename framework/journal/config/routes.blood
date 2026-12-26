@@ -57,24 +57,23 @@ priv fn journal_routes(css: bool, editor: bool) -> Vec<Route> {
     routes
 }
 
-priv fn register_routes(mut router: http.RouterBuilder, routes: [Route]) fails { http.RouteConflict } {
+priv fn register_routes(mut router: http.RouterBuilder, routes: [Route], workers: bool = false) fails { http.RouteConflict } {
     let names: Vec<str> = []
     for row in routes {
         if names.contains(row.info.name) {
             fail .InvalidPattern { index: names.len(), path: row.info.pattern.clone(), reason: "duplicate route name" }
         }
         names.push(row.info.name.clone())
-        if row.method == .Post {
-            router.add(row.method, row.info.pattern, row.id, .{ max_body: .Some(vamp_web.MAX_FORM_BYTES) })?
-        } else {
-            router.add(row.method, row.info.pattern, row.id)?
-        }
+        let policy = http.RoutePolicy {}
+        if row.method == .Post { policy.max_body = .Some(vamp_web.MAX_FORM_BYTES) }
+        if workers && row.id != STYLESHEET { policy.body_plan = .Worker {} }
+        router.add(row.method, row.info.pattern, row.id, policy)?
     }
 }
 
 priv layer Journal(config: AppConfig): http.App needs { sql.Db, std.sys.Clock } {
     fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
-        register_routes(mut router, journal_routes(!config.css.is_empty(), config.editor is .Some))?
+        register_routes(mut router, journal_routes(!config.css.is_empty(), config.editor is .Some), config.workers)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -82,6 +81,8 @@ priv layer Journal(config: AppConfig): http.App needs { sql.Db, std.sys.Clock } 
         if req.route_id == STYLESHEET {
             return http.Response.text(200, config.css.clone()).with_header("Content-Type", "text/css; charset=utf-8")
         }
+        // Blood falls back to inline dispatch if a Worker route has no attached lane.
+        if config.workers { return record_failure(.Busy) }
         provide { InlineStore } { journal_action(req, config) }
     }
 }

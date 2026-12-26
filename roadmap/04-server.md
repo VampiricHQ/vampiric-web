@@ -39,9 +39,11 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 
 ## S03 Dispatch journal requests off the reactor
 
+- [x] Verified [worker dispatch](../framework/journal/README.md#worker-dispatch) and response parity. A held SQLite writer allowed ping, returned 503 on contention and committed on retry. Database reads and writes serialize.
+
 **Requires** S02
 
-**Files** `framework/web/server.blood`, `framework/web/http_worker.blood`, `framework/journal/main.blood`, `framework/journal/test/http_worker_tests.blood`
+**Files** `framework/server/server.blood`, `framework/server/http_worker.blood`, `framework/journal/main.blood`, `framework/journal/test/http_worker_tests.blood`
 
 1. Reuse S01's pool setup. Assign routes that do database, filesystem or CPU work to the worker lane. Keep cheap head checks and socket operations on the reactor. Pass an owned request and request-local context into the same action functions used by J03.
 2. Compile a minimal handler against the [SQLite layer](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/sql/sqlite/README.md#transactions-and-pooling). Scoped forks can share an open layer, but `sql.Db` lacks a shareable service declaration. If the worker cannot reach it, start a scoped task owning one database and send typed operations over a bounded channel with individual reply channels.

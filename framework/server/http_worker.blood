@@ -1,0 +1,15 @@
+namespace vamp_server
+
+/// Keep the pool alive until every admitted request has left the reactor.
+/// The caller allocates the pool before binding and releases it after this call.
+pub fn serve_workers(move server: http.BoundServer, signals: std.sys.SignalWatcher, pool: http.WorkerPool)
+    needs { http.Exchange, http.Ticker, http.SseHub, http.WorkerHandler, http.PipeLane,
+            std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError, http.RouteConflict } {
+    scope {
+        let workers = fork { pool.run() }
+        defer std.tasks.Task.join_ok(move workers)
+        defer pool.close()
+        provide { http.WorkerLane.FromPool(pool) } { serve(move server, signals)? }
+    }
+}
