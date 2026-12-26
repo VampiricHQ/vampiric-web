@@ -5,24 +5,6 @@ priv fn report(status: u8, message: str) -> u8 needs { std.sys.Stdio } fails { s
     status
 }
 
-priv fn run_server(move server: http.BoundServer, port: u16, signals: std.sys.SignalWatcher) -> u8
-    needs { http.Exchange, http.Ticker, http.SseHub, http.WorkerLane, http.PipeLane,
-            std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
-    fails { std.sys.IoError, http.RouteConflict } {
-    // Binding alone cannot detect a collision in the route table.
-    try {
-        let _ = http.compile_exchange()?
-        std.sys.Stdio.write_out_no_sigpipe("{\"event\":\"ready\",\"port\":$port}\n")?
-    } catch {
-        _ => {
-            server.close()
-            return report(1, "journal could not announce readiness")?
-        },
-    }
-    server.run_on_signals(signals)?
-    0
-}
-
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.is_empty() {
@@ -57,9 +39,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
                             return report(1, "cannot initialize editor")?
                         },
                     }
-                    provide { Journal(config), http.Exchange.FromApp, http.Ticker.None,
+                    provide { Journal(config), std.tasks.PoolTasks, http.Exchange.FromApp, http.Ticker.None,
                               http.WorkerLane.None, http.SseHub.None, http.PipeLane.None } {
-                        run_server(move server, handle.port(), signals)?
+                        vamp_server.serve(move server, signals)?
+                        0
                     }
                 }
             }
