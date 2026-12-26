@@ -70,3 +70,33 @@ test "failed commit rolls back publication without sending a refresh" {
         assert Observed.sent() == 0
     }
 }
+
+test "a dropped notification leaves the successful editor response and write intact" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(false), Journal(editor_fixture()) } {
+        seed_posts(false)?
+        let _ = editor_post("/editor/posts/42/publish", "token=test-token", 303)
+        assert post_for_editor(42)?.published
+        assert Observed.sent() == 1 && Observed.missed() == 1
+        assert Observed.valid() && Observed.visible()
+    }
+}
+
+test "queued writes finish commit and notify before the worker receives a reply" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true), std.tasks.PoolTasks } {
+        seed_posts(false)?
+        let queue = std.sync.Channel.new<StoreJob>(2)
+        defer queue.close_drain(drop_job)
+        scope {
+            let owner = fork { serve_store(queue) }
+            defer std.tasks.Task.join_ok(move owner)
+            defer queue.close()
+            provide { QueuedStore(queue) } {
+                let _ = Store.query(.Publish(42))?
+                assert Observed.sent() == 1 && Observed.visible()
+                let _ = Store.query(.Withdraw(42))?
+                assert Observed.sent() == 2 && !Observed.visible()
+                assert Observed.valid() && Observed.missed() == 0
+            }
+        }
+    }
+}
