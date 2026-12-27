@@ -68,6 +68,8 @@ Build one card at a time. Paths start at the repository root. Run `vamp` example
 
 ## B05 Render, preview and deliver mail
 
+**In progress** · [Local delivery](../framework/web/MAIL.md) records immediate and queued messages. The generator includes a fictional preview, escaped HTML, plain text and consent checks. The independent generated-app exercise is next.
+
 **Requires** B02 W01
 
 **Files** `framework/web/mail.blood`, `framework/web/mail_tests.blood`, `framework/vamp/mail.blood`, `framework/vamp/commands.blood`
