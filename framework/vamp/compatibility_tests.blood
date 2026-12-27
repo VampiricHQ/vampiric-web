@@ -23,6 +23,9 @@ test "compatibility reports the failing component and a local correction" {
         std.sys.write_text("/garden/$vendor", "Package {\n name: \"vamp_server\"\n version: \"9.9.9\"\n}")?
         let issue = compatibility_issue(app) ?? fail invalid_manifest(path, "server")
         assert issue.code == "VAMP_COMPAT_LIBRARY" && issue.path == .Some(vendor) && issue.hint is .Some(_)
+        std.sys.Fs.remove_tree("/garden/vendor")?
+        let missing = compatibility_issue(app) ?? fail invalid_manifest(path, "missing vendor")
+        assert missing.code == "VAMP_COMPAT_LIBRARY" && missing.path == .Some("vendor/vamp_web/package.blood")
         app.pin = "0.0.23"
         assert (compatibility_issue(app) ?? fail invalid_manifest(path, "toolchain")).code == "VAMP_COMPAT_BLOOD"
         let help = render(immediate(["docs", "compatibility"]))

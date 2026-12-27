@@ -116,3 +116,19 @@ test "unsafe requests require exact origin and the current form token even when 
         assert (try session_request(input)) is .Err(.Denied)
     }
 }
+
+test "safe requests recover a fresh session from an expired handle while unsafe ones still deny" {
+    let site = "https://local.test"
+    provide { TestSessions, TestTime, Sessions.Memory(.{}) } {
+        let stale = "vamp_session=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let recovered = session_request(.{ method: "GET", site: site.clone(), cookie: stale.clone() })?
+        assert recovered.handle != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let again = SessionRequest { method: "GET", site: site.clone(), cookie: "vamp_session=${recovered.handle}" }
+        assert session_request(again)?.handle == recovered.handle
+        let post = SessionRequest {
+            method: "POST", site: site.clone(), cookie: stale.clone(),
+            origin: .Some(site.clone()), form_token: .Some(recovered.form_token.clone()),
+        }
+        assert (try session_request(post)) is .Err(.Denied)
+    }
+}

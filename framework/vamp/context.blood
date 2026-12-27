@@ -209,6 +209,25 @@ priv fn detailed_context(app: Project, req: InspectRequest, index: vamp_web.Meta
         count += 1
         reply.body.data.truncated = .Some(count)
     }
+    if std.json.encode(reply.body).len() >= 2048 || render(reply).lines().len() > 12 {
+        // Routes alone could not restore the budget: page locations instead,
+        // keeping the cursor pointed at the first omitted location.
+        let focus = reply.body.data.focus ?? Focus { valid: false, test_argv: [] }
+        let shown = focus.locations.len()
+        let digest = std.enc.hex_str(std.crypto.sha256(stamp))
+        let start = 0u64
+        if req.cursor is .Some(token) {
+            if (try token.strip_prefix("v1-$digest-")) is .Ok(digits) { start = digits.parse_u64() ?? 0 }
+        }
+        while !focus.locations.is_empty() {
+            reply.body.data.focus = .Some(focus.clone())
+            if std.json.encode(reply.body).len() < 2048 && render(reply).lines().len() <= 12 { break }
+            let _ = focus.locations.pop() ?? break
+            focus.remaining += 1
+            focus.cursor = .Some("v1-$digest-${start + shown}")
+        }
+        reply.body.data.focus = .Some(focus)
+    }
     reply
 }
 
