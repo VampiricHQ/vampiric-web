@@ -1,0 +1,45 @@
+namespace journal
+
+test "publish and withdraw are separate token-checked writes and only the reader frame exposes visible stories" {
+    let host = "Host: 127.0.0.1:3000\r\n"
+    let headers = "${host}Origin: http://127.0.0.1:3000\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+    let config = AppConfig { editor: .Some(.{ host: "127.0.0.1:3000", token: "local" }) }
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(config, app_routes(true)) } {
+        let _ = sql.migrate(migrations())?
+        let draft = "title=First+snow&body=By+morning&token=local"
+        assert http.call(.Post, "/editor/posts", headers, "$draft&published=true").status == 400
+        assert http.call(.Post, "/editor/posts", headers, draft).status == 303
+        let show = "/posts/1"
+        let publish = "/editor/posts/1/publish"
+        assert http.call(.Get, show).status == 404
+        assert http.call(.Post, publish, headers, "token=invalid").status == 403
+        assert http.call(.Post, publish, headers, "token=local&id=2").status == 400
+        assert http.call(.Post, publish, headers, "token=local").status == 303
+        let full = http.call(.Get, show, host)
+        assert full.status == 200 && full.header("Cache-Control") == .Some("no-store")
+        let page = std.bytes.to_str(full.body.as_bytes())?
+        assert page.contains("data-vamp-visit=\"journal-v1\"") && !page.contains("data-vamp-stream")
+        assert page.contains("data-vamp-target=\"post_editor\"") && !page.contains("name=\"token\"")
+        let detail = http.call(.Get, show, "${host}Vamp-Frame: post_1\r\n")
+        let frame = std.bytes.to_str(detail.body.as_bytes())?
+        assert page.contains(frame) && frame.starts_with("<section id=\"post_1\" data-vamp-frame")
+        assert !frame.contains("data-vamp-editor") && !frame.contains("<main")
+        let reader = http.call(.Get, show, "Host: reader.test\r\n")
+        assert !std.bytes.to_str(reader.body.as_bytes())?.contains("/editor/")
+        let reject = http.call(.Post, "/editor/posts/1", "${headers}Vamp-Frame: post_editor\r\n", "title=++&body=%3Cice%3E&token=local")
+        let form = std.bytes.to_str(reject.body.as_bytes())?
+        assert reject.status == 422 && form.starts_with("<section id=\"post_editor\"") && !form.contains("<main")
+        assert form.contains("aria-invalid=\"true\"") && form.contains("Enter a title.") && form.contains("&lt;ice&gt;")
+        assert form.contains("data-vamp-action=\"withdraw\"") && !form.contains("data-vamp-action=\"publish\"")
+        assert post_for_editor(1)?.published
+        let save = http.call(.Post, "/editor/posts/1", headers, "title=Aurora&body=By+morning&token=local")
+        assert save.status == 303 && save.header("Location") == .Some("/editor/posts/1/edit")
+        let correction = post_for_editor(1)?
+        assert !correction.published && correction.title == "Aurora"
+        assert http.call(.Get, show).status == 404 && visible_posts(.None)?.is_empty()
+        assert http.call(.Post, publish, headers, "token=local").status == 303
+        assert http.call(.Get, show).status == 200
+        assert http.call(.Post, "/editor/posts/1/withdraw", headers, "token=local").status == 303
+        assert http.call(.Get, show).status == 404 && !post_for_editor(1)?.published
+    }
+}

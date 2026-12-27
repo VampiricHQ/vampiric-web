@@ -1,0 +1,95 @@
+namespace vamp_test
+
+// Disconnect the generated reader server before committing through a
+// separate HTML editor. Neither EventSource can receive the withdrawal.
+priv fn interactive_recovery(app: InteractiveApp, browser: DemoHost)
+    needs { std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Fs, std.r#test.Asserts, http.Client }
+    fails { std.sys.IoError, std.json.Bad, std.os.Errno, std.NotFound, http.ClientError,
+            http.InvalidHeader, vamp_browser.BrowserError } {
+    let home = std.r#test.TempDir.new_in("/tmp", "vamp-recovery")?
+    defer home.close_quiet()
+    let test_app = app.clone()
+    test_app.database = home.join("recovery.db")?
+    let list_home = home.join("list")?
+    let story_home = home.join("detail")?
+    std.sys.Fs.create_dir_mode(list_home, 448)?
+    std.sys.Fs.create_dir_mode(story_home, 448)?
+    let (first, list_origin) = start_webkit_driver(browser.driver, list_home, browser.directory)?
+    defer first.abort()
+    let list = webkit_session(mut first, list_origin, browser.host)?
+    defer { let _ = vamp_browser.webdriver("DELETE", list) ?? .Str("") }
+    let (second, story_origin) = start_webkit_driver(browser.driver, story_home, browser.directory)?
+    defer second.abort()
+    let story = webkit_session(mut second, story_origin, browser.host)?
+    defer { let _ = vamp_browser.webdriver("DELETE", story) ?? .Str("") }
+
+    let live = interactive_server(test_app, "live")?
+    defer live.abort()
+    let port = ready_port(mut live)?
+    let key = token(fetch(port, "/editor/posts/new", 200)?)?
+    let edit = "/editor/posts/1/edit"
+    assert submit(port, "/editor/posts", "token=$key&title=Aurora&body=Caf%C3%A9+%26+snow")? == edit
+    assert submit(port, "/editor/posts/1/publish", "token=$key")? == edit
+    open_live(list, port, "/posts")?
+    open_live(story, port, "/posts/1")?
+    let tabs = DemoTabs { list: list.clone(), detail: story.clone(), author: "", port, enhanced: true, live: true }
+    demo_reader_pair(tabs, true)?
+    demo_fresh(port, true)?
+    let list_header = vamp_browser.element(list, "header")?
+    let story_header = vamp_browser.element(story, "header")?
+
+    // Bind the second listener before stopping the first so it cannot
+    // accidentally acquire the same port during the outage.
+    let plain = interactive_server(test_app, "plain")?
+    defer plain.abort()
+    let other = ready_port(mut plain)?
+    assert other != port
+    let editor_key = token(fetch(other, edit, 200)?)?
+    stop(mut live)?
+    for session in [list.clone(), story.clone()] {
+        let _ = vamp_browser.webdriver("POST", "$session/timeouts", "{\"implicit\":5000}")?
+        let _ = vamp_browser.element(session, "main[data-vamp-live=retrying]")?
+        let _ = vamp_browser.webdriver("POST", "$session/timeouts", "{\"implicit\":0}")?
+    }
+    let report = DemoReport { mode: "recovery", startup_ns: 0 }
+    let start = std.sys.Clock.now()
+    assert submit(other, "/editor/posts/1/withdraw", "token=$editor_key")? == edit
+    demo_fresh(other, false)?
+    demo_action(mut report, mut plain, other, "withdraw offline", start, .Some(("/editor/posts/{id}/withdraw", 303)))?
+    stop(mut plain)?
+
+    let resumed = interactive_server(test_app, "live", port)?
+    defer resumed.abort()
+    assert ready_port(mut resumed)? == port
+    demo_reader_pair(tabs, false)?
+    live_text(list, "main[data-vamp-live=connected] #posts h1", "Posts")?
+    assert vamp_browser.webdriver("GET", "$story/title")? == .Str("Page not found · Night Journal")
+    // Inspect the browser's requests before any probe reads either page.
+    let streams = 0u64
+    let refreshed = false
+    let missing = false
+    for row in interactive_requests(mut resumed, port)? {
+        assert row.method == "GET"
+        if row.route == "/posts/events" && row.status == 200 { streams += 1 }
+        if row.route == "/posts" && row.status == 200 { refreshed = true }
+        if row.route == "/posts/{id}" && row.status == 404 { missing = true }
+    }
+    assert streams == 2 && refreshed && missing
+    demo_fresh(port, false)?
+
+    // A later publication must restore both readers without reloading.
+    let fresh = token(fetch(port, edit, 200)?)?
+    let again = std.sys.Clock.now()
+    assert submit(port, "/editor/posts/1/publish", "token=$fresh")? == edit
+    demo_reader_pair(tabs, true)?
+    live_text(story, "main[data-vamp-live=connected] #post_1 article h1", "Aurora")?
+    assert vamp_browser.webdriver("GET", "$story/title")? == .Str("Aurora · Night Journal")
+    assert vamp_browser.element(list, "header")? == list_header
+    assert vamp_browser.element(story, "header")? == story_header
+    demo_fresh(port, true)?
+    demo_action(mut report, mut resumed, port, "republish", again, .Some(("/editor/posts/{id}/publish", 303)))?
+    for session in [list.clone(), story.clone()] {
+        vamp_browser.navigate(session, "$session/url", "{\"url\":\"about:blank\"}")?
+    }
+    stop(mut resumed)?
+}

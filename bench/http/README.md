@@ -1,5 +1,8 @@
 # Night Journal HTTP smoke run
 
+For form feedback, reader convergence and CPU during a generated app
+journey, use the [three-mode browser exercise](interactive-journal.md).
+
 From this directory, run `blood check && blood lint && blood test`, then
 `blood run`. The package uses Blood 0.0.24. It builds a release binary of
 `../../framework/journal`, creates a private SQLite database per worker

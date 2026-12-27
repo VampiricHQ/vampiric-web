@@ -31,6 +31,14 @@ focus. It follows the reader link, uses browser back and forward, and checks
 the correction link, associated labels and control bounds at 390 and 1024
 pixel viewport widths.
 
+## Generated interactive Journal
+
+The [three-mode test](interactive_journal_tests.blood) creates a fresh
+app, compares its author and readers with and without enhancement, and
+exercises recovery. Use the [setup and measured run](../../../bench/http/interactive-journal.md)
+for the environment flags. An ordinary Chromium system run covers the
+HTML path. The optional live checks require the Linux WebKitGTK host.
+
 ## Generated app system checks
 
 With Blood 0.0.24, Chromium and its matching ChromeDriver on PATH, run this

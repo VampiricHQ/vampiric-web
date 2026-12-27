@@ -1,0 +1,25 @@
+priv fn post_document(title: str, target: str, req: http.Request, config: AppConfig, body: html.Html) -> http.Response
+    needs { vamp_web.AssetUrls } {
+    let reader_attrs = html.Attrs.new().set("id", target).flag("data-vamp-frame")
+    if config.sse { reader_attrs = reader_attrs.data("vamp-stream", "/posts/events") }
+    let edit = html.Html.empty()
+    let mount = html.Html.empty()
+    if target != "posts" && config.editor is .Some(local) && req.header("Host") == .Some(local.host.clone()) {
+        let key = target.strip_prefix("post_") ?? return http.Response.status(500)
+        let read = "/editor/posts/$key/edit"
+        edit = html"""
+            <a class="link" href="$read" data-vamp-target="post_editor">Edit</a>
+            """
+        mount = html"""
+            <div id="post_editor" data-vamp-editor data-vamp-read="$read"></div>
+            """
+    }
+    let section = html"<section $reader_attrs>$body$edit</section>"
+    let page = if req.header("Vamp-Frame") == .Some(target.clone()) {
+        move section
+    } else {
+        vamp_web.page_layout(title, "Night Journal", html"$section$mount", vamp_web.stylesheet_url(),
+                             .En, .Some("journal-v1")) ?? return http.Response.status(500)
+    }
+    http.Response.html(200, move page).with_header("Cache-Control", "no-store").with_header("Vary", "Vamp-Frame")
+}

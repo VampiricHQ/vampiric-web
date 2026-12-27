@@ -1,0 +1,113 @@
+namespace vamp_test
+
+// Exercise the ordinary create form even with the enhanced host installed.
+// Neither a failed client fetch nor a stale entry may replay the POST.
+priv fn fallback_submission(session: str, port: u16, file: str, blocked: bool)
+    needs { http.Client, std.sys.Clock, std.r#test.Asserts } fails { http.ClientError, vamp_browser.BrowserError } {
+    let origin = "http://127.0.0.1:$port"
+    demo_open(session, port, "/editor/posts/new")?
+    let header = vamp_browser.element(session, "header")?
+    let form = "#post_editor form[data-vamp-action=save][action='/editor/posts']"
+    let _ = vamp_browser.element(session, "$form input#title")?
+    if blocked {
+        client_elements(session, "$form[data-vamp-client='/assets/$file']", 1)?
+        let _ = behavior_output(session, "#feedback", "unavailable")?
+    } else {
+        client_elements(session, "[data-vamp-client], [data-vamp-behavior], [data-vamp-local], #feedback", 0)?
+    }
+    behavior_input_key(session, "$form input#title", "Aurora")?
+    behavior_input_key(session, "$form textarea#body", "Café & snow")?
+    frame_send(session, vamp_browser.element(session, "$form button[type=submit]")?, false)?
+    assert vamp_browser.webdriver("GET", "$session/url")? == .Str("$origin/editor/posts/1/edit")
+    assert vamp_browser.element(session, "header")? != header
+    let _ = vamp_browser.element(session, "$DEMO_SAVE input#title[value=Aurora]")?
+    let body = vamp_browser.element(session, "$DEMO_SAVE textarea#body")?
+    assert vamp_browser.webdriver("GET", "$session/element/$body/property/value")? == .Str("Café & snow")
+    if blocked { let _ = behavior_output(session, "#feedback", "unavailable")? }
+    else { client_elements(session, "[data-vamp-client], #feedback", 0)? }
+    frame_send(session, vamp_browser.element(session, "$DEMO_SAVE a[href='/posts']")?, false)?
+    assert vamp_browser.webdriver("GET", "$session/url")? == .Str("$origin/posts")
+    live_text(session, "#posts h1 + p", "No posts yet.")?
+    client_elements(session, "#post_1, [name=token], [data-vamp-client], #feedback", 0)?
+    demo_fresh(port, false)?
+    let list = fetch(port, "/posts", 200)?
+    assert !list.contains("Aurora") && !list.contains("Café") && !list.contains("name=\"token\"")
+}
+
+priv fn fallback_trial(app: InteractiveApp, browser: DemoHost, blocked: bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.r#test.Asserts, http.Client }
+    fails { std.sys.IoError, std.json.Bad, std.os.Errno, http.ClientError, vamp_browser.BrowserError, sql.Error } {
+    let home = std.r#test.TempDir.new_in("/tmp", "vamp-fallback")?
+    defer home.close_quiet()
+    let (driver, origin) = start_webkit_driver(browser.driver, home.path(), browser.directory)?
+    defer driver.abort()
+    let session = webkit_session(mut driver, origin, browser.host)?
+    defer { let _ = vamp_browser.webdriver("DELETE", session) ?? .Str("") }
+    let server = interactive_server(app, "visits")?
+    defer server.abort()
+    let port = ready_port(mut server)?
+    let label = if blocked { "blocked client" } else { "stale manifest" }
+    try {
+        fallback_submission(session, port, app.module, blocked)?
+    } catch {
+        vamp_browser.BrowserError.Unexpected(reason) => std.r#test.fail_msg("$label ($reason)"),
+        vamp_browser.BrowserError.Request(reason) => std.r#test.fail_msg("$label ($reason)"),
+        _ => ?,
+    }
+    let writes: Vec<(str, u16)> = []
+    let denied = 0u64
+    let styles = 0u64
+    for row in interactive_requests(mut server, port)? {
+        if row.method == "POST" { writes.push((row.route.clone(), row.status)) }
+        if row.route == "/assets/{file}" {
+            if row.status == 403 { denied += 1 }
+            else { assert row.status == 200; styles += 1 }
+        }
+    }
+    std.r#test.assert_eq(label, writes, [("/editor/posts", 303u16)])
+    std.r#test.assert_eq(label, styles, 1u64)
+    std.r#test.assert_eq(label, denied, if blocked { 2u64 } else { 0u64 })
+    stop(mut server)?
+    provide { sql.sqlite.Open(app.database, .{ busy_ms: 500 }) } {
+        assert sql"SELECT count(*) FROM posts".scalar<i64>()? == 1
+        assert sql"SELECT title FROM posts WHERE id=1 AND published=0".scalar<str>()? == "Aurora"
+        assert sql"SELECT body FROM posts WHERE id=1".scalar<str>()? == "Café & snow"
+    }
+}
+
+priv fn interactive_fallback(app: InteractiveApp, browser: DemoHost)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.r#test.Asserts, http.Client }
+    fails { std.sys.IoError, std.json.Bad, std.os.Errno, std.Malformed, http.ClientError, vamp_browser.BrowserError, sql.Error } {
+    let work = std.r#test.TempDir.new_in("/tmp", "vamp-asset-trial")?
+    defer work.close_quiet()
+    let scratch = work.join("journal")?
+    copy_workspace_sources(app.root, scratch)?
+    let _ = std.sys.Fs.copy_file_with("${app.root}/package.lock", "$scratch/package.lock", .{})?
+
+    // The listener preloads assets at boot. Deny just this module's URL
+    // after the editor has received a valid binding and fingerprint.
+    let endpoint = r#"    if info.name == "fingerprint" {"#
+    let guard = r#"    if info.name == "fingerprint" && req.param(0) == .Some("__FILE__") {
+        return http.Response.status(403).with_header("Cache-Control", "no-store")
+    }
+"#
+    let reject = guard.replace("__FILE__", app.module)
+    interactive_edit("$scratch/config/routes.blood", [(endpoint, "$reject$endpoint")])?
+    let denied = work.join("deny-client")?
+    let _ = scaffold_ok("blood", scratch, ["build", "journal.main", "--dev", "--frozen", "--slot", "h11-block", "-o", denied.clone()])?
+    fallback_trial(.{ root: app.root.clone(), executable: denied, module: app.module.clone(),
+                      database: work.join("denied.db")? }, browser, true)?
+
+    // Run the original executable with an obsolete manifest. The current
+    // Wasm is still on disk and CSS is valid. No client URL may be emitted.
+    let manifest = "public/assets/manifest.json"
+    let files = std.json.decode<PublishedAssets>(std.sys.Fs.read_text("${app.root}/$manifest")?)?
+    assert files.entries.len() == 2 && files.entries[0].logical == "vamp.css" && files.entries[1].file == app.module
+    for file in ["config/credentials.json", manifest.clone(), "public/assets/${files.entries[0].file}", "public/assets/${app.module}"] {
+        let _ = std.sys.Fs.copy_file_with("${app.root}/$file", "$scratch/$file", .{})?
+    }
+    let stale = "vamp-${std.enc.hex_str(std.crypto.sha256("previous client"))}.wasm"
+    interactive_edit("$scratch/$manifest", [(app.module.clone(), stale)])?
+    fallback_trial(.{ root: scratch, executable: app.executable.clone(), module: app.module.clone(),
+                      database: work.join("stale.db")? }, browser, false)?
+}

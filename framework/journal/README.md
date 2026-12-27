@@ -1,5 +1,10 @@
 # Night Journal
 
+To build Journal from a new scaffold, follow the [generated app exercise](../test/fixtures/interactive/README.md).
+It covers the explicit publication rule, server validation, optional
+title feedback and live readers. See [measured browser runs](../../bench/http/interactive-journal.md)
+for the three modes and their requirements.
+
 The journal keeps its own schema in [db/migrate/](db/migrate/) and registers each version in [db/migrations.blood](db/migrations.blood). Leave applied migrations intact. Add the next version to change the schema.
 
 Run the checks from `framework/`.

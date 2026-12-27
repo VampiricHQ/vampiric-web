@@ -1,0 +1,131 @@
+namespace vamp_test
+
+priv struct InteractiveApp { root: str, executable: str, module: str, database: str }
+
+priv fn interactive_fragment(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("test/fixtures/interactive/$name.blood.in")?
+}
+
+// These are the app author's edits, after the generators finish. Pin each
+// changed site so a scaffold change cannot silently skip a customization.
+priv fn interactive_edit(path: str, edits: [(str, str)]) needs { std.sys.Fs, std.r#test.Asserts }
+    fails { std.sys.IoError, std.Malformed } {
+    let source = std.sys.Fs.read_text(path)?
+    for (before, after) in edits {
+        std.r#test.assert_eq("unique edit in $path: $before", source.count(before), 1u64)
+        source = source.replace(before, after)
+    }
+    std.sys.write_text(path, source)?
+}
+
+priv fn interactive_views(root: str) needs { std.sys.Fs, std.r#test.Asserts }
+    fails { std.sys.IoError, std.Malformed } {
+    let path = "$root/app/views/posts.blood"
+    let document = r#"priv fn post_document(body: html.Html) -> http.Response needs { vamp_web.AssetUrls } {
+    let page = vamp_web.page_layout("Post", "journal", body, vamp_web.stylesheet_url()) ?? return http.Response.status(500)
+    http.Response.html(200, move page)
+}"#
+    let listing = r#"        ${reader_refresh("posts", "/posts")}
+        $content"#
+    let ordered = r#"        $content
+        <p>${items.len()} posts</p>
+        ${reader_refresh("posts", "/posts")}"#
+    let page = r#"    let page = vamp_web.page_layout(heading, "journal", form, vamp_web.stylesheet_url()) ?? return http.Response.status(500)"#
+    interactive_edit(path, [
+        (document, interactive_fragment("reader")?),
+        ("render_posts(items: [Post])", "render_posts(items: [Post], req: http.Request, config: AppConfig)"),
+        ("render_post(item: Post)", "render_post(item: Post, req: http.Request, config: AppConfig)"),
+        (r#""post_${item.id}") ??"#, r#""post_${item.id}", true) ??"#),
+        (r#"post_document(html"""
+        <h1"#, r#"post_document("Posts", "posts", req, config, html"""
+        <h1"#),
+        ("tracking-tight\">posts</h1>", "tracking-tight\">Posts</h1>"),
+        (listing, ordered),
+        (r#"post_document(html"""
+        <article id="post_${item.id}">"#, r#"post_document(item.title, "post_${item.id}", req, config, html"""
+        <article>"#),
+        (r#"href="/posts">All posts"#, r#"data-vamp-visit href="/posts">All posts"#),
+        ("invalid: str)", "invalid: str, hint: Option<str> = .None, published: bool = false)"),
+        (r#"attrs = html.Attrs.new().set("id", item.frame).flag("data-vamp-frame")"#, "attrs = html.Attrs.new()"),
+        ("Check this field.", "Enter a title."),
+        (r#"invalid == "title", local)"#, r#"invalid == "title", local, .ServerLine("Enter a title."))"#),
+        (r#"invalid == "body", local)"#, r#"invalid == "body", local, .ServerArea("Enter the body."))"#),
+        (r#"action="$action" $attrs"#, r#"action="$action" data-vamp-action="save" $attrs"#),
+        (page, interactive_fragment("editor")?),
+    ])?
+}
+
+priv fn interactive_policy(root: str) needs { std.sys.Fs, std.r#test.Asserts }
+    fails { std.sys.IoError, std.Malformed } {
+    bind_title_rule(root)?
+    interactive_edit("$root/app/models/post.blood", [
+        ("sql\"1 = 0\"", "sql\"published = 1\""),
+        (r#"UPDATE \"posts\" SET "#, r#"UPDATE \"posts\" SET published = 0, "#),
+        ("input.title.trim().is_empty()", "journal_rules.check_title(input.title) is .Blank"),
+        ("    pending.dispatch()\n    row\n}", "    pending.dispatch()\n    row\n}\n${interactive_fragment("publication")?}"),
+    ])?
+    let marker = "        ],\n"
+    interactive_edit("$root/config/routes/posts.blood", [
+        (marker, "${scaffold_fixture("endpoints")?}$marker"),
+        ("render_posts(rows)", "render_posts(rows, req, config)"),
+        ("render_post(row)", "render_post(row, req, config)"),
+    ])?
+    let editing = "    if action == \"posts_edit\""
+    let rejected = r#"PostError.Blank(field) => {
+            let published = false
+            if id is .Some(key) {
+                let previous = post_for_editor(key) ?? return http.Response.status(404)
+                published = previous.published
+            }
+            return posts_form(id, values, local.token, field, req.header("Vamp-Frame"), published)
+        }"#
+    interactive_edit("$root/app/controllers/posts.blood", [
+        (editing, "${interactive_fragment("transition")?}$editing"),
+        (r#"posts_form(id, values, local.token, "")"#, r#"posts_form(id, values, local.token, "", req.header("Vamp-Frame"), row.published)"#),
+        ("PostError.Blank(field) => return posts_form(id, values, local.token, field)", rejected),
+    ])?
+    interactive_edit("$root/config/app.blood", [("    workers: bool", "    sse: bool = false,\n    workers: bool")])?
+    interactive_edit("$root/main.blood", [("    config.workers = true", "    config.workers = true\n    config.sse = limits.sse")])?
+    interactive_edit("$root/config/workers.blood", [
+        ("            vamp_server.serve_workers(move server, signals, pool, .Some(limits))?", interactive_fragment("recording")?),
+    ])?
+    interactive_views(root)?
+    std.sys.write_text("$root/test/interactive_posts_tests.blood", interactive_fragment("posts_tests")?)?
+}
+
+priv fn interactive_app(cli: str, parent: str) -> InteractiveApp
+    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let root = "$parent/journal"
+    let web = std.sys.Fs.resolve("web")?
+    let _ = scaffold_ok(cli, parent, ["new", "journal", "--local", web, "--json"])?
+    let steps: Vec<Vec<str>> = [
+        ["generate", "scaffold", "Post", "title:str", "body:str", "published:bool=false", "--json"],
+        ["generate", "stream", "Post", "--json"],
+        ["generate", "behavior", "TitleFeedback", "--resource", "Post", "--json"],
+    ]
+    for args in steps {
+        let preview = args.clone()
+        preview.push("--dry-run")
+        let plan = scaffold_ok(cli, root, preview)?
+        assert plan == scaffold_ok(cli, root, args)?
+    }
+    interactive_policy(root)?
+    let module = behavior_module(cli, root, "1")?
+    let _ = scaffold_ok(cli, root, ["check", "--json"])?
+    let _ = scaffold_ok(cli, root, ["test", "test/interactive_posts_tests.blood"])?
+    let executable = "$parent/interactive-journal"
+    let _ = scaffold_ok("blood", root, ["build", "journal.main", "--frozen", "--dev", "--slot", "h11-app", "-o", executable.clone()])?
+    InteractiveApp { root, executable, module, database: "$parent/interactive.sqlite3" }
+}
+
+priv fn interactive_server(app: InteractiveApp, mode: str, port: u16 = 0) -> std.sys.IoChild
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    assert mode == "plain" || mode == "visits" || mode == "live"
+    let _ = scaffold_ok(app.executable, app.root, ["db", "migrate", "--database", app.database.clone()])?
+    let cmd = std.sys.command(app.executable)
+    cmd.cwd = app.root.clone()
+    cmd.args = ["server", "--database", app.database.clone(), "--port", "$port", "--editor",
+                "--workers", "2", "--max-in-flight", "8", "--realtime", if mode == "live" { "sse" } else { "off" }]
+    cmd.timeout_ns = 600_000_000_000
+    std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+}
