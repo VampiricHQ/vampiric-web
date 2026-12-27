@@ -17,6 +17,20 @@ From the framework workspace run `blood test --engine native server/server_tests
 The suite exercises invalid routes, early stop, bounded bodies and graceful and
 forced shutdown on real sockets. The journal smoke test covers app-level restart.
 
+## Database action handoff
+
+Generated applications give each database task its own connection and use
+a bounded queue. By the time `ActionWorkers` runs, Blood's HTTP worker has a
+single-use request detached from the socket. The worker transfers that request
+to the database task in one move. Headers, route parameters and body spans
+stay with their original byte buffer. The final owner wipes it on completion
+or discard. A closed or full queue returns 503 with `Retry-After: 1`.
+
+Run `blood test --engine native server/action_worker_tests.blood` in
+`framework/`. The test checks a route parameter, small and large bodies,
+release of the sender's allocation and refusal after close. This removes one
+copy between tasks. HTTP parsing and response serialization still have costs.
+
 ## Parallel listeners for short requests
 
 Use `bind_reactors` for a stateless, nonblocking `http.Exchange`. A listener

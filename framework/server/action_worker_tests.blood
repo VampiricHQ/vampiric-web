@@ -11,7 +11,13 @@ priv layer Echo: http.App {
 
 priv layer Proxy(queue: std.sync.Channel<ActionJob>): http.App {
     fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } { router.add(.Post, "/posts/{id}", 11)? }
-    fn handle(mut req: http.Request) -> http.Response { dispatch_action(queue, req) }
+    fn handle(mut req: http.Request) -> http.Response {
+        let response = dispatch_action(queue, mut req)
+        // A worker owns a single-use request. Retaining the full allocation here
+        // means another copy was sent to the application.
+        if req.rx.cap() != 0 { return http.Response.status(500) }
+        response
+    }
 }
 
 test "a worker transfers a bounded independent request and stops accepting work after close" {
@@ -26,6 +32,10 @@ test "a worker transfers a bounded independent request and stops accepting work 
                 let first = http.call(.Post, "/posts/7", "", "title=Fresh")
                 assert first.status == 200
                 assert first.body is .Text(value) && value == "title=Fresh"
+                let payload = "field=value"
+                for _ in 0..14 { payload.push(payload.clone()) }
+                let large = http.call(.Post, "/posts/7", "", payload)
+                assert large.status == 200 && large.body is .Text(received) && received == payload
                 queue.close()
                 assert http.call(.Post, "/posts/7", "", "title=Fresh").status == 503
             }
