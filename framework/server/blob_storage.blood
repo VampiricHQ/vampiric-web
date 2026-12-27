@@ -1,0 +1,91 @@
+namespace vamp_server
+
+pub shareable service BlobStorage {
+    fn put(key: str, bytes: [u8]) fails { vamp_web.StorageIssue }
+    fn read(key: str) -> Vec<u8> from {} fails { vamp_web.StorageIssue }
+    fn remove(key: str) fails { vamp_web.StorageIssue }
+}
+
+pub fn new_blob_key() -> str needs { std.sys.Random } fails { vamp_web.StorageIssue } {
+    std.enc.hex_str(std.sys.Random.bytes(24) ?? fail vamp_web.StorageIssue.Provider)
+}
+
+priv struct BlobObject { key: str, bytes: Vec<u8> }
+priv struct BlobBook { rows: Vec<BlobObject> = [] }
+
+priv fn drop_blobs(move state: std.sync.Mutex<BlobBook>) {
+    let _ = std.sync.Mutex.into_inner<BlobBook>(move state)
+}
+
+pub layer BlobStorage.Memory: BlobStorage {
+    let state: std.sync.Mutex<BlobBook> = std.sync.Mutex.new(BlobBook {})
+    defer drop_blobs(move state)
+
+    fn put(key: str, bytes: [u8]) fails { vamp_web.StorageIssue } {
+        if !vamp_web.storage_key(key) { fail .Key }
+        if bytes.len() > vamp_web.MAX_UPLOAD_BYTES { fail .TooLarge }
+        let added = std.sync.Mutex.with<BlobBook, bool>(state, |mut book: BlobBook| -> bool {
+            for item in book.rows { if item.key == key { return false } }
+            book.rows.push(.{ key: key.clone(), bytes: bytes.to_vec() })
+            true
+        })
+        if !added { fail .Key }
+    }
+    fn read(key: str) -> Vec<u8> fails { vamp_web.StorageIssue } {
+        if !vamp_web.storage_key(key) { fail .Key }
+        let found = std.sync.Mutex.with<BlobBook, Option<Vec<u8>>>(state, |mut book: BlobBook| -> Option<Vec<u8>> {
+            for item in book.rows { if item.key == key { return .Some(item.bytes.clone()) } }
+            .None
+        })
+        found ?? fail vamp_web.StorageIssue.Unavailable
+    }
+    fn remove(key: str) fails { vamp_web.StorageIssue } {
+        if !vamp_web.storage_key(key) { fail .Key }
+        std.sync.Mutex.with<BlobBook, ()>(state, |mut book: BlobBook| {
+            for i in 0..book.rows.len() {
+                if book.rows[i].key == key { let _ = book.rows.swap_remove(i) ?? return; break }
+            }
+        })
+    }
+}
+
+/// The trusted root is the application directory, never a path from an upload.
+priv fn disk_object(root: str, key: str) -> str needs { std.sys.Fs } fails { vamp_web.StorageIssue } {
+    if !vamp_web.storage_key(key) { fail .Key }
+    let directory = std.path.join(root, "storage")
+    if !(std.sys.Fs.exists(directory) ?? fail vamp_web.StorageIssue.Provider) {
+        // Another worker may create the directory concurrently.
+        if (try std.sys.Fs.create_dir_mode(directory, 448)) is .Err(_) &&
+            !(std.sys.Fs.exists(directory) ?? false) { fail .Provider }
+    }
+    let info = std.sys.Fs.lstat(directory) ?? fail vamp_web.StorageIssue.Provider
+    if info.kind != .Dir { fail .Provider }
+    std.path.join(directory, key)
+}
+
+pub layer BlobStorage.Disk(root: str): BlobStorage needs { std.sys.Fs } {
+    fn put(key: str, bytes: [u8]) fails { vamp_web.StorageIssue } {
+        if bytes.len() > vamp_web.MAX_UPLOAD_BYTES { fail .TooLarge }
+        let path = disk_object(root, key)?
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384)
+            ?? fail vamp_web.StorageIssue.Provider
+        defer std.sys.Fs.close_quiet(move fd)
+        errdefer { let _ = try std.sys.Fs.remove(path) }
+        std.sys.Fs.write_all(fd, bytes) ?? fail vamp_web.StorageIssue.Provider
+    }
+    fn read(key: str) -> Vec<u8> fails { vamp_web.StorageIssue } {
+        let path = disk_object(root, key)?
+        let data = std.sys.Fs.read_regular_bounded_nofollow(path, vamp_web.MAX_UPLOAD_BYTES)
+            ?? fail vamp_web.StorageIssue.Provider
+        data.view_of().to_vec()
+    }
+    fn remove(key: str) fails { vamp_web.StorageIssue } {
+        let path = disk_object(root, key)?
+        try {
+            std.sys.Fs.remove(path)?
+        } catch {
+            std.sys.IoError { kind: .NotFound, .. } => return,
+            _ => fail vamp_web.StorageIssue.Provider,
+        }
+    }
+}
