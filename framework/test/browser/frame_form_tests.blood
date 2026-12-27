@@ -1,0 +1,209 @@
+namespace vamp_test
+
+priv const FRAME_BODY: str = "Café <ice> & rain + 5%\n\nSnow %0A"
+priv const FRAME_ESCAPED: str = "Café &lt;ice&gt; &amp; rain + 5%\n\nSnow %0A"
+priv const FRAME_STORED: str = "Café <ice> & rain + 5%\r\n\r\nSnow %0A"
+priv const FRAME_HTML: str = "Café &lt;ice&gt; &amp; rain + 5%\r\n\r\nSnow %0A"
+
+@derive(std.Json)
+priv struct FrameTrace { method: str, route: str, status: u16 }
+
+priv fn frame_send(session: str, node: str, enhance: bool, keys: str = "")
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let action = if keys.is_empty() { "click" } else { "value" }
+    let command = "$session/element/$node/$action"
+    let payload = if keys.is_empty() { "{}" } else { "{\"text\":\"$keys\"}" }
+    if enhance {
+        let _ = vamp_browser.webdriver("POST", command, payload)?
+    } else {
+        vamp_browser.navigate(session, command, payload)?
+    }
+}
+
+priv fn frame_shell(session: str, header: str, port: u16, enhance: bool)
+    needs { http.Client } fails { http.ClientError, vamp_browser.BrowserError } {
+    let current = vamp_browser.element(session, "header")?
+    if enhance && header != current {
+        fail vamp_browser.BrowserError.Unexpected("in-place editing replaced the original header")
+    }
+    if !enhance && header == current {
+        fail vamp_browser.BrowserError.Unexpected("plain editing kept the original header")
+    }
+    client_elements(session, "#post_editor", 1)?
+    if enhance && vamp_browser.webdriver("GET", "$session/url")? != .Str("http://127.0.0.1:$port/posts/1") {
+        fail vamp_browser.BrowserError.Unexpected("frame editing should retain the story URL")
+    }
+}
+
+// Use a list read as an ordered checkpoint in the server logs. It also
+// verifies current reader visibility after every successful or rejected POST.
+priv fn frame_writes(mut server: std.sys.IoChild, port: u16, expected: str, status: u16, published: bool)
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, std.sys.IoError, std.json.Bad } {
+    let list = fetch(port, "/posts", 200)?
+    assert list.contains("href=\"/posts/1\"") == published
+    let bytes = std.bytes.Bytes.new()
+    let marker = "\"route\":\"/posts\""
+    while bytes.len() < 32_768 {
+        if server.read_stderr_within(mut bytes, 3_000_000_000)? == 0 { break }
+        let lines = bytes.to_str() ?? ""
+        if lines.contains(marker) && lines.ends_with("\n") { break }
+    }
+    let trace = bytes.to_str() ?? ""
+    assert trace.contains(marker) && trace.ends_with("\n")
+    let writes: Vec<(str, u16)> = []
+    for line in trace.lines() {
+        if !line.contains("\"method\":\"POST\"") { continue }
+        let row = std.json.decode<FrameTrace>(line)?
+        writes.push((row.route.clone(), row.status))
+    }
+    std.r#test.assert_eq("one POST before the next reader checkpoint", writes, [(expected.clone(), status)])
+}
+
+priv fn frame_sequence(session: str, port: u16, mut server: std.sys.IoChild, enhance: bool, mut phase: str) -> str
+    needs { http.Client, std.sys.Clock, std.r#test.Asserts }
+    fails { http.ClientError, vamp_browser.BrowserError, std.sys.IoError, std.json.Bad } {
+    let url = "http://127.0.0.1:$port/posts/1"
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$url\"}")?
+    let header = vamp_browser.element(session, "header")?
+    let _ = vamp_browser.element(session, "#post_editor[data-vamp-editor][data-vamp-read='/editor/posts/1/edit']")?
+    let edit = vamp_browser.element(session, "#post_1 a[data-vamp-target=post_editor]")?
+    phase = "open editor"
+    frame_send(session, edit, enhance)?
+    let withdraw = "#post_editor form[data-vamp-action=withdraw][action='/editor/posts/1/withdraw'] button[type=submit]"
+    let publish = "#post_editor form[data-vamp-action=publish][action='/editor/posts/1/publish'] button[type=submit]"
+    let save = "#post_editor form[data-vamp-action=save][action='/editor/posts/1']"
+    let button = vamp_browser.element(session, withdraw)?
+    frame_shell(session, header, port, enhance)?
+    phase = "withdraw"
+    frame_send(session, button, enhance)?
+    phase = "withdrawn controls"
+    let _ = vamp_browser.element(session, publish)?
+    phase = "withdrawn read"
+    frame_shell(session, header, port, enhance)?
+    assert !fetch(port, "/posts/1", 404)?.contains("Winter sky")
+    frame_writes(mut server, port, "/editor/posts/{id}/withdraw", 303, false)?
+
+    phase = "edit draft"
+    let title = vamp_browser.element(session, "$save input#title")?
+    let body = vamp_browser.element(session, "$save textarea#body")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$title/clear")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$body/clear")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$body/value", "{\"text\":\"Café <ice> & rain + 5%\\uE007\\uE007Snow %0A\"}")?
+    std.r#test.assert_eq("typed multiline value", vamp_browser.webdriver("GET", "$session/element/$body/property/value")?, .Str(FRAME_BODY.clone()))
+    phase = "reject title"
+    frame_send(session, vamp_browser.element(session, "$save button[type=submit]")?, enhance)?
+    phase = "invalid state"
+    let invalid = vamp_browser.element(session, "$save input#title[aria-invalid=true]")?
+    let error = vamp_browser.element(session, "$save #title-error")?
+    let _ = vamp_browser.element(session, "$save [role=alert] a[href='#title']")?
+    assert vamp_browser.webdriver("GET", "$session/element/$error/text")? == .Str("Enter a title.")
+    let focused = vamp_browser.element_id(vamp_browser.webdriver("GET", "$session/element/active")?)?
+    if focused != invalid { fail vamp_browser.BrowserError.Unexpected("invalid title did not receive focus") }
+    let preserved = vamp_browser.element(session, "$save textarea#body")?
+    std.r#test.assert_eq("rejected multiline value", vamp_browser.webdriver("GET", "$session/element/$preserved/property/value")?, .Str(FRAME_BODY.clone()))
+    let source = vamp_browser.webdriver("GET", "$session/element/$preserved/property/innerHTML")?
+    assert (source.as_str() ?? "").ends_with(FRAME_ESCAPED)
+    frame_shell(session, header, port, enhance)?
+    let old = fetch(port, "/editor/posts/1/edit", 200)?
+    assert old.contains("Winter sky") && old.contains("Original draft") && !old.contains("Snow %0A")
+    frame_writes(mut server, port, "/editor/posts/{id}", 422, false)?
+
+    // Two Enter presses arrive in one driver command while the first save
+    // owns the frame. The unenhanced browser performs one ordinary navigation.
+    let keys = if enhance { "Aurora\\uE007\\uE007" } else { "Aurora\\uE007" }
+    phase = "correct title"
+    frame_send(session, invalid, enhance, keys)?
+    phase = "corrected state"
+    let _ = vamp_browser.element(session, "$save input#title[value='Aurora']:not([aria-invalid=true])")?
+    let ready = vamp_browser.element(session, publish)?
+    frame_shell(session, header, port, enhance)?
+    let corrected = fetch(port, "/editor/posts/1/edit", 200)?
+    assert corrected.contains("Aurora") && corrected.contains(FRAME_HTML) && !corrected.contains("<ice>")
+    assert !fetch(port, "/posts/1", 404)?.contains("Aurora")
+    frame_writes(mut server, port, "/editor/posts/{id}", 303, false)?
+    phase = "publish"
+    frame_send(session, ready, enhance)?
+    let _ = vamp_browser.element(session, withdraw)?
+    frame_shell(session, header, port, enhance)?
+    let published = fetch(port, "/posts/1", 200)?
+    assert published.contains("Aurora") && published.contains(FRAME_HTML) && !published.contains("<ice>")
+    frame_writes(mut server, port, "/editor/posts/{id}/publish", 303, true)?
+    published
+}
+
+priv fn frame_journey(driver_path: str, bin: str, db: str, host: str, extension: str, enhance: bool) -> str
+    needs { std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client, std.r#test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, std.os.Errno, http.ClientError, vamp_browser.BrowserError, sql.Error } {
+    let migrate = std.sys.Process.run_status(journal_command(bin, ["db", "migrate", "--database", db.clone()]))?
+    std.r#test.assert_eq(migrate.stderr, migrate.status, .Code(0))
+    provide { sql.sqlite.Open(db, .{ busy_ms: 500 }) } {
+        let _ = sql"INSERT INTO posts (id, title, body, published) VALUES (1, 'Winter sky', 'Original draft', 1)".exec()?
+        let _ = sql"CREATE TABLE observed_updates (published INTEGER NOT NULL)".exec()?
+        let _ = sql"CREATE TRIGGER observe_edits AFTER UPDATE ON posts
+                    BEGIN INSERT INTO observed_updates VALUES (NEW.published); END".exec()?
+    }
+    let home = std.r#test.TempDir.new_in("/tmp", "vamp-frame-home")?
+    defer home.close_quiet()
+    let (driver, endpoint) = start_webkit_driver(driver_path, home.path(), extension)?
+    defer driver.abort()
+    let session = webkit_session(mut driver, endpoint, host)?
+    let server = launch(bin, db, true, true)?
+    defer server.abort()
+    let port = ready_port(mut server)?
+    let failure: Option<str> = .None
+    let phase = "story"
+    let displayed = try {
+        frame_sequence(session, port, mut server, enhance, mut phase)?
+    } catch {
+        vamp_browser.BrowserError.Unexpected(reason) => { failure = .Some(reason.clone()); "" },
+        vamp_browser.BrowserError.Request(reason) => { failure = .Some(reason.clone()); "" },
+        _ => ?,
+    }
+    let _ = vamp_browser.webdriver("DELETE", session)?
+    stop(mut server)?
+    if failure is .Some(reason) {
+        let mode = if enhance { "enhanced" } else { "native" }
+        let detail = if reason.is_empty() { "expected editor state was missing" } else { reason.clone() }
+        std.r#test.fail_msg("$mode editor failed at $phase ($detail)")
+    }
+    provide { sql.sqlite.Open(db, .{ busy_ms: 500 }) } {
+        assert sql"SELECT COUNT(*) FROM observed_updates".scalar<i64>()? == 3
+        assert sql"SELECT SUM(published) FROM observed_updates".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM posts".scalar<i64>()? == 1
+        assert sql"SELECT title FROM posts WHERE id = 1 AND published = 1".scalar<str>()? == "Aurora"
+        assert sql"SELECT body FROM posts WHERE id = 1".scalar<str>()? == FRAME_STORED
+    }
+    displayed
+}
+
+@timeout(ms: 900_000)
+test "WebKit frame edits and native Journal forms make the same four POSTs and three persisted updates" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        if std.sys.Env.var("VAMP_TEST_WEBKIT") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_WEBKIT=1 to compare native and in-place Journal editing")
+        }
+        let driver = std.sys.which("WebKitWebDriver", .BinaryOnly) ?? ""
+        if driver.is_empty() || std.sys.Env.var("DISPLAY") is .None {
+            std.r#test.fail_msg("VAMP_TEST_WEBKIT=1 needs WebKitWebDriver on PATH and a private X display")
+        }
+        let temp = std.r#test.TempDir.new_in("/tmp", "vamp-frames")?
+        defer temp.close_quiet()
+        let bin = temp.join("journal")?
+        let host = temp.join("vamp-webkit")?
+        let empty = temp.join("native")?
+        let extension = temp.join("enhanced")?
+        std.sys.Fs.create_dir(empty)?
+        std.sys.Fs.create_dir(extension)?
+        build_example("journal.main", bin, "frames-journal")?
+        webkit_build("vamp_webkit_host.main", host, false, "frame-host")?
+        webkit_build("vamp_host_extension.main", "$extension/libvamp.so", true, "frame-host")?
+        let native = frame_journey(driver, bin, temp.join("native.db")?, host, empty, false)?
+        let enhanced = frame_journey(driver, bin, temp.join("enhanced.db")?, host, extension, true)?
+        assert native == enhanced
+    }
+}

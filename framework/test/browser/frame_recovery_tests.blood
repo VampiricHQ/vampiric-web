@@ -1,0 +1,232 @@
+namespace vamp_test
+
+// Same editor target and routes on both mounts. A late reply cannot be
+// distinguished by its URL, frame name, field names or document identity.
+priv const RECOVERY_PAGE: str = """
+    <!doctype html><html lang="en"><head><meta charset="utf-8">
+      <title>Snow · Night Journal</title>
+      <link rel="stylesheet" href="/assets/vamp.css"><link rel="icon" href="data:,">
+    </head><body><header>Night Journal</header>
+      <main id="content" tabindex="-1" data-vamp-visit="journal-v1">
+        <section id="post_1" data-vamp-frame><h1>Snow</h1>
+          <a id="refresh" data-vamp-visit href="/posts/1">Refresh reader</a>
+          <a id="edit" data-vamp-target="post_editor" href="/editor/posts/1/edit">Edit</a>
+        </section>
+        <div id="post_editor" data-vamp-editor data-vamp-read="/editor/posts/1/edit"></div>
+      </main>
+    </body></html>
+    """
+
+priv fn recovery_form(title: str, invalid: bool = false) -> str {
+    let marker = if invalid { "aria-invalid=\"true\"" } else { "" }
+    """
+        <section id="post_editor" data-vamp-frame data-vamp-read="/editor/posts/1/edit">
+          <form method="post" data-vamp-action="save" action="/editor/posts/1">
+            <input name="token" type="hidden" value="fixture">
+            <label for="title">Title</label>
+            <input id="title" name="title" value="$title" $marker>
+            <textarea id="body" name="body">Text</textarea>
+            <button type="submit">Save</button>
+          </form>
+        </section>
+        """
+}
+
+priv shareable service FrameRecovery {
+    fn waiting() -> bool
+    fn release()
+    fn delivered() -> bool
+}
+
+priv layer RecoveryPages(requests: std.sync.Channel<u32>): http.Exchange, FrameRecovery {
+    let writes: std.sync.Atomic<u8> = std.sync.Atomic.new<u8>(0)
+    let held: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    let released: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    let finished: std.sync.WaitFlag = std.sync.WaitFlag.new()
+
+    fn waiting() -> bool { held.wait_cancel(.Some(3_000_000_000)) }
+    fn release() { released.notify_all() }
+    fn delivered() -> bool { finished.wait_cancel(.Some(3_000_000_000)) }
+
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add_with_plan(.Get, "/posts/1", 1, .Discard)?
+        router.add_with_plan(.Get, "/editor/posts/1/edit", 2, .Discard)?
+        router.add_with_plan(.Post, "/editor/posts/1", 3, .Buffer { max_bytes: .Some(1024) })?
+        router.add_with_plan(.Get, "/assets/vamp.css", 4, .Discard)?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id == 4 {
+            return .Reply(http.Response.text(200, "header{display:block}").with_header("Content-Type", "text/css"))
+        }
+        if requests.try_send(meta.route_id) is .Err(_) { return .Reply(http.Response.status(503)) }
+        if meta.route_id == 1 {
+            return .Reply(http.Response.text(200, RECOVERY_PAGE.clone())
+                .with_header("Content-Type", "text/html; charset=utf-8").with_header("Cache-Control", "no-store"))
+        }
+        if req.header("Vamp-Frame") != .Some("post_editor") { return .Reply(http.Response.status(400)) }
+        let count = writes.load(.Acquire)
+        if meta.route_id == 2 {
+            let title = if count == 0 { "Before" } else { "Saved" }
+            return .Reply(http.Response.text(200, recovery_form(title))
+                .with_header("Content-Type", "text/html; charset=utf-8").with_header("Cache-Control", "no-store"))
+        }
+        if meta.route_id != 3 { return .Reply(http.Response.status(404)) }
+        let body = std.bytes.to_str(req.body_bytes()) ?? ""
+        if count == 0 {
+            if body != "token=fixture&title=Saved&body=Text" { return .Reply(http.Response.status(400)) }
+            writes.store(1, .Release)
+            return .Abort
+        }
+        if count == 1 {
+            if body != "token=fixture&title=&body=Text" { return .Reply(http.Response.status(400)) }
+            writes.store(2, .Release)
+            let head = http.ResponseHead { status: 422 }
+                .with_header("Content-Type", "text/html") ?? return .Abort
+            return .Pull { head, flight: http.FlightId.new(1) }
+        }
+        .Reply(http.Response.status(403))
+    }
+
+    fn pull(_meta: http.RequestMeta, _flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        held.notify_all()
+        if !released.is_set() { return .Wait }
+        out.push_str(recovery_form("Late", true))
+        .Done
+    }
+
+    fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) {
+        if meta.route_id == 3 && released.is_set() && reason == .Closed { finished.notify_all() }
+    }
+}
+
+priv fn recovery_click(session: str, selector: str)
+    needs { http.Client } fails { http.ClientError, vamp_browser.BrowserError } {
+    let id = vamp_browser.element(session, selector)?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$id/click")?
+}
+
+priv fn recover_frames(session: str, port: u16, handle: http.ServerHandle, requests: std.sync.Channel<u32>)
+    needs { http.Client, std.sys.Clock, FrameRecovery } fails { http.ClientError, vamp_browser.BrowserError } {
+    let url = "http://127.0.0.1:$port/posts/1"
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$url\"}")?
+    let header = vamp_browser.element(session, "header")?
+    let save = "#post_editor button[type=submit]"
+    let stored = "#post_editor input#title[value=Saved]"
+    recovery_click(session, "#edit")?
+    let first = vamp_browser.element(session, "#post_editor input#title[value=Before]")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$first/clear")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$first/value", "{\"text\":\"Saved\"}")?
+    recovery_click(session, save)?
+    let back = "#post_editor[aria-busy=false] [role=alert] a[data-vamp-readback='/editor/posts/1/edit']"
+    let _ = vamp_browser.element(session, back)?
+    if !saw_only(requests, [1, 2, 3]) { fail vamp_browser.BrowserError.Unexpected("lost response triggered another request") }
+    // A second Save while the result is unknown must never replay the POST.
+    recovery_click(session, "$save:enabled")?
+    recovery_click(session, back)?
+    let confirmed = vamp_browser.element(session, stored)?
+    if confirmed == first || !saw_only(requests, [2]) {
+        fail vamp_browser.BrowserError.Unexpected("expected one manual read-back of the committed change")
+    }
+    frame_shell(session, header, port, true)?
+
+    // Leave the 422 body unread until the reader and editor have both
+    // been replaced. A new editor at the exact same URL owns the next draft.
+    let _ = vamp_browser.webdriver("POST", "$session/element/$confirmed/clear")?
+    recovery_click(session, save)?
+    if !FrameRecovery.waiting() { fail vamp_browser.BrowserError.Unexpected("the rejected save never reached the gate") }
+    let _ = vamp_browser.element(session, "#post_editor[aria-busy=true] button:disabled")?
+    recovery_click(session, "#refresh")?
+    let _ = vamp_browser.element(session, "#post_editor[data-vamp-editor]")?
+    recovery_click(session, "#edit")?
+    let fresh = vamp_browser.element(session, stored)?
+    if fresh == confirmed || !saw_only(requests, [3, 1, 2]) {
+        fail vamp_browser.BrowserError.Unexpected("expected a replacement reader and fresh editor")
+    }
+    let _ = vamp_browser.webdriver("POST", "$session/element/$fresh/clear")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$fresh/value", "{\"text\":\"New draft\"}")?
+    if vamp_browser.webdriver("GET", "$session/element/$fresh/property/value")? != .Str("New draft") {
+        fail vamp_browser.BrowserError.Unexpected("could not edit the replacement input")
+    }
+    FrameRecovery.release()
+    handle.wake()
+    if !FrameRecovery.delivered() { fail vamp_browser.BrowserError.Unexpected("the late 422 did not finish") }
+    std.sys.Clock.sleep(std.time.millis(100))
+    if vamp_browser.element(session, "#post_editor input#title")? != fresh {
+        fail vamp_browser.BrowserError.Unexpected("late rejection replaced the current editor")
+    }
+    if vamp_browser.webdriver("GET", "$session/element/$fresh/property/value")? != .Str("New draft") {
+        fail vamp_browser.BrowserError.Unexpected("late rejection replaced the current draft")
+    }
+    frame_shell(session, header, port, true)?
+
+    recovery_click(session, save)?
+    let alert = vamp_browser.element(session, "#post_editor[aria-busy=false] [role=alert]")?
+    if vamp_browser.webdriver("GET", "$session/element/$alert/text")? != .Str("Editing is no longer available.") {
+        fail vamp_browser.BrowserError.Unexpected("missing access denial notice")
+    }
+    recovery_click(session, "#edit")?
+    frame_shell(session, header, port, true)?
+    client_elements(session, "#post_editor :is(form,input,textarea,button,a)", 0)?
+    if !saw_only(requests, [3]) { fail vamp_browser.BrowserError.Unexpected("denied editor made a second request") }
+}
+
+@timeout(ms: 180_000)
+test "WebKit reads uncertain writes once and rejects replies for dismissed or denied editors" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup, std.tasks.PoolTasks,
+        http.WorkerLane.None, http.Ticker.None, http.PipeLane.None,
+        http.SseHub.None,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        if std.sys.Env.var("VAMP_TEST_WEBKIT") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_WEBKIT=1 to test the native WebKitGTK host")
+        }
+        let driver_path = std.sys.which("WebKitWebDriver", .BinaryOnly) ?? ""
+        if driver_path.is_empty() || std.sys.Env.var("DISPLAY") is .None {
+            std.r#test.fail_msg("VAMP_TEST_WEBKIT=1 needs WebKitWebDriver on PATH and a private X display")
+        }
+        let home = std.r#test.TempDir.new_in("/tmp", "vamp-recovery")?
+        defer home.close_quiet()
+        let host = home.join("vamp-recovery")?
+        let extension = home.join("modules")?
+        std.sys.Fs.create_dir(extension)?
+        webkit_build("vamp_webkit_host.main", host, false, "recovery-host")?
+        webkit_build("vamp_host_extension.main", "$extension/libvamp.so", true, "recovery-host")?
+        let (driver, endpoint) = start_webkit_driver(driver_path, home.path(), extension)?
+        defer driver.abort()
+        let session = webkit_session(mut driver, endpoint, host)?
+        let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
+        defer handle.release()
+        let port = handle.port()
+        let requests = std.sync.Channel.new<u32>(8)
+        defer requests.release()
+        let observed = provide { RecoveryPages(requests) } {
+            scope {
+                let client = fork {
+                    defer handle.shutdown()
+                    try {
+                        recover_frames(session, port, handle, requests)?
+                        HostResult.Observed
+                    } catch {
+                        vamp_browser.BrowserError.Startup => HostResult.Failed("WebKit startup failed"),
+                        vamp_browser.BrowserError.Unexpected(reason) => HostResult.Failed(reason),
+                        vamp_browser.BrowserError.Request(reason) => HostResult.Failed(reason),
+                        err => HostResult.Failed("Failed HTTP exchange $err"),
+                    }
+                }
+                try { server.run()? } catch {
+                    err => {
+                        let _ = std.tasks.Task.join_ok(move client)
+                        fail err
+                    },
+                }
+                std.tasks.Task.join_ok(move client)
+            }
+        }
+        let _ = vamp_browser.webdriver("DELETE", session)?
+        if observed is .Failed(reason) { std.r#test.fail_msg(reason) }
+    }
+}

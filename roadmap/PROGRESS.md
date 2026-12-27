@@ -2,6 +2,17 @@
 
 The [verified checklist](../ROADMAP.md#verified-work) tracks complete tasks. The dated entries here record intermediate work too. To pick up one task, run `blood run tools/roadmap/main.blood -- --next` at the repository root, then replace `--next` with the chosen ID. Run the listed evidence checks from their package directories.
 
+## December 27, 2026 · In-place editing
+
+H07 raises the verified count to **94 of 98**. Both [real WebKit runs](../framework/test/browser/frame_form_tests.blood)
+made four POSTs and exactly three SQLite updates on fresh databases.
+Plain and enhanced forms retained the same escaped draft after a 422.
+The enhanced view kept the original header and story URL. Two Enter
+presses made one save. A [second test](../framework/test/browser/frame_recovery_tests.blood)
+dropped the connection after a write, confirmed manual GET recovery
+and checked a delayed rejection and a denial. Removing the denial
+cleanup left five protected controls visible and failed the test.
+
 ## December 27, 2026 · Local title feedback
 
 H09 raises the verified count to **93 of 98**. A [real WebKit session](../framework/test/browser/behavior_tests.blood)

@@ -1,0 +1,123 @@
+namespace vamp_host_extension
+
+priv const EDITOR_NAME: str = "post_editor"
+
+priv fn current_frame(window: u64) -> u64 needs { Dom, WasmApi } {
+    let doc = wasm_object(window, c"document")
+    defer wasm_unref(doc)
+    let nodes = behavior_nodes(doc, c"#post_editor")
+    defer wasm_unref(nodes)
+    if behavior_number(nodes, c"length") != 1 { return 0 }
+    unique(doc, c"main#content > :is(div[data-vamp-editor],section[data-vamp-frame])#post_editor[data-vamp-read]")
+}
+
+priv fn editor_action(name: str) -> Option<EditorButton> {
+    match name {
+        "save" => .Some(.Save),
+        "publish" => .Some(.Publish),
+        "withdraw" => .Some(.Withdraw),
+        _ => .None,
+    }
+}
+
+// Each connected frame has a unique identity. Identical URLs do not
+// make a later mount the owner of an earlier request.
+priv fn editor_root(window: u64, frame: u64) -> Option<EditorRoot> needs { Dom, WasmApi } {
+    if frame == 0 || !take_flag(WasmApi.property(frame, c"isConnected")) { return .None }
+    let location = wasm_object(window, c"location")
+    defer wasm_unref(location)
+    let path = string_prop(location, c"pathname")
+    let read = take_string(read_attr(frame, c"data-vamp-read"))
+    if !editor_read(path, read) { return .None }
+    let shell = current_reader(window) ?? return .None
+    let id = behavior_number(frame, c"vampEditor")
+    if id == 0 {
+        id = behavior_number(window, c"vampEditorSerial") + 1
+        if id > 2147483647 { return .None }
+        behavior_set(window, c"vampEditorSerial", id)
+        behavior_set(frame, c"vampEditor", id)
+    }
+    let save = unique(frame, c"form[data-vamp-action=save]")
+    let other = unique(frame, c"form:is([data-vamp-action=publish],[data-vamp-action=withdraw])")
+    defer wasm_unref(save)
+    defer wasm_unref(other)
+    let root = EditorRoot { id, target: EDITOR_NAME, shell, readback: read, existing_record: true,
+                            save: take_string(read_attr(save, c"action")) }
+    if save != 0 && root.save != "/editor$path" { return .None }
+    if other != 0 {
+        let key = take_string(read_attr(other, c"data-vamp-action"))
+        let action = take_string(read_attr(other, c"action"))
+        if action != "${root.save}/$key" { return .None }
+        root.transition = .Some((editor_action(key) ?? return .None, action))
+    }
+    .Some(root)
+}
+
+priv fn editor_element(node: u64, readback: str) -> bool needs { Dom, WasmApi } {
+    if node == 0 || string_prop(node, c"namespaceURI") != "http://www.w3.org/1999/xhtml" { return false }
+    let tag = string_prop(node, c"localName")
+    match tag {
+        "section" | "h1" | "p" | "details" | "summary" | "div" | "fieldset" | "legend" | "label" | "output" => {},
+        "form" => {
+            let key = take_string(read_attr(node, c"data-vamp-action"))
+            let path = take_string(read_attr(node, c"action"))
+            if editor_action(key) is .None || string_prop(node, c"method") != "post" { return false }
+            let save = readback.strip_suffix("/edit") ?? return false
+            if key == "save" {
+                if path != save { return false }
+            } else if path != "$save/$key" { return false }
+        },
+        "input" => {
+            let name = string_prop(node, c"name")
+            let kind = string_prop(node, c"type")
+            if !(name == "title" && kind == "text") && !(name == "token" && kind == "hidden") { return false }
+        },
+        "textarea" => if string_prop(node, c"name") != "body" { return false },
+        "button" => if string_prop(node, c"type") != "submit" { return false },
+        "a" => {
+            let href = take_string(read_attr(node, c"href"))
+            if href != "/posts" && href != "#title" && href != "#body" { return false }
+        },
+        _ => return false,
+    }
+    let names = method(node, c"getAttributeNames", [])
+    defer wasm_unref(names)
+    if names == 0 || behavior_number(names, c"length") > 12 { return false }
+    for i in 0..behavior_number(names, c"length") {
+        match take_string(WasmApi.element(names, i.to_u32())) {
+            "id" | "class" | "role" | "type" | "name" | "aria-invalid" | "aria-describedby" | "aria-live" |
+            "autofocus" | "value" | "open" | "for" | "data-vamp-frame" | "data-vamp-read" |
+            "data-vamp-action" | "data-vamp-blank" | "data-vamp-behavior" | "data-vamp-local" => {},
+            "href" => if tag != "a" { return false },
+            "method" | "action" => if tag != "form" { return false },
+            "data-vamp-client" => if tag != "form" || !client_path(take_string(read_attr(node, c"data-vamp-client"))) {
+                return false
+            },
+            _ => return false,
+        }
+    }
+    true
+}
+
+priv fn parsed_editor(doc: u64, readback: str) -> u64 needs { Dom, WasmApi } {
+    let frame = unique(doc, c"body > section#post_editor[data-vamp-frame]")
+    if frame == 0 { return 0 }
+    let frames = behavior_nodes(doc, c"#post_editor, [data-vamp-frame]")
+    let all = behavior_nodes(frame, c"*")
+    let save = unique(frame, c"form[data-vamp-action=save]")
+    defer wasm_unref(frames)
+    defer wasm_unref(all)
+    defer wasm_unref(save)
+    let n = behavior_number(all, c"length")
+    if save == 0 || n == 0 || n > 128 || behavior_number(frames, c"length") != 1 ||
+       take_string(read_attr(frame, c"data-vamp-read")) != readback || !editor_element(frame, readback) {
+        WasmApi.unref(frame)
+        return 0
+    }
+    for i in 0..n {
+        let node = WasmApi.element(all, i.to_u32())
+        defer wasm_unref(node)
+        if !editor_element(node, readback) { WasmApi.unref(frame); return 0 }
+    }
+    frame
+}

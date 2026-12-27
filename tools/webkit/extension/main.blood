@@ -181,7 +181,7 @@ priv fn ready(value: u64, tag: u64) needs { Dom, WasmApi, Page, Network, Behavio
 }
 
 @c_fn("vamp_hook_load")
-priv fn load(page: u64, world: u64) needs { Dom, WasmApi, Page, Network, Reader } {
+priv fn load(page: u64, world: u64) needs { Dom, WasmApi, Page, Network, Reader, EditorApi } {
     let uri = Dom.uri(page) ?? return
     let path = fixture_path(uri.to_str() ?? return) ?? return
     let frame = Dom.frame(page)
@@ -189,7 +189,7 @@ priv fn load(page: u64, world: u64) needs { Dom, WasmApi, Page, Network, Reader 
     let ctx = Dom.context(frame, world)
     if ctx == 0 { return }
     defer WasmApi.unref(ctx)
-    if path == "reader" { bind_reader(ctx); return }
+    if path == "reader" { bind_editor(ctx); bind_reader(ctx); return }
     let editor = path == "editor" || path == "behaviors"
     if !editor {
         bind_page_ops(ctx)
@@ -197,6 +197,11 @@ priv fn load(page: u64, world: u64) needs { Dom, WasmApi, Page, Network, Reader 
     }
     let resource = if editor { title_resource(ctx) }
         else { Dom.string(ctx, if path == "/journal.wasm" { c"/journal.wasm" } else { c"/blocked.wasm" }) }
+    let tag = if path == "behaviors" { 2u64 } else if editor { 1u64 } else { 0u64 }
+    load_asset(ctx, resource, tag)
+}
+
+priv fn load_asset(ctx: u64, resource: u64, tag: u64) needs { Dom, WasmApi, Network } {
     if resource == 0 { return }
     let window = Dom.global(ctx, c"window")
     let wasm = Dom.global(ctx, c"WebAssembly")
@@ -207,7 +212,6 @@ priv fn load(page: u64, world: u64) needs { Dom, WasmApi, Page, Network, Reader 
     defer wasm_unref(response)
     let promise = method(wasm, c"instantiateStreaming", [response])
     defer wasm_unref(promise)
-    let tag = if path == "behaviors" { 2u64 } else if editor { 1u64 } else { 0u64 }
     let ok = callback(ctx, Dom.start_cb(), tag)
     let bad = callback(ctx, Dom.fail_cb())
     defer wasm_unref(ok)
@@ -229,7 +233,7 @@ priv fn created(_extension: u64, page: u64, _tag: u64) needs { Dom } {
 
 @export("webkit_web_extension_initialize")
 pub fn main(extension: u64) {
-    provide { Dom, WasmApi, Page, Network, Reader, BehaviorApi } {
+    provide { Dom, WasmApi, Page, Network, Reader, BehaviorApi, EditorApi } {
         // Root the native callbacks referenced through @c_symbol.
         if false {
             created(0, 0, 0); release_world(0, 0); load(0, 0); ready(0, 0)
@@ -237,6 +241,7 @@ pub fn main(extension: u64) {
             page_ops_roots()
             network_roots()
             reader_roots()
+            editor_roots()
             behavior_callbacks()
         }
         let _ = Dom.connect(extension, c"page-created", Dom.page_cb(), 0, 0, 0)
