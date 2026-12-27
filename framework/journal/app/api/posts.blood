@@ -1,0 +1,47 @@
+namespace journal
+
+/// This type, independent of the storage row and Draft, is the complete wire contract.
+@derive(std.Json, std.JsonSchema, Eq)
+pub struct PublicPost { pub id: i64, pub title: str, pub body: str }
+
+priv fn public_post(post: Post) -> PublicPost {
+    PublicPost { id: post.id, title: post.title.clone(), body: post.body.clone() }
+}
+
+@derive(http.Api)
+pub service PostsApi {
+    @http.get(path: "/api/v1/posts")
+    fn list(limit: Option<i64>, offset: Option<i64>) -> Vec<PublicPost> fails { http.Answered }
+
+    @http.get(path: "/api/v1/posts/{id}")
+    fn detail(id: i64) -> PublicPost fails { http.Answered }
+}
+
+priv layer PostsReader: PostsApi needs { Store } {
+    fn list(limit: Option<i64>, offset: Option<i64>) -> Vec<PublicPost> fails { http.Answered } {
+        let window = vamp_web.ReaderWindow { limit: limit ?? 20, offset: offset ?? 0 }
+        if !window.valid() || window.offset > 100_000 { fail vamp_server.api_reject(.Input) }
+        let result = Store.query(.PostPage(window)) ?? fail vamp_server.api_reject(.Internal)
+        let .Posts(rows) = result else { fail vamp_server.api_reject(.Internal) }
+        [public_post(row) for row in rows]
+    }
+
+    fn detail(id: i64) -> PublicPost fails { http.Answered } {
+        if id < 1 { fail vamp_server.api_reject(.Input) }
+        let result = Store.query(.Posts(.Some(id))) ?? fail vamp_server.api_reject(.Internal)
+        let .Posts(rows) = result else { fail vamp_server.api_reject(.Internal) }
+        if rows.is_empty() { fail vamp_server.api_reject(.Missing) }
+        public_post(rows[0])
+    }
+}
+
+priv fn posts_api(req: http.Request) -> http.Response needs { Store } {
+    if vamp_server.api_guard(req, req.route_id == POSTS_API) is .Some(error) { return error }
+    let (table, _) = http.ApiTable.layout<PostsApi.Http.Routes>(POSTS_API, 0)
+    let at = http.At.new(req.clone(), move table)
+    provide { PostsReader } { PostsApi.Http.handle(mut at) }
+}
+
+priv fn posts_schema() -> vamp_web.ApiSchema fails { vamp_web.UnsupportedApi } {
+    vamp_server.api_schema<PublicPost>(PostsApi.Http.contract(), "PublicPost")?
+}

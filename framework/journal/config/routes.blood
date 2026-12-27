@@ -20,6 +20,7 @@ priv const POSTS_EVENTS: u32 = 17
 priv const UP: u32 = 18
 priv const READY: u32 = 19
 priv const ASSET: u32 = 20
+priv const POSTS_API: u32 = 21
 
 priv struct Route {
     id: u32
@@ -68,6 +69,13 @@ priv fn journal_routes(css: bool, editor: bool, events: bool = false) -> Vec<Rou
     }
     routes.push(route(UP, .Get, "/up", .{ resource: "", name: "up", handler: "LiveProbes.handle" }))
     routes.push(route(READY, .Get, "/ready", .{ resource: "", name: "ready", handler: "LiveProbes.handle" }))
+    let api = PostsApi.Http.contract()
+    for i in 0..api.endpoints.len() {
+        let endpoint = api.endpoints[i]
+        routes.push(route(POSTS_API + i.to_u32(), endpoint.method, endpoint.path, .{
+            resource: "Post", name: "api_v1_posts_${endpoint.operation}", handler: "PostsApi.${endpoint.operation}",
+        }))
+    }
     routes
 }
 
@@ -78,6 +86,7 @@ priv fn register_routes(mut router: http.RouterBuilder, routes: [Route], workers
     for row in routes {
         let policy = http.RoutePolicy {}
         if row.method == .Post { policy.max_body = .Some(vamp_web.MAX_FORM_BYTES) }
+        if row.id == POSTS_API || row.id == POSTS_API + 1 { policy.max_body = .Some(vamp_web.MAX_API_BYTES) }
         if row.id == POSTS_EVENTS {
             policy.route_kind = .Sse
             policy.body_plan = .Discard
@@ -118,6 +127,7 @@ priv fn journal_action(req: http.Request, config: AppConfig, request_id: u64 = 0
 }
 
 priv fn dispatch_action(req: http.Request, config: AppConfig) -> http.Response needs { Store, vamp_web.AssetUrls } {
+    if req.route_id == POSTS_API || req.route_id == POSTS_API + 1 { return posts_api(req) }
     if req.route_id == POSTS_INDEX { return posts_index(req.header("Vamp-Frame")) }
     if req.route_id == POSTS_SHOW {
         let can_edit = config.editor is .Some(local) && (req.header("Host") ?? "") == local.host

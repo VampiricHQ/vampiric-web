@@ -1,0 +1,88 @@
+namespace journal
+
+priv fn api_data(path: str, status: u16) -> str needs { http.App, std.r#test.Asserts } {
+    let response = http.call(.Get, path)
+    vamp_web.assert_status("GET", path, status, response.status)
+    assert response.content_type.starts_with("application/json")
+    std.bytes.to_str(response.body.as_bytes()) ?? ""
+}
+
+test "HTML and JSON readers agree before publication, after publication and after withdrawal" {
+    provide { TestDatabase, Journal(.{}), http.Call.Loopback } {
+        seed_posts(false)?
+        let client = PostsApi.Http.Client { base: "http://local" }
+        let path = "/api/v1/posts/42"
+        let hidden = api_data(path, 404)
+        assert hidden == "{\"error\":\"not_found\"}" && hidden == api_data("/api/v1/posts/1000", 404)
+        assert client.list(.None, .None)?.is_empty()
+        assert !reader("/posts", 200).contains("First snow")
+        let _ = reader("/posts/42", 404)
+        let _ = publish_post(42)?
+        assert reader("/posts/42", 200).contains("First snow")
+        let item = client.detail(42)?
+        assert item.id == 42 && item.title == "First snow" && item.body == "By morning"
+        assert client.list(.Some(1), .Some(0))? == [item.clone()]
+        assert client.list(.Some(1), .Some(1))?.is_empty()
+        let public = api_data(path, 200)
+        assert public == "{\"id\":42,\"title\":\"First snow\",\"body\":\"By morning\"}"
+        let model = post_for_editor(42)?
+        model.published = false
+        assert std.json.encode(public_post(model)) == public
+        let _ = withdraw_post(42)?
+        assert api_data(path, 404) == hidden
+        assert client.list(.None, .None)?.is_empty()
+        assert !reader("/posts", 200).contains("First snow")
+        let _ = reader("/posts/42", 404)
+    }
+}
+
+test "parameter conflicts, origin denial and storage errors produce stable JSON" {
+    provide { TestDatabase, Journal(.{}) } {
+        let url = "/api/v1/posts"
+        assert api_data(url, 500) == "{\"error\":\"internal_error\"}"
+        seed_posts(false)?
+        assert api_data("$url?limit=101", 400) == "{\"error\":\"invalid_input\"}"
+        assert api_data("$url/1?id=2", 400) == api_data("$url?limit=1&limit=2", 400)
+        assert api_data("$url?published=true", 422) == "{\"error\":\"invalid_fields\"}"
+        let foreign = http.call(.Get, url, "Host: local\r\nOrigin: https://other.test\r\n")
+        assert foreign.status == 403 && !foreign.headers.contains("Access-Control-Allow-Origin")
+        assert http.call(.Post, url).status == 405
+        assert app_metadata(.Some("GET $url/42"))?.routes[0].name == "api_v1_posts_detail"
+    }
+}
+
+test "the compiled typed client goes through the real worker listener" {
+    provide { Sockets, http.ClientFetch(LOCAL_CLIENT), sql.sqlite.Memory } {
+        seed_posts(false)?
+        let _ = publish_post(42)?
+        let signals = std.sys.Signals.open([.Usr1])?
+        defer { let _ = try signals.close() }
+        let pool = http.WorkerPool.new(.{ workers: 2, offload: .{ max_in_flight: 4 } })?
+        defer pool.release()
+        let (server, handle) = vamp_server.bind(.{})?
+        defer handle.release()
+        let config = worker_config(handle.port(), true)
+        scope {
+            let client = fork {
+                defer handle.shutdown()
+                provide { http.Call.FromClient } {
+                    let api = PostsApi.Http.Client { base: "http://127.0.0.1:${handle.port()}" }
+                    let rows = api.list(.Some(10), .None) ?? []
+                    let item: Option<PublicPost> = try api.detail(42)
+                    rows.len() == 1 && item is .Some(p) && p.id == rows[0].id && p.title == "First snow"
+                }
+            }
+            let running: Option<()> = try serve_journal(move server, signals, config, pool)
+            assert std.tasks.Task.join_ok(move client)
+            assert running is .Some(())
+        }
+    }
+}
+
+test "the versioned contract matches the checked schema" {
+    provide { std.sys.SystemFs } {
+        let fixture = std.sys.Fs.read_text("journal/test/fixtures/posts_api_v1.json")?
+        let contract = std.json.decode<vamp_web.ApiSchema>(fixture)?
+        assert posts_schema()? == contract
+    }
+}
