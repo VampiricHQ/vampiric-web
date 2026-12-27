@@ -1,7 +1,7 @@
 namespace vamp
 
 test "pinned mobile adapters report packaging separately from an available compiler" {
-    assert generator_template("generate mobile") == 2
+    assert generator_template("generate mobile") == 3
     assert generator_template("generate client") == 1
     let ios = mobile_adapter("ios") ?? fail std.NotFound {}
     let android = mobile_adapter("android") ?? fail std.NotFound {}
@@ -53,6 +53,18 @@ test "experimental mobile surfaces require an existing public reader and never o
         let applied = mobile_preview(false)
         assert plan.body.data.changes == applied.body.data.changes && applied.body.ok
         assert applied.body.data.summary.contains("Experimental") && applied.body.data.summary.contains("unverified")
+        let transport = "/project/clients/mobile_http"
+        assert std.sys.Fs.exists("$transport/package.blood")?
+        let package = std.sys.Fs.read_text("$transport/package.blood")?
+        assert package.contains("vamp_public") && package.contains("\"http\"")
+        assert !package.contains("\"ui\"") && !package.contains("\"blog\"") && !package.contains("\"sql\"")
+        let client = std.sys.Fs.read_text("$transport/client.blood")?
+        assert !client.contains("editor") && !client.contains("ClientRequest.post") && !client.contains("Redirects")
+        assert client.contains("http.LiteralLookup") && !client.contains("http.HostLookup")
+        for path in ["shared", "clients/ios", "clients/android", "clients/mobile"] {
+            let manifest = std.sys.Fs.read_text("/project/$path/package.blood")?
+            assert manifest.contains("caps: []") && !manifest.contains("\"http\"") && !manifest.contains(".Net")
+        }
         for system in ["ios", "android"] {
             let adapter = mobile_adapter(system) ?? fail std.NotFound {}
             for file in adapter.files {

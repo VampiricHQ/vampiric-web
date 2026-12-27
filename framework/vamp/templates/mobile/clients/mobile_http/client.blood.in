@@ -1,0 +1,47 @@
+namespace vamp_mobile_http
+
+/// The worker carries the original ticket across the HTTP call. Deliver the
+/// reply through Screen.accept so suspended or superseded reads stay invisible.
+pub struct Reply {
+    priv original: u64
+    priv code: u16 = 0
+    priv text: str = ""
+}
+
+pub fn Reply.ticket(reply: Reply) -> u64 { reply.original }
+pub fn Reply.status(reply: Reply) -> u16 { reply.code }
+pub fn Reply.body(reply: Reply) -> str { reply.text.clone() }
+
+pub shareable service ReaderHttp {
+    fn get(client: vamp_public.Mobile, load: vamp_public.MobileLoad) -> Option<Reply>
+}
+
+/// Only this provider selects a network destination. It installs a bare
+/// HTTP client per read, without middleware or inherited request headers.
+pub layer ReaderHttp.Loopback(port: u16): ReaderHttp needs {
+    std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots
+} {
+    fn get(client: vamp_public.Mobile, load: vamp_public.MobileLoad) -> Option<Reply> {
+        provide { http.LiteralLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+            fetch(port, client, load)
+        }
+    }
+}
+
+priv fn fetch(port: u16, client: vamp_public.Mobile, load: vamp_public.MobileLoad) -> Option<Reply>
+    needs { http.Client } {
+    if port == 0 || !client.active || client.reader.phase != .Loading { return .None }
+    let pending = client.pending ?? return .None
+    if pending.ticket != load.ticket || client.reader.generation != load.ticket || pending.path != load.path { return .None }
+    let path = vamp_public.mobile_path(client.reader.target) ?? return .None
+    if load.path != path { return .None }
+    let req = http.ClientRequest.get("http://127.0.0.1:$port$path")
+        .with_timeout(.{ connect_ms: 1500, headers_ms: 1500, idle_ms: 1500, total_ms: 2500 })
+    req.max_response_bytes = 1_048_576
+    let failed = Reply { original: load.ticket }
+    let res = http.Client.execute(req) ?? return .Some(failed)
+    if res.status != 200 { return .Some(Reply { original: load.ticket, code: res.status }) }
+    if res.body.len() > 1_048_576 { return .Some(failed) }
+    let body = std.bytes.to_str(res.body) ?? return .Some(failed)
+    .Some(Reply { original: load.ticket, code: 200, text: body })
+}

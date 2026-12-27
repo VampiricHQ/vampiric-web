@@ -23,7 +23,7 @@ After following the [desktop reader guide](NATIVE.md), preview with
 `vamp generate mobile Post --dry-run --json` and apply without `--dry-run`.
 Refresh the pinned workspace with `blood pkg lock`. Use `vamp context Post`
 to find the shared rule and per-platform views. Run the host checks with
-`blood test --engine native shared/mobile_tests.blood clients/ios/view_tests.blood clients/android/view_tests.blood`.
+`blood test --engine native shared/mobile_tests.blood clients/ios/view_tests.blood clients/android/view_tests.blood clients/mobile_http/client_tests.blood`.
 
 The host-side tests lay out both surfaces with Blood's headless text renderer,
 tap the rendered controls and inject Escape. Escape returns a detail to the
@@ -31,17 +31,38 @@ public list, including while a refresh is pending. Android NativeActivity sends
 Back as Escape and needs the `Screen.requests()` flags immediately after
 `Screen.input`. At the list root Android handles Back. iOS leaves the Android
 reply bit clear. These checks use simulated events and responses. Real gestures,
-transport, packaging and launch still require the platform walkthroughs below.
+device connectivity, packaging and launch still require the walkthroughs below.
 
-Mobile template 2 includes the Back binding and immediate reply. A project
-with a template 1 receipt keeps its existing files. Compare the generated
-views in a fresh app before adapting hand-edited controls.
+Mobile template 2 added Back. Template 3 adds the local HTTP provider. Older
+receipts keep their files. Compare a fresh app before adapting edited controls.
 
-The public transport contract exposes a ticket and a relative path. The host
-owns server selection and cancellation. Never persist a response, hand the
-client editor permission or let it read the server database. Before suspending
-the host, clear the reader and cancel its active request. Refetch on resume.
-The reader rejects replies for a previous generation or a closed session.
+## Local public reader
+
+The shared state and views have no network capability. On a host worker
+provide `vamp_mobile_http.ReaderHttp.Loopback(port)` and call
+`vamp_mobile_http.ReaderHttp.get(screen.client, load)` with the active load.
+The provider checks the ticket and reconstructs the public list or detail
+path before issuing a single GET to literal `127.0.0.1`. The host supplies
+the port. A simulator's loopback may differ from the development machine's.
+Do not send cookies, editor permission or database paths to this worker.
+
+The provider refuses a stale or substituted load without a request. It
+ignores redirects and returns an empty body for non-200 responses. Network,
+encoding or size failures produce status zero. Deliver the reply on the UI
+thread with `screen.accept(reply.ticket(), reply.status(), reply.body())`.
+Each read has a 2.5 second deadline and a 1 MiB limit, including lists of
+up to 50 records. Large records can exhaust this aggregate limit. Retry
+requests the same page, so keep development fixtures within that budget.
+
+Before suspension clear the reader, cancel the active worker and discard
+any response. Refetch on resume. Never persist content on the client.
+From `framework/`, run `blood test --engine native test/mobile_reader_tests.blood`.
+The [host probe](../test/fixtures/scaffold/mobile_probe.blood.in) uses an empty
+environment and two screens against one generated server. The test process
+alone holds the editor token. It publishes a draft, withdraws it while the
+reader is in the background and checks that a delayed success cannot restore
+the body before or after the fresh 404. The probe delays delivery of a
+completed read. Cancelling an in-flight worker still requires host testing.
 
 ## Evidence required before enabling a platform
 
