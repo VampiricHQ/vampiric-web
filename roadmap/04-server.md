@@ -121,6 +121,8 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 
 ## S08 Expose server controls through vamp
 
+- [x] Verified [native CLI startup and shutdown](../framework/test/cli_smoke_tests.blood), duplicate bind, disabled SSE, two workers with eight slots, live post frames, interrupt and restart. New apps keep default startup until they explicitly support these controls.
+
 **Requires** C03 C04 S04 S07
 
 **Files** `framework/vamp/commands.blood`, `framework/vamp/server.blood`, `framework/vamp/server_tests.blood`, `framework/web/server.blood`, `framework/journal/main.blood`

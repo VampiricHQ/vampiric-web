@@ -68,6 +68,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] G08 · Compiler-derived form fields and compact symbol expansion
 - [x] G09 · Compiler-guided field rename and independent app acceptance
 - [x] C06 · Typed app tasks, strict runner, inspection console and dbconsole
+- [x] S08 · Validated worker and SSE controls on vamp server
 
 ## What to ship first
 
