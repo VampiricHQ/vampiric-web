@@ -1,0 +1,66 @@
+namespace vamp_mobile_http
+
+test "loopback issues one bounded, credential-free GET for the current load" {
+    provide { http.Client.Stub(.{}) } {
+        let reader = vamp_public.Mobile {}
+        let load = reader.resume() ?? fail std.NotFound {}
+        http.ClientStubCtrl.on(.Get, .Target { target: "/api/v1/__PLURAL__?limit=50" }, 200, "[]")
+        let reply = fetch(3210, reader, load) ?? fail std.NotFound {}
+        assert reply.ticket() == load.ticket && reply.status() == 200 && reply.body() == "[]"
+        let calls = http.ClientStubCtrl.requests()
+        assert calls.len() == 1 && calls[0].method == .Get && calls[0].headers.is_empty()
+        assert calls[0].url == "http://127.0.0.1:3210/api/v1/__PLURAL__?limit=50"
+        assert calls[0].body is .Empty && calls[0].max_response_bytes == 1_048_576
+        assert calls[0].timeout.total_ms == 2500 && calls[0].timeout.connect_ms <= 1500
+        assert calls[0].timeout.headers_ms <= 1500 && calls[0].timeout.idle_ms <= 1500
+        let detail = reader.open(.Some(7)) ?? fail std.NotFound {}
+        http.ClientStubCtrl.on_get("/api/v1/__PLURAL__/7", 404, "private error")
+        let denial = fetch(3210, reader, detail) ?? fail std.NotFound {}
+        assert denial.status() == 404 && denial.body().is_empty()
+        assert http.ClientStubCtrl.request_count() == 2 && http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+test "inactive, stale and substituted mobile loads never reach HTTP" {
+    provide { http.Client.Stub(.{}) } {
+        let reader = vamp_public.Mobile {}
+        let list = reader.resume() ?? fail std.NotFound {}
+        let load = reader.open(.Some(1)) ?? fail std.NotFound {}
+        assert fetch(0, reader, load) is .None && fetch(3000, reader, list) is .None
+        for path in ["/api/v1/__PLURAL__/2", "/api/v1/__PLURAL__/01", "/api/v1/__PLURAL__/1?extra=1",
+                     "/api/v1/__PLURAL__?limit=50", "/other", "//other/1", "https://other", "/../x"] {
+            let bad = vamp_public.MobileLoad { ticket: load.ticket, path: path.clone() }
+            assert fetch(3000, reader, bad) is .None
+            reader.pending = .Some(bad.clone())
+            assert fetch(3000, reader, bad) is .None
+            reader.pending = .Some(load.clone())
+        }
+        reader.background()
+        assert fetch(3000, reader, load) is .None
+        let next = reader.resume() ?? fail std.NotFound {}
+        assert fetch(3000, reader, load) is .None
+        reader.sign_out()
+        assert fetch(3000, reader, next) is .None
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "redirects, malformed UTF-8 and over-limit bodies never deliver content" {
+    provide { http.Client.Stub(.{}) } {
+        let reader = vamp_public.Mobile {}
+        let first = reader.resume() ?? fail std.NotFound {}
+        let headers = http.ClientHeaders.new()
+        headers.append("Location", "/unrelated")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Any, 302, headers, [120]))
+        let redirect = fetch(1234, reader, first) ?? fail std.NotFound {}
+        assert redirect.status() == 302 && redirect.body().is_empty()
+        assert http.ClientStubCtrl.request_count() == 1
+        for bytes in [Vec.filled(1, 255u8), Vec.filled(1_048_577, 120u8)] {
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_bytes(.Get, .Any, 200, bytes.clone())
+            let bad = fetch(1234, reader, first) ?? fail std.NotFound {}
+            assert bad.status() == 0 && bad.body().is_empty()
+        }
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+}

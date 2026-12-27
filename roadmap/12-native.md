@@ -80,6 +80,8 @@ and an empty tool search path. Physical arm64 hardware remains unverified.
 
 On December 27 the headless tests reproduced an unhandled Back event on both generated surfaces. The [surface tests](../framework/vamp/templates/mobile/clients/surface/view_tests.blood.in) now tap measured button bounds, return from a pending detail refresh, discard late results and check the Android event reply. They also clear the layout during suspension and sign-out. These runs used simulated events and responses.
 
+The [loopback transport](../framework/vamp/MOBILE.md#local-public-reader) now reads the generated server's public API. In the host exercise the draft was hidden, both surfaces saw the published post and a delayed reply could not restore it after withdrawal. The transport and editor ran in separate processes. Device connectivity and cancellation during a request remain open.
+
 **Requires** N03 A02
 
 **Files** `framework/vamp/{targets,mobile,mobile_tests}.blood`, `framework/vamp/templates/client/`, `framework/test/mobile_reader_tests.blood`, generated `clients/{ios,android}/`

@@ -1,8 +1,21 @@
 namespace vamp_test
 
+priv fn mobile_signal(mut reader: std.sys.IoChild, stage: str)
+    needs { std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let output = std.bytes.Bytes.new()
+    while output.len() < 32 {
+        if reader.read_stdout_within(mut output, 15_000_000_000)? == 0 { break }
+        if output.view_of()[output.len() - 1] == 10 { break }
+    }
+    std.r#test.assert_eq("reader checkpoint $stage", std.bytes.to_str(output.view_of())?, "$stage\n")
+}
+
 @timeout(ms: 1_200_000)
-test "generated mobile surfaces and shared lifecycle compile and run on the development host" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+test "generated mobile surfaces read public GETs over loopback and reject stale data across withdrawal" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Dns.Live,
+              std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let bin = temp.join("vamp")?
@@ -16,15 +29,57 @@ test "generated mobile surfaces and shared lifecycle compile and run on the deve
         let _ = scaffold_ok(bin, root, ["generate", "client", "desktop", "Post"])?
         let plan = scaffold_ok(bin, root, ["generate", "mobile", "Post", "--dry-run", "--json"])?
         assert plan.contains("clients/ios/view.blood") && plan.contains("clients/android/view.blood")
+        assert plan.contains("clients/mobile_http/client.blood")
         assert plan == scaffold_ok(bin, root, ["generate", "mobile", "Post", "--json"])?
         let _ = scaffold_ok("blood", root, ["pkg", "lock"])?
         let _ = scaffold_ok("blood", root, ["check"])?
         let _ = scaffold_ok("blood", root, ["lint"])?
         let _ = scaffold_ok("blood", root, ["test", "--engine", "native", "shared/mobile_tests.blood",
-            "clients/ios/view_tests.blood", "clients/android/view_tests.blood"])?
+            "clients/ios/view_tests.blood", "clients/android/view_tests.blood", "clients/mobile_http/client_tests.blood"])?
         let hints = scaffold_ok(bin, root, ["context", "Post", "--json"])?
         assert hints.contains("shared/public.blood") && hints.contains("clients/desktop/view.blood")
         assert hints.contains("clients/ios/view.blood") && hints.contains("clients/android/view.blood")
         assert hints.len() <= 2048
+
+        // Only the disposable app opts in to publishing. The separate reader
+        // process receives a port and two signals. All edits stay in this test.
+        let model = "$root/app/models/post.blood"
+        let source = std.sys.Fs.read_text(model)?
+        let policy = source.replace("sql\"1 = 0\"", "sql\"published = 1\"")
+        assert source != policy
+        std.sys.write_text(model, policy)?
+        let probe = "$root/clients/probe"
+        std.sys.Fs.make_dir_all(probe)?
+        std.sys.write_text("$probe/package.blood", scaffold_fixture("mobile_probe_package")?)?
+        std.sys.write_text("$probe/main.blood", scaffold_fixture("mobile_probe")?)?
+        let executable = temp.join("reader")?
+        let _ = scaffold_ok("blood", root, ["pkg", "lock", "--offline"])?
+        let _ = scaffold_ok("blood", root, ["build", "--dev", "--frozen", "mobile_probe.main", "-o", executable.clone()])?
+        let _ = scaffold_ok(bin, root, ["db", "prepare"])?
+        let _ = scaffold_ok(bin, root, ["assets", "build"])?
+        let live = stream_server(bin, root, "off")?
+        defer live.abort()
+        let port = ready_settings(mut live, 450_000_000_000)?.port
+        let key = token(fetch(port, "/editor/posts/new", 200)?)?
+        let draft = "token=$key&title=First+snow&body=By+morning"
+        let edit = submit(port, "/editor/posts", draft)?
+        assert edit == "/editor/posts/1/edit"
+        let command = std.sys.command(executable)
+        command.args = ["$port"]
+        command.cwd = temp.path()
+        command.env = .Some([])
+        command.timeout_ns = 60_000_000_000
+        let reader = std.sys.spawn_io(command, .{ stdin: .Pipe, stdout: .Capture, stderr: .Inherit,
+            own_group: true, reset_sigpipe: true })?
+        defer reader.abort()
+        mobile_signal(mut reader, "draft")?
+        assert submit(port, "/editor/posts/1", "$draft&published=true")? == edit
+        reader.write_all([49])?
+        mobile_signal(mut reader, "background")?
+        assert submit(port, "/editor/posts/1", draft)? == edit
+        reader.write_all([49])?
+        std.r#test.assert_eq("resumed reader refetches and rejects late replies",
+            reader.wait_within(15_000_000_000)?, .Some(.Code(0)))
+        stop(mut live)?
     }
 }

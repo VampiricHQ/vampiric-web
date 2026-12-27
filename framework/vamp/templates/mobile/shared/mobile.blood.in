@@ -9,11 +9,17 @@ pub struct Mobile {
     pub pending: Option<MobileLoad> = .None
 }
 
+pub fn mobile_path(id: Option<i64>) -> Option<str> {
+    if id is .Some(key) && key <= 0 { return .None }
+    let suffix = match id { .Some(key) => "/$key", .None => "?limit=50" }
+    .Some("/api/v1/__PLURAL__$suffix")
+}
+
 pub fn Mobile.open(mut client: Mobile, id: Option<i64>) -> Option<MobileLoad> {
     if !client.active || client.reader.phase == .Closed { return .None }
-    let suffix = match id { .Some(key) => "/$key", .None => "?limit=50" }
+    let path = mobile_path(id) ?? return .None
     let ticket = client.reader.load(id)
-    client.pending = .Some(MobileLoad { ticket, path: "/api/v1/__PLURAL__$suffix" })
+    client.pending = .Some(MobileLoad { ticket, path })
     client.pending.clone()
 }
 
