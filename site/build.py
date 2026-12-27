@@ -114,5 +114,5 @@ assert len(rows)==8
 effect = (root/'examples/effects/main.blood').read_text().split('pub fn main')[0].split('\n\n',1)[1].strip()
 why=fill((site/'pages/why.html').read_text()).replace('@effect',escape(effect)).replace('@languages','<div class="languages">'+''.join(rows)+'</div>')
 write('why-blood/index.html',page('Why Blood? · Vampiric Web','Why typed effects, generated HTTP services and incremental testing matter for a web framework.',why,'Why Blood?'))
-write('benchmarks/index.html',page('Benchmarks · Vampiric Web','The plan for measuring framework performance, model accuracy, token use and time to build.',fill((site/'pages/benchmarks.html').read_text()),'Benchmarks'))
+write('benchmarks/index.html',page('Benchmarks · Vampiric Web','Measured framework throughput for Vampiric, Express, Phoenix, Rails, Axum, Next.js and Go, plus the plan for model accuracy, token use and time to build.',fill((site/'pages/benchmarks.html').read_text()),'Benchmarks'))
 print('Built',len(list(out.rglob('*.html'))),'pages')

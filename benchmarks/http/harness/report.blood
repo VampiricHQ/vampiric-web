@@ -135,10 +135,10 @@ pub fn high_load_bar_chart(data: ResultFile) -> str {
 
     let targets = test_names()
     let group_w = plot_w / 2.0
-    let bar_w = 68.0
-    let gap = 16.0
-    let total_w = bar_w * 4.0 + gap * 3.0
     let frameworks = framework_ids()
+    let bar_w = 52.0
+    let gap = 10.0
+    let total_w = bar_w * frameworks.len().to_f64() + gap * (frameworks.len().to_f64() - 1.0)
     for target_index in 0..targets.len() {
         let target = targets[target_index]
         let center = left + group_w * (target_index.to_f64() + 0.5)
@@ -308,14 +308,14 @@ pub fn render_report(data: ResultFile) -> str {
     }
     config_rows.push("</tbody>")
 
-    let page = "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>HTTP throughput benchmark · Vampiric, Phoenix, Express, Rails</title>\n<style>"
+    let page = "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>HTTP throughput benchmark · Vampiric, Express, Phoenix, Rails, Axum, Next.js, Go</title>\n<style>"
     page.push(report_css())
     page.push("</style>\n</head>\n<body>\n<main class=\"page\">\n")
     page.push("<header class=\"hero\">\n")
     page.push("<div class=\"brandline\"><span class=\"mark\"><svg viewBox=\"0 0 128 128\" width=\"30\" height=\"30\" aria-hidden=\"true\"><path fill=\"#BD93F9\" d=\"M4 26Q27 7 48 23L64 52 80 23Q101 7 124 26L110 56Q105 40 90 42L81 77 74 65 64 84 54 65 47 77 38 42Q23 40 18 56Z\"/><path fill=\"#FF79C6\" d=\"M64 91C61 97 54 104 54 109a10 10 0 0 0 20 0C74 104 67 97 64 91Z\"/></svg></span>")
     page.push("<span>Vampiric Web · Benchmark report</span><span class=\"spacer\"></span><span class=\"date\">${escaped(data.generated_at)}</span></div>\n")
     page.push("<h1>JSON &amp; HTML throughput under load</h1>\n")
-    page.push("<p class=\"lede\">Four minimal HTTP apps, identical response bytes, measured with <strong>oha</strong> at ${cs[0]}–${high} keep-alive connections. Each value is the median of ${data.config.rounds} fresh-process rounds of ${data.config.duration_s} s on one shared Linux host.</p>\n")
+    page.push("<p class=\"lede\">Seven minimal HTTP apps, identical response bytes, measured with <strong>oha</strong> at ${cs[0]}–${high} keep-alive connections. Each value is the median of ${data.config.rounds} fresh-process rounds of ${data.config.duration_s} s on one shared Linux host.</p>\n")
     page.push("<div class=\"chips\"><span class=\"chip\">${data.config.rounds} rounds × ${data.config.duration_s} s</span><span class=\"chip\">${grouped_u64(total_requests)} ok requests · ${total_runs} runs</span>$error_chip<span class=\"chip\">server CPUs ${data.config.server_cpus}</span><span class=\"chip\">load generator CPUs ${data.config.loadgen_cpus}</span></div>\n")
     page.push("</header>\n")
     page.push(cards)
@@ -335,14 +335,14 @@ pub fn render_report(data: ResultFile) -> str {
     page.push(sweeps)
     page.push("\n</section>\n")
 
-    page.push("<section class=\"panel\">\n<div class=\"panel-head\"><div><h2>Configurations</h2><p>Every server runs in production mode with per-request logging suppressed. All four receive the same 8 logical CPUs; no stack is limited to a single core except by its own architecture.</p></div></div>\n")
+    page.push("<section class=\"panel\">\n<div class=\"panel-head\"><div><h2>Configurations</h2><p>Every server runs in production mode with per-request logging suppressed. All seven receive the same 8 logical CPUs; no stack is limited to a single core except by its own architecture.</p></div></div>\n")
     page.push("<div class=\"table-wrap\"><table class=\"config\"><thead><tr><th>Framework</th><th>Versions</th><th>Runtime</th><th>Server setup</th><th>Build</th></tr></thead>")
     page.push(config_rows)
     page.push("</table></div>\n</section>\n")
 
     page.push("<section class=\"panel method\">\n<h2>Method &amp; caveats</h2>\n<div class=\"method-grid\"><div><h3>What was measured</h3><ul>")
     page.push("<li><strong>Contract.</strong> <code>GET /json</code> returns 27-byte JSON and <code>GET /html</code> returns a 128-byte HTML document, both status 200. An unknown path returns 404. Bodies and content types were verified before each server was timed.</li>")
-    page.push("<li><strong>Workload.</strong> HTTP/1.1 keep-alive GETs, no database, no authentication, no assets, no compression and no TLS. Rails and Phoenix render a template (ERB / HEEx); Express sends a constant string; Vampiric serves an HTML literal and a typed JSON value.</li>")
+    page.push("<li><strong>Workload.</strong> HTTP/1.1 keep-alive GETs, no database, no authentication, no assets, no compression and no TLS. Rails and Phoenix render a template (ERB / HEEx) and Axum serializes a typed JSON value per request; Express and Go send constant bodies (Go's JSON handler writes the constant bytes); Vampiric serves an HTML literal and a typed JSON value; Next.js runs a force-dynamic route handler per request.</li>")
     page.push("<li><strong>Load.</strong> <code>oha</code> uses ${data.config.worker_threads} worker threads on CPUs ${data.config.loadgen_cpus}. Every server and load generator is pinned with <code>taskset</code>; the server side gets logical CPUs ${data.config.server_cpus} (four fast physical cores plus SMT).</li>")
     page.push("<li><strong>Sampling.</strong> Each round starts a fresh server, checks the contract, warms both endpoints for ${data.config.warmup_s} s at c=${data.config.warmup_concurrency}, then measures c=${cs[0]}, ${cs[1]}, ${cs[2]}, ${cs[3]} and ${cs[4]} for ${data.config.duration_s} s each. Cells are medians of ${data.config.rounds} rounds. Server startup is recorded separately.</li>")
     page.push("</ul></div><div><h3>Read this before citing numbers</h3><ul>")
@@ -378,7 +378,7 @@ h1{font-size:40px;line-height:1.12;letter-spacing:-.03em;margin:24px 0 12px;font
 .chip{display:inline-flex;align-items:center;border:1px solid var(--edge);background:var(--panel);color:var(--paper);border-radius:999px;padding:5px 11px;font-size:11px;letter-spacing:.01em}
 .chip-good{border-color:var(--mint);color:var(--mint)}
 .chip-warn{border-color:var(--orange);color:var(--orange)}
-.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin:6px 0 18px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;margin:6px 0 18px}
 .card{position:relative;background:var(--panel);border:1px solid var(--edge);border-top:3px solid var(--accent);border-radius:14px;padding:16px 16px 14px;min-width:0;box-shadow:0 14px 34px rgba(0,0,0,.18)}
 .card-head{display:flex;align-items:center;gap:8px;font-size:15px;font-weight:700}
 .card-name{color:var(--paper)}

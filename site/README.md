@@ -10,7 +10,7 @@ From the repository root with Python 3.10 or newer, build the static files.
 python3 site/build.py
 ```
 
-Serve the resulting `_site/` directory from the root of a local static web server. Check the mobile menu, both post states, copy buttons, comparison selector, documentation links and demo. The benchmark and model leaderboard pages deliberately contain no results.
+Serve the resulting `_site/` directory from the root of a local static web server. Check the mobile menu, both post states, copy buttons, documentation links and demo. The benchmarks page publishes the framework sweep results; the model leaderboard deliberately contains no results yet.
 
 ## Deploy
 

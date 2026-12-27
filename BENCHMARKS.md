@@ -1,6 +1,6 @@
 # Benchmarks
 
-The [HTTP report](benchmarks/http/report/index.html) compares four servers.
+The [HTTP report](benchmarks/http/report/index.html) compares seven servers.
 The [local search experiment](benchmarks/search/README.md) records tool timings
 and response sizes. The agent evaluation below is a separate experiment.
 
@@ -8,54 +8,62 @@ and response sizes. The agent evaluation below is a separate experiment.
 
 ### HTTP/1.1 loopback · December 27, 2026
 
-Vampiric handled the most requests per second at **all ten test points**.
-The lead over Express, the next fastest server, ranged from **1.17× to 2.20×**.
-Vampiric also had the lowest median p50 and p95 latency throughout the sweep.
-Express had the lowest p99 for JSON at 50 connections (1.35 ms versus 1.49 ms).
-Vampiric had the lowest p99 at the other nine points.
+Rust/Axum handled the most requests per second at **nine of the ten test
+points** (191,411–430,671 req/s). Go led the tenth, HTML at 50 connections,
+by 0.6% over Axum (234,467 versus 233,079 req/s). Axum also had the lowest
+median p95 and p99 latency at all ten points, and Go had the lowest median
+p50 at eight points. Next.js was the slowest server at every point, between
+55× and 111× below that point's leader, running as the single production
+process its server provides by default. Vampiric recorded 88,119–110,859
+req/s and ranked fourth or fifth at each point in this run.
 
-Each throughput column gives requests per second. The last two columns
-give **Vampiric** latency in milliseconds. Each value is the median of three
-fresh-process rounds, with one second of warmup per endpoint and four seconds
-per timed sample.
+Each throughput column gives requests per second and the leader is bold.
+The last two columns give **Vampiric** latency in milliseconds. Each value
+is the median of three fresh-process rounds, with one second of warmup per
+endpoint and four seconds per timed sample.
 
-| Path | Clients | Vampiric | Node / Express | Phoenix | Rails | vs Express | p95 ms | p99 ms |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| /json | 10 | **258,498** | 165,660 | 100,256 | 19,789 | 1.56× | 0.06 | 0.15 |
-| /json | 25 | **389,994** | 219,096 | 128,929 | 24,027 | 1.78× | 0.10 | 0.36 |
-| /json | 50 | **354,510** | 260,194 | 130,424 | 25,078 | 1.36× | 0.35 | 1.49 |
-| /json | 100 | **568,998** | 296,495 | 136,156 | 25,975 | 1.92× | 0.42 | 1.48 |
-| /json | 200 | **584,168** | 265,936 | 151,039 | 24,020 | 2.20× | 1.09 | 2.86 |
-| /html | 10 | **227,792** | 194,229 | 90,662 | 17,246 | 1.17× | 0.07 | 0.20 |
-| /html | 25 | **360,344** | 260,786 | 121,495 | 19,982 | 1.38× | 0.12 | 0.47 |
-| /html | 50 | **414,271** | 238,996 | 143,560 | 19,890 | 1.73× | 0.23 | 1.04 |
-| /html | 100 | **485,575** | 252,711 | 143,269 | 20,317 | 1.92× | 0.49 | 1.62 |
-| /html | 200 | **518,975** | 264,081 | 142,396 | 20,619 | 1.97× | 1.00 | 2.42 |
+| Path | Clients | Vampiric | Node / Express | Phoenix | Rails | Rust / Axum | Next.js | Go | p95 ms | p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| /json | 10 | 104,884 | 129,680 | 85,202 | 16,034 | **202,586** | 3,683 | 150,019 | 0.15 | 0.27 |
+| /json | 25 | 107,107 | 183,692 | 117,037 | 19,564 | **229,789** | 3,335 | 206,347 | 0.41 | 0.72 |
+| /json | 50 | 110,859 | 222,885 | 124,249 | 22,027 | **253,747** | 3,699 | 243,252 | 0.75 | 1.09 |
+| /json | 100 | 107,471 | 208,573 | 140,099 | 22,911 | **369,600** | 3,691 | 231,285 | 1.44 | 2.03 |
+| /json | 200 | 105,073 | 258,341 | 133,796 | 26,850 | **430,671** | 3,862 | 224,600 | 2.95 | 3.87 |
+| /html | 10 | 88,835 | 118,493 | 76,958 | 16,011 | **191,411** | 3,465 | 156,000 | 0.18 | 0.60 |
+| /html | 25 | 91,008 | 171,808 | 85,323 | 19,097 | **224,965** | 3,683 | 173,663 | 0.51 | 1.30 |
+| /html | 50 | 88,119 | 214,475 | 95,766 | 19,514 | 233,079 | 4,003 | **234,467** | 1.15 | 2.54 |
+| /html | 100 | 88,329 | 234,636 | 112,161 | 20,905 | **257,233** | 3,725 | 200,392 | 2.06 | 3.27 |
+| /html | 200 | 97,981 | 253,262 | 117,326 | 20,716 | **296,435** | 4,012 | 244,859 | 3.23 | 4.59 |
 
-All **96,619,133** timed requests returned 200 with zero reported errors,
-including 50,699,868 handled by Vampiric. The runner checked the content type,
+All **111,910,318** timed requests returned 200 with zero reported errors,
+including 11,889,967 handled by Vampiric. The runner checked the content type,
 exact 27-byte JSON and 128-byte HTML responses and missing-route behavior
 before timing each server. The raw byte totals agree with the request counts.
 
 From [the harness](benchmarks/http/harness), run `blood run -- --verify` and
 `blood run -- --dispatch --verify` to check both saved comparisons without
 starting servers. The [read-only checks](benchmarks/http/README.md#verify-saved-results)
-cover 210 samples and 154,145,744 successful responses in total.
+cover 300 samples and 169,436,929 successful responses in total.
 
 The [parallel server](framework/server/README.md#parallel-listeners-for-short-requests)
 uses six Blood tasks to accept and handle connections on one port. Short
 requests avoid a round trip through a worker queue. This run used the
 [probe merged in fe28d62](https://github.com/maplepreneur/vampiric-web/commit/fe28d62)
-and the existing competitor apps. The [previous run](https://github.com/maplepreneur/vampiric-web/blob/d1f2b07/benchmarks/http/results/summary.csv)
-used worker offload under different host load.
+and the existing competitor apps plus new Rust/Axum, Next.js and Go
+(`net/http`) apps. The same Vampiric binary recorded 227,792–584,168 req/s
+in an earlier four-server run on the same day; absolute numbers do not
+compare across runs on this shared host, so compare stacks within this
+run only and rerun on a quiet machine before publishing rankings.
 
 Each server got the same eight logical CPUs on an AMD Ryzen AI 9 HX 370.
-The client used the other sixteen. This was a busy shared Linux host.
+The client used the other sixteen. This was a busy shared Linux host
+(1-minute load averaged 29.0 during measured runs and peaked at 49.5).
 Scheduling and the distribution of keep-alive connections can affect individual
-cells. Express and Vampiric serve constant HTML while Phoenix and Rails render
-templates. The run excludes storage, authentication, TLS and real network
-latency. It cannot establish an overall language ranking or predict database
-throughput.
+cells. Express and Go serve constant bodies, Axum serializes typed JSON,
+Next.js runs a route handler per request, Vampiric serves constant HTML
+and typed JSON, and Phoenix and Rails render templates. The run excludes
+storage, authentication, TLS and real network latency. It cannot establish
+an overall language ranking or predict database throughput.
 
 [Reproduce the run](benchmarks/http/README.md) · [All medians](benchmarks/http/results/summary.csv) · [Raw samples](benchmarks/http/results/raw/) · [Host and configuration](benchmarks/http/results/latest.json)
 

@@ -55,7 +55,7 @@ priv fn sum_numbers(value: std.json.Value) -> u64 {
 
 priv fn port_for(framework: str) -> u16 {
     if framework == "offload" || framework == "single" { return 4101 }
-    if framework == "vampiric" { 4101 } else if framework == "express" { 4102 } else if framework == "phoenix" { 4103 } else { 4104 }
+    if framework == "vampiric" { 4101 } else if framework == "express" { 4102 } else if framework == "phoenix" { 4103 } else if framework == "rust" { 4105 } else if framework == "next" { 4106 } else if framework == "go" { 4107 } else { 4104 }
 }
 
 fn command_output(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError } {
@@ -157,6 +157,33 @@ pub fn initial_frameworks() -> Vec<FrameworkInfo> {
             build: "bundle install",
             cold_start_ms: [],
         },
+        FrameworkInfo {
+            id: "rust",
+            label: "Axum (Rust)",
+            version: "Axum 0.8.9 · Tokio 1.55.0 · Rust 1.100.0",
+            runtime: "Tokio multi-thread runtime",
+            server: "1 Axum/Hyper server, Tokio worker threads, HTTP/1.1",
+            build: "cargo build --release",
+            cold_start_ms: [],
+        },
+        FrameworkInfo {
+            id: "next",
+            label: "Next.js",
+            version: "Next.js 16.5.3 · React 19.3.1 · Node.js 26.13.1",
+            runtime: "Node.js / V8",
+            server: "1 production server process (next start), force-dynamic route handlers, compression disabled",
+            build: "npm ci --omit=dev && npm run build",
+            cold_start_ms: [],
+        },
+        FrameworkInfo {
+            id: "go",
+            label: "Go",
+            version: "Go 1.27.5 · net/http standard library",
+            runtime: "Go 1.27.5",
+            server: "1 net/http server, GOMAXPROCS threads, HTTP/1.1",
+            build: "go build -trimpath -o go_bench .",
+            cold_start_ms: [],
+        },
     ]
 }
 
@@ -211,6 +238,18 @@ fn launch_command(framework: str, port: u16) -> std.sys.Command {
             "RELEASE_DISTRIBUTION=none", "ELIXIR_ERL_OPTIONS=+S 8:8", "taskset", "-c", SERVER_CPUS,
             "_build/prod/rel/phoenix_bench/bin/phoenix_bench", "start",
         ]
+    } else if framework == "rust" {
+        cmd.cwd = "../apps/rust_bench"
+        cmd.args = ["PORT=$port", "taskset", "-c", SERVER_CPUS, "./target/release/rust_bench"]
+    } else if framework == "next" {
+        cmd.cwd = "../apps/next_bench"
+        cmd.args = [
+            "PORT=$port", "NODE_ENV=production", "taskset", "-c", SERVER_CPUS,
+            "./node_modules/.bin/next", "start", "--hostname", "127.0.0.1", "--port", "$port",
+        ]
+    } else if framework == "go" {
+        cmd.cwd = "../apps/go_bench"
+        cmd.args = ["PORT=$port", "taskset", "-c", SERVER_CPUS, "./go_bench"]
     } else {
         cmd.cwd = "../apps/rails_bench"
         cmd.args = [
@@ -220,6 +259,37 @@ fn launch_command(framework: str, port: u16) -> std.sys.Command {
         ]
     }
     cmd
+}
+
+priv fn decode_chunked(body: str) -> str {
+    let raw = std.bytes.Bytes.new()
+    raw.push_str(body)
+    let out = std.bytes.Bytes.new()
+    let pos: u64 = 0
+    loop {
+        if pos + 1 >= raw.len() { break }
+        let line_end: u64 = pos
+        let found = false
+        while line_end + 1 < raw.len() {
+            if raw.byte(line_end) == 13 && raw.byte(line_end + 1) == 10 { found = true; break }
+            line_end += 1
+        }
+        if !found { break }
+        let size_line = match (try raw.to_str_range(pos, line_end)) {
+            .Ok(text) => text,
+            .Err(_) => return body.clone(),
+        }
+        let size_head = size_line.split(";")[0].trim().clone()
+        let parsed: Option<u64> = try std.num.parse_u64_radix(size_head, 16)
+        let size = parsed ?? return body.clone()
+        if size == 0 { break }
+        let start = line_end + 2
+        let end = start + size
+        if end > raw.len() { break }
+        out.push_bytes(raw.view_range(start, end))
+        pos = end + 2
+    }
+    out.into_str_lossy()
 }
 
 priv fn try_get(port: u16, path: str) -> Option<HttpReply> needs { std.sys.Net } fails { std.sys.IoError } {
@@ -240,17 +310,22 @@ priv fn try_get(port: u16, path: str) -> Option<HttpReply> needs { std.sys.Net }
     if status_parts.len() < 2 { return .None }
     let status = std.num.parse_u16(status_parts[1]) ?? return .None
     let content_type = ""
+    let chunked = false
     for i in 1..lines.len() {
         match (try lines[i].split_once(":")) {
             .Ok(header) => {
                 if header.before.trim().eq_ignore_ascii_case("content-type") {
                     content_type = header.after.trim().clone()
                 }
+                if header.before.trim().eq_ignore_ascii_case("transfer-encoding") && std.text.lower(header.after.trim()).contains("chunked") {
+                    chunked = true
+                }
             },
             .Err(_) => (),
         }
     }
-    .Some(HttpReply { status, content_type, body: split.after.clone() })
+    let body = if chunked { decode_chunked(split.after) } else { split.after.clone() }
+    .Some(HttpReply { status, content_type, body })
 }
 
 pub fn probe_get(port: u16, path: str) -> Option<HttpReply> needs { std.sys.Net } {
