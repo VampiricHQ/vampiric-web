@@ -155,6 +155,7 @@ an asset. Use `--browser` and `--target NAME` in separate invocations.
 | `data.browser.probe_module` | `inspected`, `invalid` or `not_built` for the disposable module |
 | `data.browser.local_browser` | `unknown` because this command does no browser testing |
 | `data.browser.reference` | The dated [Chromium observation](../probes/wasm/README.md#chromium-host-probe) on one Linux host |
+| `data.browser.opt_in_host` | The dated [dedicated WebKitGTK test](../../tools/webkit/README.md) with a native Blood extension on Linux x86-64 |
 
 Exit 0 means the compiler probe passed. Check `enhancement_enabled`
 before planning client work. The browser binding remains disabled. Keep
