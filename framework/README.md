@@ -14,6 +14,29 @@ Ordinary subprocess commands retain the two-minute limit.
 
 The browser, Wasm and PostgreSQL checks need extra tools. The [keyboard test](test/browser/README.md) drives Chromium with scripts disabled. The [Wasm probe](probes/wasm/README.md) compares the shared title rule in native Blood and Wasmtime. The ordinary suite reports each disabled check as skipped.
 
+## Check generated applications
+
+Run these native suites from the framework root. Each compiles its own CLI
+and removes the app it creates.
+
+```sh
+blood test --engine native test/acceptance_tests.blood
+blood test --engine native test/ci_smoke_tests.blood
+blood test --engine native test/impact_smoke_tests.blood
+```
+
+The [journal acceptance test](test/acceptance_tests.blood) previews the scaffold,
+applies it, prepares a test database, tests the private defaults and opts into
+publication. It checks real requests across a restart with the same reader
+assertions used by the handwritten journal. Two intentional defects must be
+detected before the test can pass.
+
+The [independent Page app](test/ci_smoke_tests.blood) has its own active flag
+and no Post model. It runs `vamp ci --parallel 2 --json` and checks that one
+and two test workers report the same injected failure. The [Git fixture](test/impact_smoke_tests.blood)
+checks that the focused and full test runs both detect a broken detail lookup.
+See [the CLI guide](vamp/README.md) for focused test selection and CI output.
+
 ## Run the executables
 
 ```sh
