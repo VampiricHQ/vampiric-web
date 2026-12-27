@@ -34,6 +34,28 @@ From `framework/journal/`, run the binary built above. These commands also work 
 
 `vamp test PATH` selects a file or directory. `vamp test --failed` intersects the last saved Blood test failures with this app. An empty selection exits 1. The compiler's suggested replay appears in `next` when available. The build publishes `tmp/bin/APP` inside the app only after compilation succeeds.
 
+### Verify the application
+
+```sh
+vamp test --parallel 2
+vamp ci --parallel 2 --json
+```
+
+CI verifies the compiler and lock, then runs the full app check, lint, tests
+and build with frozen dependencies. It stops at the first failed stage.
+Read `data.ci` for versions, stages, selected cases and counts. Review
+`errors` and `next` to locate and replay failures. Missing locks, zero
+matches and runs with no passing cases cannot satisfy CI. The build writes
+only after every earlier stage succeeds.
+
+Choose one through eight test workers. CI defaults to two. The CLI supplies
+Blood's worker limit, strips ambient database settings and disables
+cached test verdicts for CI and explicit parallel runs. Blood handles case
+isolation and private temp directories. Generated request tests open fresh
+in-memory SQLite databases. Keep application-specific tests on temporary
+providers too. The runner cannot prevent handwritten code from opening a
+hard-coded file.
+
 Use a Blood 0.0.24 app with one quoted `name` and an `entry` of `NAME.main`, each on its own line in `package.blood`. Keep the quoted `toolchain` pin there for standalone apps or in the enclosing `workspace.blood` with an explicit one-line `members` list. The CLI accepts this limited layout and asks Blood to resolve dependencies. Each tool invocation has a two-minute deadline and a 4 MiB output limit.
 
 ## Focus on a failure

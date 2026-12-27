@@ -172,6 +172,9 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                 }
                 let options = if name == "test" {
                     cli.parse<TestOptions>(args)?
+                } else if name == "ci" {
+                    let opts = cli.parse<CiOptions>(args)?
+                    TestOptions { parallel: opts.parallel }
                 } else if name == "check" {
                     let report = cli.parse<CheckOptions>(args)?
                     TestOptions { changed: report.changed, base: report.base, limit: report.limit, verbose: report.verbose }
@@ -184,6 +187,9 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                 }
                 if options.limit is .Some(limit) && (limit == 0 || limit > 100) {
                     return .Print(usage_error(name, code: "VAMP_INVALID_ARGUMENT", message: "Use --limit 1 through 100.", next: "vamp help $name"))
+                }
+                if options.parallel is .Some(n) && (n == 0 || n > 8) {
+                    return .Print(usage_error(name, code: "VAMP_INVALID_ARGUMENT", message: "Use --parallel 1 through 8.", next: "vamp help $name"))
                 }
                 if !valid_selection(options) {
                     return .Print(usage_error(name, code: "VAMP_INVALID_ARGUMENT", message: "Use --changed [--base REV] or --route alone, optionally with --list.", next: "vamp help $name"))
