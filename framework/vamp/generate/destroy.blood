@@ -172,6 +172,7 @@ priv fn registered_batch(root: str, app: str, req: DestroyRequest) -> Batch need
         context_for(root, generator, resource)?
     } else { RenderContext { app: app.clone() } }
     if prior.migration is .Some(version) { ctx.number = migration_digits(version) }
+    let selected = reader_template(root, generator, resource, mut ctx)?
     if generator.contains("/") {
         let outputs = plugin_outputs(root, req.kind, resource, ctx)?
         let batch = Batch { name: generator.clone(), resource: resource.clone(), proposals: outputs }
@@ -194,12 +195,12 @@ priv fn registered_batch(root: str, app: str, req: DestroyRequest) -> Batch need
             }
             for number in numbers {
                 for api_only in modes {
-                    candidates.push(RenderContext { api_only, app: ctx.app.clone(), number: number.clone() })
+                    candidates.push(RenderContext { api_only, app: ctx.app.clone(), number: number.clone(), reader_heading: ctx.reader_heading.clone() })
                 }
             }
             for candidate in candidates {
                 let proposals = render(resource, candidate).clone()
-                let batch = Batch { name: generator.clone(), resource: resource.clone(), migration: prior.migration, proposals }
+                let batch = Batch { name: generator.clone(), resource: resource.clone(), migration: prior.migration, proposals, reader_template: selected.clone() }
                 if !batch.proposals.is_empty() && receipt_for(batch) == prior { return batch }
             }
             fail invalid

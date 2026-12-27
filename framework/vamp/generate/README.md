@@ -349,3 +349,27 @@ Preview removal with `vamp destroy reports/report Sales --dry-run`. Remove
 the report before its plugin. Use `vamp destroy reports/report Sales`, then
 `vamp destroy plugin Reports`. Modified files require review. Run the full
 app suite after removal.
+
+## Override the reader list heading
+
+Use `vamp docs templates` for the offline recipe. Before generating a view or a
+single-ID scaffold, create `lib/templates/vamp/reader.index.json` in that app.
+
+```json
+{"version":1,"heading":"Latest {{plural}}"}
+```
+
+The bundled heading is `{{plural}}`. Version 1 accepts up to 160 bytes of
+letters and digits in ASCII, spaces, periods, hyphens, exclamation marks and
+the placeholders `{{app}}`, `{{record}}`, `{{singular}}` and `{{plural}}`.
+The entire JSON file must fit in 2 KiB. The generator reads one exact path.
+It rejects symlinks, unknown keys, malformed placeholders and source syntax.
+The model, routes, form and other components keep their bundled renderers.
+
+Run `vamp generate scaffold Post title:str --dry-run --json`. Inspect
+`data.reader_template` for the key, origin, format version and SHA-256 of
+the input bytes. Apply the same command without `--dry-run`. Commit the
+override with the generated files and the receipt. Changes to the override
+affect future generation. A repeat of an existing generation with a changed
+template stops for review. Restore the exact original bytes to replay or
+remove the old generation. The override remains an app-owned file.
