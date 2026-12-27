@@ -1,0 +1,26 @@
+namespace vamp_web
+
+test "only verified local fixtures for one registered envelope and an independent permit are routable" {
+    let route = Mailbox { recipient: "replies@example.invalid", job: "RouteReplies" }
+    let grant = MailPermit { owner: 7, sender: "alex@example.invalid", recipient: route.recipient.clone() }
+    let mail = MailFixture { verified: true, delivery: "m1", sender: grant.sender.clone(),
+        recipient: route.recipient.clone(), raw: "Hello" }
+    assert mailbox_for([route.clone()], mail, .Some(grant.clone()))? == "RouteReplies"
+    assert (try mailbox_for([route.clone()], mail, .None)) is .Err(.Denied)
+    assert (try mailbox_for([], mail, .Some(grant.clone()))) is .Err(.Recipient)
+    assert (try mailbox_for([route.clone(), route.clone()], mail, .Some(grant.clone()))) is .Err(.Recipient)
+    mail.verified = false
+    assert (try mailbox_for([route.clone()], mail, .Some(grant.clone()))) is .Err(.Verification)
+    mail.verified = true
+    mail.sender = "forged@example.invalid"
+    assert (try mailbox_for([route.clone()], mail, .Some(grant.clone()))) is .Err(.Denied)
+    mail.sender = grant.sender.clone()
+    mail.raw = " "
+    assert (try mailbox_for([route.clone()], mail, .Some(grant.clone()))) is .Err(.Malformed)
+    mail.raw = std.text.repeat("x", MAX_MAIL_BYTES)
+    mail.attachments = [Upload { filename: "note.txt", content_type: "text/plain", bytes: [65] }]
+    assert (try mailbox_for([route.clone()], mail, .Some(grant.clone()))) is .Err(.Size)
+    mail.raw = "Hello"
+    for _ in 0..MAX_MAIL_PARTS { mail.attachments.push(.{ filename: "n", content_type: "text/plain", bytes: [65] }) }
+    assert (try mailbox_for([route.clone()], mail, .Some(grant.clone()))) is .Err(.Size)
+}

@@ -31,7 +31,14 @@ pub fn blob_active(tx: sql.Tx, id: i64) -> bool needs { sql.Db } fails { sql.Err
 /// The caller supplies a policy-approved owner and an opaque upload capability.
 pub fn attach_blob(tx: sql.Tx, blob: StagedBlob, owner: i64, slot: str, many: bool)
     needs { sql.Db } fails { sql.Error, vamp_web.StorageIssue } {
-    if owner <= 0 || !vamp_web.job_name(slot) { fail .Slot }
+    if owner <= 0 { fail .Slot }
+    link_blob(tx, blob, owner, slot, many)?
+}
+
+/// Negative owners are reserved for private service receipts, unreachable through user downloads.
+priv fn link_blob(tx: sql.Tx, blob: StagedBlob, owner: i64, slot: str, many: bool)
+    needs { sql.Db } fails { sql.Error, vamp_web.StorageIssue } {
+    if owner == 0 || !vamp_web.job_name(slot) { fail .Slot }
     if tx.exec(sql"UPDATE vamp_blobs SET state = 'active' WHERE id = ${blob.id}
         AND storage_key = ${blob.storage_key} AND state IN ('staged','active')")? != 1 { fail .Unavailable }
     let cardinality = if many { 1i64 } else { 0i64 }

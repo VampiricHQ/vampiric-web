@@ -1,0 +1,118 @@
+namespace vamp_server
+
+pub struct InboundMessage {
+    pub owner: i64
+    pub sender: str
+    pub recipient: str
+    pub raw: str
+    pub attachments: Vec<vamp_web.Upload> = []
+}
+
+@derive(sql.Row)
+priv struct InboundEnvelope { owner_id: i64, sender: str, recipient: str }
+
+@derive(sql.Row)
+priv struct InboundPart { slot: str, storage_key: str, filename: str, content_type: str, byte_size: i64 }
+
+/// Only for local fixtures. The application supplies a separate trusted permit.
+/// A concurrent losing insert can leave staged objects for the normal grace-period sweep.
+pub fn receive_fixture(routes: [vamp_web.Mailbox], kinds: [vamp_web.JobKind], mail: vamp_web.MailFixture,
+    grant: Option<vamp_web.MailPermit>, now: i64) -> i64
+    needs { sql.Db, std.sys.Random, BlobStorage, vamp_web.Events }
+    fails { sql.Error, vamp_web.InboundIssue, vamp_web.StorageIssue, vamp_web.JobIssue } {
+    let kind = vamp_web.mailbox_for(routes, mail, grant)?
+    let permit = grant ?? fail vamp_web.InboundIssue.Denied
+    if now < 0 { fail sql.Error.Usage }
+    let previous = sql"SELECT id FROM vamp_inbound WHERE provider = 'fixture' AND delivery = ${mail.delivery}
+        AND owner_id = ${permit.owner} AND handler = $kind".scalar_opt<i64>()?
+    if previous is .Some(id) { return id }
+    let raw = stage_blob(.{ filename: "raw.eml", content_type: "application/octet-stream",
+        bytes: std.bytes.of_str(mail.raw) }, now)?
+    let files: Vec<StagedBlob> = []
+    for item in mail.attachments { files.push(stage_blob(item, now)?) }
+    let (id, changes) = sql.tx_write(|mut tx: sql.Tx| -> (i64, vamp_web.PendingChanges) {
+        let pending = vamp_web.PendingChanges {}
+        let inserted = tx.returning_opt<QueueId>(sql"INSERT INTO vamp_inbound
+            (provider, delivery, owner_id, sender, recipient, handler, created_at, state)
+            VALUES ('fixture', ${mail.delivery}, ${permit.owner}, ${mail.sender}, ${mail.recipient}, $kind, $now, 'pending')
+            ON CONFLICT(provider, delivery) DO NOTHING RETURNING id")?
+        let row = inserted ?? {
+            let original = tx.scalar_opt<i64>(sql"SELECT id FROM vamp_inbound WHERE provider = 'fixture'
+                AND delivery = ${mail.delivery} AND owner_id = ${permit.owner} AND handler = $kind")?
+                ?? fail vamp_web.InboundIssue.Denied
+            return (original, pending)
+        }
+        let private_owner = -row.id
+        link_blob(tx, raw, private_owner, "raw", false)?
+        for item in files { link_blob(tx, item, private_owner, "file", true)? }
+        let job = vamp_web.record_job(kind, row.id, queue: "inbound", key: .Some("inbound:${row.id}"))
+        let _ = enqueue_in(tx, kinds, job, mut pending)?
+        (row.id, pending)
+    })?
+    changes.dispatch()
+    id
+}
+
+/// Hold the receipt row lock until application work and the terminal status commit together.
+pub fn read_inbound(tx: sql.Tx, id: i64, kind: str) -> Option<InboundMessage>
+    needs { sql.Db, BlobStorage } fails { sql.Error, vamp_web.StorageIssue } {
+    if tx.exec(sql"UPDATE vamp_inbound SET state = state WHERE id = $id AND handler = $kind
+        AND state = 'pending' AND expired = 0")? != 1 { return .None }
+    let row = tx.query_one<InboundEnvelope>(sql"SELECT owner_id, sender, recipient FROM vamp_inbound WHERE id = $id")?
+    let result = InboundMessage { owner: row.owner_id, sender: row.sender.clone(), recipient: row.recipient.clone(), raw: "" }
+    let owner = -id
+    let parts = tx.query_as<InboundPart>(sql"SELECT a.slot, b.storage_key, b.filename, b.content_type, b.byte_size
+        FROM vamp_attachments a JOIN vamp_blobs b ON a.blob_id = b.id
+        WHERE a.owner_id = $owner AND b.state = 'active' ORDER BY a.id LIMIT 10")?
+    if parts.len() > vamp_web.MAX_MAIL_PARTS + 1 { fail .TooLarge }
+    let remaining = vamp_web.MAX_MAIL_BYTES
+    for item in parts {
+        let data = BlobStorage.read(item.storage_key)?
+        if data.len().to_i64() != item.byte_size || data.len() > remaining { fail .Unavailable }
+        remaining -= data.len()
+        if item.slot == "raw" {
+            result.raw = std.text.from_utf8(data) ?? fail vamp_web.StorageIssue.Media
+        } else {
+            result.attachments.push(.{ filename: item.filename.clone(), content_type: item.content_type.clone(), bytes: move data })
+        }
+    }
+    if result.raw.is_empty() { fail .Unavailable }
+    .Some(result)
+}
+
+pub fn resolve_inbound(tx: sql.Tx, id: i64, result: vamp_web.InboundOutcome) -> bool
+    needs { sql.Db } fails { sql.Error } {
+    let state = match result { .Delivered => "delivered", .Rejected => "rejected", .Failed => "failed" }
+    tx.exec(sql"UPDATE vamp_inbound SET state = $state WHERE id = $id AND state = 'pending' AND expired = 0")? == 1
+}
+
+/// Remove addresses and private links together. Keep the delivery key for deduplication.
+pub fn expire_inbound(now: i64, retention: i64) -> u64
+    needs { sql.Db, vamp_web.Events } fails { sql.Error, vamp_web.JobIssue } {
+    if retention < 1 || now < 0 { fail sql.Error.Usage }
+    if now < retention { return 0 }
+    let cutoff = now - retention
+    let (count, changes) = sql.tx_write(|mut tx: sql.Tx| -> (u64, vamp_web.PendingChanges) {
+        let pending = vamp_web.PendingChanges {}
+        let receipts = tx.query_as<QueueId>(sql"SELECT id FROM vamp_inbound WHERE expired = 0 AND created_at <= $cutoff
+            ORDER BY created_at, id LIMIT 50")?
+        let total = 0u64
+        for row in receipts {
+            if tx.exec(sql"UPDATE vamp_inbound SET expired = 1, sender = '', recipient = '',
+                state = CASE WHEN state = 'pending' THEN 'rejected' ELSE state END
+                WHERE id = ${row.id} AND expired = 0")? != 1 { continue }
+            let owner = -row.id
+            for slot in ["raw", "file"] {
+                let links = tx.query_as<QueueId>(sql"SELECT blob_id AS id FROM vamp_attachments WHERE owner_id = $owner AND slot = $slot")?
+                for item in links {
+                    if !detach_blob(tx, owner, slot, item.id, mut pending)? { fail sql.Error.Transaction }
+                }
+            }
+            let _ = tx.exec(sql"DELETE FROM vamp_attachment_slots WHERE owner_id = $owner")?
+            total += 1
+        }
+        (total, pending)
+    })?
+    changes.dispatch()
+    count
+}
