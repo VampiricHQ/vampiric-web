@@ -41,3 +41,36 @@ test "the composite resource generator preserves both keys in the typed model, f
         assert !association_plan(["Membership"], true, "api").body.ok
     }
 }
+
+test "composite foreign keys require the entire ordered parent prefix, validated types and matching migration" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        let args: Vec<str> = [
+            "Assignment", "tenant_id:i64", "user_id:i64", "job_id:i64", "title:str",
+            "--key", "tenant_id,user_id,job_id", "--parent", "membership",
+        ]
+        assert !association_plan(args, true).body.ok
+        assert association_plan(["Membership", "tenant_id:i64", "user_id:i64", "--key", "tenant_id,user_id"]).body.ok
+        let wrong = args.clone()
+        wrong[6] = "user_id,tenant_id,job_id"
+        assert !association_plan(wrong, true).body.ok
+        wrong[6] = "tenant_id,job_id"
+        assert !association_plan(wrong, true).body.ok
+        let bad = args.clone()
+        bad[2] = "user_id:str"
+        assert !association_plan(bad, true).body.ok
+        assert !association_plan(["Note", "membership:references", "body:str"], true).body.ok
+        assert !association_plan(["Membership", "title:str=New"], true, "field").body.ok
+        assert association_plan(args, true).body.ok
+        assert association_plan(args).body.ok
+        assert association_plan(args).body.ok
+        let ddl = std.sys.Fs.read_text("/project/db/migrate/002_create_assignments.blood")?
+        assert ddl.contains(r#"FOREIGN KEY (\"tenant_id\", \"user_id\") REFERENCES \"memberships\" (\"tenant_id\", \"user_id\")"#)
+        let source = std.sys.Fs.read_text("/project/app/models/assignment.blood")?
+        assert source.contains("fn assignment_membership(") && source.contains(" JOIN ") && source.contains("parent_access")
+        let batch = registered_batch("/project", "blog", DestroyRequest { kind: "resource", record: "Assignment", dry_run: true })?
+        assert batch.resource.parent == .Some("membership")
+        std.sys.write_text("/project/app/models/membership.blood", "namespace blog\n")?
+        assert !association_plan(args, true).body.ok
+    }
+}

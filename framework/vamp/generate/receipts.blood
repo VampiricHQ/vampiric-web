@@ -65,6 +65,7 @@ priv fn normalized_fields(resource: ResourceSpec) -> Vec<str> {
         fields.push("--key")
         fields.push(std.text.join(resource.key, ","))
     }
+    if resource.parent is .Some(name) { fields.push("--parent"); fields.push(name.clone()) }
     fields
 }
 
@@ -125,6 +126,11 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
         observed.push(batch.resource.names.model.clone())
         observed.push("config/api_only.blood")
         observed.push("db/migrations.blood")
+    }
+    if batch.resource.tuple is .Some(parent) {
+        observed.push(parent.names.model.clone())
+        observed.push(parent.migration.clone())
+        observed.push("test/fixtures/${parent.names.plural}_tests.blood")
     }
     for field in batch.resource.fields {
         if field.reference is .Some(link) && link.parent is .Some(parent) {
