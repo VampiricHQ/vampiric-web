@@ -1,0 +1,190 @@
+namespace vamp_client
+
+@derive(Copy, Eq)
+priv struct VisitPoint { x: i64 = 0, y: i64 = 0 }
+
+@derive(Copy, Eq)
+priv enum VisitMode { Advance, Restore(VisitPoint) }
+
+@derive(Copy, Eq)
+priv enum VisitResult { Native, Fetch(u64), Commit, Discard, Reload }
+
+@derive(Eq)
+priv struct VisitShell {
+    origin: str
+    revision: str
+    main: str
+}
+
+priv struct VisitLink {
+    origin: str
+    path: str
+    method: str = "GET"
+    target: str = ""
+    modified: bool = false
+    download: bool = false
+    opt_out: bool = false
+}
+
+/// A host parser classifies the candidate. No raw HTML crosses this boundary.
+priv enum VisitRegion { Missing, Multiple, Active, Inert(str) }
+
+priv struct VisitPage {
+    origin: str
+    path: str
+    revision: str
+    status: u16
+    media: str
+    candidate: VisitRegion
+    title: str
+}
+
+/// The host may offer a shell only after proving every required operation.
+/// get schedules a fresh same-origin GET. install consumes the inert main
+/// staged for that ticket, pushing one entry only on a successful advance.
+priv service VisitHost default NativeVisits {
+    fn shell() -> Option<VisitShell>
+    fn get(id: u64, path: str) -> bool
+    fn cancel(id: u64)
+    fn hide()
+    fn navigate(path: str)
+    fn reload()
+    fn install(id: u64, path: str, mode: VisitMode) -> bool
+    fn title(text: str)
+    fn focus_main()
+    fn scroll(point: VisitPoint)
+}
+
+priv layer NativeVisits: VisitHost {
+    fn shell() -> Option<VisitShell> { .None }
+    fn get(_id: u64, _path: str) -> bool { false }
+    fn cancel(_id: u64) {}
+    fn hide() {}
+    fn navigate(_path: str) {}
+    fn reload() {}
+    fn install(_id: u64, _path: str, _mode: VisitMode) -> bool { false }
+    fn title(_text: str) {}
+    fn focus_main() {}
+    fn scroll(_point: VisitPoint) {}
+}
+
+priv struct PendingVisit {
+    shell: VisitShell
+    path: str
+    mode: VisitMode
+}
+
+/// The sole retained request carries no document, editor state or snapshots.
+priv struct Visits {
+    sequence: u64 = 0
+    pending: Option<PendingVisit> = .None
+}
+
+/// The adapter supplies the browser's serialized origin separately from a
+/// root-relative path. Ambiguous and encoded URLs keep normal browser behavior.
+priv fn visit_path(path: str) -> bool {
+    if !path.starts_with("/") || path.starts_with("//") || path.len() > 4096 { return false }
+    let query = false
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b == '~' || b == '.' || b == '/' { continue }
+        if b == '?' && !query && i + 1 < path.len() { query = true; continue }
+        if query && (b == '+' || b == '&' || b == '=') { continue }
+        return false
+    }
+    for part in path.split("?")[0].split("/") {
+        if part == "." || part == ".." { return false }
+    }
+    true
+}
+
+priv fn destination(origin: str, path: str, shell: VisitShell) -> bool {
+    if shell.main.is_empty() || shell.revision.is_empty() || origin != shell.origin { return false }
+    let start = if origin.starts_with("https://") { 8u64 }
+        else if origin.starts_with("http://") { 7u64 }
+        else { return false }
+    if origin.len() <= start || origin.len() > 512 { return false }
+    for i in start..origin.len() {
+        let b = origin.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '.' && b != ':' && b != '[' && b != ']' { return false }
+    }
+    visit_path(path)
+}
+
+priv fn can_install(request: PendingVisit, current: VisitShell, page: VisitPage) -> bool {
+    if request.shell != current || page.status != 200 || page.origin != current.origin ||
+       page.path != request.path || page.revision != current.revision { return false }
+    if !page.media.eq_ignore_ascii_case("text/html") &&
+       !page.media.eq_ignore_ascii_case("text/html; charset=utf-8") { return false }
+    page.candidate is .Inert(main) && main == current.main
+}
+
+priv fn supersede(mut state: Visits) needs { VisitHost } {
+    if state.pending is .None { return }
+    state.pending = .None
+    VisitHost.cancel(state.sequence)
+}
+
+priv fn begin_visit(mut state: Visits, shell: VisitShell, path: str, mode: VisitMode) -> VisitResult needs { VisitHost } {
+    supersede(mut state)
+    if mode is .Restore(_) { VisitHost.hide() }
+    state.sequence += 1
+    state.pending = .Some(PendingVisit { path: path.clone(), shell: shell.clone(), mode })
+    if VisitHost.get(state.sequence, path) { return .Fetch(state.sequence) }
+    state.pending = .None
+    if mode is .Advance { return .Native }
+    VisitHost.reload()
+    .Reload
+}
+
+/// Prevent default navigation only when this returns Fetch.
+priv fn visit_link_click(mut state: Visits, link: VisitLink) -> VisitResult needs { VisitHost } {
+    if link.modified || link.download || (!link.target.is_empty() && !link.target.eq_ignore_ascii_case("_self")) {
+        return .Native
+    }
+    if !link.opt_out && link.method == "GET" &&
+       VisitHost.shell() is .Some(shell) && destination(link.origin, link.path, shell) {
+        return begin_visit(mut state, shell, link.path, .Advance)
+    }
+    supersede(mut state)
+    .Native
+}
+
+priv fn hide_page(mut state: Visits) needs { VisitHost } {
+    supersede(mut state)
+    if VisitHost.shell() is .Some { VisitHost.hide() }
+}
+
+priv fn restore_visit(mut state: Visits, origin: str, path: str, point: VisitPoint) -> VisitResult needs { VisitHost } {
+    let .Some(shell) = VisitHost.shell() else {
+        supersede(mut state)
+        return .Native
+    }
+    if destination(origin, path, shell) {
+        return begin_visit(mut state, shell, path, .Restore(point))
+    }
+    supersede(mut state)
+    VisitHost.hide()
+    VisitHost.reload()
+    .Reload
+}
+
+/// A transport or parsing failure supplies None. A stale callback, even
+/// a failure, has no authority to install content or trigger a reload.
+priv fn finish_visit(mut state: Visits, id: u64, page: Option<VisitPage>) -> VisitResult needs { VisitHost } {
+    if id != state.sequence { return .Discard }
+    let .Some(request) = std.mem.replace(mut state.pending, .None) else { return .Discard }
+    // A detached host must not replay a previous document's path at a new origin.
+    let current = VisitHost.shell() ?? return .Discard
+    if current.origin != request.shell.origin { return .Discard }
+    if page is .Some(reply) && can_install(request, current, reply) &&
+       VisitHost.install(id, request.path, request.mode) {
+        VisitHost.title(reply.title)
+        VisitHost.focus_main()
+        VisitHost.scroll(match request.mode { .Advance => VisitPoint {}, .Restore(point) => point })
+        return .Commit
+    }
+    if request.mode is .Advance { VisitHost.navigate(request.path) }
+    else { VisitHost.reload() }
+    .Reload
+}

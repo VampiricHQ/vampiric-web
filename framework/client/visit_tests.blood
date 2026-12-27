@@ -1,0 +1,294 @@
+namespace vamp_client
+
+priv const ORIGIN: str = "https://journal.test"
+
+priv fn visit_link(path: str) -> VisitLink {
+    VisitLink { origin: ORIGIN, path: path.clone() }
+}
+
+priv fn visit_page(path: str) -> VisitPage {
+    VisitPage {
+        status: 200, media: "text/html; charset=utf-8", origin: ORIGIN,
+        path: path.clone(), revision: "layout-v1", candidate: .Inert("main"), title: "First snow",
+    }
+}
+
+priv struct VisitOptions {
+    origin: str = ORIGIN
+    revision: str = "layout-v1"
+    fetch: bool = true
+    swap: bool = true
+}
+
+priv layer VisitHost.Recording(log: std.sync.Channel<str>, options: VisitOptions): VisitHost {
+    fn shell() -> Option<VisitShell> {
+        .Some(.{ origin: options.origin.clone(), revision: options.revision.clone(), main: "main" })
+    }
+    fn cancel(id: u64) { let _ = log.try_send("cancel $id") }
+    fn hide() { let _ = log.try_send("hide") }
+    fn get(id: u64, path: str) -> bool {
+        let _ = log.try_send("GET $id $path")
+        options.fetch
+    }
+    fn navigate(path: str) { let _ = log.try_send("navigate $path") }
+    fn reload() { let _ = log.try_send("reload current") }
+    fn install(id: u64, path: str, mode: VisitMode) -> bool {
+        let _ = log.try_send("install $id")
+        if options.swap && mode is .Advance { let _ = log.try_send("push $path") }
+        options.swap
+    }
+    fn title(text: str) { let _ = log.try_send("title $text") }
+    fn focus_main() { let _ = log.try_send("focus") }
+    fn scroll(point: VisitPoint) { let _ = log.try_send("scroll ${point.x} ${point.y}") }
+}
+
+test "an ordinary build leaves all clicks and history entries with the browser" {
+    provide { NativeVisits } {
+        let state = Visits {}
+        assert visit_link_click(mut state, visit_link("/posts")) == .Native
+        assert restore_visit(mut state, ORIGIN, "/posts", .{}) == .Native
+        assert finish_visit(mut state, 1, .Some(visit_page("/posts"))) == .Discard
+    }
+}
+
+@tag("visit-trace")
+test "an opted in host still leaves alternate clicks, non GETs and nonlocal destinations alone" {
+    let log = std.sync.Channel.new<str>(32)
+    provide { VisitHost.Recording(log, .{}) } {
+        let state = Visits {}
+        let link = visit_link("/posts/1")
+        link.modified = true
+        assert visit_link_click(mut state, link) == .Native
+        link = visit_link("/posts/1")
+        link.download = true
+        assert visit_link_click(mut state, link) == .Native
+        link = visit_link("/posts/1")
+        link.target = "_blank"
+        assert visit_link_click(mut state, link) == .Native
+        link = visit_link("/posts/1")
+        link.opt_out = true
+        assert visit_link_click(mut state, link) == .Native
+        link = visit_link("/posts/1")
+        link.method = "POST"
+        assert visit_link_click(mut state, link) == .Native
+        link = visit_link("/posts/1")
+        link.origin = "https://journal.test.other"
+        assert visit_link_click(mut state, link) == .Native
+        for path in ["", "story", "//elsewhere", "https://journal.test/posts", "javascript:x",
+                     "/\\elsewhere", "/posts#title", "/posts?", "/posts/../editor",
+                     "/./posts", "/%2Felsewhere", "/posts/1\n", "/posts\t", "/p a", "/\u{7f}"] {
+            assert visit_link_click(mut state, visit_link(path)) == .Native
+        }
+        assert log.len() == 0
+    }
+    std.sync.Channel.release(move log)
+}
+
+@tag("visit-trace")
+test "a newer fetch cancels its predecessor and only the current reply commits exactly once" {
+    let log = std.sync.Channel.new<str>(32)
+    provide { VisitHost.Recording(log, .{}) } {
+        let state = Visits {}
+        assert visit_link_click(mut state, visit_link("/posts?id=1")) == .Fetch(1)
+        assert visit_link_click(mut state, visit_link("/posts/2")) == .Fetch(2)
+        assert finish_visit(mut state, 1, .Some(visit_page("/posts?id=1"))) == .Discard
+        assert finish_visit(mut state, 2, .Some(visit_page("/posts/2"))) == .Commit
+        assert finish_visit(mut state, 1, .None) == .Discard
+        assert finish_visit(mut state, 2, .Some(visit_page("/posts/2"))) == .Discard
+    }
+    assert std.sync.Channel.into_vec(move log) == [
+        "GET 1 /posts?id=1", "cancel 1", "GET 2 /posts/2", "install 2", "push /posts/2",
+        "title First snow", "focus", "scroll 0 0",
+    ]
+}
+
+@tag("visit-trace")
+test "restoration revalidates with no history push and hides stale content until the fresh result" {
+    let log = std.sync.Channel.new<str>(32)
+    provide { VisitHost.Recording(log, .{}) } {
+        let state = Visits {}
+        assert restore_visit(mut state, ORIGIN, "/posts", .{ x: 8, y: 400 }) == .Fetch(1)
+        assert finish_visit(mut state, 1, .Some(visit_page("/posts"))) == .Commit
+        assert restore_visit(mut state, ORIGIN, "/posts/1", .{ y: 125 }) == .Fetch(2)
+        let withdrawn = visit_page("/posts/1")
+        withdrawn.status = 404
+        assert finish_visit(mut state, 2, .Some(withdrawn)) == .Reload
+        assert finish_visit(mut state, 2, .Some(visit_page("/posts/1"))) == .Discard
+    }
+    assert std.sync.Channel.into_vec(move log) == [
+        "hide", "GET 1 /posts", "install 1", "title First snow", "focus", "scroll 8 400",
+        "hide", "GET 2 /posts/1", "reload current",
+    ]
+}
+
+@tag("visit-trace")
+test "page removal forgets every pending read including after its cancellation callback" {
+    let log = std.sync.Channel.new<str>(16)
+    provide { VisitHost.Recording(log, .{}) } {
+        let state = Visits {}
+        assert visit_link_click(mut state, visit_link("/posts/1")) == .Fetch(1)
+        hide_page(mut state)
+        assert finish_visit(mut state, 1, .Some(visit_page("/posts/1"))) == .Discard
+        assert restore_visit(mut state, ORIGIN, "/posts", .{}) == .Fetch(2)
+        assert finish_visit(mut state, 1, .None) == .Discard
+        assert finish_visit(mut state, 2, .None) == .Reload
+    }
+    assert std.sync.Channel.into_vec(move log) == [
+        "GET 1 /posts/1", "cancel 1", "hide", "hide", "GET 2 /posts", "reload current",
+    ]
+}
+
+@tag("visit-trace")
+test "redirect, status, content type, shell and region mismatches trigger one original GET" {
+    for problem in ["origin", "path", "status", "media", "charset", "revision", "missing", "multiple", "active", "wrong main"] {
+        let log = std.sync.Channel.new<str>(16)
+        provide { VisitHost.Recording(log, .{}) } {
+            let state = Visits {}
+            let page = visit_page("/posts")
+            match problem {
+                "origin" => { page.origin = "https://external.test" },
+                "path" => { page.path = "/editor" },
+                "status" => { page.status = 303 },
+                "media" => { page.media = "application/json" },
+                "charset" => { page.media = "text/html; charset=other" },
+                "revision" => { page.revision = "layout-v2" },
+                "missing" => { page.candidate = .Missing },
+                "multiple" => { page.candidate = .Multiple },
+                "active" => { page.candidate = .Active },
+                _ => { page.candidate = .Inert("other") },
+            }
+            assert visit_link_click(mut state, visit_link("/posts")) == .Fetch(1)
+            assert finish_visit(mut state, 1, .Some(page)) == .Reload
+            assert finish_visit(mut state, 1, .Some(visit_page("/posts"))) == .Discard
+        }
+        assert std.sync.Channel.into_vec(move log) == ["GET 1 /posts", "navigate /posts"]
+    }
+}
+
+@tag("visit-trace")
+test "a changed current shell, failed fetch or failed install cannot trigger title, focus or scroll" {
+    let log = std.sync.Channel.new<str>(32)
+    let state = Visits {}
+    provide { VisitHost.Recording(log, .{ fetch: false }) } {
+        assert visit_link_click(mut state, visit_link("/posts")) == .Native
+        assert finish_visit(mut state, 1, .Some(visit_page("/posts"))) == .Discard
+    }
+    provide { VisitHost.Recording(log, .{ swap: false }) } {
+        assert visit_link_click(mut state, visit_link("/posts")) == .Fetch(2)
+        assert finish_visit(mut state, 2, .Some(visit_page("/posts"))) == .Reload
+        assert visit_link_click(mut state, visit_link("/posts")) == .Fetch(3)
+    }
+    provide { VisitHost.Recording(log, .{ revision: "changed" }) } {
+        assert finish_visit(mut state, 3, .Some(visit_page("/posts"))) == .Reload
+    }
+    assert std.sync.Channel.into_vec(move log) == [
+        "GET 1 /posts", "GET 2 /posts", "install 2", "navigate /posts", "GET 3 /posts", "navigate /posts",
+    ]
+}
+
+test "only browser serialized origins and unambiguous local paths can start a visit" {
+    let shell = VisitShell { origin: ORIGIN, revision: "layout-v1", main: "main" }
+    for path in ["/", "/posts/42", "/pages/team-name", "/posts?q=two+words&limit=20"] {
+        assert destination(ORIGIN, path, shell)
+    }
+    for path in ["//elsewhere", "/../story", "/./editor", "/posts/..", "/posts/.\u{0a}", "/\u{00}",
+                 "/a\\b", "/%2f", "/%2e/secret", "/\u{a0}", " /posts", "/posts#", "/posts#fragment"] {
+        assert !destination(ORIGIN, path, shell)
+    }
+    assert !destination(ORIGIN, std.text.repeat("/", 4097), shell)
+    for origin in ["null", "file://", "https://", "http://user@journal.test", "https://journal.test/path",
+                   "http://journal.test?x", "https://a\nb"] {
+        shell.origin = origin.clone()
+        assert !destination(origin, "/posts", shell)
+    }
+}
+
+test "a parsed reply must belong to its original layout, main and exact URL" {
+    let shell = VisitShell { origin: ORIGIN, revision: "layout-v1", main: "main" }
+    let request = PendingVisit { shell: shell.clone(), path: "/posts", mode: .Advance }
+    let page = visit_page("/posts")
+    page.media = "TEXT/HTML"
+    assert can_install(request, shell, page)
+    page.candidate = .Active
+    assert !can_install(request, shell, page)
+    page.candidate = .Inert("main")
+    shell.revision = "layout-v2"
+    assert !can_install(request, shell, page)
+    shell.revision = "layout-v1"
+    page.path = "/posts?page=2"
+    assert !can_install(request, shell, page)
+}
+
+@tag("visit-trace")
+test "a history entry outside the enhanced set reloads its current URL without forwarding the foreign target" {
+    let log = std.sync.Channel.new<str>(8)
+    provide { VisitHost.Recording(log, .{}) } {
+        let state = Visits {}
+        assert visit_link_click(mut state, visit_link("/posts/1")) == .Fetch(1)
+        assert restore_visit(mut state, "https://other.test", "//other.test", .{}) == .Reload
+        assert finish_visit(mut state, 1, .Some(visit_page("/posts/1"))) == .Discard
+    }
+    assert std.sync.Channel.into_vec(move log) == ["GET 1 /posts/1", "cancel 1", "hide", "reload current"]
+}
+
+// A stateless adapter lets the VM exercise the same completion logic as
+// the native trace tests. The second read for the same URL completes first.
+priv layer VisitHost.Reversed: VisitHost needs { std.r#test.Asserts } {
+    fn shell() -> Option<VisitShell> { .Some(.{ origin: ORIGIN, revision: "layout-v1", main: "main" }) }
+    fn get(id: u64, path: str) -> bool {
+        assert (id == 1 || id == 2) && path == "/posts/1"
+        true
+    }
+    fn cancel(id: u64) { assert id == 1 }
+    fn hide() { std.r#test.fail_msg("an advance should keep the current page visible") }
+    fn navigate(_path: str) { std.r#test.fail_msg("a late error must not cause a navigation") }
+    fn reload() { std.r#test.fail_msg("a late error must not cause a reload") }
+    fn install(id: u64, path: str, mode: VisitMode) -> bool {
+        assert id == 2 && path == "/posts/1" && mode == .Advance
+        true
+    }
+    fn title(text: str) { assert text == "First snow" }
+    fn focus_main() {}
+    fn scroll(point: VisitPoint) { assert point == VisitPoint {} }
+}
+
+test "reversed responses at one URL cannot recover a previously authorized page" {
+    provide { std.r#test.RecordAsserts, VisitHost.Reversed } {
+        let state = Visits {}
+        let link = visit_link("/posts/1")
+        link.target = "_self"
+        assert visit_link_click(mut state, link) == .Fetch(1)
+        assert visit_link_click(mut state, link) == .Fetch(2)
+        assert finish_visit(mut state, 2, .Some(visit_page("/posts/1"))) == .Commit
+        let stale = visit_page("/posts/1")
+        stale.title = "Withdrawn"
+        assert finish_visit(mut state, 1, .Some(stale)) == .Discard
+        assert finish_visit(mut state, 2, .None) == .Discard
+        assert state.pending is .None
+    }
+}
+
+@tag("visit-trace")
+test "an unavailable restoration fetch reloads the current browser entry once" {
+    let log = std.sync.Channel.new<str>(8)
+    provide { VisitHost.Recording(log, .{ fetch: false }) } {
+        let state = Visits {}
+        assert restore_visit(mut state, ORIGIN, "/posts", .{ y: 12 }) == .Reload
+        assert finish_visit(mut state, 1, .Some(visit_page("/posts"))) == .Discard
+    }
+    assert std.sync.Channel.into_vec(move log) == ["hide", "GET 1 /posts", "reload current"]
+}
+
+@tag("visit-trace")
+test "a response for a departed origin must never request that path at the current origin" {
+    let log = std.sync.Channel.new<str>(8)
+    let state = Visits {}
+    provide { VisitHost.Recording(log, .{}) } {
+        assert visit_link_click(mut state, visit_link("/private")) == .Fetch(1)
+    }
+    provide { VisitHost.Recording(log, .{ origin: "https://changed.test" }) } {
+        assert finish_visit(mut state, 1, .Some(visit_page("/private"))) == .Discard
+        assert state.pending is .None
+    }
+    assert std.sync.Channel.into_vec(move log) == ["GET 1 /private"]
+}

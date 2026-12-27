@@ -110,6 +110,8 @@ On December 27 the [portable client](../framework/client/README.md) shared Journ
 
 ## H06 Make same-origin page visits feel instant
 
+**In progress** · The [visit decisions and host contract](../framework/client/VISITS.md) now cover admission, cancellation, stale responses, history restoration and fallback. Native tests use deterministic effects. The default host leaves links to the browser. Real page replacement, focus, history and reader withdrawal still require end-to-end verification before activation.
+
 **Requires** H05
 
 **Files** `framework/client/{visit,visit_tests}.blood`, `framework/journal/app/views/layout.blood`, `framework/test/browser/visit_tests.blood`.
