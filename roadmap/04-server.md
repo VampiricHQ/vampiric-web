@@ -170,6 +170,8 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 
 ## S11 Generate a channel and a small browser client
 
+- [x] The [fresh app](../framework/test/channel_smoke_tests.blood) denied access until the owner grant changed. The [socket test](../framework/journal/test/multiplex_tests.blood) exercised two topics, revocation, disconnect and shutdown. The [native client](../framework/journal/app/channels/README.md#two-subscriptions-on-one-socket) requires a new GET after reconnect. The [browser probe](../framework/probes/wasm/README.md#chromium-host-probe) still blocks browser startup, so WebSocket messages and close events in a browser remain unverified. The listener is experimental and loopback-only.
+
 **Requires** S10 G09
 
 **Files** `framework/vamp/generate/{channel,channel_tests}.blood`, `framework/vamp/commands.blood`, `framework/vamp/templates/components/`, generated `app/channels/posts.blood`, `test/posts_channel_tests.blood`, `app/clients/posts_channel.blood`.
