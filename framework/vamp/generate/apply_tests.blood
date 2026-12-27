@@ -184,3 +184,49 @@ test "the CLI preview lists its receipt and apply reruns without a second regist
         for change in again.body.data.changes { assert change.operation == "unchanged" }
     }
 }
+
+test "registration growth past the next snapshot limit is rejected before any write" {
+    provide { std.sys.MemFs } {
+        demo_files()?
+        let path = "/root/config/routes.blood"
+        let previous = std.sys.Fs.read_text(path)?
+        let full = std.text.repeat("a", 4_194_300 - previous.len())
+        full.push(previous)
+        std.sys.write_text(path, full)?
+        let work = try prepare("/root", demo_batch()?)
+        if work is .Ok(value) { assert !value.plan.errors.is_empty() }
+        assert !std.sys.Fs.exists("/root/.vamp-apply")? && std.sys.Fs.read_text(path)? == full
+    }
+}
+
+priv layer RejectPublication: std.sys.Fs needs { std.sys.Fs } {
+    fn link_os(_from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        fail std.sys.io(.Denied, to.display_safe())
+    }
+    ..
+}
+
+test "exclusive publication preserves a concurrent writer even after a successful preflight" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let stage = dir.join("next-0")?
+        let destination = dir.join("model.blood")?
+        std.sys.write_text(stage, "planned")?
+        std.sys.write_text(destination, "created after preview")?
+        assert (try publish_new(stage, destination)) is .Err(_)
+        assert std.sys.Fs.read_text(destination)? == "created after preview"
+        assert std.sys.Fs.read_text(stage)? == "planned"
+    }
+}
+
+test "failure publishing a staged inode never exposes a partial new file" {
+    provide { std.sys.MemFs } {
+        demo_files()?
+        let prepared = prepare("/root", demo_batch()?)?
+        provide { RejectPublication } { assert (try apply_plan("/root", prepared)) is .Err(_) }
+        assert !std.sys.Fs.exists("/root/app/models/post.blood")?
+        assert !std.sys.Fs.exists("/root/.vamp-apply")?
+        assert !std.sys.Fs.exists("/root/.vamp/generators/sample-post.json")?
+    }
+}

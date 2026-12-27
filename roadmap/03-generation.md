@@ -40,7 +40,7 @@ These are future checks. Run framework tests from `framework/`. Build the CLI th
 
 ## G03 Apply a plan safely and recognize reruns
 
-- [x] Verified [apply and recovery](../framework/vamp/generate/README.md#applying-changes) under competing native writers, interrupted work, injected failures, hand edits and repeated requests.
+- [x] Verified [apply and recovery](../framework/vamp/generate/README.md#applying-changes) under competing native writers, interrupted work, injected failures, hand edits and repeated requests. A follow-up passed 35 focused tests covering late writers, failure to publish and the 4 MiB preview limit.
 
 **Requires** G02
 

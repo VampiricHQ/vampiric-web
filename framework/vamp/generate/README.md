@@ -47,7 +47,9 @@ outputs. Manual edits around a registration survive.
 
 Apply acquires an exclusive `.vamp-apply/` directory, rechecks the snapshot,
 saves originals, writes the operation journal and publishes the receipt last.
-New files use exclusive creation. Replacing registrations requires atomic
+New files use an exclusive hard link from the same filesystem so a late
+writer keeps its file. Preview checks the 4 MiB read limit after all insertions.
+Replacing registrations requires atomic
 filesystem exchange. The operation fails on hosts without this support.
 Other Vampiric writers use the same lock. Keep the app tree stable while a
 generator runs, especially its parent directories.
