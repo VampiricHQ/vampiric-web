@@ -106,6 +106,8 @@ Keep the editable rules in `app/models/`. Build on Blood's [SQL layers](https://
 
 ## D07 Protect selected stored fields
 
+- [x] [Protected fields](../framework/README.md#opt-into-protected-fields) passed six native cases including an isolated libsodium 1.0.22 provider run. Default workspaces keep the provider disabled.
+
 **Requires** D01 D04
 
 **Files** `framework/web/{encrypted_field,encrypted_field_tests}.blood`, `framework/journal/test/encrypted_field_tests.blood`, `framework/README.md`
