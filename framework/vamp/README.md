@@ -109,7 +109,9 @@ vamp generate stream Post
 
 The generated `stream Post` registration selects the full scenario.
 The suite leaves the reader policy under application control. A closed
-policy or incompatible form fails the scenario. Check `data.system.scenario`
+policy or incompatible form fails the scenario. After opening the reader
+scope, keep privacy tests meaningful by using `published: false` on hidden
+rows and omitting the checkbox from draft requests. Check `data.system.scenario`
 for `post`, `data.system.pages` for cold and warm observations and
 `errors[].evidence` for the last completed phases of a failed journey.
 

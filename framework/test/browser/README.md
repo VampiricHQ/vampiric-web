@@ -37,7 +37,9 @@ Set `VAMP_TEST_SYSTEM_CI=1` in addition to run the generated app's full
 The native [fixture](browser_tests.blood) creates a new application, generates
 `Post title:str body:str published:bool` with `vamp generate scaffold`, runs
 `vamp generate stream Post` and sets its own reader predicate to
-`sql"published = 1"`. It checks the missing-driver error using an empty PATH,
+`sql"published = 1"`. The fixture changes the private examples in its generated
+tests to drafts and keeps every privacy assertion. It checks the missing-driver
+error using an empty PATH,
 then runs `vamp test system --json`. The explicit CLI command always requires
 the driver. Only the outer framework integration test has an opt-in flag.
 
