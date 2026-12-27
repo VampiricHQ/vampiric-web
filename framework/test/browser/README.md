@@ -73,6 +73,14 @@ must complete within three seconds. It disconnects one reader through
 withdrawal, reconciles from the current routes, clicks the detail refresh
 link and verifies another publication reaches both readers.
 
+The driver accepts the scaffold's title textarea or a single-line text
+input with the same `title` ID. A saved editor can use the scaffold's
+`published` checkbox or separate POST forms marked `data-vamp-action="publish"`
+and `data-vamp-action="withdraw"`. If either action is present, the driver
+requires the requested form at the matching record URL. A failed action
+never triggers a second submission. Reader checks accept the `post_1` ID
+on the article or on its enclosing section.
+
 The two tabs use ordinary HTML. Automatic updates are unavailable pending
 the [Wasm host probe](../../probes/wasm/README.md#chromium-host-probe).
 The CLI reports the [cold and warm observations](../../../BENCHMARKS.md#browser-page-observations)

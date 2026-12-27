@@ -2,6 +2,11 @@ namespace vamp_browser
 
 priv const TITLE: str = "First snow"
 priv const BODY: str = "By morning <dawn> & snow"
+priv const TITLE_FIELD: str = "#title:is(textarea,input[type=text],input:not([type]))"
+priv const POST_ARTICLE: str = ":is(article#post_1,section#post_1 > article)"
+
+@derive(Copy, Eq)
+priv enum Publication { Publish, Withdraw }
 
 // The model remains Post, including its stable post_1 DOM id. The generator
 // derives every public and editor URL and the SSE event name from the plural.
@@ -26,9 +31,27 @@ priv fn control(session: str, selector: str) -> str needs { http.Client } fails 
     "$session/element/$id"
 }
 
-priv fn click(session: str, selector: str) needs { http.Client } fails { Rejected } {
-    let button = control(session, selector)?
-    let _ = drive("POST", "$button/click")?
+priv fn matching(session: str, selector: str) -> u64 needs { http.Client } fails { Rejected } {
+    let query = "{\"using\":\"css selector\",\"value\":${std.json.encode(selector)}}"
+    let found = drive("POST", "$session/elements", query)?
+    if !found.is_array() { fail Rejected {} }
+    found.len()
+}
+
+// Decide the editor contract before any click. A broken explicit form must
+// fail the journey without retrying a second write through the checkbox.
+priv fn publication_button(session: str, routes: PostRoutes, op: Publication) -> str
+    needs { http.Client } fails { Rejected } {
+    let explicit = matching(session, "form[data-vamp-action=publish],form[data-vamp-action=withdraw]")?
+    let path = "/editor${routes.detail}"
+    if explicit > 0 {
+        let label = if op == .Publish { "publish" } else { "withdraw" }
+        return control(session, "form[data-vamp-action=$label][method=post][action='$path/$label'] button[type=submit]")?
+    }
+    let form = "form[method=post][action='$path']"
+    let checkbox = control(session, "$form input#published[type=checkbox]")?
+    let _ = drive("POST", "$checkbox/click")?
+    control(session, "$form button[type=submit]")?
 }
 
 priv fn follow(session: str, button: str) needs { http.Client, std.sys.Clock } fails { Rejected } {
@@ -46,8 +69,9 @@ priv fn saved_body(session: str) needs { http.Client } fails { Rejected } {
     if drive("GET", "$field/property/value")? != .Str(BODY) { fail Rejected {} }
 }
 
-priv fn save(session: str, origin: str, routes: PostRoutes, mut log: Trace) needs { http.Client, std.sys.Clock } fails { Rejected } {
-    follow(session, control(session, "form button[type=submit]")?)?
+priv fn save(session: str, origin: str, routes: PostRoutes, button: str, mut log: Trace)
+    needs { http.Client, std.sys.Clock } fails { Rejected } {
+    follow(session, button)?
     stage(mut log, "validate form submission")
     if drive("GET", "$session/url")? != .Str("$origin${routes.edit}") { fail Rejected {} }
     stage(mut log, "check saved body")
@@ -58,16 +82,17 @@ priv fn create_draft(session: str, origin: str, routes: PostRoutes, mut log: Tra
     stage(mut log, "reject blank title")
     visit(session, "$origin${routes.new_form}")?
     // Whitespace satisfies the browser's required attribute but must fail on the server.
-    enter(session, "textarea#title", " ")?
+    let submit = "form[method=post][action='/editor${routes.list}'] button[type=submit]"
+    enter(session, TITLE_FIELD, " ")?
     enter(session, "textarea#body", BODY)?
-    follow(session, control(session, "form button[type=submit]")?)?
+    follow(session, control(session, submit)?)?
     stage(mut log, "validate form submission")
-    let _ = control(session, "textarea#title[aria-invalid=true]")?
+    let _ = control(session, "$TITLE_FIELD[aria-invalid=true]")?
     stage(mut log, "preserve rejected body")
     saved_body(session)?
     stage(mut log, "create private draft")
-    enter(session, "textarea#title", TITLE)?
-    save(session, origin, routes, mut log)?
+    enter(session, TITLE_FIELD, TITLE)?
+    save(session, origin, routes, control(session, submit)?, mut log)?
     let _ = page(origin, routes.detail, 404)?
 }
 
@@ -101,8 +126,8 @@ priv fn refresh(session: str, path: str) needs { http.Client, std.sys.Clock } fa
 }
 
 priv fn check_detail(session: str) needs { http.Client } fails { Rejected } {
-    let heading = control(session, "article#post_1 h1")?
-    let body = control(session, "article#post_1 p")?
+    let heading = control(session, "$POST_ARTICLE h1")?
+    let body = control(session, "$POST_ARTICLE p")?
     if drive("GET", "$heading/text")? != .Str(TITLE) || drive("GET", "$body/text")? != .Str("body · $BODY") {
         fail Rejected {}
     }
@@ -135,10 +160,7 @@ priv fn verify_posts(session: str, origin: str, routes: PostRoutes, mut log: Tra
         let other = http.SseParser.new()
         stage(mut log, "publish from editor")
         switch_tab(session, editor)?
-        stage(mut log, "check the publish checkbox")
-        click(session, "#published")?
-        stage(mut log, "save publication")
-        save(session, origin, routes, mut log)?
+        save(session, origin, routes, publication_button(session, routes, .Publish)?, mut log)?
         stage(mut log, "publication on both subscribers")
         signal(mut first, mut parser, routes)?
         signal(mut second, mut other, routes)?
@@ -153,8 +175,7 @@ priv fn verify_posts(session: str, origin: str, routes: PostRoutes, mut log: Tra
     }
     stage(mut log, "withdraw while one subscriber is offline")
     switch_tab(session, editor)?
-    click(session, "#published")?
-    save(session, origin, routes, mut log)?
+    save(session, origin, routes, publication_button(session, routes, .Withdraw)?, mut log)?
     signal(mut first, mut parser, routes)?
     stage(mut log, "reconcile missed event from current reader routes")
     let resumed = subscribe(origin, routes)?
@@ -164,12 +185,10 @@ priv fn verify_posts(session: str, origin: str, routes: PostRoutes, mut log: Tra
     switch_tab(session, reader)?
     stage(mut log, "refresh withdrawn detail")
     refresh(session, routes.detail)?
-    let old = drive("POST", "$session/elements", r#"{"using":"css selector","value":"article#post_1"}"#)?
-    if std.json.encode(old) != "[]" { fail Rejected {} }
+    if matching(session, POST_ARTICLE)? != 0 { fail Rejected {} }
     stage(mut log, "republish and confirm both subscribers recovered")
     switch_tab(session, editor)?
-    click(session, "#published")?
-    save(session, origin, routes, mut log)?
+    save(session, origin, routes, publication_button(session, routes, .Publish)?, mut log)?
     let again = http.SseParser.new()
     signal(mut first, mut parser, routes)?
     signal(mut resumed, mut again, routes)?
