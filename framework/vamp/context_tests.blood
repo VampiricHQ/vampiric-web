@@ -104,3 +104,34 @@ test "field context starts with one location in each affected layer and resolves
         assert brief.body.data.routes[0].origin == "config/routes/posts.blood"
     }
 }
+
+test "the live handler replaces stale convention guesses and a deleted view invalidates focus" {
+    provide { std.sys.MemFs } {
+        context_example()?
+        let index = sample_index()
+        let req = InspectRequest { name: "context", route: .Some("GET /posts/24") }
+        index.routes[0].handler = "read_entry"
+        std.sys.write_text("/app/app/controllers/posts.blood", "\npriv fn read_entry() { visible_posts(.Some(24)) }\n")?
+        let result = detailed_context(context_app(), req, index, verified_post())?
+        let focus = result.body.data.focus ?? Focus { valid: false, test_argv: [] }
+        assert focus.valid && focus.locations.len() == 2
+        assert focus.locations[1].kind == "handler" && focus.locations[1].symbol == "read_entry"
+        assert focus.locations[1].line == 2 && focus.actions == ["posts.show"]
+        std.sys.Fs.remove("/app/app/views/posts.blood")?
+        let stale = detailed_context(context_app(), req, index, verified_post())?
+        assert stale.body.data.incomplete == .Some(true)
+        assert stale.body.next == ["vamp check --json"]
+    }
+}
+
+test "the compiler response must name the correct model and source" {
+    let item = DefinitionText { name: "garden.visible_posts", file: "app/models/page.blood",
+        text: "priv fn visible_posts() needs { sql.Db } { secret_sentinel }" }
+    let resource = sample_index().resources[0]
+    let wrong = DefinitionSet { ok: true, items: [item.clone()] }
+    assert !verify_source(context_app(), resource, std.json.encode(wrong)).reader
+    item.file = "app/models/post.blood"
+    let right = DefinitionSet { ok: true, items: [item] }
+    let proof = verify_source(context_app(), resource, std.json.encode(right))
+    assert proof.reader && proof.effects == ["sql.Db"]
+}

@@ -152,6 +152,19 @@ priv fn detailed_context(app: Project, req: InspectRequest, index: vamp_web.Meta
             details.valid = proof.reader && source.contains("fn ${resource.reader}(")
         }
         source_points(path, source, resource, req, proof, mut details)
+        if req.route is .Some && req.field is .None && path == resource.controller && index.routes.len() == 1 {
+            let handler = index.routes[0].handler
+            if valid_identifier(handler) {
+                let lines = source.lines()
+                for i in 0..lines.len() {
+                    let line = lines[i].trim()
+                    if line.starts_with("priv fn ${handler}(") || line.starts_with("pub fn ${handler}(") || line.starts_with("fn ${handler}(") {
+                        details.locations.push(SourcePoint { path: path.clone(), line: i + 1, symbol: handler.clone(), kind: "handler" })
+                        break
+                    }
+                }
+            }
+        }
     }
     if context_source(app.root, "config/routes.blood") is .Some(routes) {
         stamp.push(std.enc.hex_str(std.crypto.sha256(routes)))
