@@ -1,7 +1,7 @@
 namespace journal
 
 test "bounded SQLite owner accepts typed edits and returns committed records to separate callers" {
-    provide { TestDatabase, std.tasks.PoolTasks } {
+    provide { TestDatabase, std.tasks.PoolTasks, vamp_web.Instrumentation.Silent } {
         let _ = sql.migrate(migrations())?
         let queue = std.sync.Channel.new<StoreJob>(2)
         defer queue.close_drain(drop_job)
@@ -9,7 +9,7 @@ test "bounded SQLite owner accepts typed edits and returns committed records to 
             let owner = fork { serve_store(queue) }
             defer std.tasks.Task.join_ok(move owner)
             defer queue.close()
-            provide { QueuedStore(queue) } {
+            provide { QueuedStore(queue, .None) } {
                 let created = Store.query(.SavePost { id: .None, draft: Draft { title: "Snow", body: "White" } })?
                 assert created is .Post(row) && row.id == 1 && !row.published
                 let published = Store.query(.Publish(1))?
@@ -39,7 +39,7 @@ test "saturated and stopped SQLite owners fail promptly with Busy" {
         .Err(.Closed { item }) => drop_job(move item),
     }
     assert queue.len() == 1
-    provide { QueuedStore(queue) } {
+    provide { QueuedStore(queue, .None) } {
         assert (try Store.query(.Publish(1))) is .Err(.Busy)
         queue.close()
         assert (try Store.query(.Publish(1))) is .Err(.Busy)
@@ -118,7 +118,8 @@ priv layer Sockets = {
     std.sys.SystemFs, std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Net.Live, std.sys.Poll.Live,
     std.sys.Clock.Live, std.sys.Stdio.Capture, std.tasks.PoolTasks, std.sys.Dns.Live, std.sys.Random.Live,
     std.sys.TlsRoots.Live, http.DnsLookup, http.WorkerLane.None, http.SseHub.None,
-    http.Ticker.None, http.PipeLane.None, vamp_web.Events.Disabled, vamp_server.StreamStats.Memory
+    http.Ticker.None, http.PipeLane.None, vamp_web.Events.Disabled, vamp_server.StreamStats.Memory,
+    vamp_web.Instrumentation.Silent
 }
 
 priv const LOCAL_CLIENT: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }

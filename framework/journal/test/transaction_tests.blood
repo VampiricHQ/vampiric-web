@@ -48,7 +48,7 @@ test "outer rollback after a successful savepoint cannot publish and a later com
 }
 
 test "competing inserts on a declared unique title report only the known field" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true), std.tasks.PoolTasks } {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true), std.tasks.PoolTasks, vamp_web.Instrumentation.Silent } {
         let _ = sql.migrate(migrations())?
         let _ = sql"CREATE UNIQUE INDEX single_title ON posts(title)".exec()?
         let queue = std.sync.Channel.new<StoreJob>(2)
@@ -57,7 +57,7 @@ test "competing inserts on a declared unique title report only the known field" 
             let owner = fork { serve_store(queue) }
             defer std.tasks.Task.join_ok(move owner)
             defer queue.close()
-            provide { QueuedStore(queue) } {
+            provide { QueuedStore(queue, .None) } {
                 let a = fork { try Store.query(.SavePost { id: .None, draft: .{ title: "Snow", body: "A" } }) }
                 let b = fork { try Store.query(.SavePost { id: .None, draft: .{ title: "Snow", body: "B" } }) }
                 let results = [std.tasks.Task.join_ok(move a), std.tasks.Task.join_ok(move b)]

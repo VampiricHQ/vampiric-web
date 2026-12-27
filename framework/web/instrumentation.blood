@@ -57,7 +57,7 @@ pub shareable service Instrumentation default Instrumentation.Silent {
     fn release_worker()
     fn database(key: RequestKey, wait_ns: u64, elapsed_ns: u64)
     fn sent(key: RequestKey, status: u16, now: u64, stream: bool)
-    fn close_stream()
+    fn close_stream(key: RequestKey)
     fn snapshot() -> Metrics
 }
 
@@ -67,7 +67,7 @@ pub layer Instrumentation.Silent: Instrumentation {
     fn release_worker() {}
     fn database(_key: RequestKey, _wait_ns: u64, _elapsed_ns: u64) {}
     fn sent(_key: RequestKey, _status: u16, _now: u64, _stream: bool) {}
-    fn close_stream() {}
+    fn close_stream(_key: RequestKey) {}
     fn snapshot() -> Metrics { Metrics {} }
 }
 
@@ -84,6 +84,7 @@ priv struct Pending {
 
 priv struct Recorder {
     active: Vec<Pending> = []
+    streaming: Vec<RequestKey> = []
     metrics: Metrics = .{}
 }
 
@@ -207,6 +208,7 @@ pub layer Instrumentation.Recording(logs: std.sync.Channel<Completion>, catalog:
                 if st.active[i].key != key { continue }
                 let item = st.active.swap_remove(i) ?? return
                 let row = completed(item, catalog, status, now)
+                if stream { st.streaming.push(key) }
                 count(mut st.metrics, row, stream)
                 if logs.try_send(move row) is .Err(_) { st.metrics.dropped += 1 }
                 return
@@ -214,9 +216,15 @@ pub layer Instrumentation.Recording(logs: std.sync.Channel<Completion>, catalog:
         })
     }
 
-    fn close_stream() {
+    fn close_stream(key: RequestKey) {
         std.sync.Mutex.with<Recorder, ()>(state, |mut st: Recorder| {
-            if st.metrics.streams > 0 { st.metrics.streams -= 1 }
+            for i in 0..st.streaming.len() {
+                if st.streaming[i] == key {
+                    let _ = st.streaming.swap_remove(i) ?? return
+                    st.metrics.streams -= 1
+                    return
+                }
+            }
         })
     }
 
