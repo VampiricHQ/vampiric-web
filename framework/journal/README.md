@@ -136,3 +136,28 @@ history and accessible error anchors work without scripts.
 
 Run `blood test --engine native journal/test/navigation_tests.blood`
 from the workspace for lookup, caching, validation and fallback behavior.
+
+## Posts API
+
+The journal mounts two read-only JSON endpoints beside the HTML reader.
+Use `GET /api/v1/posts?limit=20&offset=0` or `GET /api/v1/posts/42`.
+The same publication scope runs on the database owner for both formats.
+The list is ordered by ID. A hidden or withdrawn post returns the same
+`404 {"error":"not_found"}` as an unknown ID.
+
+The service and public projection live in [posts.blood](app/api/posts.blood).
+Only `id`, `title` and `body` go over the wire. A Blood caller can provide
+`http.Call.Loopback` in a test or `http.Call.FromClient` with a configured
+`http.ClientFetch` for a live listener, then call the same client.
+
+```blood
+let client = PostsApi.Http.Client { base: "http://127.0.0.1:3000" }
+let page = client.list(.Some(10), .None)?
+let item = client.detail(42)?
+```
+
+From the framework workspace, `blood run journal.main -- api schema` prints
+the declared JSON contract without opening the database. Compare intentional
+public changes with [the v1 fixture](test/fixtures/posts_api_v1.json).
+Run `blood test --engine native journal/test/posts_api_tests.blood` for
+publication, pagination, rejection, contract and real-listener coverage.

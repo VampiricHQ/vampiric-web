@@ -3,6 +3,7 @@ namespace journal
 // Keep complete model operations together. No transaction handle crosses a task boundary.
 priv enum Query {
     Posts(Option<i64>),
+    PostPage(vamp_web.ReaderWindow),
     PostForEditor(i64),
     SavePost { id: Option<i64>, draft: Draft },
     Publish(i64),
@@ -29,6 +30,7 @@ priv fn execute_query(move op: Query) -> Records needs { sql.Db, std.sys.Clock, 
     if op is .SavePage || op is .Archive { return write_page(op)? }
     match move op {
         .Posts(id) => .Posts(visible_posts(id)?),
+        .PostPage(window) => .Posts(page_visible_posts(.None, window)?),
         .PostForEditor(id) => .Post(post_for_editor(id)?),
         .Pages(id) => .Pages(visible_pages(id)?),
         _ => fail sql.Error.Usage,
