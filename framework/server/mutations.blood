@@ -1,0 +1,35 @@
+namespace vamp_server
+
+@derive(Copy, Eq)
+pub enum MutationFormat { Form, Json }
+
+/// JSON clients carry CSRF proof in one header. HTML forms carry it in the body.
+/// Only HTML POST accepts a method override. The web layer verifies it before use.
+pub fn mutation_input(req: http.Request, host: str, secure: bool, format: MutationFormat) -> vamp_web.SessionRequest
+    fails { vamp_web.SessionError } {
+    if host.is_empty() || !unambiguous(req) { fail .Denied }
+    if req.header("Host") != .Some(host.clone()) || req.header("X-HTTP-Method-Override") is .Some { fail .Denied }
+    let scheme = if secure { "https" } else { "http" }
+    let input = vamp_web.SessionRequest {
+        method: req.method().name(), site: "$scheme://$host", origin: req.header("Origin"), cookie: req.header("Cookie") ?? "",
+    }
+    if format == .Json {
+        input.form_token = req.header("X-CSRF-Token")
+    } else {
+        if req.header("X-CSRF-Token") is .Some { fail .Denied }
+        let text = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? fail vamp_web.SessionError.Denied
+        let pairs = http.parse_query_pairs(text) ?? fail vamp_web.SessionError.Denied
+        for field in pairs {
+            if field.0 == "_method" {
+                if req.method() != .Post || input.method_override is .Some { fail .Denied }
+                input.method_override = .Some(field.1.clone())
+            }
+            if field.0 == "token" {
+                if input.form_token is .Some { fail .Denied }
+                input.form_token = .Some(field.1.clone())
+            }
+        }
+    }
+    if input.form_token is .None { fail .Denied }
+    input
+}

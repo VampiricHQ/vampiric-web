@@ -1,0 +1,81 @@
+namespace vamp_web
+
+@derive(Copy, Eq, Show)
+pub enum WriteVerb { Create, Update, Destroy }
+
+pub struct WriteSession {
+    pub visit: SessionVisit
+    pub verb: WriteVerb
+}
+
+/// Resolve the final operation once, after checking the browser's credentials.
+pub fn mutation_session(input: SessionRequest, member: bool) -> WriteSession
+    needs { Sessions } fails { SessionError } {
+    if !mutation(input.method) { fail .Denied }
+    let session = session_request(input)?
+    let method = input.method_override ?? input.method
+    let verb: WriteVerb = if !member && method == "POST" && input.method_override is .None {
+        .Create
+    } else if member && (method == "PATCH" || method == "PUT") {
+        .Update
+    } else if member && method == "DELETE" {
+        .Destroy
+    } else { fail SessionError.Denied }
+    WriteSession { visit: session, verb: verb }
+}
+
+pub struct MutationFields { pub version: i64, pub values: Vec<str> }
+
+pub fn mutation_version(text: str) -> i64 fails { FormError } {
+    let n = text.parse_i64() ?? fail FormError.Invalid
+    if n < 1 || n == 9223372036854775807 || "$n" != text { fail .Invalid }
+    n
+}
+
+/// Keep transport fields separate from the model's writable attribute list.
+pub fn mutation_form(pairs: [(str, str)], verb: WriteVerb, names: [str]) -> MutationFields fails { FormError } {
+    let data: Vec<(str, str)> = []
+    let token = false
+    let method = false
+    let version: i64 = 0
+    for pair in pairs {
+        if pair.0 == "token" {
+            if token || pair.1.is_empty() { fail .Invalid }
+            token = true
+        } else if pair.0 == "_method" {
+            if method || verb == .Create { fail .Invalid }
+            if verb == .Update && pair.1 != "PATCH" && pair.1 != "PUT" { fail .Invalid }
+            if verb == .Destroy && pair.1 != "DELETE" { fail .Invalid }
+            method = true
+        } else if pair.0 == "lock_version" {
+            if verb == .Create || version != 0 { fail .Invalid }
+            version = mutation_version(pair.1)?
+        } else {
+            data.push(pair.clone())
+        }
+    }
+    if !token || (verb != .Create && version == 0) { fail .Invalid }
+    let values = if verb == .Destroy { checked_fields(data, [])? } else { checked_fields(data, names)? }
+    MutationFields { version: version, values: values }
+}
+
+/// The API accepts strings for the declared fields and a JSON integer version.
+pub fn mutation_json(media: str, body: [u8], verb: WriteVerb, names: [str]) -> MutationFields fails { ApiError } {
+    let keys: Vec<str> = []
+    if verb != .Destroy { for name in names { keys.push(name.clone()) } }
+    if verb != .Create { keys.push("lock_version") }
+    let value = api_object(media, body, keys)?
+    let version: i64 = 0
+    if verb != .Create {
+        let number = value.get("lock_version") ?? fail ApiError.Fields
+        version = mutation_version(std.json.encode(number)) ?? fail ApiError.Fields
+    }
+    let values: Vec<str> = []
+    if verb != .Destroy {
+        for name in names {
+            let field = value.get(name) ?? fail ApiError.Fields
+            values.push(field.as_str() ?? fail ApiError.Fields)
+        }
+    }
+    MutationFields { version: version, values: values }
+}
