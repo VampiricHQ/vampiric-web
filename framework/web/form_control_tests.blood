@@ -1,0 +1,28 @@
+namespace vamp_web
+
+test "a control keeps its stable ID, label and submitted value after rejection" {
+    let note = form_control("report_body", .Text, "</textarea><script>&", true)?
+    let markup = note.as_str()
+    assert markup.count("id=\"report_body\"") == 1
+    assert markup.contains("for=\"report_body\"") && markup.contains("report body")
+    assert markup.contains("aria-invalid=\"true\"") && markup.contains("aria-describedby=\"report_body-error\"")
+    assert markup.contains("id=\"report_body-error\"") && markup.contains("autofocus")
+    assert markup.contains("&lt;/textarea&gt;&lt;script&gt;&amp;") && !markup.contains("&amp;lt;")
+    let number = form_control("rank", .Integer, "1\" autofocus=\"true", true)?
+    assert !number.as_str().contains("1\" autofocus=\"true")
+    assert number.as_str().contains("value=\"1&quot;")
+    assert number.as_str().contains("Enter a whole number.")
+}
+
+test "checkboxes submit true, unchecked absence binds false and storage defaults stay out of writable controls" {
+    let field = form_control("active", .Checkbox, "true", false)?
+    let empty = form_control("active", .Checkbox, "false", false)?
+    assert field.as_str().contains("type=\"checkbox\"") && field.as_str().contains("checked")
+    assert !empty.as_str().contains("checked") && !empty.as_str().contains("autofocus")
+    let boxes = ["active"]
+    assert checked_fields([], boxes, boxes)? == ["false"]
+    assert checked_fields([("active", "true")], boxes, boxes)? == ["true"]
+    let token = form_control("token", .Text, "domain", false)?
+    assert token.as_str().contains("name=\"field[token]\"")
+    assert token.as_str().contains("for=\"token\"") && token.as_str().contains("id=\"token\"")
+}

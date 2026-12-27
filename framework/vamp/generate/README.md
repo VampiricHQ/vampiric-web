@@ -131,6 +131,26 @@ See [the executable example](../../test/scaffold_smoke_tests.blood) and
 A true Boolean value alone never opens a generated reader. Run the example
 with `blood test --engine native test/scaffold_smoke_tests.blood`.
 
+### Typed views and forms
+
+The generated reader and editor share `vamp_web.page_layout`. Pass an
+`html.Html` value for the body. A model value stays a string in a text or
+attribute slot. `vamp_web.reader_row` accepts a local URL, a label and a stable
+ID. A bad URL fails before any markup is returned.
+
+Keep form changes in `app/views/posts.blood`. Each `vamp_web.form_control`
+binds one declared name, keeps its label associated with the stable ID and
+points the first invalid field at its error message. A numeric control uses
+text input with a numeric keyboard so an invalid string survives a 422.
+A writable Boolean uses a checkbox. Submitting no value for that checkbox
+sets it to false. Missing text, repeated keys and undeclared array keys are
+rejected. A model field named `token` submits as `field[token]`, separate
+from the hidden editor token.
+
+Run `blood test web/form_control_tests.blood vamp/generate/editor_tests.blood`
+from the workspace for the shared helpers. The scaffold smoke test submits
+the generated forms using a disposable database.
+
 ## Register a named task
 
 In a generated app, preview `vamp generate task CountPosts --dry-run --json`

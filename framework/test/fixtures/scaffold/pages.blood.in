@@ -15,3 +15,31 @@ test "the Page scope is independent of Post publication" {
         assert http.call(.Get, "/pages/2").status == 404
     }
 }
+
+test "Page editor round trips rejected values and only omits unchecked booleans" {
+    let headers = "Host: 127.0.0.1:3000\r\nOrigin: http://127.0.0.1:3000\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+    let config = AppConfig { editor: .Some(LocalEditor { host: "127.0.0.1:3000", token: "local" }) }
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(config, app_routes(true)) } {
+        let _ = sql.migrate(migrations())?
+        let url = "/editor/pages"
+        let values = "token=local&heading=%3Cem%3E%26&rank="
+        let rejected = http.call(.Post, url, headers, "${values}1%22&active=true")
+        assert rejected.status == 422
+        match move rejected.body {
+            .Text(html) => {
+                assert html.count("&lt;em&gt;&amp;") == 1 && !html.contains("&amp;lt;")
+                assert html.contains("href=\"#rank\"") && html.contains("aria-describedby=\"rank-error\"")
+                assert html.contains("value=\"1&quot;\"") && html.contains("checked")
+            },
+            _ => std.r#test.fail_msg("Expected the invalid form"),
+        }
+        assert http.call(.Post, url, headers, "${values}2&active=true&active=false").status == 400
+        assert http.call(.Post, url, headers, "${values}2&active[]=true").status == 400
+        assert http.call(.Post, url, headers, "${values}2").status == 303
+        assert !page_for_editor(1)?.active
+        assert http.call(.Post, "$url/1", headers, "${values}2&active=true").status == 303
+        assert page_for_editor(1)?.active
+        assert http.call(.Post, "$url/1", headers, "${values}2").status == 303
+        assert !page_for_editor(1)?.active
+    }
+}

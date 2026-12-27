@@ -30,31 +30,14 @@ priv fn reader_source(ctx: RenderContext, spec: ResourceSpec) -> str {
     let source = r#"namespace __APP__
 
 priv fn __NAME___document(body: html.Html) -> http.Response {
-    let page = html"""
-        <!doctype html>
-        <html lang="en">
-        <head>
-          <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width, initial-scale=1">
-          <title>__RECORD__ · __APP__</title>
-          <link rel="stylesheet" href="/assets/vamp.css">
-        </head>
-        <body>
-          <main class="mx-auto max-w-2xl px-5 py-10">$body</main>
-        </body>
-        </html>
-        """
+    let page = vamp_web.page_layout("__RECORD__", "__APP__", body) ?? return http.Response.status(500)
     http.Response.html(200, move page)
 }
 
 priv fn render___PLURAL__(items: [__RECORD__]) -> http.Response {
     let rows: Vec<html.Html> = []
     for item in items {
-        rows.push(html"""
-            <li class="list-row" id="__NAME___${item.id}">
-              <a class="link" href="/__PLURAL__/${item.id}">__LABEL__</a>
-            </li>
-            """)
+        rows.push(vamp_web.reader_row("/__PLURAL__/${item.id}", "__LABEL__", "__NAME___${item.id}") ?? return http.Response.status(500))
     }
     let content = if rows.is_empty() {
         html"<p>No __PLURAL__ yet.</p>"
