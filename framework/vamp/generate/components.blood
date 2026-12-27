@@ -36,6 +36,11 @@ priv fn component_generators() -> Vec<Generator> {
         Generator { info: component_info("policy", "Add an opt-in reader rule and a denial test."), plan: policy_files },
         Generator { info: component_info("resource", "Generate a private resource with tests and a pending migration."), plan: resource_files },
         Generator { info: component_info("scaffold", "Add a private resource, reader routes and a local editor."), plan: scaffold_files },
+        Generator { info: CommandInfo {
+            path: "generate task", usage: "vamp generate task NAME [--dry-run]", arguments: ["NAME", "[--dry-run]"],
+            description: "Register a typed application task.", requires_app: true, mutating: true,
+            examples: ["vamp generate task CountPosts --dry-run --json"],
+        }, plan: task_files },
     ]
 }
 
@@ -47,6 +52,14 @@ priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
     needs { std.sys.Fs } fails { Diagnostic } {
     let project = locate_project(root)?
     let ctx = RenderContext { app: project.name.clone() }
+    if name == "generate task" && counted_model(spec) is .Some(model) {
+        let path = model.names.model
+        let state = snapshot(root, [path.clone()])?
+        let source = original(state, path)? ?? ""
+        if !source.contains("fn visible_${model.names.plural}(") {
+            fail plan_problem(path, "Generate the ${model.names.record} model before counting its visible records")
+        }
+    }
     if name == "generate route" || name == "generate test" {
         let state = snapshot(root, ["db/migrations.blood"])?
         let source = original(state, "db/migrations.blood")? ?? fail plan_problem("db/migrations.blood", "Missing migration registry")
