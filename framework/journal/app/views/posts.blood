@@ -1,0 +1,61 @@
+namespace journal
+
+priv fn journal_page(title: str, content: html.Html) -> html.Html {
+    html"""
+        <!doctype html>
+        <html lang="en">
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>$title · Night Journal</title>
+          <link rel="stylesheet" href="/assets/vamp.css">
+        </head>
+        <body>
+          <div class="mx-auto max-w-2xl px-5 py-10 sm:px-8 sm:py-16">
+            <header class="border-b border-base-300 pb-5 text-sm font-semibold tracking-widest uppercase text-base-content/70">Night Journal</header>
+            <main class="mt-8 wrap-anywhere">$content</main>
+          </div>
+        </body>
+        </html>
+        """
+}
+
+priv fn render_posts(posts: [Post]) -> html.Html {
+    let rows: Vec<html.Html> = []
+    for post in posts {
+        let path = "/posts/${post.id}"
+        rows.push(html"""
+            <li class="list-row px-0 py-5">
+              <a class="link list-col-grow min-w-0 font-serif text-xl underline-offset-4 sm:text-2xl" href="$path">${post.title}</a>
+            </li>
+            """)
+    }
+    let entries = if rows.is_empty() {
+        html"<p>No published posts yet.</p>"
+    } else {
+        html"<ul class=\"list\">${html.Html.concat(rows)}</ul>"
+    }
+    journal_page("Posts", html"""
+        <h1 class="mb-6 font-serif text-4xl leading-tight tracking-tight sm:text-5xl">Posts</h1>
+        $entries
+        """)
+}
+
+priv fn render_post(post: Post) -> html.Html {
+    journal_page(post.title, html"""
+        <article>
+          <h1 class="mb-6 font-serif text-4xl leading-tight tracking-tight sm:text-5xl">${post.title}</h1>
+          <p class="font-serif text-xl leading-relaxed whitespace-pre-wrap">${post.body}</p>
+        </article>
+        <nav class="mt-8 border-t border-base-300 pt-6"><a class="link underline-offset-4" href="/posts">All posts</a></nav>
+        """)
+}
+
+priv fn error_page(status: u16) -> http.Response {
+    let title = vamp_web.error_title(status)
+    let page = journal_page(title, html"""
+        <h1 class="mb-6 font-serif text-4xl leading-tight tracking-tight sm:text-5xl">$title</h1>
+        <a class="link underline-offset-4" href="/posts">All posts</a>
+        """)
+    http.Response.html(status, move page)
+}

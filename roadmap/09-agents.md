@@ -4,6 +4,8 @@ These work items make [the conventions](CONVENTIONS.md) executable. Treat the tw
 
 ## L01 Freeze the naming examples before building templates
 
+- [x] Five naming tests pass, including case-only collisions. See the [framework guide](../framework/AGENTS.md).
+
 **Requires** F01
 
 **Files** `framework/AGENTS.md`, `framework/vamp/{names,names_tests}.blood`, `framework/test/fixtures/conventions.json`. Read [the path table](CONVENTIONS.md#predict-the-file-from-the-name).

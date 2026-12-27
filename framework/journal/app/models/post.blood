@@ -1,0 +1,48 @@
+namespace journal
+
+@derive(sql.Row, Eq, Show)
+priv struct Post {
+    id: i64,
+    title: str,
+    body: str,
+    published: bool,
+}
+
+priv struct Draft {
+    title: str,
+    body: str,
+}
+
+@derive(Copy, Eq, Show)
+priv enum DraftError { BlankTitle }
+
+/// Both reader routes use this scope. An unknown ID and a private post yield no rows.
+priv fn visible_posts(id: Option<i64>) -> Vec<Post> needs { sql.Db } fails { sql.Error } {
+    let scope = sql.where_all([
+        sql"published = 1",
+        sql.opt(id, |key| sql.eq(sql.ident("id"), key)),
+    ])
+    sql"SELECT id, title, body, published FROM posts $scope ORDER BY id".query_as<Post>()?
+}
+
+priv fn post_for_editor(id: i64) -> Post needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, title, body, published FROM posts WHERE id = $id".query_one<Post>()?
+}
+
+priv fn save_draft(id: Option<i64>, draft: Draft) -> Post needs { sql.Db } fails { DraftError, sql.Error } {
+    if draft.title.trim().is_empty() { fail DraftError.BlankTitle }
+    match id {
+        .None => sql"INSERT INTO posts (title, body) VALUES (${draft.title}, ${draft.body})
+                     RETURNING id, title, body, published".returning_one<Post>()?,
+        .Some(key) => sql"UPDATE posts SET title = ${draft.title}, body = ${draft.body}, published = 0
+                          WHERE id = $key RETURNING id, title, body, published".returning_one<Post>()?,
+    }
+}
+
+priv fn publish_post(id: i64) -> Post needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE posts SET published = 1 WHERE id = $id RETURNING id, title, body, published".returning_one<Post>()?
+}
+
+priv fn withdraw_post(id: i64) -> Post needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE posts SET published = 0 WHERE id = $id RETURNING id, title, body, published".returning_one<Post>()?
+}

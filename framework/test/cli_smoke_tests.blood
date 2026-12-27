@@ -1,0 +1,72 @@
+namespace vamp_test
+
+// Decode the public contract independently of the CLI's own declarations.
+@derive(std.Json)
+priv struct CliResponse {
+    v: u8
+    ok: bool
+    command: str
+    data: std.json.Value
+    errors: Vec<std.json.Value>
+    next: Vec<str>
+}
+
+test "vamp discovery works outside any app and writes no project files" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let bin = std.r#test.TempDir.new()?
+        defer bin.close_quiet()
+        let work = std.r#test.TempDir.new()?
+        defer work.close_quiet()
+        let build = std.sys.command("blood")
+        build.args = ["build", "vamp.main", "-o", bin.join("vamp")?]
+        build.timeout_ns = 120_000_000_000
+        let result = std.sys.Process.run_status(build)?
+        std.r#test.assert_eq(result.stderr, result.status, .Code(0))
+
+        // Pick the test binary even on hosts that resolve programs on the parent's PATH.
+        let cmd = std.sys.command(bin.join("vamp")?)
+        let path = std.sys.Env.var("PATH") ?? ""
+        cmd.env = .Some(["PATH=${bin.path()}:$path"])
+        cmd.cwd = work.path()
+        cmd.timeout_ns = 5_000_000_000
+        let output = std.sys.Process.run_status(cmd)?
+        assert output.status == .Code(0)
+        assert output.stdout.contains("vamp help")
+        assert output.stderr == ""
+
+        cmd.args = ["help", "version"]
+        let help = std.sys.Process.run_status(cmd)?
+        assert help.status == .Code(0) && help.stdout.contains("vamp version")
+        cmd.args = ["version", "--help"]
+        assert std.sys.Process.run_status(cmd)?.stdout == help.stdout
+
+        cmd.args = ["commands", "--json"]
+        let list = std.sys.Process.run_status(cmd)?
+        assert list.status == .Code(0) && list.stderr == ""
+        assert list.stdout == std.sys.Process.run_status(cmd)?.stdout
+        let catalog = std.json.decode<CliResponse>(list.stdout)?
+        assert catalog.ok && catalog.command == "commands"
+        assert catalog.data.get("commands")? is .List { .. }
+
+        cmd.args = ["--version", "--json"]
+        let version = std.sys.Process.run_status(cmd)?
+        assert version.status == .Code(0) && version.stderr == ""
+        let document = std.json.decode<CliResponse>(version.stdout)?
+        assert document.v == 1 && document.ok && document.command == "version"
+        assert document.data.get("version")? == .Str("0.0.1")
+        assert document.errors.is_empty() && document.next.is_empty()
+
+        let cases: Vec<Vec<str>> = [["versoin"], ["version", "--bad"], ["version", "--completions"], ["unknown"]]
+        for args in cases {
+            cmd.args = args.clone()
+            cmd.args.push("--json")
+            let failed = std.sys.Process.run_status(cmd)?
+            assert failed.status == .Code(2) && failed.stderr == ""
+            assert failed.stdout.lines().len() == 1 && failed.stdout.ends_with("\n")
+            let error = std.json.decode<CliResponse>(failed.stdout)?
+            assert !error.ok && error.errors.len() == 1
+            if args[0] == "versoin" { assert error.next == ["vamp version"] }
+        }
+        assert std.sys.Fs.list(work.path())?.is_empty()
+    }
+}

@@ -6,6 +6,8 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 
 ## S01 Prove the worker pool runs
 
+- [x] Two native loopback tests passed, including a negative control without the worker lane. See [the probe](../framework/probes/server/README.md).
+
 **Requires** F01
 
 **Files** `framework/workspace.blood`, `framework/probes/server/`, `framework/package.lock`

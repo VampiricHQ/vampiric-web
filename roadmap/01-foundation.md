@@ -4,6 +4,8 @@ Build the smallest useful framework around Night Journal. The independent exampl
 
 ## F01 Bootstrap a pinned Blood workspace
 
+- [x] Implemented and verified in Blood 0.0.24. Both entry points report the shared version. See [build instructions](../framework/README.md).
+
 **Requires** none
 
 **Files** `framework/workspace.blood`, `framework/{web,vamp,journal,test}/package.blood`, `framework/web/version{,_tests}.blood`, `framework/{vamp,journal}/main.blood`, `.gitignore`, `framework/README.md`. Read `examples/visibility/{main,package}.blood` first.
@@ -28,6 +30,8 @@ Build the smallest useful framework around Night Journal. The independent exampl
 
 ## J01 Persist a Post and enforce one reader scope
 
+- [x] Verified both reader lookups, validation, transitions and rollback in SQLite. See [journal operations](../framework/journal/README.md).
+
 **Requires** F01
 
 **Files** Under `framework/journal/` add `db/migrate/001_create_posts.blood`, `db/migrations.blood`, `app/models/post.blood`, `test/post_model_tests.blood`. Update its manifest, workspace grants and lock.
@@ -44,6 +48,8 @@ Build the smallest useful framework around Night Journal. The independent exampl
 **Stop** Keep the publication rule in the journal. A new migration fixes a bad applied migration. Never silently replace its checksum or generate a general ORM here.
 
 ## J02 Render both reader URLs through the actual router
+
+- [x] Verified reader HTML and the private direct-link regression. See [journal tests](../framework/journal/README.md) and [local styles](../framework/journal/STYLING.md).
 
 **Requires** J01
 

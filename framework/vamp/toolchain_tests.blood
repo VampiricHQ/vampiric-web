@@ -1,0 +1,74 @@
+namespace vamp
+
+test "resolve the nearest application and pin from an enclosing workspace" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/news room/app/views")?
+        std.sys.write_text("/repo/workspace.blood", "Workspace {\n members: [\"news room\"]\n toolchain: \"0.0.24\"\n}")?
+        std.sys.write_text("/repo/news room/package.blood", "Package {\n name: \"news\"\n entry: \"news.main\"\n}")?
+        let app = locate_project("/repo/news room/app/views")?
+        assert app.name == "news" && app.entry == "news.main"
+        assert app.root == "/repo/news room" && app.workspace == "/repo"
+        assert app.member == "news room" && app.pin == "0.0.24"
+        assert target_path(app, "test/posts_tests.blood")? == "news room/test/posts_tests.blood"
+        assert (try target_path(app, "../other")) is .Err(_)
+    }
+}
+
+test "refuse libraries, ambiguous entries, unsafe names and absent manifests" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app")?
+        assert (try locate_project("/app")) is .Err(_)
+        for fields in [
+            "name: \"app\"",
+            "name: \"app\"\n entry: \"app.main\"\n entry: \"app.main\"",
+            "name: \"../escape\"\n entry: \"app.main\"",
+            "name: \"app\"\n entry: \"other.main\"",
+        ] {
+            std.sys.write_text("/app/package.blood", "Package {\n $fields\n toolchain: \"0.0.24\"\n}")?
+            assert (try locate_project("/app")) is .Err(_)
+        }
+        std.sys.write_text("/app/package.blood", "Package {\n name: \"app\"\n entry: \"app.main\"\n toolchain: \"0.0.24\"\n}")?
+        let app = locate_project("/app")?
+        assert app.member == "." && app.workspace == app.root
+        assert target_path(app, "test/posts_tests.blood")? == "test/posts_tests.blood"
+    }
+}
+
+test "tool invocation keeps arguments intact and forwards only build environment" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("API_TOKEN", "private")
+        std.sys.Env.Test.set("PATH", "/tools")
+        let cmd = tool_command("/news room", "blood", ["--json", "test", "test/posts_tests.blood", "-k", "a b"])
+        assert cmd.program == "blood" && cmd.cwd == "/news room"
+        assert cmd.args.len() == 5 && cmd.args[4] == "a b"
+        assert cmd.timeout_ns > 0
+        let env = cmd.env ?? []
+        assert env.contains("PATH=/tools")
+        assert !env.contains("API_TOKEN=private")
+    }
+}
+
+test "child failures cannot pass as a completed invocation" {
+    let failure = std.sys.BytesOutput { status: .Code(0), stdout: [], truncated: true }
+    assert (try child_report(failure)) is .Err(_)
+    failure.truncated = false
+    failure.timed_out = true
+    assert (try child_report(failure)) is .Err(_)
+    failure.timed_out = false
+    failure.status = .Signal(2)
+    assert (try child_report(failure)) is .Err(_)
+}
+
+priv layer ToolRunner.Recording: ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport {
+        ChildReport { status: 0, stdout: std.json.encode(cmd.args) }
+    }
+}
+
+test "tool runner can be replaced without compiler access" {
+    provide { std.sys.Env.Test, ToolRunner.Recording } {
+        let app = Project { root: "/news", workspace: "/", member: "news", name: "news", entry: "news.main", pin: "0.0.24" }
+        let output = run_blood(app, ["test", "news/test/title with spaces.blood"])?
+        assert std.json.decode<Vec<str>>(output.stdout)? == ["--json", "test", "news/test/title with spaces.blood"]
+    }
+}

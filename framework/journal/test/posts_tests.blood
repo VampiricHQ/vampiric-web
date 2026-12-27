@@ -1,0 +1,111 @@
+namespace journal
+
+fn reader(path: str, expected: u16) -> str needs { http.App, std.r#test.Asserts } {
+    let response = http.call(.Get, path)
+    vamp_web.assert_status("GET", path, expected, response.status)
+    assert response.content_type == vamp_web.HTML_CONTENT_TYPE
+    match move response.body {
+        .Text(text) => text,
+        _ => {
+            std.r#test.fail_msg("GET $path expected an HTML response body")
+            ""
+        },
+    }
+}
+
+test "draft 42 is absent from the list and indistinguishable from an unknown post" {
+    provide { TestDatabase, Journal } {
+        seed_posts(false)?
+        let list = reader("/posts", 200)
+        let detail = reader("/posts/42", 404)
+        assert !list.contains("First snow")
+        assert !list.contains("By morning")
+        assert !list.contains("href=\"/posts/42\"")
+        assert detail == reader("/posts/999", 404)
+        assert !detail.contains("First snow")
+        assert !detail.contains("By morning")
+    }
+}
+
+test "published 42 appears on both reader routes until withdrawn" {
+    provide { TestDatabase, Journal } {
+        seed_posts(true)?
+        let _ = publish_post(42)?
+        let list = reader("/posts", 200)
+        let detail = reader("/posts/42", 200)
+        assert list.contains("First snow")
+        assert list.contains("href=\"/posts/42\"")
+        assert !list.contains("Second draft")
+        assert detail.contains("First snow")
+        assert detail.contains("By morning")
+        let _ = withdraw_post(42)?
+        let withdrawn = reader("/posts", 200)
+        assert !withdrawn.contains("First snow")
+        assert !withdrawn.contains("By morning")
+        assert !withdrawn.contains("href=\"/posts/42\"")
+        assert reader("/posts/42", 404) == reader("/posts/999", 404)
+    }
+}
+
+test "invalid and overflowing ids have the same response as an unknown post" {
+    provide { TestDatabase, Journal } {
+        seed_posts(false)?
+        let _ = publish_post(42)?
+        let missing = reader("/posts/999", 404)
+        for bad in ["0", "-42", "+42", "42x", "9223372036854775808"] {
+            assert reader("/posts/$bad", 404) == missing
+        }
+    }
+}
+
+test "unknown paths and unsupported methods preserve router responses" {
+    provide { TestDatabase, Journal } {
+        let missing = http.call(.Get, "/missing")
+        vamp_web.assert_status("GET", "/missing", 404, missing.status)
+        let wrong_method = http.call(.Post, "/posts")
+        vamp_web.assert_status("POST", "/posts", 405, wrong_method.status)
+        assert wrong_method.headers.contains("Allow: GET")
+    }
+}
+
+test "an unavailable posts table returns one neutral server error" {
+    provide { TestDatabase, Journal } {
+        let error = reader("/posts", 500)
+        assert reader("/posts/42", 500) == error
+        assert error.contains("Something went wrong")
+        assert !error.contains("sql.Error")
+        assert !error.contains("SELECT")
+    }
+}
+
+test "the reader layout is complete with an empty journal and no scripts" {
+    provide { TestDatabase, Journal } {
+        let _ = sql.migrate(migrations())?
+        let list = reader("/posts", 200)
+        assert list.contains("<!doctype html>")
+        assert list.contains("<html lang=\"en\">")
+        assert list.contains("name=\"viewport\"")
+        assert list.contains("href=\"/assets/vamp.css\"")
+        assert list.contains("<main")
+        assert list.contains("No published posts yet.")
+        assert !list.contains("<script")
+    }
+}
+
+test "post markup remains text in the list, title and article" {
+    provide { TestDatabase, Journal } {
+        let _ = sql.migrate(migrations())?
+        let post = save_draft(.None, Draft { title: "<em>Snow & ice</em>", body: "<b>Cold</b>" })?
+        let _ = publish_post(post.id)?
+        let list = reader("/posts", 200)
+        let detail = reader("/posts/${post.id}", 200)
+        assert list.contains("&lt;em&gt;Snow &amp; ice&lt;/em&gt;")
+        assert !list.contains("<em>")
+        assert detail.contains("&lt;em&gt;Snow &amp; ice&lt;/em&gt;")
+        assert detail.contains("&lt;b&gt;Cold&lt;/b&gt;")
+        assert !detail.contains("<em>")
+        assert !detail.contains("<b>")
+        assert detail.contains("href=\"/posts\"")
+        assert detail.contains("<article>")
+    }
+}

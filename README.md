@@ -8,11 +8,11 @@ We’re building Vampiric in [Blood](https://blood-lang.org/) to be great for co
 
 [Website](https://vampiric-web.voxel-north-technologies-inc.workers.dev/) · [Documentation](https://vampiric-web.voxel-north-technologies-inc.workers.dev/docs/) · [Try Night Journal](https://vampiric-web.voxel-north-technologies-inc.workers.dev/demo/) · [Website source](site/)
 
-**Status · Open-source design experiment.** The [Blood example](examples/visibility/) and [interactive mockup](demo/) work today. The server, SQLite integration and generator are planned. Blood itself is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.24). Use fictional data locally.
+**Status · Open-source design experiment.** The [Blood example](examples/visibility/) and [interactive mockup](demo/) work today. The [development workspace](framework/) includes the `vamp` CLI, a tested SQLite model and a loopback server probe. The full journal server and generator are in development. Blood itself is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.24). Use fictional data locally.
 
 ## Build the framework
 
-The [implementation roadmap](ROADMAP.md) maps Rails workflows to Blood, from a working journal to a parallel server and live reader updates. The planned CLI is **`vamp`**. Explore the [app conventions](roadmap/CONVENTIONS.md) and [command catalog](roadmap/CLI.md).
+The [implementation roadmap](ROADMAP.md) maps Rails workflows to Blood, from a working journal to a parallel server and live reader updates. The CLI is **`vamp`**. Explore the [app conventions](roadmap/CONVENTIONS.md) and [command catalog](roadmap/CLI.md).
 
 Give a coding agent [task F01](roadmap/01-foundation.md#f01-bootstrap-a-pinned-blood-workspace) directly. The framework, CLI, generated apps and development tools use Blood. To print a self-contained brief with Blood 0.0.24, run this from the checkout root.
 

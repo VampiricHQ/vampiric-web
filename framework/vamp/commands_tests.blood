@@ -1,0 +1,57 @@
+namespace vamp
+
+test "only implemented commands are advertised in stable order with unique keys" {
+    let list = dispatch(["commands"]).body.data.commands
+    assert list.len() == 3
+    assert list[0].path == "commands"
+    assert list[1].path == "help"
+    assert list[2].path == "version"
+    for i in 0..list.len() {
+        if i > 0 { assert list[i - 1].path < list[i].path }
+        assert !list[i].description.is_empty()
+        assert !list[i].examples.is_empty()
+        assert !list[i].requires_app && !list[i].mutating
+    }
+    assert list[1].arguments == ["[COMMAND]"]
+}
+
+test "version and help aliases select the same handlers without an app" {
+    assert dispatch(["--version"]).body == dispatch(["version"]).body
+    assert dispatch([]).body == dispatch(["--help"]).body
+    assert dispatch(["help"]).body == dispatch([]).body
+    let topic = dispatch(["help", "version"])
+    assert topic.body.ok
+    assert topic.body.command == "help"
+    assert topic.body.data.commands.len() == 1
+    assert topic.body.data.commands[0].path == "version"
+    assert dispatch(["version", "--help"]).body == topic.body
+    assert dispatch(["--json", "help", "help"]).body == dispatch(["help", "--help", "--json"]).body
+    assert !dispatch(["help", "version", "unknown"]).body.ok
+}
+
+test "longest registered path wins over its parent" {
+    let entries = registry()
+    entries.push(Command { info: CommandInfo { path: "help topic", usage: "vamp help topic", description: "Test", examples: [] }, handler: .Version })
+    let picked = resolve(entries, ["help", "topic", "extra"])
+    assert picked is .Some(_)
+    if picked is .Some(index) { assert entries[index].info.path == "help topic" }
+}
+
+test "unknown commands and incorrect arguments are actionable usage errors" {
+    let typo = dispatch(["versoin", "--json"])
+    assert typo.json && !typo.body.ok
+    assert exit_code(typo.status) == 2
+    assert typo.body.errors[0].code == "VAMP_UNKNOWN_COMMAND"
+    assert typo.body.next == ["vamp version"]
+    assert dispatch(["help", "versoin"]).body.next == ["vamp version"]
+    assert dispatch(["commands", "--bad"]).body.errors[0].message.contains("--bad")
+    let missing = dispatch(["version", "--completions", "--json"])
+    assert missing.body.errors[0].code == "VAMP_MISSING_VALUE"
+    let cases: Vec<Vec<str>> = [["--unknown"], ["version", "extra"], ["commands", "--bad"], ["--json", "--json"], ["--help", "missing"]]
+    for args in cases {
+        let refused = dispatch(args)
+        assert exit_code(refused.status) == 2
+        assert !refused.body.ok && refused.body.errors.len() == 1
+        assert !refused.body.errors[0].message.is_empty()
+    }
+}

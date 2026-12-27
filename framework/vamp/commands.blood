@@ -1,0 +1,162 @@
+namespace vamp
+
+@derive(std.Json, Eq)
+priv struct CommandInfo {
+    path: str
+    usage: str
+    description: str
+    arguments: Vec<str> = []
+    requires_app: bool = false
+    mutating: bool = false
+    examples: Vec<str>
+}
+
+@derive(Copy)
+priv enum Handler { Version, Help, Commands }
+
+priv struct Command {
+    info: CommandInfo
+    handler: Handler
+}
+
+priv fn registry() -> Vec<Command> {
+    [
+        Command { handler: .Version, info: CommandInfo {
+            path: "version", usage: "vamp version", description: "Print the framework version.",
+            examples: ["vamp version --json"],
+        } },
+        Command { handler: .Help, info: CommandInfo {
+            path: "help", usage: "vamp help [COMMAND]", description: "Show usage and examples.",
+            arguments: ["[COMMAND]"], examples: ["vamp help version"],
+        } },
+        Command { handler: .Commands, info: CommandInfo {
+            path: "commands", usage: "vamp commands", description: "List the available commands.",
+            examples: ["vamp commands --json"],
+        } },
+    ]
+}
+
+priv fn discovery(entries: Vec<Command>) -> Vec<CommandInfo> {
+    let list: Vec<CommandInfo> = []
+    for entry in entries { list.push(entry.info.clone()) }
+    list.sort_by { a, b => a.path.cmp(b.path) }
+    list
+}
+
+/// Resolve by whole words so a child command can coexist with its parent.
+priv fn resolve(entries: Vec<Command>, words: Vec<str>) -> Option<u64> {
+    let best = 0u64
+    let index: Option<u64> = .None
+    for i in 0..entries.len() {
+        let parts = entries[i].info.path.split(" ")
+        if parts.len() > best && parts.len() <= words.len() && parts == words.slice(0, parts.len()) {
+            index = .Some(i)
+            best = parts.len()
+        }
+    }
+    index
+}
+
+priv fn unknown(entries: Vec<Command>, name: str) -> Reply {
+    let spec = cli.root("vamp", "")
+    for entry in entries {
+        let _ = cli.sub(mut spec, cli.ROOT_CMD, entry.info.path.clone(), "")
+    }
+    let next = "vamp commands"
+    try {
+        let _ = cli.matches(move spec, [name.clone()])?
+    } catch {
+        usage => {
+            if usage.kind is .Error(.UnknownSubcommand { suggestion: .Some(path), .. }) {
+                next = "vamp $path"
+            }
+        }
+    }
+    usage_error(name, code: "VAMP_UNKNOWN_COMMAND", message: "Unknown command ${std.json.encode(name)}.", next: next)
+}
+
+@derive(cli.Command)
+priv struct HelpArgs {
+    @cli.Command(positional: true)
+    command: Vec<str>
+}
+
+@derive(cli.Command, Copy)
+priv struct NoArgs {}
+
+priv fn run_command(entries: Vec<Command>, command: Command, args: Vec<str>) -> Reply {
+    let name = command.info.path
+    try {
+        match command.handler {
+            .Help => {
+                let topic = cli.parse<HelpArgs>(args)?.command
+                if topic.is_empty() {
+                    return success(name, Data { version: vamp_web.version(), commands: discovery(entries) })
+                }
+                let path = std.text.join(topic, " ")
+                for entry in entries {
+                    if entry.info.path == path {
+                        return success(name, Data { commands: [entry.info.clone()] })
+                    }
+                }
+                unknown(entries, path)
+            },
+            .Version => {
+                let _ = cli.parse<NoArgs>(args)?
+                success(name, Data { version: vamp_web.version() })
+            },
+            .Commands => {
+                let _ = cli.parse<NoArgs>(args)?
+                success(name, Data { commands: discovery(entries) })
+            },
+        }
+    } catch {
+        usage => {
+            if usage.kind is .Error(.UnknownFlag { flag, .. }) {
+                return usage_error(name, code: "VAMP_UNKNOWN_OPTION", message: "Unknown option ${std.json.encode(flag)}.", next: "vamp help $name")
+            }
+            if usage.kind is .Error(.UnexpectedArgument { token, .. }) {
+                return usage_error(name, code: "VAMP_INVALID_ARGUMENT", message: "Unexpected argument ${std.json.encode(token)}.", next: "vamp help $name")
+            }
+            if usage.kind is .Error(.MissingValue { flag, .. }) {
+                return usage_error(name, code: "VAMP_MISSING_VALUE", message: "Missing value for $flag.", next: "vamp help $name")
+            }
+            usage_error(name, code: "VAMP_INVALID_ARGUMENT", message: "Unexpected argument for $name.", next: "vamp help $name")
+        }
+    }
+}
+
+priv fn dispatch(argv: Vec<str>) -> Reply {
+    let words: Vec<str> = []
+    let json = false
+    for arg in argv {
+        if arg == "--json" {
+            if json {
+                let error = usage_error("", code: "VAMP_DUPLICATE_OPTION", message: "Duplicate --json.", next: "vamp help")
+                error.json = true
+                return error
+            }
+            json = true
+        } else {
+            words.push(arg.clone())
+        }
+    }
+    if words.is_empty() { words.push("help") }
+    if words[0] == "--version" { words[0] = "version" }
+    if words[0] == "--help" { words[0] = "help" }
+    if words[words.len() - 1] == "--help" {
+        let help: Vec<str> = ["help"]
+        for i in 0..(words.len() - 1) { help.push(words[i].clone()) }
+        words = help
+    }
+    let entries = registry()
+    let reply = match resolve(entries, words) {
+        .Some(i) => {
+            let count = entries[i].info.path.split(" ").len()
+            run_command(entries, entries[i], words.slice(count, words.len()))
+        },
+        .None => unknown(entries, words[0]),
+    }
+    reply.json = json
+    reply
+}

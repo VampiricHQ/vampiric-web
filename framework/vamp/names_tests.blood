@@ -1,0 +1,53 @@
+namespace vamp
+
+test "one spelling selects all resource paths and actions" {
+    provide { std.sys.SystemFs } {
+        let source = std.sys.Fs.read_text("test/fixtures/conventions.json")?
+        let expected = std.json.decode<Vec<ResourceNames>>(source)?
+        assert expected.len() == 3
+        assert resource_names("Post", .None)? == expected[0]
+        assert resource_names("BlogPost", .None)? == expected[1]
+        assert resource_names("Person", .Some("people"))? == expected[2]
+    }
+}
+
+test "regular plurals cover common resource endings" {
+    assert resource_names("Story", .None)?.plural == "stories"
+    assert resource_names("Box", .None)?.plural == "boxes"
+    assert resource_names("Day", .None)?.plural == "days"
+    assert resource_names("Address", .None)?.plural == "addresses"
+}
+
+fn accepts(record: str, irregular: Option<str>) -> bool {
+    try {
+        let _ = resource_names(record, irregular)?
+        true
+    } catch {
+        InvalidName { .. } => false
+    }
+}
+
+test "reject ambiguous and unsafe record names" {
+    for invalid in ["", "post", "Post_", "Post2User", "Blog/Post", "Post..", "A:B", "HTTPLog", "Self", "Type", "Match", "Mod", "Été", "Test", "Config"] {
+        assert !accepts(invalid, .None)
+    }
+}
+
+test "explicit plurals must be clean snake case" {
+    for invalid in ["", "UPPER", "post/", "../posts", "a__b", "foo_", "_x", "a.b", "match", "123", "a_2nd"] {
+        assert !accepts("Post", .Some(invalid.clone()))
+    }
+    assert resource_names("User", .Some("account_holders"))?.plural == "account_holders"
+}
+
+test "a second resource cannot silently reuse another resource's files" {
+    let person = resource_names("Person", .Some("people"))?
+    let post = resource_names("Post", .None)?
+    let other = resource_names("Member", .Some("people"))?
+    let before = person.clone()
+    assert name_conflict(post, [person.clone()], []) == .None
+    assert name_conflict(other, [person.clone()], []) == .Some("app/controllers/people.blood")
+    assert name_conflict(person, [], ["App/Models/Person.BLOOD"]) == .Some("App/Models/Person.BLOOD")
+    assert name_conflict(post, [], ["test/POSTS_tests.blood"]) == .Some("test/POSTS_tests.blood")
+    assert person == before
+}

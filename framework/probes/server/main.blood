@@ -1,0 +1,133 @@
+namespace server_probe
+
+priv const PING: u32 = 1
+priv const HOLD: u32 = 2
+priv const WORK: u32 = 3
+
+priv layer Routes: http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_with_plan(.Get, "/ping", PING, .Discard)?
+        b.add_with_plan(.Get, "/hold", HOLD, .Worker {})?
+        b.add_with_plan(.Get, "/work", WORK, .Worker {})?
+    }
+
+    fn handle(meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id == PING { return .Reply(http.Response.text(200, "pong")) }
+        .Reply(http.Response.text(500, "unexpected inline dispatch"))
+    }
+}
+
+priv shareable service Gate {
+    fn hold() -> bool;
+    fn await_entry() -> bool;
+    fn release();
+}
+
+priv layer ProbeGate: Gate {
+    let entered: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    let released: std.sync.WaitFlag = std.sync.WaitFlag.new()
+
+    fn hold() -> bool {
+        entered.notify_all()
+        released.wait_cancel(.Some(7_000_000_000))
+    }
+
+    fn await_entry() -> bool { entered.wait_cancel(.Some(2_000_000_000)) }
+    fn release() { released.notify_all() }
+}
+
+priv layer Workers: http.WorkerHandler needs { Gate } {
+    fn handle(meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id == HOLD {
+            if !Gate.hold() { return .Reply(http.Response.text(504, "gate timeout")) }
+            return .Reply(http.Response.text(200, "released"))
+        }
+        if meta.route_id == WORK { return .Reply(http.Response.text(200, "worker")) }
+        .Reply(http.Response.text(500, "unexpected worker dispatch"))
+    }
+}
+
+@derive(Copy)
+struct Observation {
+    entered: bool,
+    ping: bool,
+    second_worker: bool,
+    released: bool,
+}
+
+priv fn get(port: u16, path: str, expected: str, timeout_ms: u64) -> bool needs { http.Client } {
+    let req = http.ClientRequest.get("http://127.0.0.1:$port$path")
+        .with_timeout(http.ClientTimeout { total_ms: timeout_ms })
+    let response: Option<http.ClientResponse> = try http.Client.execute(req)
+    let reply = response ?? return false
+    let body: Option<str> = try reply.text()
+    let text = body ?? return false
+    reply.status == 200 && text == expected
+}
+
+priv fn exercise(port: u16) -> Observation needs { http.Client, std.tasks.Tasks, Gate } {
+    scope {
+        let held = fork { get(port, "/hold", "released", 10_000) }
+        let entered = Gate.await_entry()
+        let ping = get(port, "/ping", "pong", 2_000)
+        let second_worker = get(port, "/work", "worker", 2_000)
+        Gate.release()
+        let released = std.tasks.Task.join_ok(move held)
+        Observation { entered, ping, second_worker, released }
+    }
+}
+
+const LOOPBACK_CLIENT: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+
+layer Loopback = {
+    std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live,
+    std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+    std.tasks.PoolTasks, Routes, ProbeGate, Workers,
+    http.WorkerLane.None, http.Ticker.None, http.PipeLane.None, http.SseHub.None
+}
+
+fn serve() -> Observation
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks, http.Client, http.Exchange,
+            http.WorkerLane, http.Ticker, http.PipeLane, http.SseHub, Gate }
+    fails { std.sys.IoError, ServerFailed } {
+    let (server, handle) = http.BoundServer.bind(.{ port: 0, drain_ms: 500 })?
+    defer handle.release()
+    let port = handle.port()
+    scope {
+        let client = fork {
+            defer handle.shutdown()
+            exercise(port)
+        }
+        let outcome: Option<()> = try server.run()
+        let observed = std.tasks.Task.join_ok(move client)
+        if outcome is .None { fail ServerFailed {} }
+        observed
+    }
+}
+
+@derive(Copy)
+pub struct ServerFailed {}
+
+fn probe() -> Observation
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks, http.Client, http.Exchange,
+            http.Ticker, http.PipeLane, http.SseHub, Gate, http.WorkerHandler }
+    fails { std.sys.IoError, ServerFailed, http.WorkerLimitExceeded } {
+    let limit = http.WorkerPool.max_workers()
+    if limit < 2 { fail http.WorkerLimitExceeded { requested: 2, limit } }
+    let pool = http.WorkerPool.new(.{ workers: 2, offload: .{ max_in_flight: 4 } })?
+    defer pool.release()
+    scope {
+        let workers = fork { pool.run() }
+        defer std.tasks.Task.join_ok(move workers)
+        defer pool.close()
+        provide { http.WorkerLane.FromPool(pool) } { serve()? }
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, ServerFailed, http.WorkerLimitExceeded } {
+    let observed = provide { Loopback, http.ClientFetch(LOOPBACK_CLIENT) } { probe()? }
+    std.sys.Stdio.write_out("entered=${observed.entered} ping=${observed.ping} second_worker=${observed.second_worker} released=${observed.released}\n")?
+    if !(observed.entered && observed.ping && observed.second_worker && observed.released) {
+        fail ServerFailed {}
+    }
+}
