@@ -110,6 +110,25 @@ test "hand-written forms receive a binding guide and no automatic rewrite" {
     }
 }
 
+test "partial editor hooks always report the missing view wiring before applying a behavior" {
+    provide { std.sys.MemFs } {
+        behavior_root()?
+        assert generate_component("scaffold", "Post", false).body.ok
+        let path = "/project/app/views/posts.blood"
+        let view = std.sys.Fs.read_text(path)?
+        for removed in [", local)", "$$attrs", "$$feedback", "data-vamp-client", "data-vamp-behavior",
+                        "data-vamp-local", "local = item.source.clone()", "data-vamp-frame", "aria-live"] {
+            let changed = view.replace(removed, "")
+            assert changed != view
+            std.sys.write_text(path, changed)?
+            let reply = plan_behavior("TitleFeedback", "Post", true)
+            std.r#test.assert_eq(removed, reply.body.data.app_edits.len(), 1u64)
+            assert reply.body.ok && reply.body.data.app_edits[0].path == "app/views/posts.blood"
+            assert std.sys.Fs.read_text(path)? == changed
+        }
+    }
+}
+
 test "old apps keep plain scaffolds and missing registration blocks cannot create partial behaviors" {
     provide { std.sys.MemFs } {
         component_root()?
