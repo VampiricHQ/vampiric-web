@@ -39,6 +39,8 @@ Keep the editable rules in `app/models/`. Build on Blood's [SQL layers](https://
 
 ## D03 Run one model suite on SQLite and PostgreSQL
 
+- [x] Verified [adapter matrix](../framework/README.md), [isolated fixtures](../framework/test/pg_fixture_tests.blood), migration replay, readiness and live [HTTP reads](../framework/test/journal_pg_tests.blood) with PostgreSQL 18.7. Local development only.
+
 **Requires** D02
 
 **Files** `framework/web/{database,database_tests,database_pg_tests}.blood`, `framework/journal/config/app.blood`, `framework/journal/db/migrate/`, `framework/vamp/templates/components/`, `framework/test/{pg_fixture,pg_fixture_tests}.blood`, manifests, workspace grants, lock and `framework/README.md`

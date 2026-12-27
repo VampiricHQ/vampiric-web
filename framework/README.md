@@ -12,7 +12,7 @@ Several integration cases compile fresh applications. On a shared host use
 a positive `BLOOD_JOBS` to Blood. Native app builds have a four-minute deadline.
 Ordinary subprocess commands retain the two-minute limit.
 
-Two opt-in checks need extra tools. The [keyboard test](test/browser/README.md) drives Chromium with scripts disabled. The [Wasm probe](probes/wasm/README.md) compares the shared title rule in native Blood and Wasmtime. The ordinary suite reports each disabled check as skipped.
+The browser, Wasm and PostgreSQL checks need extra tools. The [keyboard test](test/browser/README.md) drives Chromium with scripts disabled. The [Wasm probe](probes/wasm/README.md) compares the shared title rule in native Blood and Wasmtime. The ordinary suite reports each disabled check as skipped.
 
 ## Run the executables
 
@@ -62,3 +62,51 @@ All model operations need `sql.Db` and may return `sql.Error`. Save operations a
 For future template tests, compare the [routes](journal/config/routes.blood), [editor checks](journal/app/controllers/editor.blood) and [shared HTML](journal/app/views/journal.blood). Both resources use a bound optional ID, typed row decoding, the same form limits and an escaped error beside the rejected field. Names, keys, typed inputs and route registrations vary predictably. Keep the publication predicate in [Post](journal/app/models/post.blood) and the archive predicate in [Page](journal/app/models/page.blood). A generator cannot infer either rule from column types.
 
 Run `blood test journal/test/pages_tests.blood journal/test/posts_tests.blood` for both route sets and `blood test journal/test/migrations_tests.blood` for the on-disk upgrade from the first version.
+
+## Database adapter checks
+
+Journal uses SQLite for ordinary paths. An explicit `--database /private/dev.pg.json`
+selects an existing development PostgreSQL database on IPv4 loopback. Supply
+the port, user, password and database as JSON fields in a private file outside
+the repository. Use this path with `vamp db prepare` and `vamp server` from
+`journal/`. The file path is safe to log only if it does not include secrets.
+The CLI never needs a password argument. Register a single configuration file
+per database so concurrent local migrations share the same lock.
+
+PostgreSQL uses a bounded web pool with four slots and a 500 ms checkout wait.
+The configuration reserves two additional slots for jobs and one for polling.
+The optional `web`, `checkout_ms`, `jobs` and `polling` fields override those
+defaults. The combined slot budget cannot exceed 12. These reservations do
+not start background workers. Connection establishment times out after three
+seconds. The local driver uses SCRAM without TLS. Its cryptography is unaudited.
+Use only fictional data and disposable development credentials.
+
+The generator keeps SQLite in the default migration registry. It also emits
+a companion such as `create_pg_posts_001()` with the same version and name
+for explicit PostgreSQL registries. Journal demonstrates selection at boot.
+Always run each registry against its own adapter and database.
+
+| Contract | SQLite memory | SQLite file | PostgreSQL loopback |
+| --- | --- | --- | --- |
+| Fresh schema, replay, generated IDs and bound values | Passed | Passed | Passed |
+| Unique and foreign key failures | Passed | Passed | Passed |
+| Query budget and nested rollback | Passed | Passed | Passed |
+| Journal reader visibility after commit | Passed | Passed | Passed |
+| Checkout timeout and server restart | No pool | No pool | Passed |
+
+The ordinary suite skips live cases. To run them, put matching PostgreSQL
+`initdb`, `pg_ctl` and `createdb` executables on PATH. Run these commands as a
+non-root user from `framework/`. The tests own their directories, ports and
+credentials. They ignore ambient database settings and never stop an existing
+server.
+
+```sh
+blood test web/database_tests.blood
+VAMP_TEST_PG=1 blood test --engine native test/pg_fixture_tests.blood
+VAMP_TEST_PG=1 blood test --engine native web/database_pg_tests.blood
+VAMP_TEST_PG=1 blood test --engine native journal/test/adapter_tests.blood
+VAMP_TEST_PG=1 blood test --engine native test/journal_pg_tests.blood
+```
+
+Each opted-in test must execute. Missing tools, startup failure or a skipped
+live case means the adapter has not been verified on that machine.
