@@ -1,0 +1,159 @@
+namespace vamp_test
+
+priv const HOST_FORM: str = """
+    <!doctype html>
+    <html lang="en">
+      <head>
+        <meta charset="utf-8"><title>Title check</title><link rel="icon" href="data:,">
+        <link rel="stylesheet" href="/assets/vamp.css">
+        <script type="module" src="/journal.wasm"></script>
+      </head>
+      <body>
+        <form method="get" action="/check">
+          <label for="title">Title</label>
+          <input class="input" id="title" name="title" aria-describedby="feedback">
+          <output id="feedback" for="title"></output>
+          <button type="submit" class="btn">Check title</button>
+        </form>
+      </body>
+    </html>
+    """
+
+priv layer WasmFixture(module: Vec<u8>, css: str): http.Exchange {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add_with_plan(.Get, "/", 1, .Discard)?
+        router.add_with_plan(.Get, "/journal.wasm", 2, .Discard)?
+        router.add_with_plan(.Get, "/assets/vamp.css", 3, .Discard)?
+        router.add_with_plan(.Get, "/check", 4, .Discard)?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id == 1 {
+            return .Reply(http.Response.text(200, HOST_FORM.clone()).with_header("Content-Type", "text/html; charset=utf-8"))
+        }
+        if meta.route_id == 2 {
+            return .Reply(http.Response.bytes(200, module.clone())
+                .with_header("Content-Type", "application/wasm").with_header("Cache-Control", "no-store"))
+        }
+        if meta.route_id == 3 {
+            return .Reply(http.Response.text(200, css.clone()).with_header("Content-Type", "text/css"))
+        }
+        if meta.route_id == 4 {
+            let query = std.bytes.to_str(req.query()) ?? return .Reply(http.Response.status(400))
+            let pairs = http.parse_query_pairs(query) ?? return .Reply(http.Response.status(400))
+            if pairs.len() != 1 || pairs[0].0 != "title" { return .Reply(http.Response.status(400)) }
+            if journal_rules.check_title(pairs[0].1) is .Blank {
+                return .Reply(http.Response.text(422, "Enter a title."))
+            }
+            return .Reply(http.Response.text(200, "<p id=\"accepted\">Title accepted.</p>")
+                .with_header("Content-Type", "text/html; charset=utf-8"))
+        }
+        .Reply(http.Response.status(404))
+    }
+}
+
+priv fn try_form(session: str, port: u16) -> bool
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, BrowserError } {
+    let _ = webdriver("POST", "$session/url", "{\"url\":\"http://127.0.0.1:$port/\"}")?
+    let field = element(session, "#title")?
+    let output = element(session, "#feedback")?
+    let _ = webdriver("POST", "$session/element/$field/value", "{\"text\":\" \"}")?
+    std.sys.Clock.sleep(std.time.millis(300))
+    let feedback = webdriver("GET", "$session/element/$output/text")?
+    let _ = webdriver("POST", "$session/element/$field/value", "{\"text\":\"Night\"}")?
+    let button = element(session, "button.btn")?
+    let _ = webdriver("POST", "$session/element/$button/click")?
+    let body = element(session, "#accepted")?
+    let result = webdriver("GET", "$session/element/$body/text")?
+    if result.as_str() != .Some("Title accepted.") {
+        fail BrowserError.Unexpected("plain form did not submit")
+    }
+    feedback.as_str() == .Some("Enter a title.")
+}
+
+priv enum HostResult { Observed, Blocked, Failed(str) }
+
+priv fn host_probe(session: str, port: u16) -> HostResult
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, BrowserError } {
+    let changed = try_form(session, port)?
+    let log = std.json.encode(webdriver("POST", "$session/se/log", "{\"type\":\"browser\"}")?)
+    let _ = webdriver("POST", "$session/goog/cdp/execute", "{\"cmd\":\"Network.enable\",\"params\":{}}")?
+    let block = """
+        {"cmd":"Network.setBlockedURLs","params":{"urls":["*/journal.wasm"]}}
+        """
+    let _ = webdriver("POST", "$session/goog/cdp/execute", block)?
+    let blocked = try_form(session, port)?
+    if blocked { fail BrowserError.Unexpected("feedback changed when module was blocked") }
+    if changed { return .Observed }
+    if log.contains("/journal.wasm") && log.contains("Failed to load module script") && log.contains("application/wasm") {
+        return .Blocked
+    }
+    .Failed("No title feedback, browser log $log")
+}
+
+@timeout(ms: 180_000)
+test "a browser without a script bridge updates the title before submitting" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup, std.tasks.PoolTasks,
+        http.WorkerLane.None, http.Ticker.None, http.PipeLane.None, http.SseHub.None,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        if std.sys.Env.var("VAMP_TEST_WASM_BROWSER") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_WASM_BROWSER=1 to probe direct WebAssembly loading in Chromium")
+        }
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? ""
+        let driver_path = std.sys.which("chromedriver", .BinaryOnly) ?? ""
+        if browser.is_empty() || driver_path.is_empty() {
+            std.r#test.fail_msg("VAMP_TEST_WASM_BROWSER=1 needs chromium and matching chromedriver on PATH")
+        }
+        let observed = {
+            let temp = std.r#test.TempDir.new()?
+            defer temp.close_quiet()
+            let path = temp.join("journal.wasm")?
+            let _ = wasm_command("blood", [
+                "build", "journal_wasm.root", "--slot", "wasm-browser",
+                "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", path.clone(),
+            ])?
+            let module = std.sys.Fs.read(path)?
+            assert module.len() > 8 && module[0] == 0 && module[1] == 97 && module[2] == 115 && module[3] == 109
+            let css = std.sys.Fs.read_text("journal/public/assets/vamp.css")?
+            let driver = start_driver(driver_path)?
+            defer driver.abort()
+            let session = open_session(mut driver, browser, temp.join("profile")?, true)?
+            let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
+            defer handle.release()
+            let port = handle.port()
+            let observed = provide { WasmFixture(module, css) } {
+                scope {
+                    let client = fork {
+                        defer handle.shutdown()
+                        try {
+                            host_probe(session, port)?
+                        } catch {
+                            BrowserError.Startup => HostResult.Failed("Failed to start the browser"),
+                            BrowserError.Unexpected(reason) => HostResult.Failed(reason),
+                            BrowserError.Request(reason) => HostResult.Failed(reason),
+                            err => HostResult.Failed("Failed HTTP exchange $err"),
+                        }
+                    }
+                    try { server.run()? } catch {
+                        err => {
+                            let _ = std.tasks.Task.join_ok(move client)
+                            fail err
+                        },
+                    }
+                    std.tasks.Task.join_ok(move client)
+                }
+            }
+            let _ = webdriver("DELETE", session)?
+            observed
+        }
+        match observed {
+            .Observed => {},
+            .Blocked => std.r#test.skip("Chromium rejected the application/wasm module script. Ordinary form submission passed with and without the module request."),
+            .Failed(reason) => std.r#test.fail_msg(reason),
+        }
+    }
+}

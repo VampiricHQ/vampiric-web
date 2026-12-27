@@ -11,3 +11,5 @@ Without the flag, Blood reports the browser test as skipped. With the flag, miss
 The test builds its own journal binary, migrates a fresh database and starts a local editor and ChromeDriver on OS-assigned loopback ports. It creates a disposable headless profile with scripts disabled. In light and dark modes it closes and reopens the form with Enter and Space, submits a blank title and checks that the open form focuses the invalid field. This tests the HTML fallback. It does not prove Wasm can access the DOM.
 
 Verified on Linux with Chromium and ChromeDriver 159.0.8154.112.
+
+The separate [Wasm host probe](../../probes/wasm/README.md#chromium-host-probe) tests pre-submit feedback with scripts enabled. It reports a blocked browser capability as skipped.

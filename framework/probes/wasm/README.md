@@ -40,3 +40,27 @@ Follow the [Blood Wasm ABI](https://github.com/anomalyco/blood/blob/v0.0.24/docs
 The CLI checks the empty buffer directly. It then calls `journal_buffer_probe_v1(fixture, rounds)` to exercise nonempty buffers within one Wasm instance. Fixtures 0–6 cover empty input, whitespace, Café, a truncated sequence, an invalid byte, exactly 1,024 bytes of multibyte text and 1,025 ASCII bytes. The probe returns 2 for an unknown fixture or a round count outside 1–4,096. Every fixture runs 4,096 times with a 4 MiB linear memory limit and trapping enabled on failed growth.
 
 One Linux run produced 23,902 bytes and took 22.35 ms for the first version call. The reported time includes launching Wasmtime, loading and instantiating the module, calling the export and process exit. It does not measure browser startup.
+
+## Chromium host probe
+
+**H03 is blocked.** On Linux with Chromium and ChromeDriver 159.0.8154.112, the browser fetched the linked module as `application/wasm` and rejected it as a module script. The console reported “Failed to load module script” and named the Wasm MIME type. The output next to the title field stayed empty after a space. An ordinary form submission reached the server successfully, including when WebDriver blocked the module request.
+
+With the linker active and matching `chromium` and `chromedriver` on `PATH`, run this from `framework/`.
+
+```sh
+VAMP_TEST_WASM_BROWSER=1 blood test --engine native --show-output test/browser/wasm_host_tests.blood
+```
+
+The [probe](../../test/browser/wasm_host_tests.blood) builds the real module, starts a Blood loopback fixture and opens a temporary browser profile. A plain HTML module script references the Wasm file directly. WebDriver submits keystrokes and reads the feedback element. It never writes feedback. A recognized loader rejection counts as skipped only after the ordinary form works on both runs. Other failures remain test failures.
+
+| Operation | Observed result |
+| --- | --- |
+| Fetch the Wasm asset | Reached the browser with the correct MIME type |
+| Start the module from HTML | Blocked by module script handling |
+| Update a named output after a keystroke | No feedback before submit |
+| Submit the ordinary HTML form | Passed with the module requested and with the request blocked |
+| Attach or remove handlers, read or write the DOM from Blood | Unknown |
+| Fetch and cancellation, HTML parsing and form interception from Blood | Unknown |
+| Focus, history, scroll, page lifecycle and SSE from Blood | Unknown |
+
+The [pinned Blood browser adapter](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/ui/web/README.md) uses separate host scripts for startup, canvas rendering and input. It cannot establish this direct DOM path under the Blood-only constraint. Keep W02 navigation native and S07 browser streaming disabled until a compatible host can load the module and bind the existing HTML elements. The [keyboard test](../../test/browser/README.md) covers native disclosure and focus separately.
