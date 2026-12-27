@@ -34,6 +34,7 @@ pub shareable service SessionClock { fn now_ms() -> u64 }
 pub shareable service Sessions default Sessions.Disabled {
     fn create() -> SessionVisit fails { SessionError }
     fn visit(handle: str, form_token: Option<str>) -> SessionVisit fails { SessionError }
+    fn actor(handle: str) -> Option<u64> fails { SessionError }
     fn rotate(handle: str, actor: Option<u64>) -> SessionVisit fails { SessionError }
     fn flash(handle: str, message: str) fails { SessionError }
     fn revoke(handle: str) fails { SessionError }
@@ -42,6 +43,7 @@ pub shareable service Sessions default Sessions.Disabled {
 pub layer Sessions.Disabled: Sessions {
     fn create() -> SessionVisit fails { SessionError } { fail .Unavailable }
     fn visit(_handle: str, _form_token: Option<str>) -> SessionVisit fails { SessionError } { fail .Unavailable }
+    fn actor(_handle: str) -> Option<u64> fails { SessionError } { fail .Unavailable }
     fn rotate(_handle: str, _actor: Option<u64>) -> SessionVisit fails { SessionError } { fail .Unavailable }
     fn flash(_handle: str, _message: str) fails { SessionError } { fail .Unavailable }
     fn revoke(_handle: str) fails { SessionError } { fail .Unavailable }
@@ -129,6 +131,17 @@ pub layer Sessions.Memory(policy: SessionPolicy): Sessions needs { SessionTokens
                 book.rows[i].data.flash = .None
                 book.rows[i].touched = now
                 visit
+            }
+        })?
+    }
+
+    // A background delivery check must not renew idle time or consume flash.
+    fn actor(handle: str) -> Option<u64> fails { SessionError } {
+        std.sync.Mutex.with<SessionBook, std.Result<Option<u64>, SessionError>>(state, |mut book: SessionBook| {
+            try {
+                let i = session_index(book, handle)?
+                if !active(book.rows[i], SessionClock.now_ms(), policy) { fail SessionError.Denied }
+                book.rows[i].data.actor
             }
         })?
     }

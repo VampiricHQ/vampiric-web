@@ -1,0 +1,97 @@
+namespace vamp_web
+
+@derive(Copy)
+pub struct Recovery {
+    pub actor: u64
+    pub expires_ms: u64
+}
+
+/// The provider owns verification, revocation, delivery and atomic single-use redemption.
+/// Recovery deadlines use the same time base as SessionClock.
+pub shareable service Identities default Identities.Disabled {
+    fn authenticate(subject: str, proof: str) -> Option<u64>
+    fn active(actor: u64) -> bool
+    fn request_recovery(subject: str)
+    fn redeem(ticket: str) -> Option<Recovery>
+}
+
+pub layer Identities.Disabled: Identities {
+    fn authenticate(_subject: str, _proof: str) -> Option<u64> { .None }
+    fn active(_actor: u64) -> bool { false }
+    fn request_recovery(_subject: str) {}
+    fn redeem(_ticket: str) -> Option<Recovery> { .None }
+}
+
+pub shareable service Attempts default Attempts.Disabled { fn claim() -> bool }
+pub layer Attempts.Disabled: Attempts { fn claim() -> bool { false } }
+
+@derive(Copy)
+priv struct WindowState {
+    start: u64 = 0
+    count: u64 = 0
+}
+
+priv fn drop_window(move state: std.sync.Mutex<WindowState>) {
+    let _ = std.sync.Mutex.into_inner<WindowState>(move state)
+}
+
+/// One shared budget for the local process. Never allocate a bucket from a user-supplied key.
+pub layer Attempts.Window(limit: u64, interval_ms: u64): Attempts needs { SessionClock } {
+    let state: std.sync.Mutex<WindowState> = std.sync.Mutex.new(WindowState {})
+    defer drop_window(move state)
+
+    fn claim() -> bool {
+        if limit == 0 || interval_ms == 0 { return false }
+        std.sync.Mutex.with<WindowState, bool>(state, |mut row: WindowState| -> bool {
+            let now = SessionClock.now_ms()
+            if now < row.start { return false }
+            if row.count == 0 || now - row.start >= interval_ms {
+                row.start = now
+                row.count = 0
+            }
+            if row.count >= limit { return false }
+            row.count += 1
+            true
+        })
+    }
+}
+
+priv fn may_authenticate(handle: str) -> bool needs { Sessions, Attempts } {
+    Attempts.claim() && (try Sessions.actor(handle)) is .Ok(_)
+}
+
+priv fn complete_sign_in(handle: str, actor: u64) -> SessionVisit
+    needs { Sessions, Identities } fails { SessionError } {
+    if actor == 0 || !Identities.active(actor) { fail .Denied }
+    Sessions.rotate(handle, .Some(actor))?
+}
+
+pub fn sign_in(handle: str, subject: str, proof: str) -> SessionVisit
+    needs { Sessions, Identities, Attempts } fails { SessionError } {
+    if !may_authenticate(handle) || subject.is_empty() || subject.len() > 254 ||
+        proof.is_empty() || proof.len() > 4096 { fail .Denied }
+    let actor = Identities.authenticate(subject, proof) ?? fail SessionError.Denied
+    complete_sign_in(handle, actor)?
+}
+
+pub fn request_recovery(subject: str) needs { Identities, Attempts } {
+    if Attempts.claim() && !subject.is_empty() && subject.len() <= 254 { Identities.request_recovery(subject) }
+}
+
+pub fn recover_session(handle: str, ticket: str) -> SessionVisit
+    needs { Sessions, Identities, Attempts, SessionClock } fails { SessionError } {
+    if !may_authenticate(handle) || ticket.is_empty() || ticket.len() > 4096 { fail .Denied }
+    let grant = Identities.redeem(ticket) ?? fail SessionError.Denied
+    if SessionClock.now_ms() >= grant.expires_ms { fail .Denied }
+    complete_sign_in(handle, grant.actor)?
+}
+
+pub fn sign_out(handle: str) needs { Sessions } fails { SessionError } {
+    Sessions.revoke(handle)?
+}
+
+pub fn actor_for(handle: str) -> Option<u64> needs { Sessions, Identities } {
+    let actor = Sessions.actor(handle) ?? return .None
+    if actor is .Some(id) && id > 0 && Identities.active(id) { return .Some(id) }
+    .None
+}
