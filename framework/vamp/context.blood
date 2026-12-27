@@ -180,6 +180,7 @@ priv fn detailed_context(app: Project, req: InspectRequest, index: vamp_web.Meta
         reply.body.next = ["vamp check --json"]
         reply.body.data.summary = "Incomplete source map. Run vamp check --json."
     }
+    if req.field is .Some { group_first_hits(mut details) }
     location_page(req, stamp, mut details)?
     reply.body.data.focus = .Some(details)
     let count = reply.body.data.truncated ?? 0
@@ -202,4 +203,21 @@ priv fn focus_reply(app: Project, req: InspectRequest, index: vamp_web.Metadata)
         if report.status == 0 { proof = verify_source(app, resource, report.stdout) }
     }
     detailed_context(app, req, index, proof)?
+}
+
+/// Show each affected layer before repeating hits from one long model.
+priv fn group_first_hits(mut details: Focus) {
+    let first: Vec<SourcePoint> = []
+    let rest: Vec<SourcePoint> = []
+    let paths: Vec<str> = []
+    for hit in details.locations {
+        if paths.contains(hit.path) {
+            rest.push(hit.clone())
+        } else {
+            paths.push(hit.path.clone())
+            first.push(hit.clone())
+        }
+    }
+    for hit in move rest { first.push(hit) }
+    details.locations = first
 }

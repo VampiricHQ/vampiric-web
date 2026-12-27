@@ -82,3 +82,25 @@ test "the cursor expires when the file, route metadata or requested field change
 priv fn verified_post() -> SourceProof {
     SourceProof { reader: true, fields: ["title"], effects: ["sql.Db"] }
 }
+
+test "field context starts with one location in each affected layer and resolves split route declarations" {
+    provide { std.sys.MemFs } {
+        context_example()?
+        std.sys.Fs.make_dir_all("/app/config/routes")?
+        std.sys.write_text("/app/config/routes/posts.blood", "pattern: \"/posts/{id}\", name: \"posts_show\"\n")?
+        let path = "/app/app/models/post.blood"
+        let old = std.sys.Fs.read_text(path)?
+        std.sys.write_text(path, "${old}title\ntitle\ntitle\ntitle\ntitle\n")?
+        let req = InspectRequest { name: "context", resource: .Some("Post"), field: .Some("title") }
+        let first = detailed_context(context_app(), req, sample_index(), verified_post())?
+        let report = first.body.data.focus ?? Focus { valid: false, test_argv: [] }
+        assert report.locations.len() == 5 && report.remaining == 5
+        assert report.locations[0].kind == "declaration"
+        assert report.locations[1].path == "app/controllers/posts.blood"
+        assert report.locations[2].path == "app/views/posts.blood"
+        assert report.locations[3].path == "test/posts_tests.blood"
+        assert report.locations[4].path == "db/migrate/001_create_posts.blood"
+        let brief = detailed_context(context_app(), InspectRequest { name: "context", route: .Some("GET /posts/1") }, sample_index(), verified_post())?
+        assert brief.body.data.routes[0].origin == "config/routes/posts.blood"
+    }
+}
