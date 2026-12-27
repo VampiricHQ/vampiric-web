@@ -183,6 +183,8 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 
 ## S12 Bring live updates to a generated resource
 
+- [x] [Generated stream test](../framework/test/generated_stream_tests.blood) passed on two workers. Page stayed independent, rollback stayed quiet and ordinary HTML remained available after restart with realtime off.
+
 **Requires** S08 G09 W02
 
 **Files** `framework/vamp/{commands,generate/stream,generate/stream_tests}.blood`, `framework/vamp/templates/{app,components}/`, `framework/web/{events,sse}.blood`, `framework/test/generated_stream_tests.blood`.
