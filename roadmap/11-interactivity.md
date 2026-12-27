@@ -199,7 +199,7 @@ From `framework/`, run `VAMP_TEST_WASM=1 blood test --engine native vamp/behavio
 
 ## H11 Demonstrate the complete interaction in a generated app
 
-**In progress** · The [second editor experiment](../bench/agents/tasks/interactive-journal/AGENT_TRIAL.md) used compact context to add Page title feedback, ran the focused tests and measured 23 actions. One overlapping context check needed a retry. The browser comparison is separate from this task.
+**Verified with Blood 0.0.24 on Linux** · The [generated app](../framework/test/fixtures/interactive/README.md) passed the [three-mode WebKitGTK comparison](../bench/http/interactive-journal.md) and the Chromium system check. All modes made the same four POSTs and three database updates. Separate checks covered a blocked module, stale manifest, missed withdrawal and [reversed responses](../framework/test/browser/interactive_order_tests.blood). The [second editor experiment](../bench/agents/tasks/interactive-journal/AGENT_TRIAL.md) used compact context to add Page title feedback, ran the focused tests and measured 23 actions. One overlapping query needed a retry.
 
 **Requires** H08 H10 S12 T05
 
@@ -210,6 +210,6 @@ From `framework/`, run `VAMP_TEST_WASM=1 blood test --engine native vamp/behavio
 3. Block the module, serve a stale manifest, interrupt the stream and reverse two fetch completions. Validate normal navigation, exactly one intended write, correct recovery and no hidden text. Treat a missing browser capability as an incomplete enhanced run.
 4. Report cold and warm page bytes, extra Wasm bytes, startup time, time to visible content, input feedback latency, requests per action and time for both readers to converge. Record server CPU separately. Have an agent add a second behavior from the compact context and report changed files, tool calls and tokens when available.
 
-**Verify** Run `blood test --engine native test/browser/interactive_journal_tests.blood`, then `vamp test system` on the generated fixture. Compare the final DOM with fresh server responses. Publish only reproducible local results with browser, toolchain and asset versions.
+**Verify** Use the [host setup](../tools/webkit/README.md), Wasmtime, WABT, Chromium and ChromeDriver. From `framework/`, run `VAMP_TEST_WEBKIT=1 VAMP_TEST_WASM=1 VAMP_TEST_SYSTEM=1 xvfb-run -a dbus-run-session -- blood test --engine native --show-output test/browser/interactive_journal_tests.blood test/browser/interactive_metrics_tests.blood test/browser/visit_order_tests.blood`. The last flag enables `vamp test system` on the generated fixture. Verify four passes with zero skips. Compare the final DOM with fresh server responses. Publish only reproducible local results with browser, toolchain and asset versions.
 
 **Stop** Keep optional enhancements opt-in until measured benefits justify their download and maintenance cost. A native-only run cannot close the browser acceptance task.

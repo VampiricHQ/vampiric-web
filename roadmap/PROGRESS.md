@@ -2,6 +2,26 @@
 
 The [verified checklist](../ROADMAP.md#verified-work) tracks complete tasks. The dated entries here record intermediate work too. To pick up one task, run `blood run tools/roadmap/main.blood -- --next` at the repository root, then replace `--next` with the chosen ID. Run the listed evidence checks from their package directories.
 
+## December 27, 2026 · Generated interactive Journal
+
+H11 brings the verified checklist to **97 of 98**. The [generation
+recipe](../framework/test/fixtures/interactive/README.md) keeps the
+publication policy, shared title rule and local editor decisions explicit.
+The [browser run](../bench/http/interactive-journal.md) compares three
+author and reader journeys, including automatic SSE updates in the
+dedicated Linux host. It records zero requests during typing. Ordinary
+HTML also passed the Chromium system check.
+
+Two readers recovered a withdrawal committed while their listener was
+offline. A blocked module and a missing asset in an old manifest each
+left one private draft after one submit. The [ordering test](../framework/test/browser/interactive_order_tests.blood)
+captured a generated list, two details and CSS, held the first reply
+until the second had committed, then verified content and history.
+The [agent exercise](../bench/agents/tasks/interactive-journal/AGENT_TRIAL.md)
+recorded 23 actions and five focused passes for Page feedback. Token
+counts were unavailable. N04 still needs real mobile packaging and
+device checks on each platform.
+
 ## December 27, 2026 · Live reader updates
 
 H08 passed a [two-session WebKit test](../framework/test/browser/live_posts_tests.blood)

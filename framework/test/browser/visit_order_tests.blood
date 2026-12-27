@@ -1,5 +1,12 @@
 namespace vamp_test
 
+priv struct OrderDocuments { list: str, first: str, second: str, style: str, stylesheet: str }
+
+priv fn order_page(move page: str) -> http.Outcome {
+    .Reply(http.Response.text(200, move page).with_header("Content-Type", "text/html; charset=utf-8")
+        .with_header("Cache-Control", "no-store"))
+}
+
 priv fn ordered_document(title: str, content: str) -> http.Outcome {
     let page = """
         <!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -9,23 +16,25 @@ priv fn ordered_document(title: str, content: str) -> http.Outcome {
           <main id="content" tabindex="-1" data-vamp-visit="journal-v1">$content</main>
         </body></html>
         """
-    .Reply(http.Response.text(200, page).with_header("Content-Type", "text/html; charset=utf-8")
-        .with_header("Cache-Control", "no-store"))
+    order_page(move page)
 }
 
-priv layer OrderPages(requests: std.sync.Channel<u32>): http.Exchange {
+priv layer OrderPages(requests: std.sync.Channel<u32>, pages: Option<OrderDocuments>): http.Exchange {
     fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
         router.add_with_plan(.Get, "/posts", 1, .Discard)?
         router.add_with_plan(.Get, "/posts/1", 2, .Worker {})?
         router.add_with_plan(.Get, "/posts/2", 3, .Worker {})?
-        router.add_with_plan(.Get, "/assets/vamp.css", 4, .Discard)?
+        let style = if pages is .Some(doc) { doc.stylesheet.clone() } else { "/assets/vamp.css" }
+        router.add_with_plan(.Get, style, 4, .Discard)?
     }
     fn handle(meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if meta.route_id == 4 {
-            return .Reply(http.Response.text(200, "header{display:block}").with_header("Content-Type", "text/css"))
+            let css = if pages is .Some(doc) { doc.style.clone() } else { "header{display:block}" }
+            return .Reply(http.Response.text(200, move css).with_header("Content-Type", "text/css"))
         }
         if meta.route_id != 1 { return .Reply(http.Response.status(404)) }
         if requests.try_send(1) is .Err(_) { return .Reply(http.Response.status(503)) }
+        if pages is .Some(doc) { return order_page(doc.list.clone()) }
         ordered_document("Posts", """
             <section id="posts">
               <a id="first" data-vamp-visit href="/posts/1">First</a>
@@ -44,7 +53,7 @@ priv shareable service VisitHold {
     fn wait_first() -> bool
 }
 
-priv layer OrderStories(requests: std.sync.Channel<u32>): http.WorkerHandler, VisitHold {
+priv layer OrderStories(requests: std.sync.Channel<u32>, pages: Option<OrderDocuments>): http.WorkerHandler, VisitHold {
     let started: std.sync.WaitFlag = std.sync.WaitFlag.new()
     let release: std.sync.WaitFlag = std.sync.WaitFlag.new()
     let returned: std.sync.WaitFlag = std.sync.WaitFlag.new()
@@ -61,8 +70,10 @@ priv layer OrderStories(requests: std.sync.Channel<u32>): http.WorkerHandler, Vi
             // Bound a broken host, including a native navigation that would
             // otherwise wait for this reply before accepting the next click.
             let _ = release.wait_timeout(5_000_000_000)
+            if pages is .Some(doc) { return order_page(doc.first.clone()) }
             return ordered_document("First", r#"<section id="post_1"><h1>First</h1></section>"#)
         }
+        if pages is .Some(doc) { return order_page(doc.second.clone()) }
         ordered_document("Second", r#"<section id="post_2"><h1>Second</h1></section>"#)
     }
 }
@@ -82,15 +93,16 @@ priv fn ordinary_reader_links(session: str, list: str, requests: std.sync.Channe
     }
 }
 
-priv fn order_reader(session: str, port: u16, requests: std.sync.Channel<u32>, pool: http.WorkerPool)
+priv fn order_reader(session: str, port: u16, requests: std.sync.Channel<u32>, pool: http.WorkerPool, generated: bool)
     needs { http.Client, std.sys.Clock, VisitHold } fails { http.ClientError, vamp_browser.BrowserError } {
     defer VisitHold.release_first()
     let list = "http://127.0.0.1:$port/posts"
-    ordinary_reader_links(session, list, requests)?
+    if !generated { ordinary_reader_links(session, list, requests)? }
     let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$list\"}")?
     let header = vamp_browser.element(session, "header")?
-    let first = vamp_browser.element(session, "#first")?
-    let second = vamp_browser.element(session, "#second")?
+    let winner = "#posts a[data-vamp-visit][href='/posts/2']"
+    let first = vamp_browser.element(session, "#posts a[data-vamp-visit][href='/posts/1']")?
+    let second = vamp_browser.element(session, winner)?
     let _ = vamp_browser.webdriver("POST", "$session/element/$first/click")?
     if !VisitHold.pending() ||
        vamp_browser.webdriver("GET", "$session/url")? != .Str(list.clone()) {
@@ -115,8 +127,11 @@ priv fn order_reader(session: str, port: u16, requests: std.sync.Channel<u32>, p
     // Whether the first response was aborted or delivered late, only the
     // second story may be visible, and one Back must reach the list.
     visit_page(session, "$list/2", "Second", header, "#post_2 h1", 0)?
+    live_text(session, "#post_2 h1", "Second")?
+    if generated { live_text(session, "#post_2 article h1 + p", "body · Second story")? }
+    client_elements(session, "#post_1, [name=token]", 0)?
     let _ = vamp_browser.webdriver("POST", "$session/back")?
-    visit_page(session, list, "Posts", header, "#posts #second", 0)?
+    visit_page(session, list, "Posts", header, winner, 0)?
     let _ = vamp_browser.webdriver("POST", "$session/forward")?
     visit_page(session, "$list/2", "Second", header, "#post_2 h1", 0)?
     if !saw_only(requests, [1, 3]) {
@@ -130,7 +145,6 @@ test "WebKit preserves ordinary links and commits only the newest overlapping vi
         std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
         std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
         std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup, std.tasks.PoolTasks,
-        http.Ticker.None, http.PipeLane.None, http.SseHub.None,
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
     } {
         if std.sys.Env.var("VAMP_TEST_WEBKIT") != .Some("1") {
@@ -150,6 +164,15 @@ test "WebKit preserves ordinary links and commits only the newest overlapping vi
         let (driver, endpoint) = start_webkit_driver(driver_path, home.path(), extension)?
         defer driver.abort()
         let session = webkit_session(mut driver, endpoint, host)?
+        overlapping_visits(session)?
+    }
+}
+
+priv fn overlapping_visits(session: str, pages: Option<OrderDocuments> = .None)
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks, std.r#test.Asserts }
+    fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, http.ClientError, vamp_browser.BrowserError } {
+    let generated = pages is .Some(_)
+    provide { http.Ticker.None, http.PipeLane.None, http.SseHub.None } {
         let pool = http.WorkerPool.new(.{ workers: 2, offload: .{ max_in_flight: 4 } })?
         defer pool.release()
         let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
@@ -158,7 +181,7 @@ test "WebKit preserves ordinary links and commits only the newest overlapping vi
         let requests = std.sync.Channel.new<u32>(8)
         defer requests.release()
         let observed = provide {
-            OrderPages(requests), OrderStories(requests), http.WorkerLane.FromPool(pool),
+            OrderPages(requests, pages.clone()), OrderStories(requests, pages.clone()), http.WorkerLane.FromPool(pool),
         } {
             scope {
                 let workers = fork { pool.run() }
@@ -167,7 +190,7 @@ test "WebKit preserves ordinary links and commits only the newest overlapping vi
                 let client = fork {
                     defer handle.shutdown()
                     try {
-                        order_reader(session, port, requests, pool)?
+                        order_reader(session, port, requests, pool, generated)?
                         HostResult.Observed
                     } catch {
                         vamp_browser.BrowserError.Startup => HostResult.Failed("WebKit startup failed"),
