@@ -113,6 +113,8 @@ The executable is `vamp`. Start command parsing as soon as F01 passes. Add comma
 
 ## C07 Make local documentation and agent guidance searchable
 
+- [x] Verified [the fresh maintainer trial](../framework/test/cases/agent/README.md) and [structured HTTP regression output](../framework/test/scaffold_smoke_tests.blood). Measured briefing bytes only. Matched model comparisons remain open under T03.
+
 **Requires** G09 C05
 
 **Files** `framework/vamp/{commands,docs,docs_tests}.blood`, `framework/vamp/templates/app/AGENTS.md`, `framework/AGENTS.md`, `framework/vamp/docs/`.

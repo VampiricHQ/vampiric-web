@@ -58,6 +58,19 @@ test "a new scaffold stays closed until the app defines two different reader pol
         let _ = scaffold_ok(bin, root, ["db", "migrate"])?
         let closed = "$root/test/closed_tests.blood"
         std.sys.write_text(closed, scaffold_fixture("closed")?)?
+        // The same mistake found in the unbriefed maintainer exercise. An editor lookup leaks drafts.
+        let controller = "$root/app/controllers/posts.blood"
+        let before_edit = std.sys.Fs.read_text(controller)?
+        let wrong = before_edit.replace("let rows = visible_posts(.Some(id))?", "let rows = [post_for_editor(id)?]")
+        assert wrong != before_edit
+        std.sys.write_text(controller, wrong)?
+        let broken = app_invoke(bin, root, ["test", "test/posts_tests.blood", "--json"])?
+        std.r#test.assert_eq(broken.stdout, broken.status, .Code(1))
+        assert broken.stdout.contains("VAMP_REQUEST_STATUS")
+        assert broken.stdout.contains("GET /posts/1 expected 404, got 200")
+        assert broken.stdout.contains("vamp context --route")
+        assert !broken.stdout.contains("&lt;private&gt;")
+        std.sys.write_text(controller, before_edit)?
         let _ = scaffold_ok(bin, root, ["test", "test/posts_tests.blood"])?
         let _ = scaffold_ok(bin, root, ["test"])?
         std.sys.Fs.remove(closed)?
