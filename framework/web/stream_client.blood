@@ -1,0 +1,72 @@
+namespace vamp_web
+
+/// One public reader region. Times are caller-supplied monotonic milliseconds.
+pub struct Refresh {
+    priv detail: bool = false,
+    pub html: Option<str> = .None,
+    priv next: u64 = 1,
+    priv active: Option<u64> = .None,
+    priv pending: bool = false,
+    priv disposed: bool = false,
+    priv connected: bool = false,
+    priv reconnect_at: u64 = 0,
+    priv retry_ms: u64 = 500,
+    priv poll_at: u64 = 0,
+}
+
+pub fn Refresh.new(detail: bool = false) -> Refresh { Refresh { detail } }
+
+priv fn after(now: u64, delay: u64) -> u64 {
+    if std.u64.MAX - now < delay { std.u64.MAX } else { now + delay }
+}
+
+pub fn Refresh.opened(mut view: Refresh, now: u64) {
+    if view.disposed { return }
+    view.connected = true
+    view.retry_ms = 500
+    view.poll_at = after(now, 30_000)
+    view.pending = true
+}
+
+pub fn Refresh.changed(mut view: Refresh) {
+    if !view.disposed { view.pending = true }
+}
+
+pub fn Refresh.tick(mut view: Refresh, now: u64) {
+    if !view.disposed && now >= view.poll_at {
+        view.pending = true
+        view.poll_at = after(now, 30_000)
+    }
+}
+
+pub fn Refresh.begin(mut view: Refresh) -> Option<u64> {
+    if view.disposed || !view.pending || view.active is .Some { return .None }
+    view.active = .Some(view.next)
+    view.next += 1
+    view.pending = false
+    view.active
+}
+
+pub fn Refresh.finish(mut view: Refresh, ticket: u64, status: u16, move html: str) {
+    if view.disposed || view.active != .Some(ticket) { return }
+    view.active = .None
+    if view.pending { return }
+    if status == 200 { view.html = .Some(move html) }
+    if status == 404 && view.detail { view.html = .None }
+}
+
+pub fn Refresh.disconnected(mut view: Refresh, now: u64) {
+    view.connected = false
+    view.reconnect_at = after(now, view.retry_ms)
+    if view.retry_ms < 8_000 { view.retry_ms *= 2 }
+}
+
+pub fn Refresh.can_connect(view: Refresh, now: u64) -> bool {
+    !view.disposed && !view.connected && now >= view.reconnect_at
+}
+
+pub fn Refresh.dispose(mut view: Refresh) {
+    view.disposed = true
+    view.pending = false
+    view.active = .None
+}
