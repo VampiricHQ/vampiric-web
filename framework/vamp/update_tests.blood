@@ -1,0 +1,144 @@
+namespace vamp
+
+priv fn previous_app(api: bool) -> Project needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let root = "/garden"
+    let sources = if api { bundled_api("garden") } else { bundled_app("garden") }
+    let receipt = AppReceipt { app: "garden", template: 1, outputs: [] }
+    std.sys.Fs.make_dir_all("$root/.vamp/generators")?
+    for file in sources {
+        if file.path == "test/database_path_tests.blood" { continue }
+        let text = file.content.replace("value.trim() != value || ", "").replace("Run `vamp docs upgrade` before changing app template versions.\n", "")
+        let path = "$root/${file.path}"
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? root)?
+        std.sys.write_text(path, text)?
+        receipt.outputs.push(OutputDigest { path: file.path.clone(), key: .None, digest: std.enc.hex_str(std.crypto.sha256(text)) })
+    }
+    for member in ["web", "server"] {
+        let path = "vendor/vamp_$member/package.blood"
+        let text = "Package {\n name: \"vamp_$member\"\n version: \"${vamp_web.version()}\"\n}\n"
+        std.sys.Fs.make_dir_all("$root/vendor/vamp_$member")?
+        std.sys.write_text("$root/$path", text)?
+        receipt.outputs.push(OutputDigest { path: path.clone(), key: .None, digest: std.enc.hex_str(std.crypto.sha256(text)) })
+    }
+    std.sys.write_text("$root/package.lock", "lock-v1")?
+    receipt.outputs.push(OutputDigest { path: "package.lock", key: .None, digest: std.enc.hex_str(std.crypto.sha256("lock-v1")) })
+    std.sys.write_text("$root/.vamp/generators/new.json", "${std.json.encode(receipt)}\n")?
+    locate_project(root)?
+}
+
+test "a deterministic app preview neither invokes the compiler nor adopts a customized agent guide" {
+    for api in [false, true] {
+        provide { std.sys.MemFs } {
+            let app = previous_app(api)?
+            std.sys.write_text("/garden/AGENTS.md", "Team conventions\n")?
+            let before = std.sys.Fs.read_text("/garden/.vamp/generators/new.json")?
+            let work = plan_upgrade(app)?
+            let reply = plan_reply("app update", work.plan)
+            assert reply.body.ok && reply.body.data.changes == plan_reply("app update", plan_upgrade(app)?.plan).body.data.changes
+            let text = std.json.encode(reply.body)
+            assert text.contains("package.lock") && text.contains("config/boot.blood") && !text.contains("AGENTS.md")
+            assert text.contains("test/database_path_tests.blood") && !std.sys.Fs.exists("/garden/test/database_path_tests.blood")?
+            assert before == std.sys.Fs.read_text("/garden/.vamp/generators/new.json")?
+            assert work.plan.edits[work.plan.edits.len()-1].change.path == ".vamp/generators/new.json"
+            apply_plan(app.root, work)?
+            assert std.sys.Fs.read_text("/garden/AGENTS.md")? == "Team conventions\n"
+            assert plan_upgrade(app)?.plan.edits.is_empty()
+        }
+    }
+}
+
+test "unknown template, user boot edits, missing dependencies and conflicting new paths block an upgrade" {
+    for path in ["config/boot.blood", "vendor/vamp_server/package.blood", "test/database_path_tests.blood",
+                 "package.lock", ".vamp/generators/new.json"] {
+        provide { std.sys.MemFs } {
+            let app = previous_app(false)?
+            let receipt = std.sys.Fs.read_text("/garden/.vamp/generators/new.json")?
+            if path.starts_with("vendor/") { std.sys.Fs.remove("/garden/$path")? }
+            else if path.ends_with(".json") { std.sys.write_text("/garden/$path", receipt.replace("\"template\":1", "\"template\":9"))? }
+            else { std.sys.write_text("/garden/$path", "mine")? }
+            assert (try plan_upgrade(app)) is .Err(_)
+            if !path.ends_with(".json") { assert std.sys.Fs.read_text("/garden/.vamp/generators/new.json")? == receipt }
+        }
+    }
+}
+
+test "a changed migration after preview aborts before publishing any boot changes" {
+    provide { std.sys.MemFs } {
+        let app = previous_app(false)?
+        let work = plan_upgrade(app)?
+        let prior = std.sys.Fs.read_text("/garden/config/boot.blood")?
+        std.sys.Fs.make_dir_all("/garden/db/migrate")?
+        std.sys.write_text("/garden/db/migrate/001_original.blood", "new")?
+        assert (try apply_plan(app.root, work)) is .Err(_)
+        assert std.sys.Fs.read_text("/garden/config/boot.blood")? == prior
+        assert !std.sys.Fs.exists("/garden/test/database_path_tests.blood")?
+    }
+}
+
+test "app update is a discoverable explicit mutation with a separate dry run and local guide" {
+    assert dispatch(["app", "update", "--dry-run", "--json"]).action is .Update(true)
+    assert dispatch(["app", "update"]).action is .Update(false)
+    assert dispatch(["app", "update", "--force"]).action is .Print(reply) && !reply.body.ok
+    assert render(immediate(["docs", "upgrade"])).contains("template 1")
+}
+
+test "upgrade verification carries compiled CSS but leaves public output and secrets outside the candidate" {
+    provide { std.sys.MemFs } {
+        let app = previous_app(false)?
+        let path = "public/assets/vamp.css"
+        let style = std.sys.Fs.read_text("/garden/$path")?
+        assert style != std.sys.Fs.read_text("/garden/app/assets/vamp.css")?
+        std.sys.write_text("/garden/public/assets/manifest.json", "stale fingerprints")?
+        std.sys.write_text("/garden/public/assets/private.json", "do-not-copy")?
+        std.sys.write_text("/garden/.env", "private configuration")?
+        let work = plan_upgrade(app)?
+        let inputs = upgrade_listing(app.root)?
+        let stage = "/candidate"
+        std.sys.Fs.make_dir_all(stage)?
+        copy_upgrade(app, stage, work, inputs)?
+        assert std.sys.Fs.exists("$stage/$path")?
+        assert std.sys.Fs.read_text("$stage/$path")? == style
+        assert !std.sys.Fs.exists("$stage/public/assets/manifest.json")?
+        assert !std.sys.Fs.exists("$stage/public/assets/private.json")? && !std.sys.Fs.exists("$stage/.env")?
+        let before = upgrade_listing(stage)?
+        let published: Vec<ReleaseFile> = []
+        let digest = package_assets(stage, "/release", mut published)?
+        assert digest.len() == 64 && published.len() == 2
+        assert upgrade_listing(stage)? == before
+        assert std.sys.Fs.read_text("/garden/public/assets/manifest.json")? == "stale fingerprints"
+        std.sys.write_text("/garden/$path", "modified during verification")?
+        assert upgrade_listing(app.root)? != inputs
+    }
+}
+
+test "HTML upgrades identify a missing compiled input while API applications need no stylesheet" {
+    provide { std.sys.MemFs } {
+        let html = previous_app(false)?
+        std.sys.Fs.remove("/garden/public/assets/vamp.css")?
+        let result = try plan_upgrade(html)
+        assert result is .Err(problem) && problem.path == .Some("public/assets/vamp.css") && problem.message.contains("compiled")
+        assert !std.sys.Fs.exists("/garden/test/database_path_tests.blood")?
+    }
+    provide { std.sys.MemFs } {
+        let api = previous_app(true)?
+        let inputs = upgrade_listing(api.root)?
+        for file in inputs { assert !file.path.starts_with("public/") }
+        assert !plan_upgrade(api)?.plan.edits.is_empty()
+    }
+}
+
+test "stage errors use known recovery paths and never forward private compiler output" {
+    for code in ["VAMP_ASSETS", "VAMP_TOOL_MISSING", "VAMP_TIMEOUT", "VAMP_RELEASE", "VAMP_COMPILER"] {
+        let internal = failure("build", Diagnostic { code: code.clone(), message: "private-marker",
+            path: .Some("/tmp/private-marker"), evidence: "private-marker", hint: .Some("private-marker") })
+        let problem = upgrade_release_error(internal)
+        assert !std.json.encode(problem).contains("private-marker")
+        assert problem.message.contains("Staged release build failed")
+        if code == "VAMP_ASSETS" { assert problem.path == .Some("app/assets/manifest.json") }
+        if code == "VAMP_TOOL_MISSING" { assert problem.message.contains("vamp doctor") }
+        if code == "VAMP_TIMEOUT" { assert problem.message.contains("timed out") }
+    }
+    let guard = failure("build", release_error("Use the generated release guard in main.blood."))
+    let problem = upgrade_release_error(guard)
+    assert problem.path == .Some("main.blood") && problem.message.contains("RELEASE_BUILD")
+}

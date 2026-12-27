@@ -1,0 +1,92 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct UpgradeOutput { path: str, key: Option<str>, digest: str }
+@derive(std.Json)
+priv struct UpgradeFixture { app: str, version: u64, template: u64, outputs: Vec<UpgradeOutput> }
+
+/// Recreate the adjacent template using its original boot file and no new test.
+priv fn old_boot(app: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let path = "$app/.vamp/generators/new.json"
+    let receipt = std.json.decode<UpgradeFixture>(std.sys.Fs.read_text(path)?)?
+    let before = std.sys.Fs.read_text("test/fixtures/upgrade/boot.blood.in")?.replace("__APP__", receipt.app)
+    let original: Vec<UpgradeOutput> = []
+    for output in receipt.outputs {
+        if output.path == "test/database_path_tests.blood" { continue }
+        let source = output.clone()
+        if output.path == "config/boot.blood" { source.digest = std.enc.hex_str(std.crypto.sha256(before)) }
+        original.push(source)
+    }
+    receipt.template = 1
+    receipt.outputs = original
+    std.sys.Fs.remove("$app/test/database_path_tests.blood")?
+    std.sys.write_text("$app/config/boot.blood", before)?
+    std.sys.write_text(path, "${std.json.encode(receipt)}\n")?
+    before
+}
+
+@timeout(ms: 3_600_000)
+test "upgrade previews are repeatable, a failed release preserves the original, apply is idempotent" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "update-cli")?
+        let root = temp.join("ledger")?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "ledger", "--local", web])?
+        let _ = scaffold_ok(bin, root, ["generate", "resource", "Entry", "title:str"])?
+        let before = old_boot(root)?
+        let manifest = "$root/.vamp/generators/new.json"
+        let receipt = std.sys.Fs.read_text(manifest)?
+        let model = std.sys.Fs.read_text("$root/app/models/entry.blood")?
+        let lock = std.sys.Fs.read_text("$root/package.lock")?
+        let boot = "$root/config/boot.blood"
+        let compiled = "$root/public/assets/vamp.css"
+        let stylesheet = std.sys.Fs.read_text(compiled)?
+        let old_manifest = "$root/public/assets/manifest.json"
+        std.sys.write_text(old_manifest, "private-marker")?
+        std.sys.write_text("$root/AGENTS.md", "Edited locally\n")?
+        let args: Vec<str> = ["app", "update", "--dry-run", "--json"]
+        let preview = scaffold_ok(bin, root, args)?
+        assert preview == scaffold_ok(bin, root, args)? && !preview.contains("AGENTS.md")
+        assert std.sys.Fs.read_text(boot)? == before && std.sys.Fs.read_text(manifest)? == receipt
+        std.sys.write_text(boot, "$before\n")?
+        assert app_invoke(bin, root, args)?.status != .Code(0)
+        assert std.sys.Fs.read_text(boot)? == "$before\n"
+        std.sys.write_text(boot, before)?
+        let dep = "$root/vendor/vamp_web/package.blood"
+        std.sys.Fs.rename(dep, "$dep.absent")?
+        assert app_invoke(bin, root, args)?.status != .Code(0)
+        std.sys.Fs.rename("$dep.absent", dep)?
+        let main = std.sys.Fs.read_text("$root/main.blood")?
+        // Valid Blood. Only the release builder requires the exact editor guard.
+        std.sys.write_text("$root/main.blood", main.replace("priv const RELEASE_BUILD:", "priv const  RELEASE_BUILD:"))?
+        let cmd = std.sys.command(bin)
+        cmd.args = ["app", "update", "--json"]
+        cmd.cwd = root.clone()
+        cmd.timeout_ns = 1_800_000_000_000
+        let failed = std.sys.Process.run_status(cmd)?
+        assert failed.status != .Code(0)
+        std.r#test.assert_eq(failed.stdout, failed.stdout.contains("release build"), true)
+        assert failed.stdout.contains("RELEASE_BUILD") && !failed.stdout.contains("private-marker")
+        assert !failed.stdout.contains(temp.path()) && !failed.stdout.contains(root)
+        assert std.sys.Fs.read_text(compiled)? == stylesheet && std.sys.Fs.read_text(old_manifest)? == "private-marker"
+        assert !std.sys.Fs.exists("$root/.vamp-apply")?
+        assert std.sys.Fs.read_text(manifest)? == receipt && std.sys.Fs.read_text(boot)? == before
+        assert std.sys.Fs.read_text("$root/package.lock")? == lock && !std.sys.Fs.exists("$root/test/database_path_tests.blood")?
+        std.sys.write_text("$root/main.blood", main)?
+        let result = std.sys.Process.run_status(cmd)?
+        std.r#test.assert_eq(result.stdout, result.status, .Code(0))
+        assert result.stdout == preview
+        assert std.sys.Fs.read_text(compiled)? == stylesheet && std.sys.Fs.read_text(old_manifest)? == "private-marker"
+        assert std.sys.Fs.read_text("$root/package.lock")? == lock
+        assert std.sys.Fs.read_text("$root/AGENTS.md")? == "Edited locally\n"
+        assert std.sys.Fs.read_text("$root/app/models/entry.blood")? == model
+        assert std.sys.Fs.read_text(manifest)?.contains("\"template\":2")
+        assert std.sys.Fs.exists("$root/test/database_path_tests.blood")?
+        let repeat = scaffold_ok(bin, root, ["app", "update", "--json"])?
+        assert !repeat.contains("\"operation\":") && !std.sys.Fs.exists("$root/.vamp-apply")?
+        assert scaffold_ok(bin, root, ["docs", "upgrade"])?.contains("template 1")
+    }
+}

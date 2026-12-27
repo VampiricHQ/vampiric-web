@@ -1,0 +1,237 @@
+namespace vamp
+
+priv const UPGRADE_RECEIPT: str = ".vamp/generators/new.json"
+priv const UPGRADE_TEST: str = "test/database_path_tests.blood"
+
+// An absent revision must not decode as the installed default.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct SourceVersion { version: u64, template: u64, app: str, outputs: Vec<OutputDigest> }
+
+priv fn upgrade_digest(text: str) -> str { std.enc.hex_str(std.crypto.sha256(text)) }
+
+priv fn original_owner(receipt: SourceVersion, path: str) -> u64 fails { Diagnostic } {
+    for index in 0..receipt.outputs.len() {
+        if receipt.outputs[index].path == path { return index }
+    }
+    fail plan_problem(path, "Restore the matching new.json ownership entry")
+}
+
+priv fn upgrade_file(sources: [Proposal], path: str) -> str fails { Diagnostic } {
+    for source in sources {
+        if source.path == path { return source.content.clone() }
+    }
+    fail plan_problem(path, "Installed template is incomplete")
+}
+
+priv fn plan_upgrade(app: Project) -> Prepared needs { std.sys.Fs } fails { Diagnostic } {
+    let path = UPGRADE_RECEIPT
+    if app.member != "." || app.pin != VAMP_BLOOD || APP_TEMPLATE != 2 {
+        fail plan_problem("workspace.blood", "Use a generated Blood 0.0.24 app with the template 2 CLI")
+    }
+    let vendor: Vec<str> = ["vendor/vamp_web/package.blood", "vendor/vamp_server/package.blood"]
+    let paths = vendor
+    for item in [path.clone(), "config/boot.blood", "config/api_only.blood", "AGENTS.md", UPGRADE_TEST, "package.lock", "workspace.blood", "package.blood"] {
+        paths.push(item.clone())
+    }
+    let state = snapshot(app.root, paths)?
+    let invalid = plan_problem(path, "Restore the original template 1 or 2 receipt for this application")
+    let before = original(state, path)? ?? fail invalid
+    let receipt = std.json.decode<SourceVersion>(before) ?? fail invalid
+    if receipt.app != app.name || receipt.version != APP_RECEIPT || (receipt.template != 1 && receipt.template != 2) { fail invalid }
+    let seen: Vec<str> = []
+    for output in receipt.outputs {
+        if output.key is .Some || !safe_relative(output.path) || output.digest.len() != 64 || seen.contains(output.path.lower()) {
+            fail invalid
+        }
+        seen.push(output.path.lower())
+    }
+    let _ = release_framework(app.root) ?? fail plan_problem("vendor", "Restore both local dependencies matching this vamp distribution")
+    let plan = Plan {}
+    if receipt.template == APP_TEMPLATE { return Prepared { state, plan, receipt: path.clone() } }
+    let api = upgrade_stylesheet(app.root)? is .None
+    let sources = if api { bundled_api(app.name) } else { bundled_app(app.name) }
+    for file in ["vendor/vamp_web/package.blood", "vendor/vamp_server/package.blood", "package.lock", "config/boot.blood", "AGENTS.md"] {
+        let index = original_owner(receipt, file)?
+        let current = original(state, file)?
+        let old = current ?? ""
+        if current is .None || upgrade_digest(old) != receipt.outputs[index].digest {
+            if file == "AGENTS.md" { continue }
+            fail plan_problem(file, "Local edit or missing input. Reconcile the original file before upgrading")
+        }
+        let next = old.clone()
+        let reason = ""
+        let operation = "replace"
+        if file == "config/boot.blood" {
+            next = upgrade_file(sources, file)?
+            if next.replace("value.trim() != value || ", "") != old {
+                fail plan_problem(file, "This boot revision has no known upgrade")
+            }
+            reason = "Reject padded database paths in template 2"
+        } else if file == "AGENTS.md" {
+            next.push("Run `vamp docs upgrade` before changing app template versions.\n")
+            reason = "Link the local upgrade guide"
+        } else if file == "package.lock" {
+            operation = "regenerate"
+            reason = "Relock the same pinned local dependencies in isolation"
+        } else {
+            operation = "verify"
+            reason = "Keep installed library pin ${vamp_web.version()}"
+        }
+        receipt.outputs[index].digest = upgrade_digest(next)
+        plan.edits.push(Edit { change: Change { path: file.clone(), operation, reason }, before: current.clone(), after: .Some(next) })
+    }
+    let test_file = UPGRADE_TEST
+    if original(state, test_file)? is .Some || seen.contains(test_file.clone()) {
+        fail plan_problem(test_file, "A test already owns this path")
+    }
+    let test_source = upgrade_file(sources, test_file)?
+    receipt.outputs.push(OutputDigest { path: test_file.clone(), key: .None, digest: upgrade_digest(test_source) })
+    plan.edits.push(Edit { change: .{ path: test_file.clone(), operation: "create", reason: "Exercise database path handling" },
+                           before: .None, after: .Some(test_source) })
+    receipt.template = APP_TEMPLATE
+    plan.edits.push(Edit { change: .{ path: path.clone(), operation: "replace", reason: "Record template 2 last" },
+                           before: .Some(before), after: .Some("${std.json.encode(receipt)}\n") })
+    Prepared { state, plan, receipt: path.clone() }
+}
+
+@derive(cli.Command, Copy)
+priv struct UpdateOptions { dry_run: bool = false }
+
+priv fn update_command() -> Command {
+    Command { handler: .Update, info: CommandInfo {
+        path: "app update", usage: "vamp app update [--dry-run]", arguments: ["[--dry-run]"],
+        description: "Verify the adjacent app template upgrade in a temporary workspace before applying.",
+        mutating: true, requires_app: true, examples: ["vamp app update --dry-run --json"],
+    } }
+}
+
+// Copy only source inputs. Never copy the running database, ignored environment
+// files or cached builds into the generated workspace.
+priv fn upgrade_inputs(root: str, dir: str, mut files: Vec<ReleaseFile>)
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let here = if dir.is_empty() { root.clone() } else { "$root/$dir" }
+    let directories: Vec<str> = ["app", "config", "test", "db", "vendor", "lib", "shared", "clients"]
+    for item in std.sys.Fs.list(here)? {
+        if item.name.starts_with(".") { continue }
+        let path = if dir.is_empty() { item.name.clone() } else { "$dir/${item.name}" }
+        if item.kind == .Dir {
+            if dir.is_empty() && !directories.contains(path) { continue }
+            if !safe_relative(path) || std.sys.Fs.resolve("$root/$path")? != "$root/$path" {
+                fail plan_problem(path, "Use a local source directory")
+            }
+            upgrade_inputs(root, path, mut files)?
+        } else {
+            if item.kind != .File { fail plan_problem(path, "Remove indirect upgrade inputs") }
+            if path.ends_with(".blood") || path.ends_with(".json") || path.starts_with("app/assets/") ||
+               path == "package.lock" || path == "AGENTS.md" || path.starts_with("test/fixtures/") {
+                files.push(digest_file(root, path)?)
+            }
+        }
+    }
+}
+
+// The HTML recipe in app/assets is not the compiled input used by the release
+// builder. Include exactly that input in the digest checks on both workspaces.
+// The public manifest, old fingerprints and all other public files stay local.
+priv fn upgrade_stylesheet(root: str) -> Option<ReleaseFile> needs { std.sys.Fs } fails { Diagnostic } {
+    if (context_source(root, "config/api_only.blood") ?? "").contains("priv const API_ONLY: bool = true") {
+        return .None
+    }
+    let path = vamp_web.asset_source("vamp.css") ?? fail plan_problem(ASSET_DECLARATION, "Check the stylesheet declaration")
+    let source = digest_file(root, path) ?? fail plan_problem(path, "Restore the compiled stylesheet before upgrading")
+    if source.bytes > vamp_web.MAX_ASSET_BYTES { fail plan_problem(path, "Reduce the compiled stylesheet to 4 MiB or less") }
+    .Some(source)
+}
+
+priv fn upgrade_listing(root: str) -> Vec<ReleaseFile> needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let files: Vec<ReleaseFile> = []
+    upgrade_inputs(root, "", mut files)?
+    if upgrade_stylesheet(root)? is .Some(css) { files.push(css) }
+    files.sort_by { a, b => a.path.cmp(b.path) }
+    files
+}
+
+priv fn copy_upgrade(app: Project, stage: str, work: Prepared, inputs: [ReleaseFile])
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    for source in inputs {
+        let path = source.path
+        std.sys.Fs.make_dir_all(std.path.parent("$stage/$path") ?? stage)?
+        release_copy(app.root, stage, path)?
+        if digest_file(stage, path)? != source { fail plan_problem(path, "Source changed during staging") }
+    }
+    for file in work.state.files {
+        if file.path.starts_with(".vamp/generators/") && file.content is .Some(content) {
+            std.sys.Fs.make_dir_all("$stage/.vamp/generators")?
+            exclusive("$stage/${file.path}", content)?
+        }
+    }
+    // Ensure every original in the staged copy matches the reviewed plan.
+    apply_plan(stage, work)?
+}
+
+// Emit only stable relative paths and fixed guidance. Staged diagnostics may
+// include a private temporary path, compiler output, or application data.
+priv fn upgrade_release_error(result: Reply) -> Diagnostic {
+    let reason = "Staged release build failed."
+    for issue in result.body.errors {
+        if issue.code == "VAMP_ASSETS" || issue.message == "Check the asset declaration and fingerprints." {
+            return plan_problem(ASSET_DECLARATION, "$reason Check the declared assets and compiled stylesheet")
+        }
+        if issue.code == "VAMP_TIMEOUT" {
+            return plan_problem("main.blood", "$reason The build timed out. Check vamp build --release")
+        }
+        if issue.code == "VAMP_TOOL_MISSING" || issue.code == "VAMP_TOOLCHAIN" ||
+           issue.message == "Check the pinned compiler and linker with vamp doctor." {
+            return plan_problem("workspace.blood", "$reason Check Blood and Clang with vamp doctor")
+        }
+        if issue.message == "Use the generated release guard in main.blood." {
+            return plan_problem("main.blood", "$reason Restore the generated RELEASE_BUILD editor guard")
+        }
+        if issue.message == "Could not read the release migration registry." {
+            return plan_problem("db/migrations.blood", "$reason Check the migration registry")
+        }
+    }
+    plan_problem("main.blood", "$reason Run vamp build --release locally for details")
+}
+
+priv fn verify_upgrade(app: Project, work: Prepared) needs { std.sys.Fs, std.sys.Env, ToolRunner }
+    fails { std.sys.IoError, Diagnostic } {
+    let temp = std.r#test.TempDir.new()?
+    defer temp.close_quiet()
+    let root = temp.path()
+    let inputs = upgrade_listing(app.root)?
+    copy_upgrade(app, root, work, inputs)?
+    let staged = locate_project(root)?
+    std.sys.Fs.remove("$root/package.lock")?
+    let locked = ToolRunner.run(tool_command(root, "blood", ["pkg", "lock"]))?
+    if locked.status != 0 { fail plan_problem("package.lock", "Cannot resolve pinned local dependencies") }
+    // This pair changes no dependency versions. Never publish a new resolution
+    // that could not be predicted by the offline preview.
+    if !matches_bytes("$root/package.lock", original(work.state, "package.lock")?) {
+        fail plan_problem("package.lock", "Unexpected lockfile drift. Restore pinned local dependencies")
+    }
+    let baseline = upgrade_listing(root)?
+    for name in ["check", "test"] {
+        let result = adapt_report(staged, name, run_blood(staged, [name.clone()])?)
+        if !result.body.ok { fail plan_problem(".", "Staged $name failed. Check the source app first") }
+    }
+    let release = release_app(staged, .{})
+    if !release.body.ok { fail upgrade_release_error(release) }
+    if upgrade_listing(root)? != baseline || upgrade_listing(app.root)? != inputs {
+        fail plan_problem(".", "Inputs changed during verification. Preview again")
+    }
+    apply_plan(app.root, work)?
+}
+
+priv fn execute_update(preview: bool) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+    try {
+        let app = locate_project(std.sys.Fs.resolve(".")?)?
+        let work = plan_upgrade(app)?
+        if !preview && !work.plan.edits.is_empty() { verify_upgrade(app, work)? }
+        plan_reply("app update", work.plan)
+    } catch {
+        std.sys.IoError { .. } => plan_reply("app update", Plan { errors: [plan_problem(".", "Check the source and temporary directories")] }),
+        issue => plan_reply("app update", Plan { errors: [issue] }),
+    }
+}
