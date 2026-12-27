@@ -1,0 +1,14 @@
+namespace journal
+
+priv const POSTS_TOPIC: str = "posts"
+
+priv layer PostRefresh: vamp_web.Events needs { http.SseHub, vamp_server.StreamStats } {
+    fn posts_changed(payload: str) -> bool {
+        if payload != "refresh" { return false }
+        let listeners = http.SseHub.subscriber_count(POSTS_TOPIC)
+        let frame = http.SseFrame { event: "posts_changed", data: "refresh" }
+        http.SseHub.publish(POSTS_TOPIC, frame) >= listeners
+    }
+
+    fn record_miss() { vamp_server.StreamStats.miss() }
+}

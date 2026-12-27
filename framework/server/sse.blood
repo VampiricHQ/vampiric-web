@@ -1,0 +1,78 @@
+namespace vamp_server
+
+@derive(Copy)
+pub struct StreamPolicy {
+    pub max_clients: u64 = 64,
+    pub heartbeat_ms: u64 = 15_000,
+    pub max_queue_bytes: u64 = 16_384,
+    pub write_timeout_ms: u64 = 5_000,
+}
+
+@derive(Copy)
+pub struct StreamCounts {
+    pub refused: u64,
+    pub missed: u64,
+    pub slow: u64,
+}
+
+pub shareable service StreamStats {
+    fn refuse()
+    fn miss()
+    fn slow()
+    fn snapshot() -> StreamCounts
+}
+
+pub layer StreamStats.Memory: StreamStats {
+    let refused: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let missed: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let stalled: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+
+    fn refuse() { let _ = refused.fetch_add(1, .AcqRel) }
+    fn miss() { let _ = missed.fetch_add(1, .AcqRel) }
+    fn slow() { let _ = stalled.fetch_add(1, .AcqRel) }
+    fn snapshot() -> StreamCounts {
+        StreamCounts { refused: refused.load(.Acquire), missed: missed.load(.Acquire), slow: stalled.load(.Acquire) }
+    }
+}
+
+/// One inline route on one reactor. It alone admits and subscribes this topic's clients.
+pub layer Stream(route: u32, topic: str, policy: StreamPolicy): http.Exchange
+    needs { http.Exchange, http.SseHub, StreamStats } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id != route || req.method() != .Get {
+            return http.Exchange.handle(meta, mut req, body)
+        }
+        // The reactor performs handle and on_send synchronously without yielding.
+        if !http.SseHub.is_active() || http.SseHub.subscriber_count(topic) >= policy.max_clients {
+            StreamStats.refuse()
+            return .Reply(http.Response.status(503).with_header("Retry-After", "1"))
+        }
+        .Sse {
+            head: http.ResponseHead.ok(),
+            config: .{
+                heartbeat_ms: policy.heartbeat_ms,
+                max_queue_bytes: policy.max_queue_bytes,
+                write_timeout_ms: policy.write_timeout_ms,
+            },
+        }
+    }
+
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        http.Exchange.on_send(meta, mut head)
+        if meta.route_id == route && head.status == 200 && !http.SseHub.subscribe(meta.conn_id, topic) {
+            // Blood treats 204 as a completed response and does not enter SSE mode.
+            head.status = 204
+            StreamStats.refuse()
+        }
+    }
+
+    fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) {
+        if meta.route_id == route {
+            http.SseHub.unsubscribe_all(meta.conn_id)
+            if reason == .Overflow || reason == .WriteTimeout { StreamStats.slow() }
+        }
+        http.Exchange.on_close(meta, reason)
+    }
+
+    ..
+}

@@ -1,0 +1,50 @@
+namespace journal
+
+priv const STREAM_ID: u32 = 17
+priv const LIMITED_HUB: http.SseHubConfig = http.SseHubConfig {
+    max_pending_per_conn: 1, max_topics: 1, max_topics_per_conn: 1,
+}
+
+priv layer Fixture: http.Exchange {
+    fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
+    fn handle(_meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(http.Response.status(404))
+    }
+}
+
+test "only successful SSE heads subscribe and a full queue counts a delivery miss" {
+    provide { std.sys.Random.Live, http.SseHub.Memory(LIMITED_HUB), vamp_server.StreamStats.Memory,
+              Fixture, vamp_server.Stream(STREAM_ID, POSTS_TOPIC, .{}), PostRefresh } {
+        let meta = http.RequestMeta { route_id: STREAM_ID, conn_id: .{ slot: 2, gen: 1 } }
+        let head = http.ResponseHead.new(503)
+        http.Exchange.on_send(meta, mut head)
+        assert http.SseHub.subscriber_count(POSTS_TOPIC) == 0
+        head = http.ResponseHead.ok()
+        http.Exchange.on_send(meta, mut head)
+        assert head.status == 200 && http.SseHub.subscriber_count(POSTS_TOPIC) == 1
+        assert !vamp_web.Events.posts_changed("draft title")
+        vamp_web.refresh_posts()
+        vamp_web.refresh_posts()
+        assert vamp_server.StreamStats.snapshot().missed == 1
+        let frames = http.SseHub.drain_pending()
+        assert frames.len() == 1
+        assert frames[0].frame == http.SseFrame { event: "posts_changed", data: "refresh" }
+        http.Exchange.on_close(meta, .WriteTimeout)
+        assert vamp_server.StreamStats.snapshot().slow == 1
+        assert http.SseHub.subscriber_count(POSTS_TOPIC) == 0
+    }
+}
+
+test "rejected subscriptions end without opening an unregistered stream" {
+    provide { std.sys.Random.Live, http.SseHub.Memory(LIMITED_HUB), vamp_server.StreamStats.Memory,
+              Fixture, vamp_server.Stream(STREAM_ID, POSTS_TOPIC, .{}) } {
+        let other = http.ConnId { slot: 1, gen: 1 }
+        assert http.SseHub.subscribe(other, "other")
+        let meta = http.RequestMeta { route_id: STREAM_ID, conn_id: .{ slot: 2, gen: 1 } }
+        let head = http.ResponseHead.ok()
+        http.Exchange.on_send(meta, mut head)
+        assert head.status == 204 && http.SseHub.subscriber_count(POSTS_TOPIC) == 0
+        assert vamp_server.StreamStats.snapshot().refused == 1
+        http.SseHub.unsubscribe_all(other)
+    }
+}
