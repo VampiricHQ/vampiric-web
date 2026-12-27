@@ -51,6 +51,7 @@ priv service BehaviorDom {
     fn listen(listener: Listener, spec: Behavior) -> bool
     fn unlisten(listener: Listener)
     fn value(listener: Listener, key: str) -> Option<str>
+    fn hint(listener: Listener, title: str) -> Option<str>
     fn text(listener: Listener, key: str, hint: str) -> bool
 }
 
@@ -125,11 +126,6 @@ priv fn check_behaviors(specs: [Behavior], targets: [LocalTarget], view: str) fa
     }
 }
 
-/// Unsupported or malformed input leaves the ordinary server validation in charge.
-priv fn title_hint(data: [u8]) -> str {
-    if title_decision(data) == 1 { "Enter a title." } else { "" }
-}
-
 /// Use the identity of a mounted element, never its HTML id, as the root.
 priv fn connect_behavior(mut page: Behaviors, root: u64, spec: Behavior, targets: [LocalTarget], view: str)
     -> Listener needs { BehaviorDom } fails { BehaviorIssue } {
@@ -183,7 +179,10 @@ priv fn fire_behavior(mut page: Behaviors, timer: Timer) -> bool needs { Behavio
     page.mounts[i].pending = .None
     let spec = page.mounts[i].spec
     let message = match spec.action {
-        .TitleFeedback => title_hint(BehaviorDom.value(timer.listener, spec.source) ?? return false),
+        .TitleFeedback => {
+            let title = BehaviorDom.value(timer.listener, spec.source) ?? return false
+            BehaviorDom.hint(timer.listener, title) ?? return false
+        },
         .Clear => "",
     }
     BehaviorDom.text(timer.listener, spec.output, message)
