@@ -31,6 +31,10 @@ priv fn reject_overlap(state: Snapshot, receipt: str, expected: Receipt) fails {
             continue
         }
         let other = std.json.decode<Receipt>(saved) ?? fail invalid
+        if expected.generator == "generate authentication" &&
+            (other.generator == "generate channel" || (other.generator == "generate scaffold" && other.fields.contains("--owned"))) {
+            fail plan_problem(file.path, "Remove dependent channels and owned scaffolds before authentication")
+        }
         if expected.generator == "generate storage" &&
             (other.generator == "generate mailbox" || other.generator == "generate rich_text") {
             fail plan_problem(file.path, "Remove dependent services before private storage")
