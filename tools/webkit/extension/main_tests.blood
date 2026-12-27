@@ -4,12 +4,27 @@ test "the native extension is inert outside the loopback fixtures" {
     assert fixture_path("http://127.0.0.1:3012/vamp-host") == .Some("/journal.wasm")
     assert fixture_path("http://127.0.0.1:65535/vamp-unavailable") == .Some("/blocked.wasm")
     assert fixture_path("http://127.0.0.1:3012/editor/posts/new") == .Some("editor")
+    assert fixture_path("http://127.0.0.1:3012/posts") == .Some("reader")
+    assert fixture_path("http://127.0.0.1:3012/posts/42") == .Some("reader")
     for url in ["https://example.net/vamp-host", "http://127.0.0.1:0/vamp-host",
         "http://127.0.0.1:65536/vamp-host", "http://127.0.0.1:123@example.net/vamp-host",
         "http://127.0.0.1:80/vamp-host?file=remote", "http://127.0.0.1:443/check",
-        "http://127.0.0.1:3012//vamp-host", "http://127.0.0.1:3012/vamp-host#other"] {
+        "http://127.0.0.1:3012//vamp-host", "http://127.0.0.1:3012/vamp-host#other",
+        "http://127.0.0.1:3012/posts/00", "http://127.0.0.1:3012/posts/1?extra",
+        "http://127.0.0.1:3012/posts/2/edit"] {
         assert fixture_path(url) is .None
     }
+}
+
+test "reader markup accepts only known links and the current story editor" {
+    assert reader_href("/posts", "/posts/1")
+    assert reader_href("/posts/1", "/posts")
+    assert reader_href("/posts?offset=100", "/posts")
+    assert reader_href("/editor/posts/1/edit", "/posts/1")
+    for href in ["/postscript", "/posts?offset=+1", "/posts?offset=10&other", "/editor/posts/1/edit"] {
+        assert !reader_href(href, "/posts")
+    }
+    assert !reader_href("/editor/posts/1/edit", "/posts/2")
 }
 
 test "only fingerprinted local clients qualify for a title binding" {

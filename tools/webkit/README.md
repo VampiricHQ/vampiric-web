@@ -106,5 +106,31 @@ ordinary POST and a redirect to the first edit page with the original
 title and body. The host never submits the form.
 
 The Linux test executable accepts only the named loopback fixtures and
-this first-post journey. It uses the page's real input and output elements.
+Journal routes. It uses the page's real input and output elements.
 It does not add runtime dependencies to the CLI or generated applications.
+
+## Test reader visits
+
+From `framework/` with the prerequisites above, run
+
+```sh
+blood test --engine native client/visit_tests.blood
+VAMP_TEST_WEBKIT=1 xvfb-run -a dbus-run-session -- blood test --engine native test/browser/visit_tests.blood test/browser/visit_order_tests.blood
+```
+
+[Journal navigation](../../framework/test/browser/visit_tests.blood) checks
+the same header element, a focused main, the URL and title after each visit.
+End scrolls a long story. A single Back and Forward must recover the exact
+position. Withdrawal through a separate POST forces a fresh 404 on Forward.
+Each incompatible response must produce two detail GETs and a new header.
+
+[Overlapping visits](../../framework/test/browser/visit_order_tests.blood)
+hold the first HTTP worker until the second story is visible. The first
+response cannot change the winner or add an entry. Unmarked links and
+`data-vamp-visit="false"` must still replace the document.
+
+The [isolated host](extension/reader_host.blood) handles only the marked
+list and canonical positive Post IDs. It requires the same language, CSS
+path and layout revision. It stages the detached main and admits only
+the reader's element and attribute vocabulary before installing it.
+No client module download is required for this native adapter.

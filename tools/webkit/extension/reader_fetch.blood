@@ -1,0 +1,108 @@
+namespace vamp_host_extension
+
+priv fn fetch_reader(window: u64, id: u64, path: str) -> bool needs { Reader, Dom, WasmApi, Network, Page } {
+    if !reader_path(path) { return false }
+    let ctx = WasmApi.context(window)
+    let url = js_string(ctx, path)
+    let options = Network.object(ctx, 0, 0)
+    let controller = construct(ctx, c"AbortController", [])
+    let signal = wasm_object(controller, c"signal")
+    defer wasm_unref(url)
+    defer wasm_unref(options)
+    defer wasm_unref(controller)
+    defer wasm_unref(signal)
+    if signal == 0 || options == 0 || url == 0 { return false }
+    Dom.set(options, c"signal", signal)
+    set_string(options, c"mode", "same-origin")
+    set_string(options, c"redirect", "error")
+    set_string(options, c"cache", "no-store")
+    let ok = callback(ctx, Reader.reply_cb(), id)
+    let bad = callback(ctx, Reader.fail_cb(), id)
+    defer wasm_unref(ok)
+    defer wasm_unref(bad)
+    if ok == 0 || bad == 0 { return false }
+    Dom.set(window, c"vampAbort", controller)
+    let promise = method(window, c"fetch", [url, options])
+    defer wasm_unref(promise)
+    let next = method(promise, c"then", [ok, bad])
+    defer wasm_unref(next)
+    next != 0
+}
+
+priv fn complete_reader(window: u64, id: u64, main: u64, reply: Option<VisitPage>)
+    needs { Reader, Dom, WasmApi, Page, Network } {
+    let state = reader_state(window)
+    if state.sequence != id || state.pending is .None { return }
+    provide { BrowserVisits(window, main) } {
+        let _ = finish_visit(mut state, id, reply)
+    }
+    remember_visit(window, state)
+}
+
+@c_fn("vamp_reader_fail")
+priv fn reader_fail(err: u64, id: u64) needs { Reader, Dom, WasmApi, Network, Page } {
+    let window = Dom.global(WasmApi.context(err), c"window")
+    defer wasm_unref(window)
+    if window != 0 { complete_reader(window, id, 0, .None) }
+}
+
+priv fn approved_reply(response: u64, request: PendingVisit) -> bool needs { Dom, WasmApi } {
+    if wasm_scalar(WasmApi.property(response, c"status")) != .Some(200) ||
+       string_prop(response, c"url") != "${request.shell.origin}${request.path}" { return false }
+    let headers = wasm_object(response, c"headers")
+    let name = Dom.string(WasmApi.context(response), c"content-type")
+    defer wasm_unref(headers)
+    defer wasm_unref(name)
+    let media = take_string(method(headers, c"get", [name]))
+    media.eq_ignore_ascii_case("text/html") || media.eq_ignore_ascii_case("text/html; charset=utf-8")
+}
+
+@c_fn("vamp_reader_reply")
+priv fn reader_reply(response: u64, id: u64) needs { Reader, Dom, WasmApi, Network, Page } {
+    let ctx = WasmApi.context(response)
+    let window = Dom.global(ctx, c"window")
+    if window == 0 { return }
+    defer WasmApi.unref(window)
+    let state = reader_state(window)
+    if state.sequence != id { return }
+    let request = state.pending ?? return
+    if approved_reply(response, request) {
+        let text = method(response, c"text", [])
+        let ok = callback(ctx, Reader.body_cb(), id)
+        let bad = callback(ctx, Reader.fail_cb(), id)
+        defer wasm_unref(text)
+        defer wasm_unref(ok)
+        defer wasm_unref(bad)
+        let next = method(text, c"then", [ok, bad])
+        defer wasm_unref(next)
+        if next != 0 { return }
+    }
+    complete_reader(window, id, 0, .None)
+}
+
+@c_fn("vamp_reader_body")
+priv fn reader_body(html: u64, id: u64) needs { Reader, Dom, WasmApi, Network, Page } {
+    let ctx = WasmApi.context(html)
+    let window = Dom.global(ctx, c"window")
+    if window == 0 { return }
+    defer WasmApi.unref(window)
+    let state = reader_state(window)
+    if state.sequence != id { return }
+    let request = state.pending ?? return
+    let parser = construct(ctx, c"DOMParser", [])
+    let mime = Dom.string(ctx, c"text/html")
+    let doc = method(parser, c"parseFromString", [html, mime])
+    defer wasm_unref(parser)
+    defer wasm_unref(mime)
+    defer wasm_unref(doc)
+    let main = reader_main(doc)
+    defer wasm_unref(main)
+    if main != 0 && reader_revision(doc) is .Some(revision) && inert_reader(main, request.path) {
+        // approved_reply already checked status, exact URL and HTML media type.
+        let page = VisitPage {
+            status: 200, origin: request.shell.origin.clone(), path: request.path.clone(), revision: revision.clone(),
+            media: "text/html", title: string_prop(doc, c"title"), candidate: .Inert("content"),
+        }
+        complete_reader(window, id, main, .Some(page))
+    } else { complete_reader(window, id, 0, .None) }
+}

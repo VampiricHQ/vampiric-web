@@ -5,7 +5,9 @@ has a [Blood state machine](visit.blood) and [deterministic tests](visit_tests.b
 The default `NativeVisits` layer supplies no enhanced shell. Every click
 keeps its ordinary browser behavior. The v1 Wasm package still exports
 only title validation and its ABI version alongside the Blood runtime.
-No browser interception ships with this code.
+The [dedicated WebKitGTK host](../../tools/webkit/README.md#test-reader-visits)
+provides `BrowserVisits` on Journal's loopback reader URLs. It stages the
+same policy from this directory when compiling its native extension.
 
 ## Run the decisions
 
@@ -55,6 +57,8 @@ browser implementation and a versioned binding pass integration tests.
    If revalidation fails, reload the current entry. Never keep editor HTML,
    submitted fields or credentials in a history snapshot.
 
-Before enabling interception, exercise list → story → back → forward,
-withdrawal, changed assets and out-of-order replies in a real browser.
-Confirm the final URL, title, focus, scroll position and history count.
+See [the reader callbacks](../../tools/webkit/extension/reader.blood),
+[the DOM checks](../../tools/webkit/extension/reader_dom.blood) and
+[the request adapter](../../tools/webkit/extension/reader_fetch.blood).
+The active request and scroll coordinates live on isolated wrappers and
+history entries. The host stores no documents and never prefetches a story.

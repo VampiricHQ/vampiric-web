@@ -110,7 +110,7 @@ On December 27 the [portable client](../framework/client/README.md) shared Journ
 
 ## H06 Make same-origin page visits feel instant
 
-**In progress** · The [visit decisions and host contract](../framework/client/VISITS.md) now cover admission, cancellation, stale responses, history restoration and fallback. Native tests use deterministic effects. The default host leaves links to the browser. Real page replacement, focus, history and reader withdrawal still require end-to-end verification before activation.
+**Verified on Linux in the dedicated WebKitGTK host** · The [native adapter](../tools/webkit/README.md#test-reader-visits) runs the [shared visit decisions](../framework/client/VISITS.md). Browser tests cover a real Journal withdrawal, one-step history, keyboard scrolling, focus and overlapping reads. Standard browsers keep ordinary links.
 
 Journal's [reader tests](../framework/journal/test/visit_tests.blood) verify a single focusable main region and opt in only the Post rows and detail Back link. The reader cache revision changed with this markup. Refresh, pagination, editor controls and Page links retain ordinary navigation.
 
@@ -123,7 +123,7 @@ Journal's [reader tests](../framework/journal/test/visit_tests.blood) verify a s
 3. Cancel a superseded read where supported and ignore every late completion. Validate the final URL, HTML content type, layout revision and one matching main region before replacing it. On failure perform a normal GET. Never install executable content from a fragment.
 4. Update document title, focus, history and scroll only on commit. Restore back and forward without adding a history entry. Revalidate on restoration so an old snapshot cannot reveal a withdrawn story. Never cache editor pages or credentials.
 
-**Verify** Run `blood test client/visit_tests.blood` with reversed response order and `blood test --engine native test/browser/visit_tests.blood` with real links. Visit list → story → back → forward. Check the URL, title, keyboard focus, scroll, one history entry per visit and full navigation when assets change.
+**Verify** Run `blood test --engine native client/visit_tests.blood` with reversed response order and `VAMP_TEST_WEBKIT=1 xvfb-run -a dbus-run-session -- blood test --engine native test/browser/visit_tests.blood test/browser/visit_order_tests.blood` with real links. Visit list → story → back → forward. Check the URL, title, keyboard focus, scroll, one history entry per visit and full navigation when assets change.
 
 **Stop** Keep speculative fetching off. Require the real browser checks before enabling interception.
 

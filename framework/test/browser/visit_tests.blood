@@ -1,0 +1,260 @@
+namespace vamp_test
+
+priv const VISIT_MAIN: str = "main#content[tabindex='-1'][data-vamp-visit='journal-v1']"
+priv const STORY_LINK: str = "#posts #post_1 a[data-vamp-visit][href='/posts/1']"
+
+priv fn visit_offset(session: str, expected: u64)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let root = vamp_browser.element(session, "html")?
+    let started = std.sys.Clock.now()
+    loop {
+        let offset = vamp_browser.webdriver("GET", "$session/element/$root/property/scrollTop")?
+        if offset.as_u64() == .Some(expected) { return }
+        if std.sys.Clock.now() - started > 3_000_000_000 {
+            fail vamp_browser.BrowserError.Unexpected("expected scrollTop $expected, got ${std.json.encode(offset)}")
+        }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+}
+
+// Use a real End key so the host must record the reader's scroll position.
+priv fn read_to_end(session: str) -> u64
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let root = vamp_browser.element(session, "html")?
+    let page = "$session/element/$root/property"
+    let height = vamp_browser.webdriver("GET", "$page/scrollHeight")?.as_u64() ?? 0
+    let viewport = vamp_browser.webdriver("GET", "$page/clientHeight")?.as_u64() ?? 0
+    if viewport == 0 || height <= viewport { fail vamp_browser.BrowserError.Unexpected("expected a scrollable story") }
+    let keys = r#"{"actions":[{"type":"key","id":"reader","actions":[{"type":"keyDown","value":"\uE010"},{"type":"keyUp","value":"\uE010"}]}]}"#
+    let _ = vamp_browser.webdriver("POST", "$session/actions", keys)?
+    visit_offset(session, height - viewport)?
+    height - viewport
+}
+
+priv fn visit_page(session: str, url: str, title: str, header: str, marker: str, top: u64)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    // Wait for the target subtree. The history URL can change before a fresh read finishes.
+    let _ = vamp_browser.element(session, "$VISIT_MAIN $marker")?
+    if vamp_browser.element(session, "header")? != header {
+        fail vamp_browser.BrowserError.Unexpected("the entire document was replaced at $url")
+    }
+    if vamp_browser.webdriver("GET", "$session/url")? != .Str(url.clone()) ||
+       vamp_browser.webdriver("GET", "$session/title")? != .Str("$title · Night Journal") {
+        fail vamp_browser.BrowserError.Unexpected("expected $title at $url")
+    }
+    client_elements(session, "main", 1)?
+    let active = vamp_browser.element_id(vamp_browser.webdriver("GET", "$session/element/active")?)?
+    if active != vamp_browser.element(session, VISIT_MAIN)? {
+        fail vamp_browser.BrowserError.Unexpected("main did not receive focus at $url")
+    }
+    visit_offset(session, top)?
+}
+
+priv fn visit_reader(session: str, port: u16, key: str)
+    needs { http.Client, std.sys.Clock, std.r#test.Asserts }
+    fails { http.ClientError, http.InvalidHeader, vamp_browser.BrowserError } {
+    let list = "http://127.0.0.1:$port/posts"
+    let story = "$list/1"
+    let detail = "#post_1 nav a[data-vamp-visit][href='/posts']"
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$list\"}")?
+    let header = vamp_browser.element(session, "header")?
+    client_elements(session, VISIT_MAIN, 1)?
+    let link = vamp_browser.element(session, STORY_LINK)?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$link/click")?
+    visit_page(session, story, "Snow & ice", header, detail, 0)?
+    let top = read_to_end(session)?
+
+    // A single step in each direction detects a duplicate push or a lost forward entry.
+    let _ = vamp_browser.webdriver("POST", "$session/back")?
+    visit_page(session, list, "Posts", header, STORY_LINK, 0)?
+    let _ = vamp_browser.webdriver("POST", "$session/forward")?
+    visit_page(session, story, "Snow & ice", header, detail, top)?
+    let _ = vamp_browser.webdriver("POST", "$session/back")?
+    visit_page(session, list, "Posts", header, STORY_LINK, 0)?
+
+    // While the reader is elsewhere, withdraw through the real editor.
+    let _ = submit(port, "/editor/posts/1/withdraw", "token=$key")?
+    vamp_browser.navigate(session, "$session/forward")?
+    let heading = vamp_browser.element(session, "main h1")?
+    if vamp_browser.webdriver("GET", "$session/url")? != .Str(story.clone()) ||
+       vamp_browser.webdriver("GET", "$session/title")? != .Str("Page not found · Night Journal") ||
+       vamp_browser.webdriver("GET", "$session/element/$heading/text")? != .Str("Page not found") {
+        fail vamp_browser.BrowserError.Unexpected("forward did not revalidate the withdrawn story at $story")
+    }
+    client_elements(session, "#post_1, article", 0)?
+    let back = vamp_browser.element(session, "a[href='/posts']:not([data-vamp-visit])")?
+    vamp_browser.navigate(session, "$session/element/$back/click")?
+    let _ = vamp_browser.element(session, "#posts")?
+    if vamp_browser.webdriver("GET", "$session/url")? != .Str(list.clone()) {
+        fail vamp_browser.BrowserError.Unexpected("the ordinary link did not return to the reader list")
+    }
+    client_elements(session, "#posts a[href='/posts/1']", 0)?
+}
+
+priv const CHANGED_STYLE: u8 = 1
+priv const DUPLICATE_MAIN: u8 = 2
+priv const EXTRA_CONTROL: u8 = 3
+priv const UNKNOWN_LINK: u8 = 4
+
+priv shareable service VisitFixture {
+    fn configure(scenario: u8)
+}
+
+// All cases use the same two local URLs. Change exactly one property of
+// the detail page and serve identical bytes for the fetch and full load.
+priv layer VisitPages(requests: std.sync.Channel<u32>): http.Exchange, VisitFixture {
+    let mode: std.sync.Atomic<u8> = std.sync.Atomic.new<u8>(CHANGED_STYLE)
+    fn configure(scenario: u8) { mode.store(scenario, .Release) }
+
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add_with_plan(.Get, "/posts", 1, .Discard)?
+        router.add_with_plan(.Get, "/posts/1", 2, .Discard)?
+        router.add_with_plan(.Get, "/assets/vamp.css", 3, .Discard)?
+        router.add_with_plan(.Get, "/assets/changed.css", 4, .Discard)?
+    }
+    fn handle(meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id == 3 || meta.route_id == 4 {
+            return .Reply(http.Response.text(200, "header{display:block}").with_header("Content-Type", "text/css"))
+        }
+        if meta.route_id != 1 && meta.route_id != 2 { return .Reply(http.Response.status(404)) }
+        if requests.try_send(meta.route_id) is .Err(_) { return .Reply(http.Response.status(503)) }
+        let list = meta.route_id == 1
+        let scenario = mode.load(.Acquire)
+        let css = if !list && scenario == CHANGED_STYLE { "changed" } else { "vamp" }
+        let title = if list { "Posts" } else { "New edition" }
+        let content = if list {
+            r#"<section id="posts"><a data-vamp-visit href="/posts/1">Open</a></section>"#
+        } else if scenario == EXTRA_CONTROL {
+            r#"<section id="post_1"><h1>New edition</h1><button type="button">Local action</button></section>"#
+        } else if scenario == UNKNOWN_LINK {
+            r#"<section id="post_1"><h1>New edition</h1><a href="/postscript">Other</a></section>"#
+        } else {
+            r#"<section id="post_1"><h1>New edition</h1></section>"#
+        }
+        let extra = if !list && scenario == DUPLICATE_MAIN {
+            r#"<main id="content" tabindex="-1" data-vamp-visit="journal-v1">Duplicate</main>"#
+        } else { "" }
+        let page = """
+            <!doctype html><html lang="en"><head><meta charset="utf-8">
+              <title>$title · Night Journal</title>
+              <link rel="stylesheet" href="/assets/$css.css">
+            </head><body><header>Night Journal</header>
+              <main id="content" tabindex="-1" data-vamp-visit="journal-v1">$content</main>$extra
+            </body></html>
+            """
+        .Reply(http.Response.text(200, page).with_header("Content-Type", "text/html; charset=utf-8")
+            .with_header("Cache-Control", "no-store"))
+    }
+}
+
+priv fn fallback_visit(session: str, port: u16, requests: std.sync.Channel<u32>, scenario: u8)
+    needs { http.Client, std.sys.Clock, VisitFixture } fails { http.ClientError, vamp_browser.BrowserError } {
+    VisitFixture.configure(scenario)
+    let url = "http://127.0.0.1:$port/posts"
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$url\"}")?
+    let header = vamp_browser.element(session, "header")?
+    let _ = vamp_browser.element(session, "link[rel='stylesheet'][href='/assets/vamp.css']")?
+    let link = vamp_browser.element(session, "a[data-vamp-visit][href='/posts/1']")?
+    vamp_browser.navigate(session, "$session/element/$link/click")?
+    let css = if scenario == CHANGED_STYLE { "changed" } else { "vamp" }
+    let _ = vamp_browser.element(session, "link[rel='stylesheet'][href='/assets/$css.css']")?
+    client_elements(session, VISIT_MAIN, if scenario == DUPLICATE_MAIN { 2 } else { 1 })?
+    if scenario == EXTRA_CONTROL { let _ = vamp_browser.element(session, "#post_1 button[type='button']")? }
+    if vamp_browser.element(session, "header")? == header ||
+       vamp_browser.webdriver("GET", "$session/url")? != .Str("$url/1") ||
+       vamp_browser.webdriver("GET", "$session/title")? != .Str("New edition · Night Journal") {
+        fail vamp_browser.BrowserError.Unexpected("expected the detail page in a fresh document")
+    }
+    // A native click alone would make only one detail request.
+    if !saw_only(requests, [1, 2, 2]) {
+        fail vamp_browser.BrowserError.Unexpected("expected one list, one detail fetch and one full detail navigation")
+    }
+}
+
+@timeout(ms: 900_000)
+test "WebKit reader visits restore scroll without reloading or revealing a withdrawn story" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup, std.tasks.PoolTasks,
+        http.WorkerLane.None, http.Ticker.None, http.PipeLane.None, http.SseHub.None,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        if std.sys.Env.var("VAMP_TEST_WEBKIT") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_WEBKIT=1 to exercise reader visits in WebKitGTK")
+        }
+        let driver_path = std.sys.which("WebKitWebDriver", .BinaryOnly) ?? ""
+        if driver_path.is_empty() || std.sys.Env.var("DISPLAY") is .None {
+            std.r#test.fail_msg("VAMP_TEST_WEBKIT=1 needs WebKitWebDriver on PATH and a private X display")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let journal = temp.join("journal")?
+        let path = temp.join("visits.db")?
+        build_example("journal.main", journal, "visit-journal")?
+        let _ = scaffold_ok(journal, "journal", ["db", "migrate", "--database", path.clone()])?
+        let home = std.r#test.TempDir.new_in("/tmp", "vamp-visits")?
+        defer home.close_quiet()
+        let host = home.join("vamp-webkit")?
+        let extension = home.join("modules")?
+        std.sys.Fs.create_dir(extension)?
+        webkit_build("vamp_webkit_host.main", host, false, "visit-host")?
+        webkit_build("vamp_host_extension.main", "$extension/libvamp.so", true, "visit-host")?
+        let server = launch(journal, path, true)?
+        defer server.abort()
+        let port = ready_port(mut server)?
+        let key = token(fetch(port, "/editor/posts/new", 200)?)?
+        let body = std.text.repeat("Morning+light%0A", 90)
+        assert submit(port, "/editor/posts", "token=$key&title=Snow+%26+ice&body=$body")? == "/editor/posts/1/edit"
+        assert submit(port, "/editor/posts/1/publish", "token=$key")? == "/editor/posts/1/edit"
+        let (driver, endpoint) = start_webkit_driver(driver_path, home.path(), extension)?
+        defer driver.abort()
+        let session = webkit_session(mut driver, endpoint, host)?
+        let failure = try {
+            visit_reader(session, port, key)?
+            ""
+        } catch {
+            vamp_browser.BrowserError.Startup => "WebKit startup failed",
+            vamp_browser.BrowserError.Unexpected(reason) => reason,
+            vamp_browser.BrowserError.Request(reason) => reason,
+            _ => ?,
+        }
+        stop(mut server)?
+
+        let (fixture, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
+        defer handle.release()
+        let fixture_port = handle.port()
+        let requests = std.sync.Channel.new<u32>(8)
+        defer requests.release()
+        let observed = provide { VisitPages(requests) } {
+            scope {
+                let client = fork {
+                    defer handle.shutdown()
+                    let errors: Vec<str> = []
+                    for (scenario, label) in [(CHANGED_STYLE, "Changed stylesheet"),
+                                              (DUPLICATE_MAIN, "Duplicate main"), (EXTRA_CONTROL, "Unexpected button"),
+                                              (UNKNOWN_LINK, "Unknown route")] {
+                        while requests.try_recv() is .Ok(_) {}
+                        try { fallback_visit(session, fixture_port, requests, scenario)? } catch {
+                            vamp_browser.BrowserError.Startup => errors.push("$label WebKit startup failed"),
+                            vamp_browser.BrowserError.Unexpected(reason) => errors.push("$label $reason"),
+                            vamp_browser.BrowserError.Request(reason) => errors.push("$label $reason"),
+                            err => errors.push("$label HTTP exchange failed $err"),
+                        }
+                    }
+                    std.text.join(errors, "\n")
+                }
+                try { fixture.run()? } catch {
+                    err => {
+                        let _ = std.tasks.Task.join_ok(move client)
+                        fail err
+                    },
+                }
+                std.tasks.Task.join_ok(move client)
+            }
+        }
+        let _ = vamp_browser.webdriver("DELETE", session)?
+        if !observed.is_empty() { std.r#test.fail_msg("$failure\n$observed") }
+        if !failure.is_empty() { std.r#test.fail_msg(failure) }
+    }
+}
