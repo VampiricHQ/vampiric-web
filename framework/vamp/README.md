@@ -520,7 +520,9 @@ Failure leaves the previous manifest active.
 The optional file takes one of the 256 entries and shares the 16 MiB
 bundle limit. Keep `vamp.wasm` out of `app/assets/manifest.json`. Only
 the fingerprinted URL serves the module. Pages still request zero Wasm
-bytes by default. Browser activation awaits [H03](../../roadmap/11-interactivity.md#h03-prove-access-to-real-html-elements-from-blood).
+bytes by default. The [dedicated WebKitGTK test host](../../tools/webkit/README.md#test-the-packaged-client)
+recognizes Journal's opted-in Post forms. A missing or incompatible module
+leaves ordinary submission in place.
 The second command retires the module. The third removes unchanged
 retired files, so wait for old readers to finish before cleaning.
 

@@ -87,7 +87,7 @@ From `framework/`, run `blood test --engine native journal/test/sse_tests.blood`
 
 The [native Blood reader](config/post_reader.blood) connects to the public stream and fetches only `/posts` or a numeric post URL. It refreshes on the first connection, after reconnecting and on a `posts_changed` hint. The [refresh state](../web/stream_client.blood) coalesces bursts, ignores stale responses and revalidates every 30 seconds as the stream receives heartbeats. Connection retry delays grow from 500 ms to 8 seconds. Run `blood test --engine native journal/test/posts_live_tests.blood` for two real readers, including a missed withdrawal.
 
-In a browser, use the **Refresh** link on a list or detail page. Automatic browser refresh remains disabled. The [Chromium host probe](../probes/wasm/README.md#chromium-host-probe) could not start the Blood module directly, and no Blood-only DOM and EventSource integration has been verified. The [browser suite](../test/browser/README.md) verifies ordinary links with scripts disabled.
+In a browser, use the **Refresh** link on a list or detail page. The [dedicated WebKitGTK host](../../tools/webkit/README.md#observed-browser-operations) received an event and fetched new HTML. Automatic refresh remains disabled pending the two-reader browser test. The [browser suite](../test/browser/README.md) verifies ordinary links with scripts disabled.
 
 ## Ordered queries and transaction boundaries
 
@@ -133,17 +133,19 @@ has no URL. Asset paths never come from a request parameter.
 
 [Navigation decisions](../web/navigation.blood) describe a matching frame,
 a correctable 422 and full navigation for redirects or incompatible results.
-The [Blood-only browser probe](../probes/wasm/README.md#chromium-host-probe)
-still blocks automatic partial updates, focus and history integration.
-Reader and editor pages load no scripts or Wasm. Native forms, links,
-browser history and accessible error anchors work without scripts.
+Automatic partial updates remain disabled. Native forms, links, browser
+history and accessible error anchors work without scripts.
 
 To exercise optional packaging, run
 [`vamp assets build --wasm`](../vamp/README.md#package-the-blood-client)
 from this directory. Journal's workspace already contains the client and
-shared rule. The published module is available by fingerprint. Neither
-the public list nor a rejected edit references it. Run `vamp assets build`
-to return to the ordinary bundle.
+shared rule. Only Post forms declare `data-vamp-behavior="title_feedback"`
+and a fingerprinted `data-vamp-client` URL, including on a rejected edit.
+The nearby live output carries the localized blank-title message. The
+[dedicated WebKitGTK host](../../tools/webkit/README.md#test-the-packaged-client)
+can display it as you type. The server always validates the submission.
+These attributes never initiate a download in an ordinary browser.
+Run `vamp assets build` to return to the ordinary bundle.
 
 Run `blood test --engine native journal/test/navigation_tests.blood`
 from the workspace for lookup, caching, validation and fallback behavior.

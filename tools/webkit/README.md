@@ -71,3 +71,31 @@ See the [page callbacks](extension/page_ops.blood), [network callbacks](extensio
 and [WebDriver checks](../../framework/test/browser/page_ops_tests.blood).
 These fixtures do not install click interception or automatic refresh
 in generated applications.
+
+## Test the packaged client
+
+Use the dependencies above plus `wasm-validate` on PATH. From `framework/`,
+run the following with Blood 0.0.24.
+
+```sh
+VAMP_TEST_WEBKIT=1 xvfb-run -a dbus-run-session -- blood test --engine native test/browser/packaged_client_tests.blood
+```
+
+The [test](../../framework/test/browser/packaged_client_tests.blood) builds
+`vamp` and Journal and runs `vamp assets build --wasm` in two temporary
+workspaces. The second client has the same signatures but returns version
+2. A third run removes the working module before server startup. Each run
+uses a separate SQLite database, a fresh port and the real Journal CSS.
+
+On December 27, 2026, WebKitGTK 2.54.3 with WebKitWebDriver 2.54.5 visited
+`/posts`, then `/editor/posts/new`. The reader fetched only CSS. On the
+new form the host looked for one declared title behavior, accepted only
+a local fingerprinted path and rejected redirects. A space produced a
+hint and an accented letter cleared it. A missing file left no binding.
+Version 2 produced no hint. In every case the server trace showed one
+ordinary POST and a redirect to the first edit page with the original
+title and body. The host never submits the form.
+
+The Linux test executable accepts only the named loopback fixtures and
+this first-post journey. It uses the page's real input and output elements.
+It does not add runtime dependencies to the CLI or generated applications.

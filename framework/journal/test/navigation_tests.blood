@@ -46,7 +46,7 @@ test "redirects, non HTML, invalid focus targets and mismatches leave navigation
     assert request.decide(reply) == .Ignore
 }
 
-test "published assets resolve by digest without activating the client on reader or editor pages" {
+test "only post forms declare a published title behavior and readers load no client" {
     provide { std.sys.MemFs, TestDatabase } {
         std.sys.Fs.make_dir_all("/demo/public/assets")?
         std.sys.Fs.make_dir_all("/demo/app/assets")?
@@ -92,11 +92,29 @@ test "published assets resolve by digest without activating the client on reader
             assert created.headers.contains("Location: /editor/posts/1/edit")
             let broken = editor_post("/editor/posts/1", "title=++&body=Noon&token=test-token", 422)
             let form = editor_text(move broken)
-            assert !form.contains(".wasm") && !form.contains("<script")
+            assert !form.contains("<script") && form.count(".wasm") == 1
+            assert form.contains("data-vamp-client=\"/assets/${module.file}\"")
+            assert form.count("data-vamp-behavior=\"title_feedback\"") == 1
+            assert form.contains("<output id=\"feedback\" for=\"title\" aria-live=\"polite\"")
+            assert form.contains("data-vamp-blank=\"Enter a title.\"")
             assert form.contains("href=\"/assets/${css.file}\"")
             assert form.contains("action=\"/editor/posts/1\"") && form.contains("aria-invalid=\"true\"")
             assert form.contains("id=\"post_editor\"") && form.contains("href=\"#title\"")
             assert form.contains("Noon")
+            let fresh = editor_text(http.call(.Get, "/editor/posts/new", LOCAL_HOST))
+            assert fresh.count("data-vamp-client=") == 1 && !fresh.contains("<script")
+            let french = editor_text(http.call(.Get, "/editor/posts/new", "${LOCAL_HOST}Accept-Language: fr\r\n"))
+            assert french.contains("data-vamp-blank=\"Saisissez un titre.\"")
+            let page = editor_text(http.call(.Get, "/editor/pages/new", LOCAL_HOST))
+            assert page.contains("action=\"/editor/pages\"")
+            assert !page.contains(".wasm") && !page.contains("data-vamp-behavior")
+        }
+        std.sys.Fs.remove("$base/${module.file}")?
+        config.assets = vamp_server.load_assets("/demo", false)?
+        provide { Journal(config) } {
+            let plain = editor_text(http.call(.Get, "/editor/posts/new", LOCAL_HOST))
+            assert !plain.contains(".wasm") && !plain.contains("data-vamp-behavior")
+            assert !plain.contains("<output") && plain.contains("action=\"/editor/posts\"")
         }
         std.sys.write_text("$base/${css.file}", "tampered")?
         assert (try vamp_server.load_assets("/demo", false)) is .Err(_)

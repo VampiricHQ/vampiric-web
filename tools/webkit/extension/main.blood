@@ -29,13 +29,13 @@ priv extern service Dom {
 
 priv fn fixture_path(url: str) -> Option<str> {
     let rest = url.strip_prefix("http://127.0.0.1:") ?? return .None
-    let parts = rest.split("/")
-    if parts.len() != 2 { return .None }
-    let port = parts[0].parse_u64() ?? return .None
-    if port == 0 || port > 65535 || "$port" != parts[0] { return .None }
-    match parts[1] {
+    let parts = rest.split_once("/") ?? return .None
+    let port = parts.before.parse_u64() ?? return .None
+    if port == 0 || port > 65535 || "$port" != parts.before { return .None }
+    match parts.after {
         "vamp-host" => .Some("/journal.wasm"),
         "vamp-unavailable" => .Some("/blocked.wasm"),
+        "editor/posts/new" | "editor/posts" | "editor/posts/1/edit" => .Some("editor"),
         _ => .None,
     }
 }
@@ -101,7 +101,7 @@ priv fn listen(node: u64, event: std.ffi.CStr, handler: u64, attach: bool) -> bo
 }
 
 @c_fn("vamp_hook_input")
-priv fn input(event: u64, _tag: u64) needs { Dom, WasmApi } {
+priv fn input(event: u64, tag: u64) needs { Dom, WasmApi } {
     let ctx = WasmApi.context(event)
     let field = wasm_object(event, c"currentTarget")
     if field == 0 { return }
@@ -114,14 +114,19 @@ priv fn input(event: u64, _tag: u64) needs { Dom, WasmApi } {
     let raw = Dom.read(value) ?? return
     defer Dom.free(raw.as_ptr())
     let title = raw.to_str() ?? return
-    let result = check_input(instance, title) ?? return
-    message(ctx, if result == 1 { c"Enter a title." } else { c"" })
+    let result = check_input(instance, title, tag == 1) ?? return
+    let output = wasm_object(field, c"vampOutput")
+    if output == 0 { return }
+    defer WasmApi.unref(output)
+    let hint = if result != 1 { Dom.string(ctx, c"") }
+        else if tag == 1 { read_attr(output, c"data-vamp-blank") }
+        else { Dom.string(ctx, c"Enter a title.") }
+    defer wasm_unref(hint)
+    if hint != 0 { Dom.set(output, c"textContent", hint) }
     // The driver reads this counter to detect duplicate or orphan listeners.
     let previous = wasm_scalar(WasmApi.property(field, c"vampCount")) ?? 0
     let count = WasmApi.number(ctx, previous.to_f64() + 1.0)
-    let output = element(ctx, c"feedback")
     defer wasm_unref(count)
-    defer wasm_unref(output)
     if count != 0 { Dom.set(field, c"vampCount", count) }
     attribute(output, c"data-calls", count)
 }
@@ -144,20 +149,30 @@ priv fn unavailable(error: u64, _tag: u64) needs { Dom, WasmApi } {
 }
 
 @c_fn("vamp_hook_start")
-priv fn ready(value: u64, _tag: u64) needs { Dom, WasmApi } {
+priv fn ready(value: u64, tag: u64) needs { Dom, WasmApi } {
     let ctx = WasmApi.context(value)
     let instance = wasm_object(value, c"instance")
     defer wasm_unref(instance)
-    if !start_instance(instance) { state(ctx, c"unavailable"); return }
-    let field = element(ctx, c"title")
-    if field == 0 { return }
-    defer WasmApi.unref(field)
-    let handler = callback(ctx, Dom.input_cb())
+    if !start_instance(instance, tag == 1) { state(ctx, c"unavailable"); return }
+    let root = if tag == 1 { title_root(ctx) } else { 0u64 }
+    defer wasm_unref(root)
+    let field = if tag == 1 { unique(root, c"input#title[name=title]") } else { element(ctx, c"title") }
+    let output = if tag == 1 { unique(root, c"output#feedback[for=title][data-vamp-blank]") } else { element(ctx, c"feedback") }
+    defer wasm_unref(field)
+    defer wasm_unref(output)
+    if field == 0 || output == 0 { return }
+    let handler = callback(ctx, Dom.input_cb(), tag)
     if handler == 0 { return }
     defer WasmApi.unref(handler)
     // These are properties of the isolated world's wrapper, never page globals.
     Dom.set(field, c"vampModule", instance)
     Dom.set(field, c"vampInput", handler)
+    Dom.set(field, c"vampOutput", output)
+    if tag == 1 {
+        if listen(field, c"input", handler, true) { state(ctx, c"ready") }
+        else { state(ctx, c"unavailable") }
+        return
+    }
     let enable = element(ctx, c"connect")
     let disable = element(ctx, c"disconnect")
     let on = callback(ctx, Dom.toggle_cb(), 1)
@@ -180,19 +195,24 @@ priv fn load(page: u64, world: u64) needs { Dom, WasmApi, Page, Network } {
     let ctx = Dom.context(frame, world)
     if ctx == 0 { return }
     defer WasmApi.unref(ctx)
-    bind_page_ops(ctx)
-    if path == "/journal.wasm" { bind_network(ctx) }
+    let editor = path == "editor"
+    if !editor {
+        bind_page_ops(ctx)
+        if path == "/journal.wasm" { bind_network(ctx) }
+    }
+    let resource = if editor { title_resource(ctx) }
+        else { Dom.string(ctx, if path == "/journal.wasm" { c"/journal.wasm" } else { c"/blocked.wasm" }) }
+    if resource == 0 { return }
     let window = Dom.global(ctx, c"window")
     let wasm = Dom.global(ctx, c"WebAssembly")
-    let resource = Dom.string(ctx, if path == "/journal.wasm" { c"/journal.wasm" } else { c"/blocked.wasm" })
     defer wasm_unref(window)
     defer wasm_unref(wasm)
     defer wasm_unref(resource)
-    let response = method(window, c"fetch", [resource])
+    let response = fetch_asset(ctx, window, resource)
     defer wasm_unref(response)
     let promise = method(wasm, c"instantiateStreaming", [response])
     defer wasm_unref(promise)
-    let ok = callback(ctx, Dom.start_cb())
+    let ok = callback(ctx, Dom.start_cb(), if editor { 1u64 } else { 0u64 })
     let bad = callback(ctx, Dom.fail_cb())
     defer wasm_unref(ok)
     defer wasm_unref(bad)

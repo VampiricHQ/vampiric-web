@@ -2,6 +2,17 @@
 
 The [verified checklist](../ROADMAP.md#verified-work) tracks complete tasks. The dated entries here record intermediate work too. To pick up one task, run `blood run tools/roadmap/main.blood -- --next` at the repository root, then replace `--next` with the chosen ID. Run the listed evidence checks from their package directories.
 
+## December 27, 2026 · Packaged editor
+
+H05 raises the verified count to **91 of 98**. The [dedicated Linux
+host](../tools/webkit/README.md#test-the-packaged-client) ran Journal's
+published client on WebKitGTK 2.54.3. The reader loaded one stylesheet.
+The editor loaded one module when declared. Typing caused no requests.
+Each run saved exactly once to a fresh database and followed the redirect
+with the original text, including when the file was absent or the module
+reported ABI version 2. English and French hints came from the view.
+Ordinary web browsers continue to use the server-rendered form.
+
 ## December 27, 2026 · Dedicated browser host
 
 H03 raises the verified count to **90 of 98**. The [Blood host for

@@ -1,0 +1,192 @@
+namespace vamp_test
+
+@derive(Copy, Eq)
+priv enum ClientBuild { Compatible, Missing, Incompatible }
+
+// Both packages go through the real CLI. Only the runtime version differs.
+// The public export names and signatures still satisfy the static ABI check.
+priv fn publish_feedback(cli: str, root: str, incompatible: bool) -> str
+    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    portable_app(root)?
+    let app = "$root/app"
+    let assets = "$app/public/assets"
+    std.sys.write_text("$assets/vamp.css", std.sys.Fs.read_text("journal/public/assets/vamp.css")?)?
+    if incompatible {
+        let path = "$root/client/main.blood"
+        let original = std.sys.Fs.read_text(path)?
+        let changed = original.replace("main() -> u32 { 1 }", "main() -> u32 { 2 }")
+        assert changed != original
+        std.sys.write_text(path, changed)?
+    }
+    let _ = scaffold_ok(cli, app, ["assets", "build", "--wasm", "--json"])?
+    let manifest = std.json.decode<PublishedAssets>(std.sys.Fs.read_text("$assets/manifest.json")?)?
+    assert manifest.entries.len() == 2 && manifest.entries[0].logical == "vamp.css"
+    let module = manifest.entries[1]
+    let bytes = std.sys.Fs.read("$assets/${module.file}")?
+    assert module.logical == "vamp.wasm" && module.file == "vamp-${std.enc.hex_str(std.crypto.sha256(bytes))}.wasm"
+    module.file.clone()
+}
+
+priv fn client_elements(session: str, selector: str, count: u64)
+    needs { http.Client } fails { http.ClientError, vamp_browser.BrowserError } {
+    let payload = "{\"using\":\"css selector\",\"value\":${std.json.encode(selector)}}"
+    let found = vamp_browser.webdriver("POST", "$session/elements", payload)?
+    if !found.is_array() || found.len() != count {
+        fail vamp_browser.BrowserError.Unexpected("expected $count matches for $selector, saw ${found.len()}")
+    }
+}
+
+priv fn client_editor(session: str, port: u16, file: str, build: ClientBuild)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let origin = "http://127.0.0.1:$port"
+    let markers = "[data-vamp-client], [data-vamp-behavior], #feedback, [href$='.wasm'], [src$='.wasm']"
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$origin/posts\"}")?
+    let _ = vamp_browser.element(session, "#posts")?
+    client_elements(session, markers, 0)?
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$origin/editor/posts/new\"}")?
+    let form = "form[action='/editor/posts']"
+    let title = vamp_browser.element(session, "$form input#title")?
+    let body = vamp_browser.element(session, "$form textarea#body")?
+    let input = "$session/element/$title/value"
+    let output = if build == .Missing {
+        client_elements(session, markers, 0)?
+        ""
+    } else {
+        client_elements(session, "[data-vamp-client], [data-vamp-behavior]", 1)?
+        client_elements(session, "$form[data-vamp-behavior='title_feedback'][data-vamp-client='/assets/$file']", 1)?
+        let feedback = vamp_browser.element(session, "$form output#feedback")?
+        let path = "$session/element/$feedback"
+        let expected = if build == .Compatible { "ready" } else { "unavailable" }
+        let start = std.sys.Clock.now()
+        loop {
+            let current = vamp_browser.webdriver("GET", "$path/attribute/data-state")?
+            if current == .Str(expected.clone()) { break }
+            if std.sys.Clock.now() - start > 5_000_000_000 {
+                fail vamp_browser.BrowserError.Unexpected("expected $expected, saw ${std.json.encode(current)}")
+            }
+            std.sys.Clock.sleep(std.time.millis(25))
+        }
+        webkit_feedback(path, "", 0)?
+        path
+    }
+    let _ = vamp_browser.webdriver("POST", input, "{\"text\":\" \"}")?
+    if build == .Compatible { webkit_feedback(output, "Enter a title.", 1)? }
+    if build == .Incompatible { webkit_feedback(output, "", 0)? }
+    let _ = vamp_browser.webdriver("POST", input, "{\"text\":\"é\"}")?
+    if build != .Missing { webkit_feedback(output, "", if build == .Compatible { 2 } else { 0 })? }
+    let _ = vamp_browser.webdriver("POST", "$session/element/$body/value", "{\"text\":\"Café & snow\"}")?
+    let button = vamp_browser.element(session, "$form button[type=submit]")?
+    vamp_browser.navigate(session, "$session/element/$button/click")?
+    if vamp_browser.webdriver("GET", "$session/url")? != .Str("$origin/editor/posts/1/edit") {
+        fail vamp_browser.BrowserError.Unexpected("ordinary save did not redirect to the first post")
+    }
+    for (selector, expected) in [("input#title", " é"), ("textarea#body", "Café & snow")] {
+        let edit = vamp_browser.element(session, "form[action='/editor/posts/1'] $selector")?
+        if vamp_browser.webdriver("GET", "$session/element/$edit/property/value")? != .Str(expected.clone()) {
+            fail vamp_browser.BrowserError.Unexpected("saved $selector changed after the redirect")
+        }
+    }
+}
+
+// Count served routes through the redirect. The first page loads only CSS.
+// The browser reuses immutable CSS on the second page. Only a declared
+// client may request another asset before the ordinary form submission.
+priv fn client_requests(mut server: std.sys.IoChild, build: ClientBuild)
+    needs { std.r#test.Asserts } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    let end = "\"route\":\"/editor/posts/{id}/edit\""
+    while bytes.len() < 16_384 {
+        if server.read_stderr_within(mut bytes, 3_000_000_000)? == 0 { break }
+        let log = bytes.to_str() ?? ""
+        if log.contains(end) && log.ends_with("\n") { break }
+    }
+    let observed: Vec<str> = []
+    for line in (bytes.to_str() ?? "").lines() {
+        if line.contains(end) { observed.push("redirect"); break }
+        if line.contains("\"route\":\"/posts\"") { observed.push("reader") }
+        else if line.contains("\"route\":\"/assets/{file}\"") {
+            assert line.contains("\"status\":200")
+            observed.push("asset")
+        } else if line.contains("\"route\":\"/editor/posts/new\"") { observed.push("editor") }
+        else if line.contains("\"method\":\"POST\"") {
+            assert line.contains("\"status\":303") && line.contains("\"route\":\"/editor/posts\"")
+            observed.push("save")
+        } else { observed.push("unexpected") }
+    }
+    let expected: Vec<str> = ["reader", "asset", "editor"]
+    if build != .Missing { expected.push("asset") }
+    expected.push("save")
+    expected.push("redirect")
+    std.r#test.assert_eq("one stylesheet, optional client and one ordinary POST", observed, expected)
+}
+
+priv fn packaged_journal(session: str, bin: str, app: str, database: str, file: str, build: ClientBuild)
+    needs { std.sys.Process, std.r#test.Asserts, std.sys.Clock, http.Client }
+    fails { std.sys.IoError, std.json.Bad, std.os.Errno, http.ClientError, vamp_browser.BrowserError } {
+    let _ = scaffold_ok(bin, app, ["db", "migrate", "--database", database.clone()])?
+    let command = journal_command(bin, ["server", "--database", database.clone(), "--port", "0", "--editor"])
+    command.cwd = app.clone()
+    command.timeout_ns = 90_000_000_000
+    let server = std.sys.spawn_io(command, .{
+        stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true,
+    })?
+    defer server.abort()
+    let port = ready_port(mut server)?
+    client_editor(session, port, file, build)?
+    client_requests(mut server, build)?
+    stop(mut server)?
+}
+
+@timeout(ms: 1_200_000)
+test "Journal uses the packaged client only in the editor and still saves with absent or incompatible Wasm" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        if std.sys.Env.var("VAMP_TEST_WEBKIT") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_WEBKIT=1 to test packaged Wasm in the native WebKitGTK host")
+        }
+        let driver_path = std.sys.which("WebKitWebDriver", .BinaryOnly) ?? ""
+        if driver_path.is_empty() || std.sys.Env.var("DISPLAY") is .None {
+            std.r#test.fail_msg("VAMP_TEST_WEBKIT=1 needs WebKitWebDriver on PATH and a private X display")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        let journal = temp.join("journal")?
+        build_example("vamp.main", cli, "packaged-cli")?
+        build_example("journal.main", journal, "packaged-journal")?
+        let good = temp.join("compatible")?
+        let bad = temp.join("incompatible")?
+        let file = publish_feedback(cli, good, false)?
+        let other = publish_feedback(cli, bad, true)?
+        assert file != other
+
+        let home = std.r#test.TempDir.new_in("/tmp", "vamp-packaged")?
+        defer home.close_quiet()
+        let host = home.join("vamp-webkit")?
+        let extension = home.join("modules")?
+        std.sys.Fs.create_dir(extension)?
+        webkit_build("vamp_webkit_host.main", host, false, "packaged-host")?
+        webkit_build("vamp_host_extension.main", "$extension/libvamp.so", true, "packaged-host")?
+        let (driver, endpoint) = start_webkit_driver(driver_path, home.path(), extension)?
+        defer driver.abort()
+        let session = webkit_session(mut driver, endpoint, host)?
+        let failure = try {
+            packaged_journal(session, journal, "$good/app", temp.join("live.db")?, file, .Compatible)?
+            std.sys.Fs.remove("$good/app/public/assets/$file")?
+            packaged_journal(session, journal, "$good/app", temp.join("absent.db")?, file, .Missing)?
+            packaged_journal(session, journal, "$bad/app", temp.join("mismatch.db")?, other, .Incompatible)?
+            ""
+        } catch {
+            vamp_browser.BrowserError.Startup => "WebKit startup failed",
+            vamp_browser.BrowserError.Unexpected(reason) => reason,
+            vamp_browser.BrowserError.Request(reason) => reason,
+            _ => ?,
+        }
+        let _ = vamp_browser.webdriver("DELETE", session)?
+        if !failure.is_empty() { std.r#test.fail_msg(failure) }
+    }
+}
