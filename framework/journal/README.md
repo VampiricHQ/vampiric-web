@@ -91,6 +91,12 @@ With the isolated PostgreSQL fixture tools on PATH, run `VAMP_TEST_PG=1 blood te
 
 ## Public post stream
 
+Only an SSE-enabled listener marks authorized list and detail sections
+with `data-vamp-stream="/posts/events"`. The same opt-in applies to a
+targeted frame response. The fragment cache and HTTP validators distinguish
+this variant from a reader served by an ordinary listener. The local
+editor is a sibling and has no subscription marker.
+
 `GET /posts/events` opens a loopback Server-Sent Events (SSE) connection with `--realtime sse`. Without it the path returns 404 and the app starts with no event hub. The fixed `posts_changed` event has only the data `refresh`. Refetch the ordinary posts list or detail URL after connecting or receiving a hint. A missing detail clears its old content. There is no replay log.
 
 The journal uses one in-memory topic, up to 64 clients, eight pending frames per connection, a 16 KiB write queue, a 15-second heartbeat and a five-second write timeout. The stream runs on the reactor and uses no database connection. Extra clients receive a 503 with `Retry-After`. A failed topic subscription ends with 204. The server counts refused subscriptions, missed notifications and connections closed for slow delivery.
@@ -125,6 +131,12 @@ savepoints, commit failure and post-commit delivery.
 The executable writes a single readiness line to stdout. For ordinary requests, it writes one JSON record to stderr when the response headers are ready. Match the decimal `X-Request-ID` header to `request_id`. The server takes route patterns and failure locations from the registered catalog. A valid incoming W3C `traceparent` supplies `trace_id` and `parent_id`. Otherwise the server generates a local trace identifier. Raw paths, query strings, cookies, bodies, environment values and SQL stay out of the record.
 
 `elapsed_ns` measures dispatch to final response headers. Worker wait starts after the body is buffered. Database wait and execution are totals for the request. A 5xx record includes the handler and its source path. A scoped writer drains a 64-record queue. A full queue drops new records and increments the local drop counter. The in-process `vamp_web.Instrumentation.snapshot()` reports counts by route and status class, 503 responses, running workers and open streams.
+
+When Journal runs with `--realtime sse`, each logged route includes
+`open_streams`. This counts accepted event streams still open when Journal
+sends the response headers, including the stream just accepted. A later
+request reports zero once all readers disconnect. The field is absent
+when realtime is off.
 
 - `GET /up` returns 200 as long as the reactor can answer.
 - `GET /ready` requires the reactor's ready state and a recent successful storage check. It returns 503 on failure. The SQLite owner checks migrations and the presence of both tables about every 250 ms. The last success expires after one second. Neither probe waits for a worker or produces a request log.

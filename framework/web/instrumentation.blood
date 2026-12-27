@@ -6,6 +6,7 @@ pub struct TraceRoute {
     pub pattern: str
     pub operation: str
     pub source: str
+    pub report_streams: bool = false
 }
 
 @derive(Copy, Eq)
@@ -34,6 +35,7 @@ pub struct Completion {
     @std.Json(omit_empty) pub operation: str = ""
     @std.Json(omit_empty) pub source: str = ""
     @std.Json(omit_empty) pub spans: Vec<Span> = []
+    @std.Json(omit_empty) pub open_streams: Option<u64> = .None
 }
 
 @derive(Eq)
@@ -111,7 +113,7 @@ priv fn status_code(status: u16) -> str {
     }
 }
 
-priv fn completed(item: Pending, catalog: [TraceRoute], status: u16, now: u64) -> Completion {
+priv fn completed(item: Pending, catalog: [TraceRoute], status: u16, now: u64, streams: u64) -> Completion {
     let id = item.key.id
     let row = Completion { request_id: id, trace_id: "local-${item.start}-$id", method: item.method.clone(),
         route: "unmatched", status, elapsed_ns: elapsed(item.start, now), error: status_code(status) }
@@ -122,6 +124,7 @@ priv fn completed(item: Pending, catalog: [TraceRoute], status: u16, now: u64) -
     for route in catalog {
         if route.id != item.route { continue }
         row.route = route.pattern.clone()
+        if route.report_streams { row.open_streams = .Some(streams) }
         if status >= 500 {
             row.operation = route.operation.clone()
             row.source = route.source.clone()
@@ -138,9 +141,8 @@ priv fn completed(item: Pending, catalog: [TraceRoute], status: u16, now: u64) -
     row
 }
 
-priv fn count(mut metrics: Metrics, row: Completion, stream: bool) {
+priv fn count(mut metrics: Metrics, row: Completion) {
     if row.status == 503 { metrics.rejected += 1 }
-    if stream { metrics.streams += 1 }
     let category = row.status / 100
     for i in 0..metrics.counts.len() {
         if metrics.counts[i].route == row.route && metrics.counts[i].status_class == category {
@@ -207,9 +209,12 @@ pub layer Instrumentation.Recording(logs: std.sync.Channel<Completion>, catalog:
             for i in 0..st.active.len() {
                 if st.active[i].key != key { continue }
                 let item = st.active.swap_remove(i) ?? return
-                let row = completed(item, catalog, status, now)
-                if stream { st.streaming.push(key) }
-                count(mut st.metrics, row, stream)
+                if stream {
+                    st.streaming.push(key)
+                    st.metrics.streams += 1
+                }
+                let row = completed(item, catalog, status, now, st.metrics.streams)
+                count(mut st.metrics, row)
                 if logs.try_send(move row) is .Err(_) { st.metrics.dropped += 1 }
                 return
             }
