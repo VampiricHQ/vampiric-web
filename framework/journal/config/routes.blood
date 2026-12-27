@@ -16,6 +16,7 @@ priv const PAGES_EDIT: u32 = 13
 priv const PAGES_CREATE: u32 = 14
 priv const PAGES_UPDATE: u32 = 15
 priv const PAGES_ARCHIVE: u32 = 16
+priv const POSTS_EVENTS: u32 = 17
 
 priv struct Route {
     id: u32
@@ -33,13 +34,16 @@ priv fn route(id: u32, method: http.Method, pattern: str, move endpoint: Endpoin
     Route { id, method, info }
 }
 
-priv fn journal_routes(css: bool, editor: bool) -> Vec<Route> {
+priv fn journal_routes(css: bool, editor: bool, events: bool = false) -> Vec<Route> {
     let routes: Vec<Route> = [
         route(POSTS_INDEX, .Get, "/posts", .{ resource: "Post", name: "posts_index", handler: "posts_index" }),
-        route(POSTS_SHOW, .Get, "/posts/{id}", .{ resource: "Post", name: "posts_show", handler: "posts_show" }),
-        route(PAGES_INDEX, .Get, "/pages", .{ resource: "Page", name: "pages_index", handler: "pages_index" }),
-        route(PAGES_SHOW, .Get, "/pages/{id}", .{ resource: "Page", name: "pages_show", handler: "pages_show" }),
     ]
+    if events {
+        routes.push(route(POSTS_EVENTS, .Get, "/posts/events", .{ resource: "Post", name: "posts_events", handler: "Stream.handle" }))
+    }
+    routes.push(route(POSTS_SHOW, .Get, "/posts/{id}", .{ resource: "Post", name: "posts_show", handler: "posts_show" }))
+    routes.push(route(PAGES_INDEX, .Get, "/pages", .{ resource: "Page", name: "pages_index", handler: "pages_index" }))
+    routes.push(route(PAGES_SHOW, .Get, "/pages/{id}", .{ resource: "Page", name: "pages_show", handler: "pages_show" }))
     if css { routes.push(route(STYLESHEET, .Get, "/assets/vamp.css", .{ resource: "", name: "stylesheet", handler: "Journal.handle" })) }
     if editor {
         routes.push(route(POSTS_NEW, .Get, "/editor/posts/new", .{ resource: "Post", name: "posts_new", handler: "editor_request" }))
@@ -66,14 +70,18 @@ priv fn register_routes(mut router: http.RouterBuilder, routes: [Route], workers
         names.push(row.info.name.clone())
         let policy = http.RoutePolicy {}
         if row.method == .Post { policy.max_body = .Some(vamp_web.MAX_FORM_BYTES) }
-        if workers && row.id != STYLESHEET { policy.body_plan = .Worker {} }
+        if row.id == POSTS_EVENTS {
+            policy.route_kind = .Sse
+            policy.body_plan = .Discard
+        } else if workers && row.id != STYLESHEET { policy.body_plan = .Worker {} }
         router.add(row.method, row.info.pattern, row.id, policy)?
     }
 }
 
 priv layer Journal(config: AppConfig): http.App needs { sql.Db, std.sys.Clock, vamp_web.Events } {
     fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
-        register_routes(mut router, journal_routes(!config.css.is_empty(), config.editor is .Some), config.workers)?
+        let routes = journal_routes(!config.css.is_empty(), config.editor is .Some, config.events is .Some)
+        register_routes(mut router, routes, config.workers)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {

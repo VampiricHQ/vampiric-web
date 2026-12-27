@@ -28,7 +28,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
                 if !schema_ready()? { return report(1, pending)? }
                 let css = std.sys.Fs.read_text("public/assets/vamp.css") ?? return report(1, "missing public/assets/vamp.css in journal directory")?
                 provide { std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Live,
-                          std.sys.Random.Live, std.tasks.PoolTasks } {
+                          std.sys.Random.Live, std.tasks.PoolTasks, http.SseHub.Memory(POSTS_HUB),
+                          vamp_server.StreamStats.Memory, PostRefresh } {
                     let signals = std.sys.Signals.open([.Int, .Term])?
                     defer { let _ = try signals.close() }
                     let pool = http.WorkerPool.new(.{ workers: 1, offload: .{ max_in_flight: 4 } })
@@ -45,8 +46,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
                         },
                     }
                     config.workers = true
-                    provide { http.Ticker.None, http.WorkerLane.None, http.SseHub.None, http.PipeLane.None,
-                              vamp_web.Events.Disabled } {
+                    config.events = .Some(.{})
+                    provide { http.Ticker.None, http.WorkerLane.None, http.PipeLane.None } {
                         serve_journal(move server, signals, config, pool)?
                         0
                     }
