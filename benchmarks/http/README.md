@@ -82,6 +82,24 @@ blood run -- --smoke
 blood run -- --report-only
 ```
 
+### Isolate the cost of dispatch
+
+Build the Vampiric release binary once. From `benchmarks/http/harness/`,
+run `blood run -- --dispatch`. This needs only Vampiric, `taskset` and `oha`.
+The runner rotates the order of three modes on port 4101 over three rounds.
+
+| Mode | Command arguments | What changes |
+| --- | --- | --- |
+| `offload` | `--workers 8 --max-in-flight 256` | One listener hands each request to the worker pool. |
+| `single` | `--reactors 1` | The listener runs the same handlers directly. |
+| `vampiric` | `--reactors 6` | Six independent listeners run those handlers. |
+
+All modes use the same CPU sets, warmups, clients, durations and response
+checks as the main comparison. The output goes to `results/dispatch/` so the
+four-server data and report remain intact. `--dispatch --report-only`
+rebuilds only the dispatch CSV. Adding `--smoke` to a timed command replaces
+the selected run with a short functional check.
+
 To render the preview image from the generated report, with Chromium on `PATH`:
 
 ```sh

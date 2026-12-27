@@ -54,6 +54,7 @@ priv fn sum_numbers(value: std.json.Value) -> u64 {
 }
 
 priv fn port_for(framework: str) -> u16 {
+    if framework == "offload" || framework == "single" { return 4101 }
     if framework == "vampiric" { 4101 } else if framework == "express" { 4102 } else if framework == "phoenix" { 4103 } else { 4104 }
 }
 
@@ -159,10 +160,34 @@ pub fn initial_frameworks() -> Vec<FrameworkInfo> {
     ]
 }
 
+priv fn result_dir(dispatch: bool) -> str {
+    if dispatch { "../results/dispatch" } else { "../results" }
+}
+
+priv fn dispatch_modes() -> Vec<FrameworkInfo> {
+    let versions = initial_frameworks()
+    let direct = versions[0]
+    let offload = FrameworkInfo {
+        id: "offload", label: "Worker offload", server: "1 reactor + 8 workers, 256 in-flight slots",
+        version: direct.version.clone(), build: direct.build.clone(), runtime: direct.runtime.clone(), cold_start_ms: [],
+    }
+    let single = FrameworkInfo {
+        id: "single", label: "Single listener", server: "1 reactor, 256 connections, inline handlers",
+        version: direct.version.clone(), build: direct.build.clone(), runtime: direct.runtime.clone(), cold_start_ms: [],
+    }
+    [offload, single, direct.clone()]
+}
+
 fn launch_command(framework: str, port: u16) -> std.sys.Command {
     let cmd = std.sys.command("env")
-    if framework == "vampiric" {
-        cmd.args = ["taskset", "-c", SERVER_CPUS, "../apps/vampiric_bench/vampiric_bench", "--port", "$port", "--reactors", "6"]
+    if framework == "vampiric" || framework == "single" || framework == "offload" {
+        cmd.args = ["taskset", "-c", SERVER_CPUS, "../apps/vampiric_bench/vampiric_bench", "--port", "$port"]
+        if framework == "offload" {
+            for arg in ["--workers", "8", "--max-in-flight", "256"] { cmd.args.push(arg.clone()) }
+        } else {
+            cmd.args.push("--reactors")
+            cmd.args.push(if framework == "single" { "1" } else { "6" })
+        }
     } else if framework == "express" {
         cmd.cwd = "../apps/express_bench"
         cmd.args = ["PORT=$port", "WEB_CONCURRENCY=8", "NODE_ENV=production", "taskset", "-c", SERVER_CPUS, "node", "server.js"]
@@ -380,10 +405,11 @@ priv fn measure_framework(mut data: ResultFile, framework: str, round: u64, roun
     let _ = child.wait_within(5_000_000_000)?
 }
 
-pub fn run_all(plan: Plan) -> ResultFile
+pub fn run_all(plan: Plan, dispatch: bool = false) -> ResultFile
     needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Stdio }
     fails { std.sys.IoError, BenchmarkFailed } {
-    std.sys.Fs.make_dir_all("../results/raw")?
+    let root = result_dir(dispatch)
+    std.sys.Fs.make_dir_all("$root/raw")?
     std.sys.Fs.make_dir_all("../results/logs")?
     std.sys.Fs.make_dir_all("../report")?
     let load_before = load_text()
@@ -410,13 +436,14 @@ pub fn run_all(plan: Plan) -> ResultFile
         generated_at: command_output("date", ["-u", "+%Y-%m-%dT%H:%M:%SZ"])?,
         host,
         config,
-        frameworks: initial_frameworks(),
+        frameworks: if dispatch { dispatch_modes() } else { initial_frameworks() },
         runs: [],
     }
-    let order = framework_ids()
+    let order: Vec<str> = []
+    for mode in data.frameworks { order.push(mode.id.clone()) }
     std.sys.Stdio.write_out("HTTP benchmark: ${plan.rounds} rounds × ${plan.duration_s}s runs, server CPUs ${SERVER_CPUS}, loadgen CPUs ${CLIENT_CPUS}\n")?
     for round in 0..plan.rounds {
-        let round_dir = "../results/raw/round-${round + 1}"
+        let round_dir = "$root/raw/round-${round + 1}"
         std.sys.Fs.make_dir_all(round_dir)?
         for slot in 0..order.len() {
             let framework = order[(slot + round) % order.len()].clone()
@@ -437,21 +464,24 @@ pub fn main() -> u8
     let args = std.os.args()
     let report_only = args.contains("--report-only")
     let smoke = args.contains("--smoke")
+    let dispatch = args.contains("--dispatch")
+    let root = result_dir(dispatch)
     if report_only {
-        let source = std.sys.Fs.read_text("../results/latest.json")?
+        let source = std.sys.Fs.read_text("$root/latest.json")?
         let data = std.json.decode<ResultFile>(source)?
-        build_report(data)?
-        std.sys.Stdio.write_out("Report rebuilt from results/latest.json: report/index.html\n")?
+        if !dispatch { build_report(data)? }
+        std.sys.write_text("$root/summary.csv", summary_csv(data))?
+        std.sys.Stdio.write_out("Rebuilt results from $root/latest.json\n")?
         if total_errors(data) != 0 {
             std.sys.Stdio.eprintln("warning: recorded runs contain ${total_errors(data)} request failures")
         }
         return 0
     }
     let plan = if smoke { Plan { rounds: 1, duration_s: 1 } } else { Plan { rounds: ROUND_COUNT, duration_s: DURATION_SECONDS } }
-    let data = run_all(plan)?
-    std.sys.write_text("../results/latest.json", "${std.json.encode(data)}\n")?
-    build_report(data)?
-    write_summary_csv(data)?
-    std.sys.Stdio.write_out("Wrote results/latest.json, results/summary.csv and report/index.html\n")?
+    let data = run_all(plan, dispatch)?
+    std.sys.write_text("$root/latest.json", "${std.json.encode(data)}\n")?
+    if !dispatch { build_report(data)? }
+    std.sys.write_text("$root/summary.csv", summary_csv(data))?
+    std.sys.Stdio.write_out("Wrote $root/latest.json and $root/summary.csv\n")?
     0
 }
