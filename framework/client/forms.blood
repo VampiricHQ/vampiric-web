@@ -9,6 +9,7 @@ priv struct EditorRoot {
     target: str
     shell: VisitShell
     readback: str
+    existing_record: bool = false
     save: str
     transition: Option<(EditorButton, str)> = .None
 }
@@ -79,6 +80,7 @@ priv enum EditPhase { Edit, Write(EditorButton), Follow, ReadBack }
 
 priv struct EditRequest {
     phase: EditPhase
+    record_readback: Option<str> = .None
     target: str
     path: str
     shell: VisitShell
@@ -142,7 +144,8 @@ priv fn cancel_edit_link(mut state: FrameEditor) needs { FormHost } {
 priv fn begin_edit(mut state: FrameEditor, root: EditorRoot, phase: EditPhase, path: str) -> EditTicket needs { FormHost } {
     cancel_edit_link(mut state)
     state.serial += 1
-    state.pending = .Some(EditRequest { phase, path: path.clone(), target: root.target.clone(), shell: root.shell.clone() })
+    let record_readback: Option<str> = if root.existing_record { .Some(root.readback.clone()) } else { .None }
+    state.pending = .Some(EditRequest { phase, record_readback, path: path.clone(), target: root.target.clone(), shell: root.shell.clone() })
     EditTicket { root: state.root, serial: state.serial }
 }
 
@@ -226,7 +229,8 @@ priv fn finish_write(mut state: FrameEditor, ticket: EditTicket, root: EditorRoo
     // Fetch hides the status and Location of a manual redirect. Only a
     // declared read-back on this same mount may follow it. Never repost.
     if page.opaque_redirect {
-        if page.status == 0 && page.location is .None && req.shell == root.shell && valid_editor(root) {
+        if page.status == 0 && page.location is .None && req.shell == root.shell && valid_editor(root) &&
+           root.existing_record && req.record_readback == .Some(root.readback.clone()) {
             return get_editor(mut state, root, .Follow, root.readback)
         }
         return mark_uncertain(mut state)

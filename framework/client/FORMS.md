@@ -24,7 +24,9 @@ These are simulated transports. They do not count database writes.
    `FrameEditor` on it and serialize events. Scope every host call to the
    matching root. Read `EditorRoot` from the live mount. Supply a declared
    GET for read-back and the current form actions. Do not infer routes by
-   slicing URLs. On creation an uncertain write may require checking a
+   slicing URLs. Set `existing_record` only for a bound record. Its
+   declared read-back URL must stay identical through the entire write.
+   On creation an uncertain write may require checking a
    server list before editing again.
 2. Pass the Edit link and its declared `data-vamp-target` to `edit_link`.
    Require a mount for that target. Keep ordinary links, including links to
