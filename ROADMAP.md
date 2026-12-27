@@ -114,7 +114,12 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] B03 · External ticks enqueue the latest due UTC slot and coalesce missed intervals.
 - [x] B04 · Resumable work commits a batch and its versioned checkpoint together.
 - [x] B05 · Generated mailers render both bodies and record eligible immediate and queued deliveries.
+- [x] B06 · Private disk and memory attachments with owner checks and retryable purge jobs.
+- [x] B07 · Pre-parsed local mail fixtures deduplicate deliveries and route through the job queue.
+- [x] B08 · Versioned, private thumbnails run in a bounded Linux worker.
+- [x] B09 · Versioned rich text supports authorized attachments and explicit conversion to plain text.
 - [x] P04 · A verified local Linux x64 archive can create and package an app after relocation.
+- [x] P05 · Receipt-based template 1 to 2 upgrade with repeatable preview and isolated release checks.
 - [x] P06 · Isolated images drain in-flight work, reject a failed candidate and restore a verified backup.
 - [x] P07 · Mounted engines expose their handlers to agents and reject route collisions.
 - [x] P08 · App-owned list headings with typed placeholders, recorded origins and safe replay.
