@@ -55,3 +55,67 @@ test "a missing validation response keeps the original form status pair" {
     assert issue.code == "VAMP_VALIDATION"
     assert issue.message == "POST /editor/posts expected 422, got 303"
 }
+
+test "the first distinct issue is the default with exact duplicate counts" {
+    let data = r#"{"ok":false,"picked":3,"choices":[{"name":"journal.one","observation":{"stop":"Failed","detail":"first"}},{"name":"journal.one","observation":{"stop":"Failed","detail":"first"}},{"name":"journal.two","observation":{"stop":"Failed","detail":"second"}}]}"#
+    let child = ChildReport { status: 1, stdout: data }
+    let reply = adapt_report(diagnostics_app(), "test", child)
+    assert reply.body.errors.len() == 1
+    assert reply.body.data.failed == .Some(3)
+    assert reply.body.data.distinct == .Some(2)
+    assert reply.body.data.truncated == .Some(1)
+    assert reply.body.data.child_status == .Some(1)
+    assert render(reply).contains("1 additional failure")
+    assert !render(reply).contains("journal.two")
+    let both = adapt_report(diagnostics_app(), "test", child, limit: .Some(2))
+    assert both.body.errors.len() == 2
+    assert both.body.errors[1].test_name == "journal.two"
+    assert both.body.data.truncated is .None
+}
+
+test "different failures on the same source line stay distinct and verbose output is safe" {
+    let text = r#"{"ok":false,"diagnostics":["[check] rejected type_mismatch: token=private at journal/main.blood:4:5","[check] rejected type_mismatch: password=hunter at journal/main.blood:4:5"]}"#
+    let result = adapt_report(diagnostics_app(), "check", ChildReport { status: 1, stdout: text }, verbose: true)
+    assert result.body.errors.len() == 2
+    assert result.body.data.distinct == .Some(2)
+    assert result.body.errors[0].compiler_code == "type_mismatch"
+    let output = std.json.encode(result.body)
+    assert !output.contains("private") && !output.contains("hunter")
+}
+
+test "report limits are validated before running tools" {
+    for name in ["check", "lint", "test", "build"] {
+        assert dispatch([name.clone(), "--verbose", "--limit", "3"]).action is .Tool(_)
+        for value in ["0", "101", "many"] {
+            assert exit_code(immediate([name.clone(), "--limit", value.clone()]).status) == 2
+        }
+    }
+}
+
+test "escape sequences and a huge unrelated body cannot overwrite an assertion" {
+    let huge = std.text.repeat("secret", 100_000)
+    let observation = Observation { stop: "Failed", detail: "generic failure\n$huge" }
+    let issue = test_issue("journal.valid", observation)
+    assert issue.message.len() < 100
+    assert !issue.message.contains("secret")
+    assert one_line("\u{1b}[31mred\u{1b}[0m\nsecret") == "red"
+    assert one_line("token=secret") == "[redacted]"
+}
+
+test "stale field reads and initializers name the offending field and keep compiler output local" {
+    let lines = [
+        "[check] rejected unknown_field: no `title` field on journal.Post: it has `headline` (journal.show) at journal/app/views/posts.blood:5:13 (expr 4)\nsecret",
+        "[check] rejected extra_struct_field: title (journal.main) at journal/app/views/posts.blood:4:27 (expr 2)\nsecret",
+    ]
+    for line in lines {
+        let report = "{\"ok\":false,\"diagnostics\":[${std.json.encode(line)}]}"
+        let reply = adapt_report(diagnostics_app(), "check", ChildReport { status: 1, stdout: report }, verbose: true)
+        let issue = reply.body.errors[0]
+        assert issue.code == "VAMP_STALE_FIELD" && issue.field == "title"
+        assert issue.evidence.starts_with("[check] rejected ")
+        assert issue.message.contains("title")
+        assert !issue.message.contains("secret")
+        assert reply.body.next == ["blood check app/views/posts.blood"]
+        assert render(reply).contains("blood check")
+    }
+}
