@@ -1,0 +1,76 @@
+namespace vamp_sodium
+
+test "the installed provider authenticates context, rejects modified bytes and reads earlier versions after rotation" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live, Sodium } {
+        let directory = std.r#test.TempDir.new()?
+        defer directory.close_quiet()
+        let store = directory.path()
+        let one = std.sys.Random.bytes(32)?
+        let two = std.sys.Random.bytes(32)?
+        std.sys.Fs.write("$store/1.key", one)?
+        std.sys.Fs.write("$store/2.key", two)?
+        let earlier = provide { LocalFields(store, 1) } {
+            vamp_web.encrypt_field("posts/4", "private_note", "draft")?
+        }
+        assert earlier.version() == 1
+        provide { LocalFields(store, 2) } {
+            assert earlier.reveal("posts/4", "private_note")? == "draft"
+            assert (try earlier.reveal("posts/5", "private_note")) is .Err(.Rejected)
+            assert (try earlier.reveal("posts/4", "other")) is .Err(.Rejected)
+            let now = vamp_web.encrypt_field("posts/4", "private_note", "draft")?
+            assert now.version() == 2 && now.stored() != earlier.stored()
+            assert now.reveal("posts/4", "private_note")? == "draft"
+            let blank = vamp_web.encrypt_field("posts/4", "private_note", "")?
+            assert blank.reveal("posts/4", "private_note")? == ""
+            let wrong_version = vamp_web.EncryptedField.restore(1, now.stored())?
+            assert (try wrong_version.reveal("posts/4", "private_note")) is .Err(.Rejected)
+            let other = vamp_web.encrypt_field("posts/4", "private_note", "draft")?
+            assert now.stored() != other.stored()
+            let bytes = now.stored()
+            bytes[0] = if bytes[0] == 0 { 1 } else { 0 }
+            let altered = vamp_web.EncryptedField.restore(2, bytes)?
+            assert (try altered.reveal("posts/4", "private_note")) is .Err(.Rejected)
+            std.sys.Fs.remove("$store/1.key")?
+            assert (try earlier.reveal("posts/4", "private_note")) is .Err(.Unavailable)
+        }
+        provide { LocalFields(store, 3) } {
+            assert (try vamp_web.encrypt_field("posts/4", "private_note", "draft")) is .Err(.Unavailable)
+        }
+    }
+}
+
+priv layer TestArchive(start: i64, interrupt: bool): vamp_web.FieldArchive needs { vamp_web.FieldProtection } {
+    fn checkpoint() -> i64 { start }
+    fn pending(after: i64) -> Option<vamp_web.PendingField> {
+        if after >= 2 { return .None }
+        let cursor = after + 1
+        .Some(vamp_web.PendingField {
+            cursor, revision: 1, identity: "posts/$cursor", purpose: "private_note", value: "draft",
+        })
+    }
+    fn commit(previous: i64, row: vamp_web.PendingField, field: vamp_web.EncryptedField) fails { vamp_web.FieldError } {
+        if previous + 1 != row.cursor || (interrupt && row.cursor == 2) { fail .Conflict }
+        row.verify(field)?
+    }
+}
+
+test "bounded authenticated backfill resumes from the last verified record after a conflict" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live, Sodium } {
+        let directory = std.r#test.TempDir.new()?
+        defer directory.close_quiet()
+        let store = directory.path()
+        std.sys.Fs.write("$store/1.key", std.sys.Random.bytes(32)?)?
+        provide { LocalFields(store, 1) } {
+            provide { TestArchive(0, true) } {
+                assert (try vamp_web.protect_batch(0)) is .Err(.Invalid)
+                assert (try vamp_web.protect_batch(101)) is .Err(.Invalid)
+                assert vamp_web.protect_batch(1)?.checkpoint == 1
+                assert (try vamp_web.protect_batch(2)) is .Err(.Conflict)
+            }
+            provide { TestArchive(1, false) } {
+                let done = vamp_web.protect_batch(2)?
+                assert done.checkpoint == 2 && done.applied == 1
+            }
+        }
+    }
+}
