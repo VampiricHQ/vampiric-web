@@ -15,10 +15,10 @@ priv fn webkit_build(entry: str, output: str, library: bool, slot: str = "host-p
     let command = std.sys.command("blood")
     command.cwd = "../tools/webkit"
     command.timeout_ns = 90_000_000_000
-    command.args = ["build", entry.clone(), "--dev", "--frozen", "--slot", slot.clone(), "-o", output.clone()]
-    if library {
-        command.args.push("--emit")
-        command.args.push("cdylib")
+    command.args = if library {
+        ["run", "vamp_webkit_build.main", "--frozen", "--slot", slot.clone(), "--", output.clone()]
+    } else {
+        ["build", entry.clone(), "--dev", "--frozen", "--slot", slot.clone(), "-o", output.clone()]
     }
     let result = std.sys.Process.run_status(command)?
     std.r#test.assert_eq("build $entry ${result.stderr}", result.status, .Code(0))

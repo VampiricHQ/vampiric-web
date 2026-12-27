@@ -1,0 +1,29 @@
+namespace vamp_webkit_build
+
+test "only declared portable policies enter the private native extension" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let work = temp.path()
+        stage(work)?
+        let visit = std.sys.Fs.read_text("$work/extension/policy_visit.blood")?
+        assert visit.starts_with("namespace vamp_host_extension\n")
+        assert visit.contains("priv fn finish_visit(")
+        assert !std.sys.Fs.exists("$work/extension/visit_tests.blood")?
+        assert !std.sys.Fs.exists("$work/extension/policy_main.blood")?
+        assert !std.sys.Fs.exists("$work/journal")?
+        assert std.sys.Fs.read_text("$work/extension/main.blood")? == std.sys.Fs.read_text("extension/main.blood")?
+    }
+}
+
+@timeout(ms: 180_000)
+test "type check, lint and run the staged extension tests" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        stage(temp.path())?
+        assert compile(temp.path(), ["check", "--frozen"])?
+        assert compile(temp.path(), ["lint"])?
+        assert compile(temp.path(), ["test", "--engine", "native"])?
+    }
+}
