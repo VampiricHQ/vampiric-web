@@ -59,7 +59,17 @@ From `framework/`, run `blood test --engine native journal/test/http_worker_test
 
 The [store](config/store.blood) compares the affected post through `visible_posts` before and after the write, inside the same transaction. A public change sends a single `refresh` hint after commit. Raw model helpers never publish during a transaction. A draft-only edit, a rejected write or a rollback sends nothing.
 
-Delivery is local and best effort. A failed notification increments the miss count and leaves a successful write intact. A crash between commit and notification can lose the hint. Readers can recover by fetching the public URL again. Run `blood test --engine native journal/test/events_tests.blood` from `framework/` to check the commit boundary.
+SQLite delivery is local and best effort. A failed notification increments the miss count and leaves a successful write intact. A crash between commit and notification can lose the hint. Readers can recover by fetching the public URL again. Run `blood test --engine native journal/test/events_tests.blood` from `framework/` to check the commit boundary.
+
+## PostgreSQL refresh between processes
+
+Migrate the loopback PostgreSQL database first. Migration 3 creates a revision row for each public topic. A writer locks the topic before comparing reader-visible rows and only increments its revision inside the transaction when that view changes. Rollback discards the increment. This also works for an editor running with realtime off.
+
+With `--realtime sse`, each PostgreSQL server reserves one connection from its separate `polling` budget for the [posts poller](config/polling.blood). The server must read the initial revision before announcing readiness. The optional `poll_ms` in the local `.pg.json` file defaults to 250 and accepts 50 through 5000. Set `polling` to at least 1 for a streaming server and allow for each process's connection budget on the database. The posts poller is the sole publisher on its local hub. A jump in revisions sends one hint to fetch the current reader view. Page revisions are tracked without opening a Page stream.
+
+On a failed read the poller keeps its cursor and doubles the delay up to five seconds. JSON records on stderr report `tracking` or `retrying`, the next delay, cumulative failures, elapsed milliseconds since a successful read during an outage and skipped intermediate revisions. A poller outage can delay updates even while ordinary requests succeed. Reconnect and fetch current state after a restart. The revision count cannot replay missed messages.
+
+With the isolated PostgreSQL fixture tools on PATH, run `VAMP_TEST_PG=1 blood test --engine native journal/test/events_pg_tests.blood` from `framework/`. The suite starts two servers and checks drafts, rollback, a poller interruption, rapid edits and restart.
 
 ## Public post stream
 

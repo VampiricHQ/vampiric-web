@@ -38,16 +38,24 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
     }
 }
 
-priv fn serve_database(options: BootOptions) -> u8
+priv fn serve_database(options: BootOptions, postgres: Option<vamp_web.LocalPostgres> = .None) -> u8
     needs { sql.Db, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Net, std.sys.Poll,
-            std.sys.Random, std.tasks.Tasks, vamp_server.StreamStats }
+            std.sys.Random, std.tasks.Tasks, std.sys.Dns, std.sys.TlsRoots, vamp_server.StreamStats }
     fails { sql.Error, std.sys.IoError, http.RouteConflict } {
     if !schema_ready()? { return report(1, "database missing or stale, run journal db migrate --database PATH")? }
     let assets = vamp_server.load_assets(".", std.sys.Env.var("VAMP_ASSET_SOURCE") == .Some("1"))
         ?? return report(1, "invalid static assets. Check public/assets or run vamp assets build")?
+    // Install the watcher before spawning any poller or HTTP worker threads.
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer { let _ = try signals.close() }
     if options.limits.sse {
-        provide { http.SseHub.Memory(POSTS_HUB), PostRefresh } { start_journal(options, move assets)? }
+        if postgres is .Some(settings) {
+            return provide { http.SseHub.Memory(POSTS_HUB), vamp_web.Events.Disabled } {
+                serve_polled(options, move assets, settings, signals)?
+            }
+        }
+        provide { http.SseHub.Memory(POSTS_HUB), PostRefresh } { start_journal(options, move assets, signals)? }
     } else {
-        provide { http.SseHub.None, vamp_web.Events.Disabled } { start_journal(options, move assets)? }
+        provide { http.SseHub.None, vamp_web.Events.Disabled } { start_journal(options, move assets, signals)? }
     }
 }

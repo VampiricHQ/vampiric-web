@@ -137,6 +137,8 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 
 ## S09 Propagate invalidations between processes
 
+- [x] Verified [two live servers](../framework/journal/test/events_pg_tests.blood) with one dedicated poller apiece. Drafts and rollbacks stayed silent. Publication, temporary loss, coalesced updates, shutdown and restart passed.
+
 **Requires** S07 D03
 
 **Files** `framework/web/events.blood`, `framework/journal/db/migrate/`, `framework/journal/test/events_pg_tests.blood`

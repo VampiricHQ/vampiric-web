@@ -37,3 +37,174 @@ test "PostgreSQL revisions change only inside successful public projection trans
         assert passed
     }
 }
+
+priv fn polled_command(bin: str, config: str, editor: bool) -> std.sys.Command
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let cmd = std.sys.command(bin)
+    cmd.args = ["server", "--database", config.clone(), "--port", "0", "--realtime", "sse"]
+    if editor { cmd.args.push("--editor") }
+    if std.sys.Fs.exists("journal/main.blood")? { cmd.cwd = "journal" }
+    cmd.timeout_ns = 120_000_000_000
+    cmd
+}
+
+priv fn start_polled(bin: str, config: str, editor: bool) -> std.sys.IoChild
+    needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.spawn_io(polled_command(bin, config, editor)?, .{
+        stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true,
+    })?
+}
+
+priv fn polled_port(mut child: std.sys.IoChild) -> u16 fails { std.sys.IoError, std.json.Bad } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 512 {
+        if child.read_stdout_within(mut bytes, 8_000_000_000)? == 0 { break }
+        if bytes.view_of()[bytes.len() - 1] == 10 { break }
+    }
+    let ready = std.json.decode_bytes<vamp_web.ServerReady>(bytes.view_of())?
+    if ready.event != "ready" || ready.realtime != .Some("sse") { return 0 }
+    ready.port
+}
+
+priv fn stop_polled(mut child: std.sys.IoChild, mut stage: str) -> bool
+    needs { std.sys.Process } fails { std.sys.IoError, std.os.Errno } {
+    std.sys.Process.kill(child.pid().to_u64(), std.os.SIGTERM)?
+    match child.wait_within(8_000_000_000)? {
+        .Some(.Code(0)) => true,
+        .Some(.Code(code)) => { stage.push(" exit $code")
+            false },
+        .Some(.Signal(number)) => { stage.push(" signal $number")
+            false },
+        _ => { stage.push(" deadline")
+            false },
+    }
+}
+
+priv fn poll_logged(mut child: std.sys.IoChild, expected: str) -> bool fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 16_384 {
+        if child.read_stderr_within(mut bytes, 5_000_000_000)? == 0 { break }
+        let raw = std.bytes.to_str(bytes.view_of()) ?? continue
+        if raw.contains("Bluebird") || raw.contains("skylight") { return false }
+        if raw.contains(expected) && raw.contains("\"lag_ms\"") && raw.contains("\"failures\"") { return true }
+    }
+    false
+}
+
+priv fn crossed_events(bin: str, config: str, mut stage: str) -> bool
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Tls, http.HostLookup,
+            http.Client, sql.Db, vamp_web.Events }
+    fails { sql.Error, std.sys.IoError, std.os.Errno, std.json.Bad, FeedError, http.ClientError, http.InvalidHeader } {
+    let _ = sql.migrate(migrations_for(.Postgres))?
+    stage = "polling budget"
+    let disabled = journal_settings(config)?
+    disabled.polling = 0
+    let path = "$config.off.pg.json"
+    std.sys.write_text(path, std.json.encode(disabled))?
+    let reject = polled_command(bin, path, false)?
+    reject.timeout_ns = 8_000_000_000
+    let result = std.sys.Process.run_status(reject)?
+    if result.status != .Code(1) || !result.stdout.is_empty() || !result.stderr.contains("polling budget") { return false }
+    stage = "readiness"
+    let writer = start_polled(bin, config, true)?
+    defer writer.abort()
+    let a = polled_port(mut writer)?
+    let reader = start_polled(bin, config, false)?
+    defer reader.abort()
+    let b = polled_port(mut reader)?
+    if a == 0 || b == 0 || a == b || !poll_logged(mut reader, "\"state\":\"tracking\"")? { return false }
+
+    if sql"SELECT count(*) FROM pg_stat_activity WHERE application_name = 'vamp-posts-poller'".scalar<i64>()? != 2 { return false }
+    stage = "draft and rollback"
+    let form = request(a, "/editor/posts/new")?
+    let field = form.body.split_once("name=\"token\" value=\"") ?? return false
+    let token = (field.after.split_once("\"") ?? return false).before
+    let silent = {
+        let quiet = open_events(b)?
+        defer quiet.close()
+        if request(a, "/editor/posts", "title=Bluebird&body=skylight&token=$token")?.status != 303 { return false }
+        if !((try nested_edits([.Publish(1)], true)) is .Err(.Transaction)) { return false }
+        if topic_revision("posts")? != 0 || request(b, "/posts/1")?.status != 404 { return false }
+        (try quiet.next_chunk()) is .Err(.Request { kind: .Timeout { phase: .Idle }, .. })
+    }
+    if !silent { return false }
+
+    let client = post_reader(.Some(1))
+    stage = "reader publish"
+    let received = {
+        let local = open_events(a)?
+        defer local.close()
+        let stream = connect_reader(mut client, b)?
+        defer stream.close()
+        if client.view.html is .Some { return false }
+        if request(a, "/editor/posts/1/publish", "token=$token")?.status != 303 { return false }
+        if !receive_reader(mut client, mut stream, b)? { return false }
+        let page = request(b, "/posts/1")?
+        if !page.body.contains("Bluebird") || client.view.html != .Some(page.body) { return false }
+
+        stage = "duplicate local signal"
+        let parser = http.SseParser.new()
+        let event = local.next_sse(mut parser)? ?? return false
+        if event.event != "posts_changed" || event.data != "refresh" { return false }
+        if !((try local.next_sse(mut parser)) is .Err(.Request { kind: .Timeout { phase: .Idle }, .. })) { return false }
+
+        stage = "interruption"
+        // Break the poller's SELECT on the private test database. Restore the
+        // relation and change it three times before the next successful read.
+        let _ = sql"ALTER TABLE topic_revisions RENAME TO paused_revisions".exec()?
+        if !poll_logged(mut reader, "\"state\":\"retrying\"")? { return false }
+        let _ = sql"ALTER TABLE paused_revisions RENAME TO topic_revisions".exec()?
+        stage = "reconciliation"
+        nested_edits([.Withdraw(1), .Publish(1), .Withdraw(1)], false)?
+        if topic_revision("posts")? != 4 || !receive_reader(mut client, mut stream, b)? { return false }
+        if !poll_logged(mut reader, "\"state\":\"tracking\"")? { return false }
+        client.view.html is .None && request(b, "/posts/1")?.status == 404
+    }
+    if !received { return false }
+    stage = "first reader stop"
+    if !stop_polled(mut reader, mut stage)? { return false }
+    stage = "offline publish"
+    if request(a, "/editor/posts/1/publish", "token=$token")?.status != 303 { return false }
+    stage = "new process start"
+    let next = start_polled(bin, config, false)?
+    defer next.abort()
+    let c = polled_port(mut next)?
+    stage = "reader resume"
+    let reconciled = {
+        let resumed = connect_reader(mut client, c)?
+        defer resumed.close()
+        let current = request(c, "/posts/1")?
+        current.status == 200 && client.view.html == .Some(current.body)
+    }
+    if !reconciled { return false }
+    stage = "second reader stop"
+    if !stop_polled(mut next, mut stage)? { return false }
+    stage = "writer stop"
+    stop_polled(mut writer, mut stage)?
+}
+
+@timeout(ms: 900_000)
+test "a PostgreSQL reader follows another process through rollback, outage, rapid edits and restart" {
+    provide { std.sys.SystemEnv, Sockets, http.ClientFetch(LOCAL_CLIENT), http.TlsNone } {
+        if std.sys.Env.var("VAMP_TEST_PG") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_PG=1 with initdb, pg_ctl and createdb on PATH")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("journal")?
+        let cmd = std.sys.command("blood")
+        cmd.args = ["build", "journal.main", "--slot", "journal-events", "-o", bin.clone()]
+        cmd.timeout_ns = 600_000_000_000
+        let build = std.sys.Process.run_status(cmd)?
+        std.r#test.assert_eq(build.stderr, build.status, .Code(0))
+        let fixture = vamp_test.start_pg(temp.join("db")?)?
+        defer fixture.stop_quiet()
+        let pool = journal_pool(fixture.config_path)?
+        let stage = "starting"
+        let outcome: Option<bool> = try {
+            provide { sql.pg.Open(pool) } { crossed_events(bin, fixture.config_path, mut stage)? }
+        }
+        fixture.stop()?
+        std.r#test.assert_eq(stage, outcome, .Some(true))
+    }
+}
