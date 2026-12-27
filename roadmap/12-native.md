@@ -6,18 +6,25 @@ Two projects have similar names. [Blood 0.0.24](https://github.com/anomalyco/blo
 
 | Delivery path | First artifact to try | Proof still required |
 | --- | --- | --- |
-| Server | Linux x64, then Linux arm64 and macOS arm64 executables plus P02 assets | Run outside the checkout, migrate a disposable database and test HTTP, drain and restart on each host |
+| Server | Native Linux x64 and emulated Linux arm64 with P02 assets | Repeat on physical arm64 hardware and verify macOS independently |
 | Browser | Tailwind and daisyUI HTML served by the app, optional Blood Wasm | Full reads and submissions with enhancements off. Check DOM support independently of compilation |
 | Desktop | Local native reader through Blood UI | Real window, text, keyboard navigation, HTTP updates and cancellation on each supported desktop |
 | iOS | `ios-sim-arm64` then `ios-arm64` static library | macOS and Xcode SDK, compatible Blood host, app bundle and a launch test for each destination |
 | Android | `android-arm64` shared library | NDK, platform host, packaged application and device test |
 | Windows | Experimental x64 executable | Native linking, paths, signals and request tests on Windows |
 
-**Local evidence.** On Linux x86-64 with Blood 0.0.24, the [visibility example](../examples/visibility/) built with `--target linux-x64` and printed 404, 200, 404. The same source reached the linker with `--target linux-arm64`. This host's linker rejected `aarch64linux`. Neither probe verifies a second platform or the complete server there. J04 covers the real server on this host.
+**Local evidence.** The first [visibility example](../examples/visibility/)
+printed 404, 200, 404 on Linux x64. The original linker rejected
+`aarch64linux`. A dedicated cross toolchain and GNU sysroot later enabled
+the [two-bundle rehearsal](../framework/README.md#build-the-same-linux-server-for-two-cpus).
+Both builds used Blood 0.0.24, Clang 23, generic CPU tuning and glibc 2.44.
+The x64 server ran directly. QEMU user mode 11.1.3 ran the arm64 executable
+on the same Linux host. Each relocated bundle used a separate database
+and an empty tool search path. Physical arm64 hardware remains unverified.
 
 ## N01 Describe which targets this application can build
 
-- [x] Verified [target probes](../framework/test/target_smoke_tests.blood) on Linux x64. Arm64 needs a linker, iOS needs a compatible host and Android needs an SDK. A Wasm build alone carries no launch claim.
+- [x] Verified [target probes](../framework/test/target_smoke_tests.blood) on Linux x64. The arm64 rehearsal uses a separate cross linker and sysroot. iOS needs a compatible host and Android needs an SDK. A Wasm build alone carries no launch claim.
 
 **Requires** C02
 
@@ -33,6 +40,8 @@ Two projects have similar names. [Blood 0.0.24](https://github.com/anomalyco/blo
 **Stop** A target name in the compiler is insufficient proof of app support. Keep unsupported roles out of release suggestions.
 
 ## N02 Build several server bundles from one checkout
+
+- [x] [The native and emulated Linux rehearsal](../framework/test/target_release_tests.blood) passed with a matching source digest and lockfile, shared read-only assets, equal reader responses, readiness loss, drain and restart. A failed rebuild preserved the previous package. Physical arm64 deployment is still unverified.
 
 **Requires** N01 P02
 

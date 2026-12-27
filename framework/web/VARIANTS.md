@@ -1,0 +1,86 @@
+# Private image previews
+
+Run `vamp generate storage`, then `vamp generate variants --dry-run --json`.
+Review the additive migration, job registration and `config/variants.blood`.
+Run `vamp generate variants`, `vamp db migrate` and
+`vamp test test/variants_tests.blood`. Repeating the generator leaves matching
+files unchanged. Remove an untouched, pending installation with
+`vamp destroy variants BlobVariant --dry-run` before removing storage.
+
+## Install a bounded processor
+
+From the framework checkout, use the pinned Blood compiler and the separate
+image package. Replace the absolute application path below. Keep the binary
+operator-owned, executable and outside public assets.
+
+```console
+cd tools/variants
+blood check
+blood lint
+blood test --engine native
+blood build vamp_variants.main --frozen -o /absolute/app/tmp/bin/vamp-variants
+```
+
+This worker requires Linux and the system resource limiter at
+`/usr/bin/prlimit`. The web process checks both direct paths without launching
+the processor. A worker starts a fresh child with an empty environment, a fixed
+preset and a private temporary PNG input. No upload filename becomes a command
+or a filesystem path.
+
+| Limit | Value |
+| --- | --- |
+| Input | PNG only, 4 MiB, 1,048,576 decoded pixels, 1,024 chunks |
+| Child | 256 MiB address space, 4 CPU seconds, 5 seconds elapsed |
+| Output | PNG, 1,100,000 bytes |
+| Longest edge | 128 px for `thumbnail`, 512 px for `preview` |
+
+Both presets preserve the aspect ratio, clamp the shortest edge to at least
+one pixel and never upscale. Keep original downloads available when the
+bounded processor is missing. The generated response reports
+`VAMP_VARIANT_UNAVAILABLE` to an authorized caller.
+
+## Wire the same policy as the original
+
+Like private storage, downloads start disabled. Configure the trusted
+`STORAGE_HOST` and supply the same session, identity, access policy and private
+blob storage providers to both `attachment_download` and `attachment_variant`.
+Provide `vamp_server.VariantAccess.Native(STORAGE_ROOT)` where filesystem and
+randomness are available. Keep `vamp_server.VariantProcessor.Native` confined
+to the jobs entry point. Start the default worker with `vamp jobs work`.
+Web and worker processes need the same database, storage root and processor
+installation.
+
+To run the optional process test from the repository root, build the worker
+at the fixture path. The test creates a private app beside that binary and
+removes its input files and working directory on exit.
+
+```sh
+mkdir -p framework/tmp/variant-smoke/tmp/bin
+(cd tools/variants && blood build vamp_variants.main --frozen -o ../../framework/tmp/variant-smoke/tmp/bin/vamp-variants)
+(cd framework && blood test --engine native server/variants_tests.blood)
+```
+
+A GET to `/attachments/42/variants/thumbnail` returns a private 404 when the
+actor cannot download the original. An authorized reader sees a 202 status
+placeholder with Retry-After while processing, a PNG on success or a 415 for
+an unsupported input. Every response disables shared storage. Unknown preset
+strings never reach the worker.
+
+The database serializes new requests by active source. The first request
+reserves one object key and enqueues a single record job in the same
+transaction. Decoding runs outside the transaction. Publication checks the job
+lease and locks the active source again. Invalid output never becomes public.
+Transient worker failures use the queue's bounded retry policy. Removing the
+last attachment queues cleanup of all revisions, including unfinished writes.
+Increase `vamp_web.VARIANT_VERSION` when a processing change requires a new
+rendering. Keep storage reclamation enabled for older revisions.
+
+## Reproduce locally
+
+From `framework/` run `blood test web/variants_tests.blood` and
+`blood test --engine native server/variants_tests.blood`. To exercise the real
+Linux child too, place the built worker in
+`framework/tmp/variant-smoke/tmp/bin/vamp-variants` and create an empty private
+`framework/tmp/variant-smoke/storage/` before the server test. Remove this
+disposable tree afterwards. The generated application smoke test lives in
+`vamp/variants_smoke_tests.blood`.

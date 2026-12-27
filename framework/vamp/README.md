@@ -315,6 +315,32 @@ run `blood run tools/templates/main.blood` from the repository root. Add
 `-- --check` to detect a stale bundle. The packer takes both stylesheets
 from the journal so generated applications work without an asset build.
 
+## Upgrade a generated application
+
+`vamp docs upgrade` covers the supported move from template 1 to template 2.
+Commit or back up your checkout, including the lockfile and the receipt at
+`.vamp/generators/new.json`. Use the matching local web and server libraries,
+Blood 0.0.24 and Clang. An offline run needs the pinned dependencies available
+locally. HTML applications also need the compiled `public/assets/vamp.css`.
+The CLI stages this input separately from the Tailwind recipe and builds
+fresh fingerprints in a temporary workspace. Existing public files stay put.
+
+1. Run `vamp app update --dry-run --json` twice and compare the proposed paths.
+   Resolve boot file conflicts by hand. Save any customizations before restoring
+   original files for the upgrade.
+2. Run `vamp app update`. It verifies the vendor pins, re-locks the staged app,
+   runs its checks and tests and builds a release. The reviewed changes reject
+   padded database paths in `config/boot.blood`, add a regression test, and
+   link the guide from an unmodified `AGENTS.md`. The receipt changes last.
+   Existing registrations and migrations are untouched.
+3. Reapply any saved customizations, run `vamp check` and `vamp test`, and
+   confirm a repeat preview has no edits. Check `vamp db status` and run
+   `vamp db prepare` separately if required. The update runs no migrations.
+
+To revert, restore the saved checkout, receipt and lockfile together, removing
+the new test if it was absent from your backup. Restore a database backup
+separately if you applied schema changes afterward.
+
 ## Generate a resource with a composite key
 
 ```sh

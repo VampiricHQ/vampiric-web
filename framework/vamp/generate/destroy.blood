@@ -20,7 +20,7 @@ priv fn reject_overlap(state: Snapshot, receipt: str, expected: Receipt) fails {
         let saved = file.content ?? fail invalid
         if file.path == ".vamp/generators/new.json" {
             let app = std.json.decode<AppReceipt>(saved) ?? fail invalid
-            if app.version != 1 || app.template != 1 || !valid_identifier(app.app) { fail invalid }
+            if app.version != APP_RECEIPT || app.template != APP_TEMPLATE || !valid_identifier(app.app) { fail invalid }
             // The app owns the original registry files. It never owns a later keyed fragment.
             for output in expected.outputs {
                 if output.key is .Some(_) { continue }
@@ -34,6 +34,9 @@ priv fn reject_overlap(state: Snapshot, receipt: str, expected: Receipt) fails {
         if expected.generator == "generate storage" &&
             (other.generator == "generate mailbox" || other.generator == "generate rich_text") {
             fail plan_problem(file.path, "Remove dependent services before private storage")
+        }
+        if expected.generator == "generate storage" && other.generator == "generate variants" {
+            fail plan_problem(file.path, "Remove variants before removing private storage")
         }
         if installs_queue(expected) && (job_migration(other.generator) is .Some || other.generator == "generate storage") {
             fail plan_problem(file.path, "Remove queue dependents before the shared queue")
@@ -138,6 +141,7 @@ priv fn destroy_command() -> Command {
 }
 
 priv fn destroy_resource(name: str, record: str) -> ResourceSpec fails { SpecError } {
+    if name == "generate variants" && record == "BlobVariant" { return component_resource(name, [])? }
     if name == "generate storage" && record == "Blob" { return component_resource(name, [])? }
     if name == "generate client" { return parse_resource([record.clone()])? }
     if name == "generate authentication" && record == "Identity" { return component_resource(name, [])? }
@@ -336,7 +340,8 @@ priv fn apply_inverse(app: Project, batch: Batch, work: Prepared)
         if !status.body.ok { fail unsafe }
         let report = status.body.data.database ?? fail unsafe
         if report.migrations.len() != work.state.migrations.len() { fail unsafe }
-        let name = if batch.name == "generate storage" { "create_vamp_storage" } else {
+        let name = if batch.name == "generate variants" { VARIANT_MIGRATION.clone() }
+            else if batch.name == "generate storage" { "create_vamp_storage" } else {
             job_migration(batch.name) ?? "create_${batch.resource.names.plural}"
         }
         if !pending_migration(report.migrations, version, name) { fail unsafe }
