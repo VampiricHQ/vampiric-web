@@ -1,0 +1,49 @@
+namespace vamp
+
+priv struct GenerationRequest {
+    name: str
+    args: Vec<str>
+    dry_run: bool
+}
+
+priv fn generators() -> Vec<Generator> { [] }
+
+priv fn parse_generation(name: str, args: Vec<str>) -> Action {
+    let inputs: Vec<str> = []
+    let preview = false
+    for arg in args {
+        if arg == "--dry-run" {
+            if preview { return .Print(spec_error(name, arg, "Use --dry-run once")) }
+            preview = true
+        } else {
+            inputs.push(arg.clone())
+        }
+    }
+    .Generate(GenerationRequest { name: name.clone(), args: inputs, dry_run: preview })
+}
+
+priv fn execute_generation(root: str, available: Vec<Generator>, request: GenerationRequest) -> Reply
+    needs { std.sys.Fs } {
+    let name = request.name
+    try {
+        let proposals = propose(available, name, request.args)?
+        if !request.dry_run { return spec_error(name, "", "Use --dry-run to preview changes") }
+        let state = snapshot(root, proposal_paths(proposals))?
+        plan_reply(name, make_plan(state, proposals))
+    } catch {
+        SpecError { argument, hint } => spec_error(name, argument, hint),
+        Diagnostic { code, message, path, .. } => plan_reply(name, Plan { errors: [Diagnostic { code, message, path }] }),
+    }
+}
+
+priv fn generate_in_project(request: GenerationRequest) -> Reply needs { std.sys.Fs } {
+    try {
+        let _ = parse_resource(request.args)?
+        let project = locate_project(std.sys.Fs.resolve(".")?)?
+        execute_generation(project.root, generators(), request)
+    } catch {
+        SpecError { argument, hint } => spec_error(request.name, argument, hint),
+        std.sys.IoError { .. } => plan_reply(request.name, Plan { errors: [plan_problem(".", "Cannot resolve working directory")] }),
+        Diagnostic { code, message, path, .. } => plan_reply(request.name, Plan { errors: [Diagnostic { code, message, path }] }),
+    }
+}

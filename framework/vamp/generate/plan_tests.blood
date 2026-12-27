@@ -37,3 +37,79 @@ test "preview refuses ambiguous targets, aliases, links and non-directory parent
         assert (try snapshot("/project/link", ["routes.blood"])) is .Err(_)
     }
 }
+
+priv fn post_route(body: str) -> Proposal {
+    Proposal { path: "config/routes.blood", content: body.clone(), registration: .Some("GET /posts") }
+}
+
+test "plans merge equal proposals and preserve unowned bytes around a named block" {
+    let source = "before\n    // vamp:begin routes\n    // developer code\n    // vamp:end routes\nafter"
+    let route = post_route("    list_posts()")
+    let file = Proposal { path: "app/models/post.blood", content: "secret proposed bytes" }
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project/config")?
+        std.sys.write_text("/project/config/routes.blood", source)?
+        let state = snapshot("/project", [route.path.clone(), file.path.clone()])?
+        let plan = make_plan(state, [route.clone(), file.clone(), route.clone(), file.clone()])
+        assert plan.errors.is_empty()
+        assert plan.edits.len() == 2
+        assert plan.edits[0].change.operation == "create"
+        let edit = plan.edits[1]
+        assert edit.change.operation == "insert"
+        assert edit.before == .Some(source.clone())
+        let after = edit.after ?? ""
+        assert after.starts_with("before\n    // vamp:begin routes\n    // developer code\n")
+        assert after.ends_with("    // vamp:end routes\nafter")
+        assert after.split("list_posts()").len() == 2
+        assert std.sys.Fs.read_text("/project/config/routes.blood")? == source
+        let duplicate = make_plan(state, [route.clone(), post_route("    other_posts()")])
+        let reply = plan_reply("generate route", duplicate)
+        assert exit_code(reply.status) == 3
+        assert reply.body.errors[0].path == .Some("config/routes.blood")
+        assert render(reply).contains("GET /posts")
+        assert !render(reply).contains("list_posts()")
+    }
+}
+
+test "refuse divergent creates, owned-looking files and missing or ambiguous insertion points" {
+    let file = Proposal { path: "a", content: "x" }
+    let state = Snapshot { files: [ObservedFile { path: "a", content: .None }], migrations: [] }
+    assert !make_plan(state, [file.clone(), Proposal { path: "a", content: "y" }]).errors.is_empty()
+    for source in ["", "// vamp:begin routes\n// vamp:begin routes\n// vamp:end routes\n",
+                   "// vamp:end routes\n// vamp:begin routes\n",
+                   "// vamp:begin routes\n// vamp:key GET /posts\n// vamp:end routes\n"] {
+        let route = post_route("new")
+        let files: Vec<ObservedFile> = [ObservedFile { path: route.path.clone(), content: .Some(source.clone()) }]
+        let plan = make_plan(Snapshot { files, migrations: [] }, [route.clone()])
+        assert !plan.errors.is_empty()
+        assert plan.errors[0].message.contains("routes")
+    }
+    let existing = Snapshot { files: [ObservedFile { path: "a", content: .Some("x") }], migrations: [] }
+    assert !make_plan(existing, [file.clone()]).errors.is_empty()
+}
+
+test "dry run dispatch returns identical redacted JSON without starting an apply" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project")?
+        let entries = registry_with(sample_generators())
+        let action = dispatch_with(entries, ["generate", "sample", "Post", "--dry-run", "--json"])
+        assert action.json
+        let .Generate(request) = action.action else { fail std.NotFound {} }
+        assert request.dry_run
+        let first = execute_generation("/project", sample_generators(), request)
+        let second = execute_generation("/project", sample_generators(), request)
+        assert first.body.ok && first.body.data.changes.len() == 1
+        assert render(first).contains("create") && !render(first).contains("namespace")
+        first.json = true
+        second.json = true
+        assert render(first) == render(second)
+        assert !render(first).contains("namespace")
+        assert std.sys.Fs.list("/project")?.is_empty()
+        std.sys.Fs.make_dir_all("/project/app/models")?
+        std.sys.write_text("/project/app/models/post.blood", "credential=private")?
+        let refused = execute_generation("/project", sample_generators(), request)
+        assert exit_code(refused.status) == 3
+        refused.json = true
+        assert !render(refused).contains("credential")
+    }
+}

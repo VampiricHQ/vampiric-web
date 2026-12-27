@@ -23,6 +23,8 @@ These are future checks. Run framework tests from `framework/`. Build the CLI th
 
 ## G02 Plan every change before writing
 
+- [x] Verified repeatable [previews](../framework/vamp/generate/README.md#preview) through the test generator. Covered registration conflicts, unsafe paths and zero writes.
+
 **Requires** G01
 
 **Files** `framework/vamp/generate/plan.blood`, `framework/vamp/generate/plan_tests.blood`, `framework/vamp/commands.blood`

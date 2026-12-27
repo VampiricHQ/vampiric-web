@@ -43,6 +43,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] G01 · Typed generator fields and registry
 - [x] C02 · Scoped check, lint, test, doctor and atomic builds
 - [x] J03 · Loopback editor, strict forms and explicit publication
+- [x] G02 · Read-only generation previews with keyed changes
 
 ## What to ship first
 
