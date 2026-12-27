@@ -150,6 +150,24 @@ snapshot never supplies executable SQL. Existing targets, PostgreSQL, views,
 triggers, generated columns, expression or partial indexes and migrations
 that leave rows in the replay are refused. Keep fixture data in seeds.
 
+## Plan a compensating migration
+
+On the primary development writer, `vamp db rollback VERSION` writes a new forward migration. It requires a reviewed declaration at `db/compensations/NNN.json`. For version 2 named `index_posts` that created `CREATE INDEX posts_title ON posts (title)`, add this declaration at `db/compensations/002.json`.
+
+```json
+{"version":2,"migration":"index_posts","inverse":"drop_posts_title_index","check":"exact_index","index":"posts_title","table":"posts","columns":["title"]}
+```
+
+```sh
+vamp db rollback 2 --dry-run --json
+vamp db rollback 2
+vamp db status
+```
+
+Preview reads source only and reports `live_verified` as false. Applying the plan checks the latest applied entry, registry, pending work and exact index definition under the migration lock. It writes `db/migrate/003_drop_posts_title_index.blood` and registers it. Review both edits before `vamp db migrate`, then run `vamp db verify`. The new migration rechecks the index inside its transaction before dropping it. The original migration and its history remain intact.
+
+Only ordinary non-unique SQLite indexes on named columns are supported. Use the exact spelling shown above, or consistently double-quote each identifier. List multiple columns in order with a comma and space. Changed definitions, unsupported inverse operations, later registrations and repeated compensation requests are refused.
+
 ## Select a database
 
 `vamp db prepare --db primary` uses the same writer as `vamp db prepare`.
