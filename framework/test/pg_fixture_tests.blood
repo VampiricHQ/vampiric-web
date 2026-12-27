@@ -1,0 +1,42 @@
+namespace vamp_test
+
+test "fixture programs never inherit ambient database settings or include passwords in arguments" {
+    let cmd = pg_command("/usr/bin/createdb", ["--no-password", "vamp_test"], "/tmp/example")
+    assert cmd.env == .Some(["LC_ALL=C", "PATH=/usr/bin:/bin"])
+    assert cmd.timeout_ns > 0 && cmd.timeout_ns <= 30_000_000_000
+    assert cmd.args == ["--no-password", "vamp_test"]
+}
+
+@timeout(ms: 150_000)
+test "two live clusters are independent and a failing child cannot leave an owned cluster running" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.Net.Live, std.tasks.PoolTasks } {
+        if std.sys.Env.var("VAMP_TEST_PG") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_PG=1 with initdb, pg_ctl and createdb on PATH")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let tools = pg_tools()?
+        scope {
+            let a = fork { try start_fixture("$root/first", tools) }
+            let b = fork { try start_fixture("$root/second", tools) }
+            let first = std.tasks.Task.join_ok(move a)
+            let second = std.tasks.Task.join_ok(move b)
+            defer { if first is .Ok(fixture) { fixture.stop_quiet() } }
+            defer { if second is .Ok(fixture) { fixture.stop_quiet() } }
+            let one = match first { .Ok(pg) => pg.clone(), .Err(err) => fail err.clone() }
+            let two = match second { .Ok(pg) => pg.clone(), .Err(err) => fail err.clone() }
+            assert one.port != two.port && one.config_path != two.config_path
+            assert std.sys.Fs.read_text(one.config_path)? != std.sys.Fs.read_text(two.config_path)?
+            assert !pg_success(pg_command(one.manager, ["--not-an-option"], one.root))
+            assert one.running() && two.running()
+            one.stop()?
+            assert !one.running() && two.running()
+            two.stop()?
+            assert !two.running()
+        }
+        assert !std.sys.Fs.exists("$root/first/data/postmaster.pid")?
+        assert !std.sys.Fs.exists("$root/second/data/postmaster.pid")?
+    }
+}

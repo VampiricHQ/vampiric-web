@@ -1,0 +1,99 @@
+namespace vamp_test
+
+/// The fixture never imports application code and accepts only a freshly created directory.
+@derive(Show)
+pub enum FixtureError { Disabled, MissingTool(str), Files, Random, Port, Init, Start, Create, Stop }
+
+pub struct PgFixture {
+    pub config_path: str,
+    pub port: u16,
+    root: str,
+    manager: str,
+}
+
+@derive(std.Json)
+priv struct FixtureSettings { port: u16, user: str, database: str, password: str }
+
+priv fn pg_command(program: str, args: [str], root: str) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    cmd.args = args.to_vec()
+    cmd.cwd = root.clone()
+    cmd.timeout_ns = 25_000_000_000
+    cmd.env = .Some(["LC_ALL=C", "PATH=/usr/bin:/bin"])
+    cmd
+}
+
+priv fn pg_success(cmd: std.sys.Command) -> bool needs { std.sys.Process } {
+    let result = std.sys.Process.run_status(cmd) ?? return false
+    result.status == .Code(0)
+}
+
+priv fn pg_port() -> u16 needs { std.sys.Net } fails { FixtureError } {
+    let ip = std.sys.Ipv4Addr.parse("127.0.0.1") ?? fail FixtureError.Port
+    let fd = std.sys.Net.listen(.V4 { ip, port: 0 }, .{}) ?? fail FixtureError.Port
+    defer { let _ = try std.sys.Net.close(move fd) }
+    std.sys.Net.local_port(fd) ?? fail FixtureError.Port
+}
+
+pub fn PgFixture.running(pg: PgFixture) -> bool needs { std.sys.Process } {
+    pg_success(pg_command(pg.manager, ["-D", "${pg.root}/data", "status"], pg.root))
+}
+
+pub fn PgFixture.stop(pg: PgFixture) needs { std.sys.Process } fails { FixtureError } {
+    let cmd = pg_command(pg.manager, ["-D", "${pg.root}/data", "-m", "fast", "-w", "-t", "15", "stop"], pg.root)
+    if !pg_success(cmd) { fail FixtureError.Stop }
+}
+
+pub fn PgFixture.stop_quiet(pg: PgFixture) needs { std.sys.Process } {
+    if pg.running() { let _ = try pg.stop() }
+}
+
+priv struct PgTools { init: str, manager: str, create: str }
+
+priv fn pg_tools() -> PgTools needs { std.sys.Env, std.sys.Fs } fails { FixtureError } {
+    if std.sys.Env.var("VAMP_TEST_PG") != .Some("1") { fail FixtureError.Disabled }
+    let init = std.sys.which("initdb", .BinaryOnly) ?? fail FixtureError.MissingTool("initdb")
+    let manager = std.sys.which("pg_ctl", .BinaryOnly) ?? fail FixtureError.MissingTool("pg_ctl")
+    let create = std.sys.which("createdb", .BinaryOnly) ?? fail FixtureError.MissingTool("createdb")
+    PgTools { init, manager, create }
+}
+
+pub fn start_pg(root: str) -> PgFixture
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Process } fails { FixtureError } {
+    start_fixture(root, pg_tools()?)?
+}
+
+priv fn start_fixture(root: str, tools: PgTools) -> PgFixture
+    needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Process } fails { FixtureError } {
+    let PgTools { init, manager, create } = tools
+    std.sys.Fs.create_dir_mode(root, 448) ?? fail FixtureError.Files
+    let data = "$root/data"
+    let secret = "$root/init.password"
+    let random = std.sys.Random.bytes(32) ?? fail FixtureError.Random
+    let password = std.enc.hex_str(random)
+    std.sys.write_text(secret, "$password\n") ?? fail FixtureError.Files
+    let setup = pg_command(init, ["-D", data.clone(), "--username=vamp", "--pwfile=$secret", "--no-sync",
+        "--auth-host=scram-sha-256", "--auth-local=scram-sha-256", "--encoding=UTF8", "--locale=C"], root)
+    if !pg_success(setup) { fail FixtureError.Init }
+    std.sys.Fs.remove(secret) ?? fail FixtureError.Files
+    let port = pg_port()?
+    let config_path = "$root/fixture.pg.json"
+    let settings = FixtureSettings { port, database: "vamp_test", user: "vamp", password: password.clone() }
+    std.sys.write_text(config_path, std.json.encode(settings)) ?? fail FixtureError.Files
+    let conf = "listen_addresses = '127.0.0.1'\nport = $port\nunix_socket_directories = ''\nmax_connections = 16\n"
+    std.sys.write_text("$data/postgresql.auto.conf", conf) ?? fail FixtureError.Files
+    let fixture = PgFixture { config_path, port, root: root.clone(), manager: manager.clone() }
+    let ready = false
+    defer { if !ready { fixture.stop_quiet() } }
+    let start = pg_command(manager, ["-D", data.clone(), "-l", "$root/pg.log", "-w", "-t", "15", "start"], root)
+    if !pg_success(start) { fail FixtureError.Start }
+    let passfile = "$root/pgpass"
+    std.sys.write_text(passfile, "127.0.0.1:$port:*:vamp:$password\n") ?? fail FixtureError.Files
+    let cmd = pg_command(create, ["--host=127.0.0.1", "--port=$port", "--username=vamp",
+        "--no-password", "--maintenance-db=postgres", "vamp_test"], root)
+    cmd.env = .Some(["LC_ALL=C", "PATH=/usr/bin:/bin", "PGPASSFILE=$passfile", "PGSSLMODE=disable", "PGCONNECT_TIMEOUT=5"])
+    if !pg_success(cmd) { fail FixtureError.Create }
+    std.sys.Fs.remove(passfile) ?? fail FixtureError.Files
+    ready = true
+    fixture.clone()
+}
