@@ -4,20 +4,20 @@
 
 **Today** — The pre-release [development workspace](framework/README.md) builds the native CLI and Night Journal. The [CLI guide](framework/vamp/README.md) covers installed commands. Use the checklist below for verified work and the numbered chapters for remaining implementation and acceptance criteria.
 
-[App conventions and sample transcript](roadmap/CONVENTIONS.md) · [Command and generator catalog](roadmap/CLI.md) · [Agent showcase](roadmap/10-proof.md#t04-give-visitors-a-reproducible-agent-walkthrough)
+[App conventions and sample transcript](roadmap/CONVENTIONS.md) · [Command and generator catalog](roadmap/CLI.md) · [Agent showcase](roadmap/10-proof.md#t04-give-visitors-a-reproducible-agent-walkthrough) · [Ideas outside the roadmap](IDEAS.md)
 
 [Progress and completion notes](roadmap/PROGRESS.md) link landed work to its checks and list what still needs exercising. Run `blood run tools/roadmap/main.blood -- --next` for the current count and unblocked tasks.
 
 ## Give one task to a coding agent
 
-Run `blood run tools/roadmap/main.blood -- --next` from the repository root. Pick one task from the result and use its ID in the brief. For example, to work on the native bundle experiment use the following instruction.
+Run `blood run tools/roadmap/main.blood -- --next` from the repository root. Pick one task from the result and use its ID in the brief. For example, to work on live native readers use the following instruction.
 
-> Read N02 in `roadmap/12-native.md` and verify its prerequisites. Use Blood 0.0.24 for all code, tools and tests. Reproduce the missing behavior first. Implement one tested increment at a time. Report changed paths, checks, results and per-target blockers. Keep unsupported targets open.
+> Read S07 in `roadmap/04-server.md` and verify its prerequisites. Use Blood 0.0.24 for all code, tools and tests. Reproduce the missing behavior first. Implement one tested increment at a time. Report changed paths, checks, results and per-target blockers. Keep unsupported targets open.
 
 The Markdown files are the source of truth. For a self-contained prompt, the optional Blood helper runs from the checkout root.
 
 ```sh
-blood run tools/roadmap/main.blood -- N02
+blood run tools/roadmap/main.blood -- S07
 ```
 
 Each brief supplies prerequisites, target files, ordered changes, checks, expected results and a stopping point. Ask for the changed paths and test output. Accept it only after the tests ran and the requested behavior is visible. A reported limitation stays open. Keep the accepted IDs with the work log or issue tracker.
@@ -69,9 +69,6 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] G04 · Independent apps from vamp new with local packages and a default skill
 - [x] S04 · Verified multicore HTTP execution, admission and overload
 - [x] S05 · Public invalidations after the outer transaction commits
-- [x] N01 · Target discovery, isolated builds and host execution checks
-- [x] N02 · One locked app ran from separate Linux x64 and emulated arm64 bundles.
-- [x] N03 · A generated Blood UI reader follows HTML and JSON through publication and withdrawal.
 - [x] S06 · Bounded live post stream with two real subscribers
 - [x] G05 · Nine standalone generators with checked registration and field reuse
 - [x] L03 · Bounded, redacted failures with focused reruns
@@ -161,10 +158,10 @@ The table prioritizes outcomes. Use the task's **Requires** line for exact depen
 | [H01–H11](roadmap/11-interactivity.md) | Hotwire Drive, Frames, Streams and Stimulus workflows | Ordinary HTML first; typed Blood enhancements only where the browser target proves the needed DOM operations |
 | [B01–B11](roadmap/07-services.md) | Active Job, Mailer, Mailbox, Storage, Text, fragments and HTTP caching | Test providers, durable work, private file access and visibility-aware invalidation |
 | [P01–P08](roadmap/08-delivery.md) | Instrumentation, deployment packaging, plugins, engines, upgrades and templates | A native release bundle, source-linked diagnostics and rehearsed recovery |
-| [N01–N04](roadmap/12-native.md) | One project across deployment targets | Target checks, per-platform server bundles and typed desktop and mobile readers |
 | [L01–L06](roadmap/09-agents.md) | Convention over configuration for people and tools | Predictable files, small context responses, change-aware checks and protected hand edits |
 | [T01–T06](roadmap/10-proof.md) | Test suites, CI, system tests and benchmarks | Independent acceptance, repeatable agent comparisons, local replay, maintainability handoff and optional docs tools |
 
+Native cross-target bundles, desktop windows and iOS/Android clients are outside the roadmap. They are recorded with their existing experimental code, host limits and open proof requirements in [IDEAS.md](IDEAS.md); iOS testing still requires a macOS host and remains to be completed.
 ## Product decisions to test
 
 **Use Blood throughout.** The framework, CLI, generators, applications, developer tools, browser logic, benchmarks and test harnesses must be written in Blood. HTML, CSS, SQL and data files are application assets. Keep complete HTML responses and native streaming clients working if the pinned browser target cannot provide live updates using Blood alone.
