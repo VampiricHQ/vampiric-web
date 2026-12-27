@@ -38,6 +38,15 @@ priv fn table_ddl(spec: ResourceSpec, postgres: bool) -> str {
         }
         columns.push(column)
     }
+    if spec.owned {
+        let type_name = if postgres { "BIGINT" } else { "INTEGER" }
+        columns.push("owner_id $type_name NOT NULL REFERENCES identities(id) ON DELETE RESTRICT")
+        columns.push("lock_version $type_name NOT NULL DEFAULT 1 CHECK (lock_version >= 1)")
+        columns.push(if postgres { "published BOOLEAN NOT NULL DEFAULT FALSE" } else {
+            "published INTEGER NOT NULL DEFAULT 0 CHECK (published IN (0, 1))"
+        })
+        indexes.push("CREATE INDEX ${storage_identifier("idx_${spec.names.plural}_owner")} ON $table (owner_id)")
+    }
     if !spec.key.is_empty() { columns.push("PRIMARY KEY (${key_columns(spec.key)})") }
     if spec.tuple is .Some(link) {
         let keys = key_columns(link.parts)
