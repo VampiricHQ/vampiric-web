@@ -1,0 +1,113 @@
+namespace journal
+
+/// Queue at most one response on each session task. Never wait in Exchange.handle.
+priv fn channel_send(fd: std.os.Fd, opcode: u8, payload: [u8]) -> bool needs { std.sys.Net, std.sys.Clock } {
+    if payload.len() > vamp_web.CHANNEL_MAX_BYTES { return false }
+    let tx = http.ws_encode_frame(true, opcode, payload, .None)
+    let until = http.read_deadline(std.sys.Clock.now(), 250)
+    let at = 0u64
+    while at < tx.len() && std.sys.Clock.now() < until {
+        let count = try { std.sys.Net.send_from(fd, tx, at)? } catch {
+            e => {
+                if e.kind is .WouldBlock { std.sys.Clock.sleep(std.time.millis(2)); continue }
+                return false
+            }
+        }
+        if count == 0 { return false }
+        at += count
+    }
+    at == tx.len()
+}
+
+priv fn channel_end(fd: std.os.Fd, code: u16) needs { std.sys.Net, std.sys.Clock } {
+    let _ = channel_send(fd, 8, [(code >> 8).to_u8(), (code & 255).to_u8()])
+}
+
+priv fn posts_frame(fd: std.os.Fd, frame: http.WsFrame, mut session: vamp_web.ChannelSession, mut subscribed: bool)
+    -> bool needs { std.sys.Net, std.sys.Clock, ChannelStats, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy } {
+    let command = vamp_web.channel_command(frame.payload) ?? {
+        channel_end(fd, 1007)
+        return false
+    }
+    if !session.authorize(command) || !session.delivery() {
+        channel_end(fd, 1008)
+        return false
+    }
+    if !subscribed {
+        ChannelStats.subscribe()
+        subscribed = true
+    }
+    let message = match command {
+        .Subscribe => "{\"event\":\"subscribed\"}",
+        .Refresh => "{\"event\":\"refresh\",\"path\":\"/posts\"}",
+    }
+    channel_send(fd, 1, message)
+}
+
+priv fn run_channel(queue: std.sync.Channel<ChannelJob>, move job: ChannelJob)
+    needs { std.sys.Net, std.sys.Clock, ChannelStats, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy } {
+    let ChannelJob { socket, session } = move job
+    let (fd, buffered) = http.DetachedConn.into_fd(move socket)
+    defer ChannelStats.finish()
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true) ?? return
+    let rx = move buffered
+    let limit = vamp_web.CHANNEL_MAX_BYTES + 14
+    let subscribed = false
+    defer { if subscribed { ChannelStats.unsubscribe() } }
+    let pong_due = false
+    let next = http.read_deadline(std.sys.Clock.now(), 5_000)
+    while !queue.is_closed() {
+        if rx.len() > limit { channel_end(fd, 1009); return }
+        if !session.active() { channel_end(fd, 1008); return }
+        let now = std.sys.Clock.now()
+        if now >= next {
+            if pong_due { channel_end(fd, 1001); return }
+            if !channel_send(fd, 9, "posts") { return }
+            pong_due = true
+            next = http.read_deadline(now, 2_000)
+        }
+        match http.ws_decode_frame(rx.view_of(), vamp_web.CHANNEL_MAX_BYTES) {
+            .Incomplete => {
+                if rx.len() == limit { channel_end(fd, 1009); return }
+                let room = limit - rx.len()
+                let count = try { std.sys.Net.recv_upto(fd, mut rx, room)? } catch {
+                    e => {
+                        if e.kind is .WouldBlock { std.sys.Clock.sleep(std.time.millis(5)); continue }
+                        return
+                    }
+                }
+                if count == 0 { return }
+            },
+            .TooLarge { .. } => { channel_end(fd, 1009); return },
+            .Malformed => { channel_end(fd, 1002); return },
+            .Frame { frame, consumed } => {
+                rx.consume(consumed)
+                if !frame.fin || !frame.masked || frame.opcode == 0 { channel_end(fd, 1002); return }
+                if frame.opcode == 8 { let _ = channel_send(fd, 8, frame.payload); return }
+                if frame.opcode == 9 {
+                    if !channel_send(fd, 10, frame.payload) { return }
+                    continue
+                }
+                if frame.opcode == 10 {
+                    if pong_due && frame.payload.view_of() == b"posts" {
+                        pong_due = false
+                        next = http.read_deadline(now, 5_000)
+                    }
+                    continue
+                }
+                if frame.opcode != 1 { channel_end(fd, 1003); return }
+                if !posts_frame(fd, frame, mut session, mut subscribed) { return }
+            },
+        }
+    }
+    channel_end(fd, 1001)
+}
+
+priv fn channel_worker(queue: std.sync.Channel<ChannelJob>)
+    needs { std.sys.Net, std.sys.Clock, ChannelStats, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy } {
+    loop {
+        let job = queue.recv() ?? return
+        run_channel(queue, move job)
+    }
+}

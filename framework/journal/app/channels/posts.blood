@@ -1,0 +1,154 @@
+namespace journal
+
+/// This prototype runs on a separate opt-in loopback listener. The normal server
+/// never installs this exchange. Two session tasks own all detached descriptors.
+priv const CHANNEL_LIMIT: u64 = 2
+
+priv shareable service ChannelStats {
+    fn accept()
+    fn finish()
+    fn opened() -> u64
+    fn closed() -> u64
+    fn live() -> u64
+    fn subscribe()
+    fn unsubscribe()
+    fn subscriptions() -> u64
+}
+
+priv layer LocalChannelStats: ChannelStats {
+    let total: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let done: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let topics: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn accept() { let _ = total.fetch_add(1, .AcqRel) }
+    fn finish() { let _ = done.fetch_add(1, .AcqRel) }
+    fn opened() -> u64 { total.load(.Acquire) }
+    fn closed() -> u64 { done.load(.Acquire) }
+    fn live() -> u64 {
+        let finished = done.load(.Acquire)
+        total.load(.Acquire) - finished
+    }
+    fn subscribe() { let _ = topics.fetch_add(1, .AcqRel) }
+    fn unsubscribe() { let _ = topics.fetch_sub(1, .AcqRel) }
+    fn subscriptions() -> u64 { topics.load(.Acquire) }
+}
+
+priv fn posts_handshake(req: http.Request) -> Option<http.ResponseHead> {
+    if req.method() != .Get || !req.head.upgrade || req.head.minor != 1 || req.head.chunked ||
+       req.head.content_length != 0 || !req.query().is_empty() { return .None }
+    let span = req.head.headers
+    let start = span.off.to_u64()
+    let text = http.text(req.rx.view_of(), start, start + span.len.to_u64()) ?? return .None
+    let seen: Vec<str> = []
+    for line in text.lines() {
+        if line.is_empty() { continue }
+        let header = line.split_once(":") ?? return .None
+        for name in ["Connection", "Upgrade", "Sec-WebSocket-Key", "Sec-WebSocket-Version", "Origin", "Host", "Cookie"] {
+            if !header.before.eq_ignore_ascii_case(name) { continue }
+            if seen.contains(name) { return .None }
+            seen.push(name.clone())
+        }
+    }
+    if !(req.header("Upgrade") ?? "").eq_ignore_ascii_case("websocket") ||
+       req.header("Sec-WebSocket-Version") != .Some("13") { return .None }
+    let key = req.header("Sec-WebSocket-Key") ?? return .None
+    if key.len() != 24 { return .None }
+    let nonce = std.enc.base64_decode_vec(key, .Standard) ?? return .None
+    if nonce.len() != 16 || std.enc.base64_str(nonce, .Standard) != key { return .None }
+    let head = http.ResponseHead.new(101)
+    head = head.with_header("Connection", "Upgrade") ?? return .None
+    head = head.with_header("Upgrade", "websocket") ?? return .None
+    head = head.with_header("Sec-WebSocket-Accept", http.websocket_accept_key(key)) ?? return .None
+    .Some(head)
+}
+
+priv linear struct ChannelJob {
+    socket: http.DetachedConn
+    session: vamp_web.ChannelSession
+}
+
+priv struct ChannelSlots { waiting: Map<u32, vamp_web.ChannelSession> = Map.new() }
+
+priv fn release_slots(move slots: std.sync.Mutex<ChannelSlots>) {
+    let _ = std.sync.Mutex.into_inner<ChannelSlots>(move slots)
+}
+
+priv fn close_job(move job: ChannelJob) needs { std.sys.Net, ChannelStats } {
+    let ChannelJob { socket, .. } = move job
+    http.DetachedConn.close(move socket)
+    ChannelStats.finish()
+}
+
+priv layer PostsChannel(host: str, queue: std.sync.Channel<ChannelJob>): http.Exchange
+    needs { http.Exchange, std.sys.Net, ChannelStats, vamp_web.Sessions, vamp_web.AccessPolicy, vamp_web.Identities } {
+    // One handoff per reactor slot. A failed 101 flush has no on_close callback,
+    // so replace its entry on slot reuse. A generation tag prevents stale handoffs.
+    let slots: std.sync.Mutex<ChannelSlots> = std.sync.Mutex.new(ChannelSlots {})
+    defer release_slots(move slots)
+
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        http.Exchange.routes(mut router)?
+        register_posts_channel(mut router)?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id != POSTS_CHANNEL { return http.Exchange.handle(meta, mut req, body) }
+        let head = posts_handshake(req) ?? return .Reply(http.Response.status(400))
+        if req.header("Host") != .Some(host.clone()) || req.header("Origin") != .Some("http://$host") {
+            return .Reply(http.Response.status(403))
+        }
+        let cookie = vamp_web.session_handle(req.header("Cookie") ?? "") ?? return .Reply(http.Response.status(403))
+        let handle = cookie ?? return .Reply(http.Response.status(403))
+        let session = vamp_web.channel_open(handle) ?? return .Reply(http.Response.status(403))
+        if queue.is_closed() || ChannelStats.live() >= CHANNEL_LIMIT { return .Reply(http.Response.status(503)) }
+        std.sync.Mutex.with<ChannelSlots, ()>(slots, |mut pending: ChannelSlots| {
+            let _ = pending.waiting.put(meta.conn_id.slot, session.clone())
+        })
+        .Upgrade { head, flight: http.FlightId.new(meta.conn_id.raw()) }
+    }
+
+    fn on_upgrade(meta: http.RequestMeta, flight: http.FlightId, move socket: http.DetachedConn) -> Option<http.DetachedConn> {
+        if meta.route_id != POSTS_CHANNEL { return http.Exchange.on_upgrade(meta, flight, move socket) }
+        let session = std.sync.Mutex.with<ChannelSlots, Option<vamp_web.ChannelSession>>(slots, |mut pending: ChannelSlots| {
+            pending.waiting.remove(meta.conn_id.slot)
+        })
+        if socket.id() != meta.conn_id || flight.raw() != meta.conn_id.raw() ||
+           ChannelStats.live() >= CHANNEL_LIMIT || session is .None { return .Some(move socket) }
+        let ticket = session ?? return .Some(move socket)
+        let job = ChannelJob { socket: move socket, session: ticket }
+        ChannelStats.accept()
+        match queue.try_send(move job) {
+            .Ok(_) => (),
+            .Err(.Full { item }) => close_job(move item),
+            .Err(.Closed { item }) => close_job(move item),
+        }
+        .None
+    }
+
+    ..
+}
+
+priv fn serve_posts_channels(move server: http.BoundServer, signals: std.sys.SignalWatcher)
+    needs { sql.Db, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio,
+            std.tasks.Tasks, http.WorkerLane, http.Ticker, http.SseHub, http.PipeLane,
+            vamp_web.Events, vamp_server.StreamStats, ChannelStats,
+            vamp_web.Sessions, vamp_web.AccessPolicy, vamp_web.Identities }
+    fails { std.sys.IoError, http.RouteConflict } {
+    let queue = std.sync.Channel.new<ChannelJob>(CHANNEL_LIMIT)
+    defer {
+        for job in move std.sync.Channel.into_vec(move queue) { close_job(move job) }
+    }
+    let handle = server.handle()
+    defer handle.release()
+    let host = "127.0.0.1:${handle.port()}"
+    scope {
+        let one = fork { channel_worker(queue) }
+        let two = fork { channel_worker(queue) }
+        defer std.tasks.Task.join_ok(move one)
+        defer std.tasks.Task.join_ok(move two)
+        defer queue.close()
+        provide { Journal(.{ events: .Some(.{}) }), http.Exchange.FromApp,
+                  vamp_server.Stream(POSTS_EVENTS, POSTS_TOPIC, .{}), PostsChannel(host, queue) } {
+            vamp_server.serve(move server, signals)?
+        }
+    }
+}
