@@ -78,12 +78,17 @@ priv fn compiler_issue(app: Project, message: str, verbose: bool = false) -> Dia
     let issue = Diagnostic { code, message: label, compiler_code: tag, field }
     if verbose && !issue.compiler_code.is_empty() {
         let stage = line.split(" ")[0]
-        if stage == "[load]" || stage == "[check]" || stage == "[access]" {
+        if stage == "[load]" || stage == "[check]" || stage == "[access]" || stage == "[expand]" {
             issue.evidence = "$stage rejected ${issue.compiler_code}"
         }
     }
-    let .Ok(position) = try line.rsplit_once(" at ") else { return issue }
-    let .Ok(col) = try position.after.rsplit_once(":") else { return issue }
+    let location = if issue.compiler_code == "derive_attr" {
+        let suffix = line.rsplit_once(" (in ") ?? return issue
+        suffix.after.strip_suffix(")") ?? return issue
+    } else {
+        (line.rsplit_once(" at ") ?? return issue).after
+    }
+    let .Ok(col) = try location.rsplit_once(":") else { return issue }
     let .Ok(row) = try col.before.rsplit_once(":") else { return issue }
     let n = std.num.parse_u64(row.after) ?? 0
     let c = std.num.parse_u64(col.after.split(" ")[0]) ?? 0
@@ -167,6 +172,9 @@ priv fn stale_field(tag: str, line: str) -> str {
     let field = if tag == "unknown_field" {
         let start = line.split_once("unknown_field: no `") ?? return ""
         (start.after.split_once("` field on ") ?? return "").before.clone()
+    } else if tag == "derive_attr" {
+        let start = line.split_once("derive_attr: ") ?? return ""
+        (start.after.split_once(": ") ?? return "").before.clone()
     } else if tag == "extra_struct_field" || tag == "unbound_field" {
         let start = line.split_once("$tag: ") ?? return ""
         start.after.split(" ")[0].clone()
