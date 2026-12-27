@@ -1,0 +1,117 @@
+namespace vamp_server
+
+priv fn install_export() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([
+        sql.Migration { version: 1, name: "queue", up: vamp_web.job_schema(false) },
+        sql.Migration { version: 2, name: "checkpoints", up: vamp_web.checkpoint_schema() },
+    ])?
+    let _ = sql"CREATE TABLE exported (job_id BIGINT, cursor BIGINT, PRIMARY KEY(job_id, cursor))".exec()?
+}
+
+priv fn export_batch(lease: JobLease, now: i64, rollback: bool, version: i64 = 1) -> bool
+    needs { sql.Db } fails { sql.Error } {
+    let flow = vamp_web.Workflow { version, steps: [.{ name: "export", batch_size: 1 }] }
+    sql.tx_write(|mut tx: sql.Tx| -> bool {
+        let access = begin_batch(tx, lease, flow, now)?
+        let .Ready(batch) = access else { return false }
+        let _ = tx.exec(sql"INSERT INTO exported (job_id, cursor) VALUES (${lease.id}, ${batch.cursor})")?
+        save_batch(tx, lease, flow, batch, 1, batch.cursor == 2, now)?
+        if rollback { fail sql.Error.Transaction }
+        true
+    })?
+}
+
+test "an interruption on either side of the second commit yields exactly three local exports" {
+    for before in [true, false] {
+        provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+            install_export()?
+            let _ = enqueue(test_job_kinds(), test_job())?
+            let first = claim_job("default", 100)? ?? fail sql.Error.NotFound
+            assert export_batch(first, 100, false)?
+            if before {
+                assert (try export_batch(first, 101, true)) is .Err(.Transaction)
+            } else { assert export_batch(first, 101, false)? }
+            let count = if before { 1i64 } else { 2i64 }
+            assert sql"SELECT COUNT(*) FROM exported".scalar<i64>()? == count
+            assert sql"SELECT cursor FROM vamp_checkpoints".scalar<i64>()? == count
+            let retry = claim_job("default", 160)? ?? fail sql.Error.NotFound
+            assert (try export_batch(first, 160, false)) is .Err(.Transaction)
+            if before { assert export_batch(retry, 160, false)? }
+            assert export_batch(retry, 161, false)?
+            assert !export_batch(retry, 162, false)?
+            assert sql"SELECT COUNT(*) FROM exported".scalar<i64>()? == 3
+            assert sql"SELECT SUM(cursor) FROM exported".scalar<i64>()? == 3
+            assert finish_job(retry, .Complete, 162)?
+        }
+    }
+}
+
+test "an incompatible version parks the job before it can repeat a batch" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+        install_export()?
+        let _ = enqueue(test_job_kinds(), test_job())?
+        let lease = claim_job("default", 100)? ?? fail sql.Error.NotFound
+        assert export_batch(lease, 100, false)?
+        assert !export_batch(lease, 102, false, 2)?
+        let rows = list_jobs("default")?
+        assert rows[0].state == "parked" && rows[0].last_error_code == .Some("workflow_changed")
+        assert sql"SELECT COUNT(*) FROM exported".scalar<i64>()? == 1
+    }
+}
+
+test "only committed progress resets the attempts counter and returns a live job to its queue" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+        install_export()?
+        let _ = enqueue(test_job_kinds(), test_job())?
+        let flow = vamp_web.Workflow { version: 1, steps: [.{ name: "prepare", batch_size: 2 }, .{ name: "finish", batch_size: 2 }] }
+        for index in 0..2u64 {
+            let lease = claim_job("default", 100, attempts: 1)? ?? fail sql.Error.NotFound
+            assert lease.attempts == 1
+            let done = sql.tx_write(|mut tx: sql.Tx| -> bool {
+                let .Ready(batch) = begin_batch(tx, lease, flow, 100)? else { fail sql.Error.Transaction }
+                assert batch.position == index && batch.cursor == 0
+                finish_batch(tx, lease, flow, batch, 2, true, 100)?
+            })?
+            assert done == (index == 1)
+            assert finish_job(lease, .Complete, 101)? == done
+        }
+        assert claim_job("default", 102)? is .None
+    }
+}
+
+test "a stale cursor or expired lease cannot commit even with a valid batch shape" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+        install_export()?
+        let _ = enqueue(test_job_kinds(), test_job())?
+        let lease = claim_job("default", 100)? ?? fail sql.Error.NotFound
+        let flow = vamp_web.Workflow { version: 1, steps: [.{ name: "export", batch_size: 1 }] }
+        let stale = flow.batch(.None)?
+        assert export_batch(lease, 100, false)?
+        for expire in [false, true] {
+            let result = try sql.tx_write(|mut tx: sql.Tx| -> bool {
+                let .Ready(batch) = begin_batch(tx, lease, flow, 101)? else { fail sql.Error.Transaction }
+                let _ = tx.exec(sql"INSERT INTO exported VALUES (${lease.id}, 1)")?
+                if expire { save_batch(tx, lease, flow, batch, 1, false, 160)? }
+                else { save_batch(tx, lease, flow, stale, 1, false, 101)? }
+                true
+            })
+            assert result is .Err(sql.Error.Transaction)
+            assert sql"SELECT COUNT(*) FROM exported".scalar<i64>()? == 1
+            assert sql"SELECT cursor FROM vamp_checkpoints".scalar<i64>()? == 1
+        }
+    }
+}
+
+test "renaming the saved step parks the row without running application code" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+        install_export()?
+        let _ = enqueue(test_job_kinds(), test_job())?
+        let lease = claim_job("default", 100)? ?? fail sql.Error.NotFound
+        assert export_batch(lease, 100, false)?
+        let flow = vamp_web.Workflow { version: 1, steps: [.{ name: "renamed", batch_size: 1 }] }
+        let result = sql.tx_write(|mut tx: sql.Tx| -> BatchAccess { begin_batch(tx, lease, flow, 102)? })?
+        assert result is .Parked
+        assert !finish_job(lease, .Complete, 102)?
+        assert list_jobs("default")?[0].state == "parked"
+    }
+}

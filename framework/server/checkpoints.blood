@@ -1,0 +1,65 @@
+namespace vamp_server
+
+pub enum BatchAccess { Ready(vamp_web.JobBatch), Done, Parked }
+
+@derive(sql.Row)
+priv struct WorkflowRow {
+    workflow_version: i64
+    step_position: i64
+    step_name: str
+    cursor: i64
+    complete: i64
+}
+
+/// A stale worker cannot load, mutate or park a replacement's workflow.
+pub fn begin_batch(tx: sql.Tx, lease: JobLease, flow: vamp_web.Workflow, now: i64) -> BatchAccess
+    needs { sql.Db } fails { sql.Error } {
+    if !owns_job(tx, lease, now)? { fail sql.Error.Transaction }
+    let row = tx.query_opt<WorkflowRow>(sql"SELECT workflow_version, step_position, step_name, cursor, complete
+        FROM vamp_checkpoints WHERE job_id = ${lease.id}")?
+    let saved: Option<vamp_web.JobCheckpoint> = .None
+    if row is .Some(item) {
+        saved = .Some(.{ version: item.workflow_version, position: item.step_position.to_u64(),
+            step: item.step_name.clone(), cursor: item.cursor, complete: item.complete == 1 })
+    }
+    match try flow.batch(saved) {
+        .Ok(batch) => .Ready(batch.clone()),
+        .Err(.Done) => .Done,
+        .Err(_) => {
+            let changed = tx.exec(sql"UPDATE vamp_jobs SET state = 'parked', last_error_code = 'workflow_changed',
+                lease_token = NULL, lease_expires_at = NULL WHERE id = ${lease.id}
+                AND state = 'running' AND lease_token = ${lease.token} AND lease_expires_at > $now")?
+            if changed != 1 { fail sql.Error.Transaction }
+            .Parked
+        },
+    }
+}
+
+/// Propagate any error to roll back the entire application transaction, including its local writes.
+pub fn save_batch(tx: sql.Tx, lease: JobLease, flow: vamp_web.Workflow, batch: vamp_web.JobBatch,
+    processed: i64, end_of_step: bool, now: i64) needs { sql.Db } fails { sql.Error } {
+    let .Ready(expected) = begin_batch(tx, lease, flow, now)? else { fail sql.Error.Transaction }
+    if expected != batch { fail sql.Error.Transaction }
+    let next = flow.after(expected, processed, end_of_step) ?? fail sql.Error.Usage
+    let position = next.position.to_i64()
+    let complete = if next.complete { 1i64 } else { 0i64 }
+    let _ = tx.exec(sql"INSERT INTO vamp_checkpoints(job_id, workflow_version, step_position, step_name, cursor, complete)
+        VALUES (${lease.id}, ${next.version}, $position, ${next.step}, ${next.cursor}, $complete)
+        ON CONFLICT(job_id) DO UPDATE SET workflow_version = excluded.workflow_version,
+        step_position = excluded.step_position, step_name = excluded.step_name,
+        cursor = excluded.cursor, complete = excluded.complete")?
+}
+
+/// Generated workers release the job between batches. A successful batch begins
+/// a fresh retry budget. The final batch leaves the lease for ordinary acknowledgement.
+pub fn finish_batch(tx: sql.Tx, lease: JobLease, flow: vamp_web.Workflow, batch: vamp_web.JobBatch,
+    processed: i64, end_of_step: bool, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    save_batch(tx, lease, flow, batch, processed, end_of_step, now)?
+    let next = flow.after(batch, processed, end_of_step) ?? fail sql.Error.Usage
+    if next.complete { return true }
+    let released = tx.exec(sql"UPDATE vamp_jobs SET state = 'ready', due_at = $now, attempts = 0,
+        lease_token = NULL, lease_expires_at = NULL, last_error_code = NULL WHERE id = ${lease.id}
+        AND state = 'running' AND lease_token = ${lease.token} AND lease_expires_at > $now")?
+    if released != 1 { fail sql.Error.Transaction }
+    false
+}

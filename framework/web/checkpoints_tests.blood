@@ -1,0 +1,40 @@
+namespace vamp_web
+
+priv fn export_flow() -> Workflow {
+    Workflow { version: 2, steps: [.{ name: "read", batch_size: 10 }, .{ name: "ship", batch_size: 4 }] }
+}
+
+test "a checkpoint names a stable step and the next cursor in that step" {
+    let flow = export_flow()
+    let begin = flow.batch(.None)?
+    assert begin.step == "read" && begin.cursor == 0 && begin.limit == 10
+    assert begin.key(7) == flow.batch(.None)?.key(7)
+    let first = flow.after(begin, 10, false)?
+    let next = flow.batch(.Some(first))?
+    assert next.cursor == 10 && next.key(7) != begin.key(7)
+    let finished = flow.after(next, 1, true)?
+    let send = flow.batch(.Some(finished))?
+    assert send.step == "ship" && send.cursor == 0 && send.limit == 4
+    let done = flow.after(send, 0, true)?
+    assert done.complete && (try flow.batch(.Some(done))) is .Err(.Done)
+}
+
+test "changed definitions, invalid batches and duplicate step names are rejected" {
+    let flow = export_flow()
+    let first = flow.batch(.None)?
+    assert (try flow.after(first, 11, false)) is .Err(.Bounds)
+    assert (try flow.after(first, 0, false)) is .Err(.Bounds)
+    let record = flow.after(first, 5, false)?
+    flow.version = 3
+    assert (try flow.batch(.Some(record.clone()))) is .Err(.Version)
+    flow.version = 2
+    flow.steps[0].name = "renamed"
+    assert (try flow.batch(.Some(record))) is .Err(.Step)
+    flow.steps[0].name = "ship"
+    assert (try flow.batch(.None)) is .Err(.Step)
+    flow.steps[0].name = "read"
+    flow.steps[0].batch_size = 0
+    assert (try flow.batch(.None)) is .Err(.Bounds)
+    flow.steps[0].batch_size = 1001
+    assert (try flow.batch(.None)) is .Err(.Bounds)
+}
