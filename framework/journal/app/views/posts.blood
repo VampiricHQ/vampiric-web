@@ -3,50 +3,59 @@ namespace journal
 priv fn post_frame(id: i64) -> vamp_web.Frame { .Record("post", id) }
 priv fn post_editor_frame() -> vamp_web.Frame { .Named("post_editor") }
 
-priv fn render_posts(posts: [Post], hint: Option<str>) -> http.Response needs { vamp_web.AssetUrls } {
+priv fn render_posts(posts: [Post], hint: Option<str>) -> http.Response needs { vamp_web.AssetUrls, vamp_web.CurrentLocale } {
+    let messages = post_catalog()
     let rows: Vec<html.Html> = []
     for post in posts {
         rows.push(journal_link("/posts/${post.id}", post.title, post_frame(post.id)))
     }
-    let list = journal_list("Posts", "No published posts yet.", rows)
+    let title = label(messages, "posts.title")
+    let list = journal_list(title, label(messages, "posts.empty"), rows)
+    let count = messages.plural("posts", posts.len()) ?? return http.Response.status(500)
     let content = html"""
         $list
-        <a class="link underline-offset-4" href="/posts">Refresh</a>
+        <p class="mb-6 text-sm text-base-content/70">$count</p>
+        <a class="link underline-offset-4" href="/posts">${label(messages, "posts.refresh")}</a>
         """
-    framed_page("Posts", .Named("posts"), hint, content, 200)
+    framed_page(title, .Named("posts"), hint, content, 200, .Some(messages.locale))
 }
 
-priv fn render_post(post: Post, hint: Option<str>, can_edit: bool) -> http.Response needs { vamp_web.AssetUrls } {
-    let entry = journal_article(post.title, post.body, href: "/posts", label: "All posts")
+priv fn render_post(post: Post, hint: Option<str>, can_edit: bool) -> http.Response needs { vamp_web.AssetUrls, vamp_web.CurrentLocale } {
+    let messages = post_catalog()
+    let entry = journal_article(post.title, post.body, href: "/posts", label: label(messages, "posts.back"))
     let article = html"""
         $entry
-        <a class="link underline-offset-4" href="/posts/${post.id}">Refresh</a>
+        <a class="link underline-offset-4" href="/posts/${post.id}">${label(messages, "posts.refresh")}</a>
         """
     let target = post_frame(post.id)
-    if !can_edit { return framed_page(post.title, target, hint, article, 200) }
+    if !can_edit { return framed_page(post.title, target, hint, article, 200, .Some(messages.locale)) }
     let local = html"""
         $article
-        <a class="link underline-offset-4" href="/editor/posts/${post.id}/edit" data-vamp-target="${post_editor_frame().id()}">Edit</a>
+        <a class="link underline-offset-4" href="/editor/posts/${post.id}/edit" data-vamp-target="${post_editor_frame().id()}">${label(messages, "posts.edit")}</a>
         """
-    framed_page(post.title, target, hint, local, 200).with_header("Cache-Control", "no-store")
+    framed_page(post.title, target, hint, local, 200, .Some(messages.locale)).with_header("Cache-Control", "no-store")
 }
 
-priv fn draft_form(id: Option<i64>, draft: Draft, token: str, published: bool, invalid: bool, hint: Option<str>) -> http.Response needs { vamp_web.AssetUrls } {
+priv fn draft_form(id: Option<i64>, draft: Draft, token: str, published: bool, invalid: bool, hint: Option<str>) -> http.Response
+    needs { vamp_web.AssetUrls, vamp_web.CurrentLocale, std.sys.Clock } {
+    let messages = post_catalog()
     let action = match id {
         .None => "/editor/posts",
         .Some(key) => "/editor/posts/$key",
     }
     let change = if published { "$action/withdraw" } else { "$action/publish" }
-    let label = if published { "Return to drafts" } else { "Publish saved draft" }
+    let change_label = label(messages, if published { "editor.withdraw" } else { "editor.publish" })
     let form = TextForm {
-        heading: if id is .Some { "Edit post" } else { "New post" },
-        legend: "Post content",
+        heading: label(messages, if id is .Some { "editor.edit" } else { "editor.new" }),
+        legend: label(messages, "editor.content"),
         action,
-        submit: "Save as draft",
+        submit: label(messages, "editor.save"),
         back: "/posts",
-        back_label: "All posts",
+        back_label: label(messages, "posts.back"),
         target: .Some(post_editor_frame()),
-        transition: if id is .Some { .Some((change, label)) } else { .None },
+        transition: if id is .Some { .Some((change, change_label)) } else { .None },
+        today: messages.translate("editor.today", .Date(std.time.utc(std.sys.Clock.wall()))) ?? return http.Response.status(500),
+        messages: .Some(messages),
     }
     text_form(form, draft.title, draft.body, token, invalid, hint)
 }

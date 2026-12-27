@@ -161,3 +161,23 @@ the declared JSON contract without opening the database. Compare intentional
 public changes with [the v1 fixture](test/fixtures/posts_api_v1.json).
 Run `blood test --engine native journal/test/posts_api_tests.blood` for
 publication, pagination, rejection, contract and real-listener coverage.
+
+## Localized posts
+
+The post list, detail and local editor use English or French. A request
+can select `Vamp-Locale: fr` directly or negotiate with
+`Accept-Language: fr-CA, en;q=0.5`. The explicit header wins. A malformed
+explicit selection receives 400. Requests without a supported preference
+use English. The application chooses the provider separately for each
+request, including requests running on workers.
+
+Check the `Content-Language` and `Vary` headers on an HTML page or a frame.
+The editor shows the date in UTC and reports validation errors in the same
+language as the controls. The action paths and submitted field names stay
+stable. Page content, author-written titles and JSON records are unchanged.
+
+Edit [the declared keys](config/locales/catalog.blood),
+[English](config/locales/en.blood) and [French](config/locales/fr.blood)
+together. Run `vamp locales check` in the journal directory. From the framework
+workspace run `blood test --engine native journal/test/locale_tests.blood`
+to exercise simultaneous requests and a rejected edit with escaped input.

@@ -1,0 +1,43 @@
+namespace journal
+
+priv fn form_probe(language: str) -> bool needs { http.App } {
+    let response = http.call(.Get, "/editor/posts/new", "${LOCAL_HOST}Accept-Language: $language\r\n")
+    let page = std.bytes.to_str(response.body.as_bytes()) ?? return false
+    if !response.headers.contains("Content-Language: $language") || !response.headers.contains("Vary: Vamp-Frame, Accept-Language, Vamp-Locale") { return false }
+    if !page.contains("lang=\"$language\"") { return false }
+    if language == "fr" { return page.contains("Titre") && page.contains("01/01/1970") && !page.contains(">Title<") }
+    page.contains(">Title<") && page.contains("1970-01-01") && !page.contains("Titre")
+}
+
+test "independent journal requests see the same fixed instant through their own locale" {
+    provide { std.tasks.PoolTasks } {
+        scope {
+            let english = fork { provide { TestDatabase, Journal(editor_fixture()) } { form_probe("en") } }
+            let french = fork { provide { TestDatabase, Journal(editor_fixture()) } { form_probe("fr") } }
+            let en = std.tasks.Task.join(move english)
+            let fr = std.tasks.Task.join(move french)
+            assert en is .Ok(true) && fr is .Ok(true)
+        }
+    }
+}
+
+test "the localized editor keeps user text escaped and the query and route keys stable" {
+    provide { TestDatabase, Journal(editor_fixture()) } {
+        seed_posts(false)?
+        let headers = "${FORM_HEADERS}Accept-Language: en\r\nVamp-Locale: fr\r\n"
+        let response = http.call(.Post, "/editor/posts", headers, "title=&body=%3Ci%3Ex%3C%2Fi%3E&token=test-token")
+        assert response.status == 422 && response.headers.contains("Content-Language: fr")
+        let text = editor_text(move response)
+        assert text.contains("Saisissez un titre.") && text.contains("href=\"#title\"")
+        assert text.contains("&lt;i&gt;x&lt;/i&gt;") && !text.contains("<i>x</i>")
+        assert text.contains("name=\"title\"") && text.contains("action=\"/editor/posts\"")
+        assert http.call(.Get, "/posts", "Vamp-Locale: unknown\r\n").status == 400
+        let _ = publish_post(42)?
+        let list = http.call(.Get, "/posts", "Accept-Language: fr-CA\r\n")
+        assert list.headers.contains("Content-Language: fr")
+        assert std.bytes.to_str(list.body.as_bytes())?.contains("1 article")
+        assert reader("/posts", 200).contains("1 post")
+        let info = app_metadata(.None)?
+        assert info.locales is .Some(report) && report.issues.is_empty() && report.locales == ["en", "fr"]
+    }
+}

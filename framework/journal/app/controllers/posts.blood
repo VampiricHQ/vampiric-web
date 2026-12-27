@@ -1,6 +1,6 @@
 namespace journal
 
-priv fn posts_index(hint: Option<str>) -> http.Response needs { Store, vamp_web.AssetUrls } {
+priv fn posts_index(hint: Option<str>) -> http.Response needs { Store, vamp_web.AssetUrls, vamp_web.CurrentLocale } {
     match (try Store.query(.Posts(.None))) {
         .Ok(.Posts(rows)) => render_posts(rows, hint),
         .Err(err) => read_failure(err),
@@ -8,7 +8,7 @@ priv fn posts_index(hint: Option<str>) -> http.Response needs { Store, vamp_web.
     }
 }
 
-priv fn posts_show(segment: str, hint: Option<str>, can_edit: bool) -> http.Response needs { Store, vamp_web.AssetUrls } {
+priv fn posts_show(segment: str, hint: Option<str>, can_edit: bool) -> http.Response needs { Store, vamp_web.AssetUrls, vamp_web.CurrentLocale } {
     let id = vamp_web.positive_id(segment) ?? return error_page(404)
     match (try Store.query(.Posts(.Some(id)))) {
         .Ok(.Posts(rows)) => {
@@ -20,7 +20,7 @@ priv fn posts_show(segment: str, hint: Option<str>, can_edit: bool) -> http.Resp
     }
 }
 
-priv fn posts_edit(id: i64, token: str, hint: Option<str>) -> http.Response needs { Store, vamp_web.AssetUrls } {
+priv fn posts_edit(id: i64, token: str, hint: Option<str>) -> http.Response needs { Store, vamp_web.AssetUrls, vamp_web.CurrentLocale, std.sys.Clock } {
     match (try Store.query(.PostForEditor(id))) {
         .Ok(.Post(row)) => {
             let draft = Draft { title: row.title, body: row.body }
@@ -46,7 +46,7 @@ priv fn posts_transition(route_id: u32, key: i64) -> http.Response needs { Store
     }
 }
 
-priv fn save_editor_draft(id: Option<i64>, draft: Draft, token: str, hint: Option<str>) -> http.Response needs { Store, vamp_web.AssetUrls } {
+priv fn save_editor_draft(id: Option<i64>, draft: Draft, token: str, hint: Option<str>) -> http.Response needs { Store, vamp_web.AssetUrls, vamp_web.CurrentLocale, std.sys.Clock } {
     match (try Store.query(.SavePost { id, draft: draft.clone() })) {
         .Ok(.Post(row)) => redirect_to_edit(row.id),
         .Ok(.BlankTitle) => draft_form(id, draft, token, false, true, hint),

@@ -43,3 +43,11 @@ test "only declared checkboxes can be absent and the allowlist itself must be un
     assert (try checked_fields([("title", "x"), ("other", "y")], ["title", "title"])) is .Err(.Invalid)
     assert (try checked_fields([], names, ["unknown"])) is .Err(.Invalid)
 }
+
+test "layout language and validation text remain typed and escaped" {
+    let page = page_layout("Actualités", "Journal", html"<h1>Titre</h1>", "/assets/vamp.css", .Fr)?
+    assert page.as_str().contains("lang=\"fr\"")
+    let summary = error_summary("title", "Titre", "Vérifiez <ici> & corrigez.")?
+    assert summary.as_str().contains("Vérifiez &lt;ici&gt; &amp; corrigez.")
+    assert summary.as_str().contains("href=\"#title\"")
+}
