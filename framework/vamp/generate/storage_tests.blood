@@ -34,3 +34,29 @@ test "a default-only model inserts defaults without an invalid empty update" {
     assert !source.contains("input.active")
     assert migration_source("garden", spec, "003").contains("create_people_003")
 }
+
+test "one generated reader scope and a bounded, ordered window govern all reads" {
+    let spec = parse_resource(["Post", "order:str", "published:bool=false"])?
+    let source = model_source("garden", spec)
+    assert source.count("sql\"1 = 0\"") == 1
+    assert source.contains("fn visible_posts_scope(")
+    assert source.contains("fn count_visible_posts()")
+    assert source.contains("fn page_visible_posts(")
+    assert source.contains("if !window.valid()")
+    assert source.contains(r#"ORDER BY \"order\" DESC, id"#)
+    assert source.contains("LIMIT $${window.limit} OFFSET $${window.offset}")
+}
+
+test "generated models validate before transactions and defer notifications until commit" {
+    let spec = parse_resource(["Post", "title:str", "published:bool=false"])?
+    let source = model_source("garden", spec)
+    assert source.contains("fn validate_post(id: Option<i64>, input: PostInput) fails { PostError }")
+    assert source.contains("validate_post(id, input)?\n    let (row, pending) = sql.tx_write")
+    assert source.contains("provide { sql.InTx(tx.id()) }")
+    assert source.contains("before != visible_posts(.Some(row.id))?")
+    assert source.contains("pending.dispatch()")
+    let tests = model_test_source(RenderContext { app: "garden" }, spec)
+    assert tests.contains("validate_post(.Some(0)")
+    assert tests.contains("count_visible_posts()?")
+    assert tests.contains("sql.Error.Transaction")
+}
