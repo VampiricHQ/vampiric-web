@@ -355,6 +355,10 @@ priv fn execute_tool(tool: ToolRequest) -> Reply needs { std.sys.Env, std.sys.Fs
             ToolRunner.run(test_command(app, args, tool.options.parallel ?? 0, false))?
         } else { run_blood(app, args)? }
         let result = adapt_report(app, tool.name, child, options)
+        if result.body.ok && tool.name == "check" && std.sys.Fs.exists("${app.root}/app/engines")? {
+            let mounted = execute_inspect(InspectRequest { name: "routes" })
+            if !mounted.body.ok { return failure("check", Diagnostic { code: "VAMP_ENGINE_MOUNT", message: "Check engine prefixes, helper names and host route declarations.", path: .Some("config/routes.blood") }) }
+        }
         if tool.name == "test" && !result.body.ok && tool.options.path is .Some(file) && file.ends_with(".blood") {
             let source: Option<str> = try manifest_text(std.path.join(app.root, file))
             if source is .Some(text) { attach_test_locations(app, file, text, mut result) }

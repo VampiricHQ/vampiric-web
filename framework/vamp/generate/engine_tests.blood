@@ -1,0 +1,59 @@
+namespace vamp
+
+test "generate engine records one mount, a separate handler, typed reader and movable service" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        for file in bundled_app("blog") {
+            if file.path == "config/routes.blood" { std.sys.write_text("/project/config/routes.blood", file.content)? }
+        }
+        let req = GenerationRequest { name: "generate engine", args: ["Reports"], dry_run: true }
+        let preview = execute_generation("/project", generators(), req)
+        assert preview.body.ok && preview.body.data.summary.contains("GET /reports")
+        let path = "/project/app/engines/reports"
+        assert !std.sys.Fs.exists(path)?
+        req.dry_run = false
+        let actual = execute_generation("/project", generators(), req)
+        assert actual.body == preview.body
+        let registration = std.sys.Fs.read_text("/project/config/routes.blood")?
+        assert registration.count("resources.push(reports_engine_routes())") == 1
+        assert registration.count("reports_engine_handle(req, action)") == 1
+        let mount = std.sys.Fs.read_text("$path/routes.blood")?
+        assert mount.count("\"/reports\"") == 1 && mount.contains("reports_engine")
+        assert std.sys.Fs.read_text("$path/controller.blood")?.contains("vamp_server.api_guard")
+        assert std.sys.Fs.read_text("$path/view.blood")?.contains("html")
+        assert std.sys.Fs.read_text("$path/model.blood")?.contains("struct ReportsEngineItem")
+        assert std.sys.Fs.read_text("$path/engine_tests.blood")?.contains("Client")
+        assert execute_generation("/project", generators(), req).body.ok
+        let batch = registered_batch("/project", "blog", DestroyRequest { kind: "engine", record: "Reports", dry_run: true })?
+        assert inverse_batch("/project", batch)?.plan.edits.len() == 7
+        std.sys.write_text("$path/routes.blood", mount.replace("/reports", "/weekly"))?
+        assert !execute_generation("/project", generators(), req).body.ok
+    }
+}
+
+test "engine accepts one name and refuses invalid or occupied host registrations before writing" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        for file in bundled_app("blog") {
+            if file.path == "config/routes.blood" { std.sys.write_text("/project/config/routes.blood", file.content)? }
+        }
+        let invalid: Vec<Vec<str>> = [[], ["Reports", "title:str"], ["../Reports"], ["Reports", "--plural", "other"]]
+        for args in invalid {
+            assert !execute_generation("/project", generators(), .{ name: "generate engine", args: args.clone(), dry_run: false }).body.ok
+        }
+        let resource = GenerationRequest { name: "generate scaffold", args: ["Report", "title:str"], dry_run: false }
+        assert execute_generation("/project", generators(), resource).body.ok
+        let request = GenerationRequest { name: "generate engine", args: ["Reports"], dry_run: false }
+        assert !execute_generation("/project", generators(), request).body.ok
+        assert !std.sys.Fs.exists("/project/app/engines")?
+    }
+}
+
+test "a pre-engine host gets an actionable conflict before any generated source is written" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        let result = execute_generation("/project", generators(), .{ name: "generate engine", args: ["Reports"], dry_run: false })
+        assert !result.body.ok && result.body.errors[0].path == .Some("config/routes.blood")
+        assert !std.sys.Fs.exists("/project/app/engines")?
+    }
+}
