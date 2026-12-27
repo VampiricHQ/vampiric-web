@@ -1,0 +1,35 @@
+namespace vamp_server
+
+@derive(sql.Row, Copy)
+priv struct ScheduleRow { last_slot: i64 }
+
+/// Take the row lock before reading its cursor, even on concurrent first dispatch.
+pub fn tick_jobs(kinds: [vamp_web.JobKind], rules: [vamp_web.Schedule], now: i64) -> vamp_web.JobReport
+    needs { sql.Db, vamp_web.Events } fails { sql.Error, vamp_web.JobIssue, vamp_web.ScheduleIssue } {
+    vamp_web.validate_schedules(kinds, rules)?
+    if now < 0 { fail vamp_web.ScheduleIssue.Start }
+    if rules.is_empty() { return vamp_web.JobReport {} }
+    let (report, changes) = sql.tx_write(|mut tx: sql.Tx| -> (vamp_web.JobReport, vamp_web.PendingChanges) {
+        let result = vamp_web.JobReport {}
+        let pending = vamp_web.PendingChanges {}
+        for rule in rules {
+            if rule.start > now { continue }
+            let name = rule.name
+            let prior = tx.returning_opt<ScheduleRow>(sql"INSERT INTO vamp_schedules(name, last_slot) VALUES ($name, -1)
+                ON CONFLICT(name) DO UPDATE SET name = excluded.name RETURNING last_slot")? ?? fail sql.Error.Transaction
+            let slot = rule.slot(now, prior.last_slot) ?? continue
+            let job = rule.job.clone()
+            job.due_at = slot.at
+            job.key = .Some("schedule:$name:${slot.at}")
+            let _ = enqueue_in(tx, kinds, job, mut pending)?
+            if tx.exec(sql"UPDATE vamp_schedules SET last_slot = ${slot.at}
+                WHERE name = $name AND last_slot = ${prior.last_slot}")? != 1 { fail sql.Error.Transaction }
+            if slot.skipped > 18446744073709551615u64 - result.skipped { fail vamp_web.ScheduleIssue.Overflow }
+            result.enqueued += 1
+            result.skipped += slot.skipped
+        }
+        (result, pending)
+    })?
+    changes.dispatch()
+    report
+}

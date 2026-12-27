@@ -1,0 +1,34 @@
+namespace vamp_web
+
+priv fn example_schedule() -> Schedule {
+    Schedule { name: "daily", start: 100, interval: 10, job: record_job("PublishPost", 42) }
+}
+
+test "schedule validation rejects duplicate names, unknown jobs, implicit time and reserved key fields" {
+    let rule = example_schedule()
+    let kinds = [JobKind { name: "PublishPost" }]
+    validate_schedules(kinds, [rule.clone()])?
+    assert (try validate_schedules([], [rule.clone()])) is .Err(.Job)
+    assert (try validate_schedules(kinds, [rule.clone(), rule.clone()])) is .Err(.Name)
+    rule.interval = 0
+    assert (try validate_schedules(kinds, [rule.clone()])) is .Err(.Interval)
+    rule.interval = 1
+    rule.start = -1
+    assert (try validate_schedules(kinds, [rule.clone()])) is .Err(.Start)
+    rule.start = 100
+    rule.job.key = .Some("caller-key")
+    assert (try validate_schedules(kinds, [rule.clone()])) is .Err(.Job)
+}
+
+test "slots use UTC seconds, coalesce downtime and ignore a clock that moves backward" {
+    let schedule = example_schedule()
+    assert schedule.slot(99, -1) is .None
+    let first = schedule.slot(100, -1) ?? fail ScheduleIssue.Start
+    assert first.at == 100 && first.skipped == 0
+    assert schedule.slot(109, 100) is .None
+    assert schedule.slot(99, 100) is .None
+    let final = schedule.slot(143, 100) ?? fail ScheduleIssue.Start
+    assert final.at == 140 && final.skipped == 3
+    assert schedule.slot(140, 140) is .None
+    assert schedule.slot(120, 140) is .None
+}
