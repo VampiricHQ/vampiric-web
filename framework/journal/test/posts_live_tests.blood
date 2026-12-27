@@ -1,0 +1,62 @@
+namespace journal
+
+test "post frames have ordinary refresh links and editor forms stay independent" {
+    provide { TestDatabase, Journal(editor_fixture()) } {
+        seed_posts(false)?
+        let _ = publish_post(42)?
+        let index = reader_frame("/posts", "posts", 200)
+        let detail = reader_frame("/posts/42", "post_42", 200)
+        assert index.contains("href=\"/posts\">Refresh</a>")
+        assert detail.contains("href=\"/posts/42\">Refresh</a>")
+        assert !index.contains("<script") && !detail.contains("<script")
+        let editor = http.call(.Get, "/editor/posts/42/edit", LOCAL_HOST)
+        assert !editor_text(move editor).contains(">Refresh</a>")
+    }
+}
+
+test "a burst coalesces, a stale result cannot overwrite the latest page, and a final poll repairs a missed event" {
+    let view = vamp_web.Refresh.new(true)
+    view.opened(100)
+    let first = view.begin() ?? 0
+    assert first != 0 && view.begin() is .None
+    for _ in 0..8 { view.changed() }
+    assert view.begin() is .None
+    view.finish(first, 200, "old")
+    assert view.html is .None
+    let second = view.begin() ?? 0
+    assert second > first
+    view.finish(second, 200, "latest")
+    view.finish(first, 200, "stale")
+    assert view.html == .Some("latest")
+    assert view.begin() is .None
+    view.tick(30_099)
+    assert view.begin() is .None
+    view.tick(30_100)
+    let removal = view.begin() ?? 0
+    assert removal > second
+    view.finish(removal, 404, "missing")
+    assert view.html is .None
+}
+
+test "reconnect backs off, refetches on open and ignores replies after disposal" {
+    let view = vamp_web.Refresh.new()
+    view.opened(0)
+    let first = view.begin() ?? 0
+    view.finish(first, 200, "reader")
+    view.disconnected(100)
+    assert !view.can_connect(599) && view.can_connect(600)
+    view.disconnected(600)
+    assert !view.can_connect(1_599) && view.can_connect(1_600)
+    view.opened(1_600)
+    let ticket = view.begin() ?? 0
+    assert ticket != 0
+    view.finish(ticket, 404, "transient")
+    assert view.html == .Some("reader")
+    view.changed()
+    let pending = view.begin() ?? 0
+    view.dispose()
+    view.finish(pending, 200, "late")
+    view.opened(50_000)
+    assert view.begin() is .None && !view.can_connect(50_000)
+    assert view.html == .Some("reader")
+}

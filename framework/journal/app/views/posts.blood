@@ -9,11 +9,19 @@ priv fn render_posts(posts: [Post], hint: Option<str>) -> http.Response {
         rows.push(journal_link("/posts/${post.id}", post.title, post_frame(post.id)))
     }
     let list = journal_list("Posts", "No published posts yet.", rows)
-    framed_page("Posts", .Named("posts"), hint, list, 200)
+    let content = html"""
+        $list
+        <a class="link underline-offset-4" href="/posts">Refresh</a>
+        """
+    framed_page("Posts", .Named("posts"), hint, content, 200)
 }
 
 priv fn render_post(post: Post, hint: Option<str>, can_edit: bool) -> http.Response {
-    let article = journal_article(post.title, post.body, href: "/posts", label: "All posts")
+    let entry = journal_article(post.title, post.body, href: "/posts", label: "All posts")
+    let article = html"""
+        $entry
+        <a class="link underline-offset-4" href="/posts/${post.id}">Refresh</a>
+        """
     let target = post_frame(post.id)
     if !can_edit { return framed_page(post.title, target, hint, article, 200) }
     let local = html"""
