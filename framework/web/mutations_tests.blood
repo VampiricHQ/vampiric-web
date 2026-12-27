@@ -1,0 +1,66 @@
+namespace vamp_web
+
+test "JSON mutation keys and version types follow the same contract as the HTML form" {
+    let data = "{\"title\":\"One\",\"body\":\"Two\",\"lock_version\":3}"
+    let names: Vec<str> = ["title", "body"]
+    let fields = mutation_json("application/json", data, .Update, names)?
+    assert fields.version == 3 && fields.values == ["One", "Two"]
+    assert (try mutation_json("application/json", data, .Create, names)) is .Err(.Fields)
+    assert (try mutation_json("application/json", data, .Destroy, names)) is .Err(.Fields)
+    assert (try mutation_json("application/json", "{\"lock_version\":\"3\"}", .Destroy, names)) is .Err(.Fields)
+    assert (try mutation_json("application/json", "{\"lock_version\":0}", .Destroy, names)) is .Err(.Fields)
+    assert (try mutation_json("application/json", "{\"owner_id\":1}", .Create, names)) is .Err(.Fields)
+    assert (try mutation_json("application/json", "{\"title\":\"x\"}", .Create, names)) is .Err(.Fields)
+    assert mutation_json("application/json", "{\"lock_version\":3}", .Destroy, names)?.version == 3
+}
+
+test "only a verified form POST can override a mutation verb" {
+    provide { TestSessions, TestTime, Sessions.Memory(.{}) } {
+        let issued = Sessions.create()?
+        let input = SessionRequest {
+            method: "POST", origin: .Some("https://local"), site: "https://local",
+            cookie: "vamp_session=${issued.handle}", form_token: .Some(issued.form_token.clone()),
+        }
+        assert mutation_session(input, false)?.verb == .Create
+        assert (try mutation_session(input, true)) is .Err(.Denied)
+        input.method_override = .Some("PATCH")
+        assert mutation_session(input, true)?.verb == .Update
+        assert (try mutation_session(input, false)) is .Err(.Denied)
+        input.method_override = .Some("DELETE")
+        assert mutation_session(input, true)?.verb == .Destroy
+        input.method = "DELETE"
+        assert (try mutation_session(input, true)) is .Err(.Denied)
+        input.method_override = .None
+        assert mutation_session(input, true)?.verb == .Destroy
+        input.method = "POST"
+        input.method_override = .Some("GET")
+        assert (try mutation_session(input, true)) is .Err(.Denied)
+        input.method_override = .Some("PATCH")
+        input.form_token = .None
+        assert (try mutation_session(input, true)) is .Err(.Denied)
+        input.form_token = .Some(issued.form_token.clone())
+        input.origin = .Some("https://foreign")
+        assert (try mutation_session(input, true)) is .Err(.Denied)
+        input.origin = .Some("https://local")
+        input.method = "GET"
+        assert (try mutation_session(input, true)) is .Err(.Denied)
+    }
+}
+
+test "forms reject duplicate method fields and never accept versions or owners as writable data" {
+    let pairs: Vec<(str, str)> = [("token", "token"), ("_method", "PATCH"), ("lock_version", "1"),
+                                  ("title", "Record"), ("body", "Body")]
+    let update = mutation_form(pairs, .Update, ["title", "body"])?
+    assert update.values == ["Record", "Body"] && update.version == 1
+    for field in ["owner_id", "id", "_method", "token", "lock_version", "published"] {
+        let forged = pairs.clone()
+        forged.push((field.clone(), "2"))
+        assert (try mutation_form(forged, .Update, ["title", "body"])) is .Err(.Invalid)
+    }
+    assert (try mutation_form(pairs, .Destroy, ["title", "body"])) is .Err(.Invalid)
+    assert (try mutation_form(pairs, .Create, ["title", "body"])) is .Err(.Invalid)
+    assert mutation_form([("token", "t"), ("_method", "DELETE"), ("lock_version", "2")], .Destroy, [])?.version == 2
+    for version in ["0", "-1", "1.0", "01", "9223372036854775807"] {
+        assert (try mutation_form([("token", "t"), ("lock_version", version.clone())], .Destroy, [])) is .Err(.Invalid)
+    }
+}
