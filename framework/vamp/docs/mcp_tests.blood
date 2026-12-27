@@ -1,0 +1,33 @@
+namespace vamp
+
+test "the documentation server is opt-in, read-only and matches the CLI topic exactly" {
+    assert dispatch(["docs", "serve"]).action is .DocsServer
+    assert immediate(["docs", "serve", "--json"]).status is .Usage
+    assert immediate(["docs", "serve", "app.blood"]).status is .Usage
+    let response = docs_answer("topic", r#"{"query":"change-field"}"#)?
+    let topic = doc_result(["docs", "change-field"]).body.data.topics[0].clone()
+    assert response.topics == [topic] && response.version == vamp_web.version()
+    assert response.source == "vamp docs" && std.json.encode(response).len() < 4096
+    let schema = docs_answer("generator_schema", r#"{"query":"field"}"#)?
+    assert schema.generators.len() == 1 && schema.generators[0].path == "generate field"
+    let search = docs_answer("search", r#"{"query":"generate"}"#)?
+    assert search.topics.len() == 5
+    assert docs_answer("version", "{}")?.version == vamp_web.version()
+    let tools = docs_catalog()?
+    assert tools.tools().len() == 4
+    for tool in tools.tools() {
+        assert tool.name != "generate"
+        assert tool.annotations is .Some(a) && a.read_only_hint == .Some(true)
+    }
+}
+
+test "unknown, stale, oversized or executable requests fail without disclosing the inputs" {
+    for args in [r#"{"query":"unknown"}"#, r#"{"query":"scaffold","version":"9.5.1"}"#, "{}",
+        r#"{"query":"scaffold","path":"/etc/passwd"}"#, r#"{"query":"../app"}"#,
+        r#"{"query":"abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"}"#] {
+        assert (try docs_answer("topic", args)) is .Err(_)
+    }
+    assert (try docs_answer("generate", r#"{"query":"field"}"#)) is .Err(_)
+    assert (try docs_answer("generator_schema", r#"{"query":"check"}"#)) is .Err(_)
+    assert (try docs_answer("version", r#"{"query":"app"}"#)) is .Err(_)
+}
