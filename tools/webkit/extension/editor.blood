@@ -82,6 +82,13 @@ priv fn form_fields(data: u64) -> Option<Vec<(str, str)>> needs { WasmApi, Dom }
     .Some(fields)
 }
 
+// URLSearchParams escapes literal '%' as %25 and emits uppercase escapes.
+// Normalize only actual newlines in its serialized entries, without decoding
+// user data or losing embedded zero bytes at the C string boundary.
+priv fn native_lines(encoded: str) -> str {
+    encoded.replace("%0D%0A", "%0A").replace("%0D", "%0A").replace("%0A", "%0D%0A")
+}
+
 @c_fn("vamp_editor_submit")
 priv fn editor_submit(event: u64, _tag: u64) needs { Dom, WasmApi, Reader, EditorApi, BehaviorApi, Network, Page } {
     if take_flag(WasmApi.property(event, c"defaultPrevented")) { return }
@@ -112,11 +119,16 @@ priv fn editor_submit(event: u64, _tag: u64) needs { Dom, WasmApi, Reader, Edito
     let encoded = construct(ctx, c"URLSearchParams", [data])
     defer wasm_unref(encoded)
     if encoded == 0 { return }
+    let raw = take_string(method(encoded, c"toString", []))
+    if raw.is_empty() { return }
+    let body = js_string(ctx, native_lines(raw))
+    defer wasm_unref(body)
+    if body == 0 { return }
     let request = Submission {
         action: .{ origin: root.shell.origin.clone(), path, method: string_prop(form, c"method"), target: string_prop(form, c"target") },
         encoding: string_prop(form, c"enctype"), button, fields,
     }
-    let result = provide { BrowserForms(window, frame, 0, encoded) } { submit_edit(mut state, request) }
+    let result = provide { BrowserForms(window, frame, 0, body) } { submit_edit(mut state, request) }
     if result != .Native { wasm_unref(method(event, c"preventDefault", [])) }
     remember_edit(frame, state)
 }

@@ -1,7 +1,9 @@
 namespace vamp_test
 
-priv const FRAME_BODY: str = "Café <ice> & rain + 5%"
-priv const FRAME_ESCAPED: str = "Café &lt;ice&gt; &amp; rain + 5%"
+priv const FRAME_BODY: str = "Café <ice> & rain + 5%\n\nSnow %0A"
+priv const FRAME_ESCAPED: str = "Café &lt;ice&gt; &amp; rain + 5%\n\nSnow %0A"
+priv const FRAME_STORED: str = "Café <ice> & rain + 5%\r\n\r\nSnow %0A"
+priv const FRAME_HTML: str = "Café &lt;ice&gt; &amp; rain + 5%\r\n\r\nSnow %0A"
 
 @derive(std.Json)
 priv struct FrameTrace { method: str, route: str, status: u16 }
@@ -86,7 +88,8 @@ priv fn frame_sequence(session: str, port: u16, mut server: std.sys.IoChild, enh
     let body = vamp_browser.element(session, "$save textarea#body")?
     let _ = vamp_browser.webdriver("POST", "$session/element/$title/clear")?
     let _ = vamp_browser.webdriver("POST", "$session/element/$body/clear")?
-    let _ = vamp_browser.webdriver("POST", "$session/element/$body/value", "{\"text\":${std.json.encode(FRAME_BODY)}}")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$body/value", "{\"text\":\"Café <ice> & rain + 5%\\uE007\\uE007Snow %0A\"}")?
+    std.r#test.assert_eq("typed multiline value", vamp_browser.webdriver("GET", "$session/element/$body/property/value")?, .Str(FRAME_BODY.clone()))
     phase = "reject title"
     frame_send(session, vamp_browser.element(session, "$save button[type=submit]")?, enhance)?
     phase = "invalid state"
@@ -97,12 +100,12 @@ priv fn frame_sequence(session: str, port: u16, mut server: std.sys.IoChild, enh
     let focused = vamp_browser.element_id(vamp_browser.webdriver("GET", "$session/element/active")?)?
     if focused != invalid { fail vamp_browser.BrowserError.Unexpected("invalid title did not receive focus") }
     let preserved = vamp_browser.element(session, "$save textarea#body")?
-    assert vamp_browser.webdriver("GET", "$session/element/$preserved/property/value")? == .Str(FRAME_BODY.clone())
+    std.r#test.assert_eq("rejected multiline value", vamp_browser.webdriver("GET", "$session/element/$preserved/property/value")?, .Str(FRAME_BODY.clone()))
     let source = vamp_browser.webdriver("GET", "$session/element/$preserved/property/innerHTML")?
     assert (source.as_str() ?? "").ends_with(FRAME_ESCAPED)
     frame_shell(session, header, port, enhance)?
     let old = fetch(port, "/editor/posts/1/edit", 200)?
-    assert old.contains("Winter sky") && old.contains("Original draft") && !old.contains(FRAME_ESCAPED)
+    assert old.contains("Winter sky") && old.contains("Original draft") && !old.contains("Snow %0A")
     frame_writes(mut server, port, "/editor/posts/{id}", 422, false)?
 
     // Two Enter presses arrive in one driver command while the first save
@@ -111,10 +114,11 @@ priv fn frame_sequence(session: str, port: u16, mut server: std.sys.IoChild, enh
     phase = "correct title"
     frame_send(session, invalid, enhance, keys)?
     phase = "corrected state"
+    let _ = vamp_browser.element(session, "$save input#title[value='Aurora']:not([aria-invalid=true])")?
     let ready = vamp_browser.element(session, publish)?
     frame_shell(session, header, port, enhance)?
     let corrected = fetch(port, "/editor/posts/1/edit", 200)?
-    assert corrected.contains("Aurora") && corrected.contains(FRAME_ESCAPED) && !corrected.contains("<ice>")
+    assert corrected.contains("Aurora") && corrected.contains(FRAME_HTML) && !corrected.contains("<ice>")
     assert !fetch(port, "/posts/1", 404)?.contains("Aurora")
     frame_writes(mut server, port, "/editor/posts/{id}", 303, false)?
     phase = "publish"
@@ -122,7 +126,7 @@ priv fn frame_sequence(session: str, port: u16, mut server: std.sys.IoChild, enh
     let _ = vamp_browser.element(session, withdraw)?
     frame_shell(session, header, port, enhance)?
     let published = fetch(port, "/posts/1", 200)?
-    assert published.contains("Aurora") && published.contains(FRAME_ESCAPED) && !published.contains("<ice>")
+    assert published.contains("Aurora") && published.contains(FRAME_HTML) && !published.contains("<ice>")
     frame_writes(mut server, port, "/editor/posts/{id}/publish", 303, true)?
     published
 }
@@ -167,7 +171,7 @@ priv fn frame_journey(driver_path: str, bin: str, db: str, host: str, extension:
         assert sql"SELECT SUM(published) FROM observed_updates".scalar<i64>()? == 1
         assert sql"SELECT COUNT(*) FROM posts".scalar<i64>()? == 1
         assert sql"SELECT title FROM posts WHERE id = 1 AND published = 1".scalar<str>()? == "Aurora"
-        assert sql"SELECT body FROM posts WHERE id = 1".scalar<str>()? == FRAME_BODY
+        assert sql"SELECT body FROM posts WHERE id = 1".scalar<str>()? == FRAME_STORED
     }
     displayed
 }

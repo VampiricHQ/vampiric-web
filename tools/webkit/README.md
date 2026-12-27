@@ -177,7 +177,10 @@ separate Journal databases. Each withdraws a story, submits a blank
 title, corrects the draft and publishes it. The enhanced view sends two
 Enter presses in one command. Both paths must issue four POSTs and make
 exactly three database updates. The rejected save keeps the escaped
-body and focuses the title. Only the enhanced path retains the original
+multiline body and focuses the title. Both paths persist CRLF line
+endings, including blank lines, and retain literal `%0A` text. The
+test waits for the saved title before locating the new Publish button.
+Only the enhanced path retains the original
 header and story URL.
 
 The recovery test uses controlled HTTP replies on a loopback fixture.
