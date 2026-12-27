@@ -89,11 +89,13 @@ priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
     needs { std.sys.Fs } fails { Diagnostic } {
     let project = locate_project(root)?
     let ctx = RenderContext { app: project.name.clone() }
-    if name == "generate api" || name == "generate client" || name == "generate mobile" {
-        let state = snapshot(root, ["shared/package.blood", "package.blood"])?
+    let client = name == "generate client" || name == "generate mobile"
+    if client || name == "generate api" || name == "generate view" || name == "generate scaffold" {
+        let state = snapshot(root, ["shared/package.blood", "package.blood", "shared/public.blood"])?
         ctx.shared = (original(state, "shared/package.blood")? ?? "").contains("name: \"vamp_public\"") &&
             (original(state, "package.blood")? ?? "").contains("Dep { name: \"vamp_public\", caps: [] }")
-        if name != "generate api" && !ctx.shared {
+        ctx.display_rule = ctx.shared && (original(state, "shared/public.blood")? ?? "").contains("pub fn displayable_for(")
+        if client && !ctx.shared {
             fail plan_problem("shared/package.blood", "Use a full-stack app with the shared public types package")
         }
     }

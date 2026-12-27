@@ -231,6 +231,14 @@ priv fn registered_batch(root: str, app: str, req: DestroyRequest) -> Batch need
                 for api_only in modes {
                     candidates.push(RenderContext { api_only, app: ctx.app.clone(), number: number.clone(),
                         install_queue: generator == "generate storage" && installs_queue(prior), shared: ctx.shared, reader_heading: ctx.reader_heading.clone() })
+                    // Existing apps can predate the shared display registration. Only the
+                    // exact receipt digest determines which renderer owns these files.
+                    if generator == "generate scaffold" || generator == "generate view" ||
+                        generator == "generate api" || generator == "generate client" {
+                        let guarded = candidates[candidates.len() - 1].clone()
+                        guarded.display_rule = true
+                        candidates.push(guarded)
+                    }
                 }
             }
             for candidate in candidates {
