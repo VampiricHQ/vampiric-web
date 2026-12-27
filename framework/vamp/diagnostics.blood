@@ -1,0 +1,107 @@
+namespace vamp
+
+/// Parse only the bounded assertion line. Child output and replay text are untrusted data.
+priv fn request_mismatch(detail: str) -> Option<vamp_web.RequestStatus> {
+    let lines = detail[0..std.bytes.utf8_safe_prefix_len(detail, 1024)].lines()
+    if lines.len() < 2 || !lines[0].contains("vamp_web.assert_status") { return .None }
+    let text = lines[1].strip_prefix("VAMP_REQUEST_STATUS ") ?? return .None
+    let fields = text.split(" ")
+    if fields.len() != 6 || fields[2] != "expected" || fields[4] != "got" { return .None }
+    let wanted = fields[3].strip_suffix(",") ?? return .None
+    let expected = std.num.parse_u16(wanted) ?? return .None
+    let actual = std.num.parse_u16(fields[5]) ?? return .None
+    if expected == actual || expected < 100 || expected > 599 || actual < 100 || actual > 599 { return .None }
+    let report = vamp_web.request_status(fields[0], fields[1], expected, actual)
+    if report.message() != text { return .None }
+    .Some(report)
+}
+
+priv fn safe_label(text: str) -> str {
+    if text.is_empty() || text.len() > 256 { return "unnamed test" }
+    for i in 0..text.len() {
+        if text.byte(i) < 32 || text.byte(i) == 127 { return "unnamed test" }
+    }
+    text.clone()
+}
+
+priv fn test_issue(name: str, obs: Observation) -> Diagnostic {
+    let test_name = safe_label(name)
+    if request_mismatch(obs.detail) is .Some(report) {
+        let code = if report.expected == 422 { "VAMP_VALIDATION" } else { "VAMP_REQUEST_STATUS" }
+        return Diagnostic { code, message: report.message(), test_name, request: .Some(report) }
+    }
+    Diagnostic { code: "VAMP_TEST_FAILED", message: "Failed  $test_name", test_name }
+}
+
+priv fn safe_token(text: str) -> bool {
+    if text.is_empty() || text.len() > 128 { return false }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '_' && b != '-' && b != '.' { return false }
+    }
+    true
+}
+
+/// Reconstruct a command from validated fields. Never copy a child's proposed command.
+priv fn rerun_command(issue: Diagnostic, obs: Observation) -> str {
+    if issue.request is .Some(report) && report.path != "/[redacted]" && report.method != "HTTP" {
+        return "vamp context --route '${report.method} ${report.path}'"
+    }
+    if safe_token(issue.test_name) && !issue.test_name.starts_with("-") {
+        let name = issue.test_name
+        let prefix = "blood test '$name' --replay "
+        if (try obs.rerun.strip_prefix(prefix)) is .Ok(token) && token.starts_with("bt1_") && safe_token(token) {
+            return "$prefix$token"
+        }
+    }
+    "vamp test --failed"
+}
+
+priv fn compiler_tag(text: str) -> str {
+    let .Ok(rest) = try text.split_once("] rejected ") else { return "" }
+    let .Ok(tag) = try rest.after.split_once(":") else { return "" }
+    if safe_token(tag.before) { tag.before.clone() } else { "" }
+}
+
+priv fn compiler_issue(app: Project, message: str) -> Diagnostic {
+    let line = one_line(message)
+    let tag = compiler_tag(line)
+    let code = match tag {
+        "service_wiring" | "missing_provider" => "VAMP_MISSING_PROVIDER",
+        "unbound_field" | "unknown_field" => "VAMP_STALE_FIELD",
+        "duplicate_name" | "duplicate_route" => "VAMP_REGISTRATION_CONFLICT",
+        _ => "VAMP_COMPILER",
+    }
+    let summary = if tag.is_empty() { "Blood rejected the input." } else { "Blood rejected $tag." }
+    let issue = Diagnostic { code, message: summary, compiler_code: tag }
+    let .Ok(position) = try line.rsplit_once(" at ") else { return issue }
+    let .Ok(col) = try position.after.rsplit_once(":") else { return issue }
+    let .Ok(row) = try col.before.rsplit_once(":") else { return issue }
+    let n = std.num.parse_u64(row.after) ?? 0
+    let c = std.num.parse_u64(col.after.split(" ")[0]) ?? 0
+    let path = row.before.strip_prefix("${app.member}/") ?? row.before
+    if n == 0 || c == 0 || std.path.is_abs(path) || !path.ends_with(".blood") { return issue }
+    for part in path.split("/") {
+        if part == ".." || !safe_token(part) { return issue }
+    }
+    issue.path = .Some(path)
+    issue.line = .Some(n)
+    issue.column = .Some(c)
+    issue
+}
+
+priv fn attach_test_locations(app: Project, file: str, source: str, mut reply: Reply) {
+    let lines = source.lines()
+    for i in 0..reply.body.errors.len() {
+        let name = reply.body.errors[i].test_name
+        let .Ok(label) = try name.strip_prefix("${app.name}.") else { continue }
+        let declaration = "test ${std.json.encode(label)} {"
+        for j in 0..lines.len() {
+            if lines[j].trim().starts_with(declaration) {
+                reply.body.errors[i].path = .Some(file.clone())
+                reply.body.errors[i].line = .Some(j + 1)
+                break
+            }
+        }
+    }
+}

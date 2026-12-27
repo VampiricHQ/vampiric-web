@@ -1,0 +1,57 @@
+namespace vamp
+
+priv fn diagnostics_app() -> Project {
+    Project { root: "/repo/journal", workspace: "/repo", member: "journal", name: "journal", entry: "journal.main", pin: "0.0.24" }
+}
+
+test "a request mismatch points to the originating test and leaves private text out" {
+    provide { std.sys.SystemFs } {
+        let output = std.sys.Fs.read_text("test/fixtures/diagnostics/hidden.json")?
+        let result = adapt_report(diagnostics_app(), "test", ChildReport { status: 1, stdout: output })
+        attach_test_locations(diagnostics_app(), "test/posts_tests.blood", "namespace journal\n\ntest \"hidden post\" {\n}", mut result)
+        let issue = result.body.errors[0]
+        assert issue.code == "VAMP_REQUEST_STATUS"
+        assert issue.test_name == "journal.hidden post"
+        assert issue.message == "GET /posts/42 expected 404, got 200"
+        assert issue.path == .Some("test/posts_tests.blood") && issue.line == .Some(3)
+        assert result.body.next == ["vamp context --route 'GET /posts/42'"]
+        assert render(result).contains("test/posts_tests.blood:3")
+        assert render(result).contains("journal.hidden post")
+        result.json = true
+        let json = render(result)
+        assert json.contains("\"expected\":404") && json.contains("\"actual\":200")
+        assert !json.contains("private") && !json.contains("do not run")
+    }
+}
+
+test "a malformed assertion and child rerun are never shell instructions" {
+    let observation = Observation {
+        stop: "Failed", detail: "blood failure\nVAMP_REQUEST_STATUS GET /posts/42?secret expected 404, got 200\n",
+        rerun: "blood test 'journal.hidden' --replay bt1_fixture; unsafe",
+    }
+    let issue = test_issue("journal.hidden", observation)
+    assert issue.code == "VAMP_TEST_FAILED"
+    assert !issue.message.contains("secret")
+    assert rerun_command(issue, observation) == "vamp test --failed"
+}
+
+test "compiler issues retain typed tags and app-relative locations only" {
+    let app = diagnostics_app()
+    let issue = compiler_issue(app, "[check] rejected type_mismatch: secret at journal/app/models/post.blood:9:4 (expr 42)\nsource token")
+    assert issue.code == "VAMP_COMPILER" && issue.compiler_code == "type_mismatch"
+    assert issue.line == .Some(9) && issue.column == .Some(4) && issue.path == .Some("app/models/post.blood")
+    assert !std.json.encode(issue).contains("secret")
+    assert !std.json.encode(issue).contains("token")
+    assert compiler_issue(app, "[check] rejected service_wiring: hidden").code == "VAMP_MISSING_PROVIDER"
+    assert compiler_issue(app, "[check] rejected unbound_field: hidden").code == "VAMP_STALE_FIELD"
+    assert compiler_issue(app, "[load] rejected duplicate_name: hidden").code == "VAMP_REGISTRATION_CONFLICT"
+}
+
+test "a missing validation response keeps the original form status pair" {
+    let observation = Observation {
+        stop: "Failed", detail: "blood failure in vamp_web.assert_status\nVAMP_REQUEST_STATUS POST /editor/posts expected 422, got 303\n",
+    }
+    let issue = test_issue("journal.rejected title", observation)
+    assert issue.code == "VAMP_VALIDATION"
+    assert issue.message == "POST /editor/posts expected 422, got 303"
+}

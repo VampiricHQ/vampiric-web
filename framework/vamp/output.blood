@@ -20,6 +20,9 @@ priv struct Diagnostic {
     @std.Json(omit_empty) line: Option<u64> = .None
     @std.Json(omit_empty) column: Option<u64> = .None
     @std.Json(omit_empty) hint: Option<str> = .None
+    @std.Json(omit_empty) test_name: str = ""
+    @std.Json(omit_empty) compiler_code: str = ""
+    @std.Json(omit_empty) request: Option<vamp_web.RequestStatus> = .None
 }
 
 @derive(std.Json, Eq)
@@ -81,6 +84,11 @@ priv fn render(reply: Reply) -> str {
     let text = ""
     for error in body.errors {
         text.push("${error.code}  ${error.message}\n")
+        if error.path is .Some(path) && error.line is .Some(line) {
+            text.push("$path:$line  ${error.test_name}\n")
+        } else if error.request is .Some {
+            text.push("${error.test_name}\n")
+        }
         if error.hint is .Some(hint) { text.push("$hint\n") }
     }
     if !body.data.version.is_empty() { text.push("vamp ${body.data.version}\n") }

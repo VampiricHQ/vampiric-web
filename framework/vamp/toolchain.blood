@@ -154,22 +154,6 @@ priv fn one_line(value: str) -> str {
     line[0..std.bytes.utf8_safe_prefix_len(line, 512)].clone()
 }
 
-priv fn compiler_issue(app: Project, message: str) -> Diagnostic {
-    let line = one_line(message)
-    let issue = Diagnostic { code: "VAMP_COMPILER", message: line.clone() }
-    let .Ok(position) = try line.rsplit_once(" at ") else { return issue }
-    let .Ok(col) = try position.after.rsplit_once(":") else { return issue }
-    let .Ok(row) = try col.before.rsplit_once(":") else { return issue }
-    let n = std.num.parse_u64(row.after) ?? 0
-    let c = std.num.parse_u64(col.after) ?? 0
-    if n > 0 && c > 0 {
-        issue.path = .Some(row.before.strip_prefix("${app.member}/") ?? row.before)
-        issue.line = .Some(n)
-        issue.column = .Some(c)
-    }
-    issue
-}
-
 /// Read the pinned compiler's typed summaries. Never forward raw logs or source excerpts.
 priv fn adapt_report(app: Project, name: str, child: ChildReport) -> Reply {
     let data = Data { child_status: .Some(child.status) }
@@ -190,8 +174,11 @@ priv fn adapt_report(app: Project, name: str, child: ChildReport) -> Reply {
         for choice in report.choices {
             if report.listing { result.body.data.tests.push(choice.name.clone()) }
             if choice.observation is .Some(obs) && obs.stop == "Failed" {
-                errors.push(Diagnostic { code: "VAMP_TEST_FAILED", message: "${choice.name}  ${one_line(obs.detail)}", hint: .Some("Try vamp test --failed") })
-                if !obs.rerun.is_empty() { result.body.next.push(obs.rerun.clone()) }
+                let issue = test_issue(choice.name, obs)
+                let next = rerun_command(issue, obs)
+                if result.body.next.is_empty() { result.body.next.push(next.clone()) }
+                issue.hint = .Some("Try $next")
+                errors.push(issue)
             }
         }
         for refusal in report.refusals {
@@ -290,7 +277,12 @@ priv fn execute_tool(tool: ToolRequest) -> Reply needs { std.sys.Env, std.sys.Fs
             [tool.name.clone(), app.member.clone()]
         }
         let child = run_blood(app, args)?
-        adapt_report(app, tool.name, child)
+        let result = adapt_report(app, tool.name, child)
+        if tool.name == "test" && !result.body.ok && tool.options.path is .Some(file) && file.ends_with(".blood") {
+            let source: Option<str> = try manifest_text(std.path.join(app.root, file))
+            if source is .Some(text) { attach_test_locations(app, file, text, mut result) }
+        }
+        result
     } catch {
         std.sys.IoError { path, .. } => failure(tool.name, Diagnostic { code: "VAMP_IO", message: "Could not access $path." }),
         diagnostic => failure(tool.name, diagnostic),
