@@ -28,7 +28,10 @@ hint. The server still decides whether to save the form.
    discovery of the same binding returns its existing `Listener`.
    Two forms can reuse identical keys.
 3. Provide `BehaviorDom` to install and remove each listener, read a
-   current field within its root and set the output's text content.
+   current field within its root, call the host's title rule with
+   `hint` and set the output's text content. Journal's [view binding](../journal/app/behaviors/title_feedback.blood)
+   emits the root and two local targets only when a client asset exists.
+   Use the view's localized blank message for an empty title.
    Reject a detached or replaced target. Installations returning false
    must leave no handler behind.
 4. Forward events to `behavior_input(mut page, listener, event)`.

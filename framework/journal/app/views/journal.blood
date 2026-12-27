@@ -62,7 +62,7 @@ priv struct TextForm {
     back_label: str,
     transition: Option<(str, str)>,
     target: Option<vamp_web.Frame> = .None,
-    title_client: Option<str> = .None,
+    feedback: Option<TitleFeedback> = .None,
     messages: Option<vamp_web.LocaleCatalog> = .None,
     today: str = "",
 }
@@ -76,16 +76,17 @@ priv fn text_form(form: TextForm, title: str, body: str, token: str, invalid: bo
     let summary = if invalid {
         vamp_web.error_summary("title", title_label, label(messages, "form.check")) ?? return http.Response.status(500)
     } else { html.Html.empty() }
+    let attrs = title_attributes(title, form.feedback)
     let title_input = if invalid {
         let error = vamp_web.field_error("title", label(messages, "form.blank")) ?? return http.Response.status(500)
         html"""
-            <input id="title" name="title" class="input input-error w-full" value="$title"
+            <input id="title" name="title" class="input input-error w-full" $attrs
               aria-invalid="true" aria-describedby="title-error" autofocus>
             $error
             """
     } else {
         html"""
-            <input id="title" name="title" class="input w-full" value="$title">
+            <input id="title" name="title" class="input w-full" $attrs>
             """
     }
     let controls = if !invalid && form.transition is .Some(change) {
@@ -102,11 +103,7 @@ priv fn text_form(form: TextForm, title: str, body: str, token: str, invalid: bo
         <h1 class="mb-6 font-serif text-4xl leading-tight tracking-tight sm:text-5xl">${form.heading}</h1>
         """
     let body_prefix = "\n"
-    let feedback = if form.title_client is .Some {
-        html"""
-            <output id="feedback" for="title" aria-live="polite" data-vamp-blank="${label(messages, "form.blank")}"></output>
-            """
-    } else { html.Html.empty() }
+    let feedback = if form.feedback is .Some(binding) { binding.output.clone() } else { html.Html.empty() }
     let inputs = html"""
           $token_input
           $summary
@@ -124,9 +121,9 @@ priv fn text_form(form: TextForm, title: str, body: str, token: str, invalid: bo
           </div>
         """
     // Inert metadata. A compatible host can add hints without changing the POST.
-    let fields = if form.title_client is .Some(asset) {
+    let fields = if form.feedback is .Some(binding) {
         html"""
-            <form method="post" action="${form.action}" data-vamp-behavior="title_feedback" data-vamp-client="$asset">
+            <form method="post" action="${form.action}" ${binding.root}>
               $inputs
             </form>
             $controls
