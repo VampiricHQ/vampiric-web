@@ -1,0 +1,79 @@
+namespace vamp_web
+
+@derive(Copy, Eq)
+pub enum Middleware { RequestId, Log, Headers, Errors, BodyLimit }
+
+@derive(Copy, Eq)
+pub enum ActionFailure { Invalid, Unavailable, Internal }
+
+pub struct Entered {
+    pub ran: Vec<Middleware> = []
+    pub rejected: Option<u16> = .None
+    priv id: u64
+}
+
+pub struct Completed {
+    pub status: u16
+    pub request_id: Option<u64> = .None
+    pub log: bool = false
+    pub nosniff: bool = false
+    pub unwound: Vec<Middleware> = []
+}
+
+pub fn middleware() -> Vec<Middleware> { [.RequestId, .Log, .Headers, .Errors, .BodyLimit] }
+
+pub fn middleware_info(steps: [Middleware], source: str) -> Vec<HookInfo> {
+    let hooks: Vec<HookInfo> = []
+    for step in steps {
+        let name = match step {
+            .RequestId => "request_id",
+            .Log => "log",
+            .Headers => "response_headers",
+            .Errors => "errors",
+            .BodyLimit => "body_limit",
+        }
+        hooks.push(HookInfo { name, source: source.clone() })
+    }
+    hooks
+}
+
+/// The route policy caps buffering. This second check also protects direct app calls.
+pub fn enter(steps: [Middleware], id: u64, bytes: u64) -> Entered {
+    let state = Entered { id }
+    for step in steps {
+        state.ran.push(step)
+        if step == .BodyLimit && bytes > MAX_FORM_BYTES {
+            state.rejected = .Some(413)
+            break
+        }
+    }
+    state
+}
+
+/// Only entered steps unwind. A rejected request never reaches a controller.
+pub fn finish(state: Entered, outcome: std.Result<u16, ActionFailure>) -> Completed {
+    let status: u16 = if outcome is .Ok(code) { code } else { 500 }
+    let response = Completed { status: state.rejected ?? status }
+    let i = state.ran.len()
+    while i > 0 {
+        i -= 1
+        let step = state.ran[i]
+        response.unwound.push(step)
+        match step {
+            .RequestId => { response.request_id = .Some(state.id) },
+            .Log => { response.log = true },
+            .Headers => { response.nosniff = true },
+            .Errors => {
+                if state.rejected is .None && outcome is .Err(fault) {
+                    response.status = match fault {
+                        .Invalid => 422,
+                        .Unavailable => 503,
+                        .Internal => 500,
+                    }
+                }
+            },
+            .BodyLimit => (),
+        }
+    }
+    response
+}

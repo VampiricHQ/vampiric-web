@@ -78,3 +78,22 @@ test "compile failures keep diagnostics and only known, existing paths" {
         assert !render(fallback).contains("private source")
     }
 }
+
+test "middleware and initializers display ordered hook metadata without triggering startup" {
+    for name in ["middleware", "initializers"] {
+        let plan = dispatch([name.clone(), "--json"])
+        assert plan.json
+        let .Inspect(req) = plan.action else {
+            assert false
+            return
+        }
+        let index = sample_index()
+        index.middleware = [.{ name: "request_id", source: "config/routes.blood" }, .{ name: "log", source: "config/routes.blood" }]
+        index.initializers = [.{ name: "storage", source: "main.blood" }]
+        let result = inspect_reply(req, index)
+        assert result.body.ok
+        assert result.body.data.hooks == if name == "middleware" { index.middleware.clone() } else { index.initializers.clone() }
+        assert render(result).contains(if name == "middleware" { "1  request_id  config/routes.blood" } else { "1  storage  main.blood" })
+        assert exit_code(immediate([name.clone(), "--run"]).status) == 2
+    }
+}

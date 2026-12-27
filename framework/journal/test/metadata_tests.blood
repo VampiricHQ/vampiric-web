@@ -51,3 +51,21 @@ test "named reader paths round trip through the compiled router and fail before 
     rows[1].id = rows[0].id
     assert (try register_routes(mut builder, rows)) is .Err
 }
+
+test "ordered middleware and startup metadata are available without opening a database" {
+    let index = app_metadata(.None)?
+    assert index.middleware.len() == 5
+    assert index.middleware[0].name == "request_id" && index.middleware[4].name == "body_limit"
+    assert index.initializers[0].name == "database"
+    assert index.initializers[0].source == "main.blood"
+    provide { TestDatabase, Journal(.{}) } {
+        let _ = sql.migrate(migrations())?
+        for path in ["/posts", "/posts/999"] {
+            let result = http.call(.Get, path)
+            assert result.headers.contains("X-Content-Type-Options: nosniff")
+            assert result.headers.contains("X-Request-ID:")
+        }
+        assert http.call(.Get, "/missing").status == 404
+        assert http.call(.Post, "/posts").status == 405
+    }
+}

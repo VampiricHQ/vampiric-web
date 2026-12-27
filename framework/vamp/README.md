@@ -99,6 +99,8 @@ In a terminal, `vamp console` builds the app once. Type `help`, `tasks`, `routes
 
 ## Find the code behind a request
 
+Run `vamp middleware` to see the request entry order and `vamp initializers` for startup order. Each row lists a name and source file. The CLI reads app metadata without running the startup steps. Add `--json` for the ordered `data.hooks` list. The journal applies the response steps in reverse order even after a handled failure.
+
 Use `vamp context Post --json` or `vamp context --route 'GET /posts/42' --json` to find the reader rule, view, migrations and one focused test. Follow the suggested test command in `next`. The route selector uses the app router and returns the pattern without concrete parameters. The app reports all declared routes, including optional local editor routes marked with `editor`.
 
 Use `vamp context Post --field title --explain --json` before a field edit.

@@ -65,8 +65,11 @@ priv layer Actions(config: AppConfig, queue: std.sync.Channel<StoreJob>): http.W
         let key = vamp_server.request_key(meta)
         vamp_web.Instrumentation.worker(key, std.perf.now_ns())
         defer vamp_web.Instrumentation.release_worker()
-        if meta.cancelled { return .Reply(http.Response.status(503)) }
-        provide { QueuedStore(queue, .Some(key)) } { .Reply(journal_action(req, config)) }
+        if meta.cancelled {
+            let state = vamp_web.enter(vamp_web.middleware(), key.id, 0)
+            return .Reply(vamp_server.finish_request(state, .Err(.Unavailable)))
+        }
+        provide { QueuedStore(queue, .Some(key)) } { .Reply(journal_action(req, config, key.id)) }
     }
 }
 

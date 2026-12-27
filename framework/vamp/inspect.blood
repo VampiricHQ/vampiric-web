@@ -48,6 +48,14 @@ priv fn inspect_commands() -> Vec<Command> {
             arguments: ["[--resource NAME]", "[--limit N]"], examples: ["vamp routes --resource Post"],
         } },
         Command { handler: .Inspect, info: CommandInfo {
+            path: "middleware", usage: "vamp middleware", description: "List request middleware in entry order.",
+            requires_app: true, examples: ["vamp middleware --json"],
+        } },
+        Command { handler: .Inspect, info: CommandInfo {
+            path: "initializers", usage: "vamp initializers", description: "List startup steps without running them.",
+            requires_app: true, examples: ["vamp initializers --json"],
+        } },
+        Command { handler: .Inspect, info: CommandInfo {
             path: "about", usage: "vamp about", description: "Identify the app and pinned versions.",
             requires_app: true, examples: ["vamp about --json"],
         } },
@@ -93,6 +101,11 @@ priv fn unknown_resource(req: InspectRequest, resources: [vamp_web.ResourceInfo]
 }
 
 priv fn inspect_reply(req: InspectRequest, index: vamp_web.Metadata) -> Reply {
+    if req.name == "middleware" || req.name == "initializers" {
+        let hooks = if req.name == "middleware" { index.middleware.clone() } else { index.initializers.clone() }
+        if hooks.is_empty() { return success(req.name, Data { summary: "No ${req.name} declared." }) }
+        return success(req.name, Data { hooks })
+    }
     if req.name == "stats" {
         let stats = AppStats { resources: index.resources.len(), routes: index.routes.len() }
         return success(req.name, Data { summary: "${stats.resources} resources  ${stats.routes} routes", stats: .Some(stats) })
