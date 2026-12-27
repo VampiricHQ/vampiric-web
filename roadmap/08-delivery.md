@@ -119,6 +119,8 @@ Use a disposable app built by the local `vamp`. Paths start at the repo root unl
 
 ## P08 Override one generator template
 
+**In progress** · The [reader heading override](../framework/vamp/generate/README.md#override-the-reader-list-heading) passed four focused tests, including a template arriving during preview and safe removal. Compare two independent generated apps before accepting P08.
+
 **Requires** P04
 
 **Files** `framework/vamp/generate/{templates,templates_tests}.blood`, `framework/vamp/docs/`, app-relative `lib/templates/vamp/`

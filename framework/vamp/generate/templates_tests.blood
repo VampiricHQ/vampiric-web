@@ -1,0 +1,125 @@
+namespace vamp
+
+priv fn install_heading(body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/project/lib/templates/vamp")?
+    std.sys.write_text("/project/lib/templates/vamp/reader.index.json", body)?
+}
+
+test "an app heading changes just the generated view and its receipt and is previewed" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        let standard = generate_component("scaffold", "Post", true)
+        assert standard.body.ok && std.json.encode(standard.body).contains("reader.index")
+        let override = r#"{"version":1,"heading":"All {{plural}} from {{app}}"}"#
+        install_heading(override)?
+        let preview = generate_component("scaffold", "Post", true)
+        assert preview.body.ok && preview.body.data.changes == standard.body.data.changes
+        assert std.json.encode(preview.body).contains(std.enc.hex_str(std.crypto.sha256(override)))
+        assert !std.sys.Fs.exists("/project/app/views/posts.blood")?
+        let applied = generate_component("scaffold", "Post", false)
+        assert applied.body == preview.body
+        let output = std.sys.Fs.read_text("/project/app/views/posts.blood")?
+        assert output.contains("All posts from ") && !output.contains("{{")
+        let receipt = std.sys.Fs.read_text("/project/.vamp/generators/scaffold-post.json")?
+        assert receipt.contains("reader.index") && receipt.contains(std.enc.hex_str(std.crypto.sha256(override)))
+        assert generate_component("scaffold", "Post", false).body.ok
+        install_heading(override.replace("All", "Read"))?
+        assert !generate_component("scaffold", "Post", false).body.ok
+        assert std.sys.Fs.read_text("/project/app/views/posts.blood")? == output
+        assert std.sys.Fs.read_text("/project/.vamp/generators/scaffold-post.json")? == receipt
+    }
+}
+
+test "reader overrides reject ambiguous keys, unsupported versions, code and symlinks before writing" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        for bad in [
+            r#"{"version":2,"heading":"Hi"}"#, r#"{"version":1,"heading":"{{secret}}"}"#,
+            r#"{"version":1,"heading":"Hi","path":"../outside"}"#, r#"{"version":1,"heading":"<p>hi</p>"}"#,
+            r#"{"version":1,"heading":"Hi","heading":"Bye"}"#, r#"{"version":1,"heading":""}"#,
+            r#"{"version":1,"heading":"{{record}"}"#, r#"{"version":1,"heading":"__FIELDS__"}"#,
+        ] {
+            install_heading(bad)?
+            let plan = generate_component("scaffold", "Post", true)
+            std.r#test.assert_eq(bad, plan.body.ok, false)
+            assert !generate_component("scaffold", "Post", false).body.ok
+            assert !std.sys.Fs.exists("/project/app/views/posts.blood")?
+        }
+        let file = "/project/lib/templates/vamp/reader.index.json"
+        std.sys.Fs.rename(file, "/project/other")?
+        std.sys.Fs.symlink("/project/other", file)?
+        assert !generate_component("scaffold", "Post", true).body.ok
+        assert !std.sys.Fs.exists("/project/.vamp/generators/scaffold-post.json")?
+    }
+}
+
+test "each component key has a distinct input contract and cannot name a filesystem path" {
+    let keys: Vec<str> = []
+    for kind in ["model", "controller", "helper", "view", "policy", "migration", "route", "fixture", "test"] {
+        let schema = component_schema(kind)?
+        assert !keys.contains(schema.key) && schema.inputs.contains("app")
+        keys.push(schema.key.clone())
+    }
+    assert (try component_schema("../view")) is .Err(_)
+    assert component_schema("view")?.inputs == ["app", "record", "singular", "plural"]
+    assert doc_result(["docs", "templates"]).body.ok
+}
+
+test "standalone reader ownership includes the exact template and detects late template arrival" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        assert generate_component("resource", "Post", false).body.ok
+        let spec = parse_resource(["Post", "title:str", "rank:i64=0", "published:bool=false"])?
+        let ctx = RenderContext { app: "blog" }
+        let name = "generate view"
+        let choice = reader_template("/project", name, spec, mut ctx)?
+        let batch = Batch { name, resource: spec.clone(), reader_template: choice, proposals: view_files(spec, ctx) }
+        let pending = prepare("/project", batch)?
+        install_heading(r#"{"version":1,"heading":"Read {{record}}"}"#)?
+        assert (try apply_plan("/project", pending)) is .Err(_)
+        assert !std.sys.Fs.exists("/project/app/views/posts.blood")?
+        assert generate_component("view", "Post", false).body.ok
+        let removal = registered_batch("/project", "blog", DestroyRequest { kind: "view", record: "Post", dry_run: true })?
+        let inverse = inverse_batch("/project", removal)?
+        assert inverse.plan.edits.len() == 2
+        apply_plan("/project", inverse)?
+        assert !std.sys.Fs.exists("/project/app/views/posts.blood")?
+        assert std.sys.Fs.exists("/project/lib/templates/vamp/reader.index.json")?
+    }
+}
+
+priv layer ToolRunner.CheckedTemplate: ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport {
+        ChildReport { status: 0, stdout: r#"{"ok":true}"# }
+    }
+}
+
+test "destroy preserves existing and absent template observations through the staged compiler check" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, ToolRunner.CheckedTemplate } {
+        for present in [true, false] {
+            let dir = std.r#test.TempDir.new()?
+            defer dir.close_quiet()
+            let root = dir.path()
+            std.sys.write_text("$root/package.blood", "Package {\n name: \"blog\"\n entry: \"blog.main\"\n toolchain: \"0.0.24\"\n}")?
+            let path = "$root/lib/templates/vamp/reader.index.json"
+            std.sys.Fs.make_dir_all("$root/lib/templates/vamp")?
+            let original_text = r#"{"version":1,"heading":"Read {{record}}"}"#
+            if present { std.sys.write_text(path, original_text)? }
+            let app = locate_project(root)?
+            let spec = parse_resource(["Post", "title:str"])?
+            let ctx = RenderContext { app: "blog" }
+            let choice = reader_template(root, "generate view", spec, mut ctx)?
+            let batch = Batch { name: "generate view", resource: spec.clone(), proposals: view_files(spec, ctx), reader_template: choice }
+            apply_plan(root, prepare(root, batch)?)?
+            let removal = registered_batch(root, app.name, DestroyRequest { kind: "view", record: "Post", dry_run: false })?
+            let work = inverse_batch(root, removal)?
+            check_inverse(app, mut work)?
+            std.sys.write_text(path, original_text.replace("Read", "Later"))?
+            let changed: Option<()> = try publish_inverse(app, work)
+            assert changed is .None && std.sys.Fs.exists("$root/app/views/posts.blood")?
+            if present { std.sys.write_text(path, original_text)? } else { std.sys.Fs.remove(path)? }
+            publish_inverse(app, work)?
+            assert !std.sys.Fs.exists("$root/app/views/posts.blood")? && std.sys.Fs.exists(path)? == present
+        }
+    }
+}

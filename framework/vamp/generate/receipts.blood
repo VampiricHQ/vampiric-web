@@ -1,6 +1,7 @@
 namespace vamp
 
 priv struct Batch {
+    reader_template: Option<TemplateUse> = .None
     name: str
     resource: ResourceSpec
     migration: Option<u64> = .None
@@ -22,6 +23,7 @@ priv struct OutputDigest {
 
 @derive(std.Json, Eq)
 priv struct Receipt {
+    @std.Json(omit_empty) reader_template: Option<TemplateUse> = .None
     version: u64 = 1
     template: u64 = 1
     generator: str
@@ -98,7 +100,7 @@ priv fn receipt_for(batch: Batch) -> Receipt {
     }
     Receipt { template: generator_template(batch.name), generator: batch.name.clone(), model: batch.resource.names.record.clone(),
               plural: batch.resource.names.plural.clone(), fields: normalized_fields(batch.resource),
-              migration: batch.migration, outputs }
+              migration: batch.migration, outputs, reader_template: batch.reader_template.clone() }
 }
 
 priv fn verify_owned(file: str, proposal: Proposal) fails { Diagnostic } {
@@ -132,6 +134,7 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
     proposals.push(Proposal { path: receipt.clone(), content: "${std.json.encode(expected)}\n" })
     let paths = proposal_paths(proposals)
     let observed = paths.clone()
+    if batch.reader_template is .Some { observed.push(READER_OVERRIDE.clone()) }
     let shared: Vec<Proposal> = if batch.name == "generate job" && batch.migration is .None {
         shared_queue(root)?
     } else { [] }
@@ -165,6 +168,9 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
         }
     }
     let state = snapshot(root, observed)?
+    if batch.reader_template is .Some(selected) && template_use(original(state, READER_OVERRIDE)?)? != selected {
+        fail plan_problem(READER_OVERRIDE, "Reader template changed during preview. Retry the preview")
+    }
     for item in shared {
         let text = original(state, item.path)? ?? fail plan_problem(item.path, "Restore the shared queue migration")
         verify_owned(text, item)?
