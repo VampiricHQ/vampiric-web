@@ -1,0 +1,62 @@
+namespace vamp
+
+priv fn target_fixture(name: str) -> BuildTarget fails { std.NotFound } {
+    target_named(name) ?? fail std.NotFound {}
+}
+
+priv fn linux_tools() -> TargetTools {
+    TargetTools { host: "linux-x64", blood: true, clang: true, inspect: true, linker: true }
+}
+
+test "targets are a fixed list with distinct missing SDK and host diagnostics" {
+    let linux = linux_tools()
+    let host = target_fixture("linux-x64")?
+    let ios = target_fixture("ios-sim-arm64")?
+    let android = target_fixture("android-arm64")?
+    assert host.output == "exe" && host.cpu == "x86_64" && host.abi == "gnu"
+    assert ios.output == "staticlib" && ios.sdk == "17.4"
+    assert android.output == "cdylib" && android.sdk == "28"
+    assert target_readiness(host, linux).state == "unchecked"
+    assert target_readiness(ios, linux).state == "unsupported_host"
+    assert target_readiness(android, linux).state == "missing_sdk"
+    assert target_fixture("linux-arm64")?.cpu == "aarch64"
+    assert target_named("unlisted") is .None
+    let wrong = ios.clone()
+    wrong.output = "exe"
+    assert target_readiness(wrong, linux).state == "unsupported_output"
+    let partial = linux.clone()
+    partial.linker = false
+    assert target_readiness(host, partial).state == "missing_linker"
+}
+
+test "building a cross target never counts as executing it" {
+    let tools = linux_tools()
+    let local = target_fixture("linux-x64")?
+    let cross = target_fixture("linux-arm64")?
+    let output = ChildReport { status: 37, stdout: "" }
+    assert target_result(local, tools, .None).state == "built"
+    assert target_result(local, tools, .Some(output.clone())).state == "executed"
+    assert target_result(cross, tools, .Some(output)).state == "built"
+    assert target_result(local, tools, .Some(ChildReport { status: 0, stdout: "" })).state == "runtime_failed"
+}
+
+test "the artifact inspector must report the requested machine and container" {
+    let x64 = target_fixture("linux-x64")?
+    assert artifact_matches(x64, "Format: elf64-x86-64\nArch: x86_64\n")
+    assert !artifact_matches(x64, "Format: elf64-littleaarch64\nArch: aarch64\n")
+    assert !artifact_matches(x64, "Format: COFF-x86-64\nArch: x86_64\n")
+    assert !artifact_matches(x64, "Arch: x86_64\n")
+    assert !artifact_matches(x64, "")
+}
+
+test "every compiler spelling is unique and maps to one role and explicit output" {
+    let seen: Vec<str> = []
+    for spec in build_targets() {
+        assert !seen.contains(spec.target)
+        assert !spec.capabilities.is_empty()
+        assert !spec.os.is_empty() && !spec.cpu.is_empty() && !spec.abi.is_empty()
+        assert target_readiness(spec, linux_tools()).state != "unsupported_output"
+        seen.push(spec.target.clone())
+    }
+    assert seen.len() == 8
+}
