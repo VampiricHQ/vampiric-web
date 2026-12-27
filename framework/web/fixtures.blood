@@ -1,0 +1,72 @@
+namespace vamp_web
+
+/// A generated app keeps all model builders and sample values in test-only source files.
+pub struct FixtureInfo {
+    pub label: str,
+    pub depends: Vec<str> = [],
+    pub origin: str,
+}
+
+pub struct FixtureIssue { pub origin: str }
+
+@derive(std.Json, Eq)
+pub struct FixtureReport {
+    pub labels: Vec<str>,
+    @std.Json(omit_empty) pub failed: str = "",
+}
+
+pub fn fixture_name(label: str) -> bool {
+    if label.is_empty() || label.len() > 64 { return false }
+    for part in label.split("_") {
+        if part.is_empty() { return false }
+        for i in 0..part.len() {
+            if !std.text.is_ascii_lower(part.byte(i)) { return false }
+        }
+    }
+    true
+}
+
+/// Validate the whole graph before opening a database. Preserve registration order within each pass.
+pub fn fixture_order(entries: [FixtureInfo]) -> Vec<u64> fails { FixtureIssue } {
+    if entries.len() > 512 { fail FixtureIssue { origin: "test/fixtures/registry_tests.blood" } }
+    let labels: Vec<str> = []
+    for entry in entries {
+        if !fixture_name(entry.label) || labels.contains(entry.label) { fail FixtureIssue { origin: entry.origin.clone() } }
+        labels.push(entry.label.clone())
+    }
+    for entry in entries {
+        let seen: Vec<str> = []
+        for parent in entry.depends {
+            if !labels.contains(parent) || seen.contains(parent) { fail FixtureIssue { origin: entry.origin.clone() } }
+            seen.push(parent.clone())
+        }
+    }
+    let order: Vec<u64> = []
+    let complete: Vec<str> = []
+    while order.len() < entries.len() {
+        let before = order.len()
+        let blocked = ""
+        for i in 0..entries.len() {
+            if complete.contains(entries[i].label) { continue }
+            let ready = for parent in entries[i].depends {
+                if !complete.contains(parent) { break false }
+            } else { true }
+            if !ready {
+                if blocked.is_empty() { blocked = entries[i].origin.clone() }
+                continue
+            }
+            order.push(i)
+            complete.push(entries[i].label.clone())
+        }
+        if order.len() == before { fail FixtureIssue { origin: blocked } }
+    }
+    order
+}
+
+/// Only a fresh, direct, empty child of app/tmp can receive a private test database.
+pub fn fixture_directory(root: str, directory: str) -> bool needs { std.sys.Fs } {
+    let parent = std.path.join(root, "tmp")
+    if (std.path.parent(directory) ?? return false) != parent || (std.sys.Fs.resolve(directory) ?? return false) != directory { return false }
+    if (std.sys.Fs.lstat(parent) ?? return false).kind != .Dir || (std.sys.Fs.lstat(directory) ?? return false).kind != .Dir { return false }
+    (std.sys.Fs.list(directory) ?? return false).is_empty()
+}
