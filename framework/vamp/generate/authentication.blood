@@ -34,9 +34,16 @@ priv fn authentication_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Prop
 priv const AUTH_MODEL: str = r#"namespace __APP__
 
 // The identity provider owns credentials. This table only gates local access.
-priv fn active_identity(actor: u64) -> Option<i64> needs { sql.Db } {
+@derive(sql.Row, Copy)
+priv struct Identity {
+    id: i64,
+    active: bool,
+}
+
+/// Read only the provider-confirmed actor. Never enumerate local accounts.
+priv fn active_identity(actor: u64) -> Option<Identity> needs { sql.Db } {
     let id = vamp_web.positive_id("$actor") ?? return .None
-    try sql"SELECT id FROM identities WHERE id = $id AND active = 1".scalar<i64>()
+    try sql"SELECT id, active FROM identities WHERE id = $id AND active = 1".query_one<Identity>()
 }
 "#
 
@@ -51,7 +58,8 @@ priv layer PrivateAccess: vamp_web.AccessPolicy {
 priv fn private_owner(handle: str, operation: vamp_web.Access) -> Option<i64>
     needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy } {
     let actor = vamp_web.owner_scope(handle, operation) ?? return .None
-    active_identity(actor)
+    let identity = active_identity(actor) ?? return .None
+    .Some(identity.id)
 }
 "#
 
@@ -66,16 +74,16 @@ priv fn sessions_handle(req: http.Request, action: str, config: AppConfig) -> ht
 priv fn sessions_routes() -> ResourceRoutes {
     ResourceRoutes {
         resource: vamp_web.ResourceInfo {
-            name: "Identity", reader: "private_owner", model: "app/models/identity.blood",
+            name: "Identity", reader: "active_identity", model: "app/models/identity.blood",
             controller: "app/controllers/sessions.blood", view: "app/views/sessions.blood",
             migrations: [migration_path(create_identities___NUMBER__())], request_test: "test/sessions_tests.blood",
         },
         endpoints: [
-            Endpoint { method: .Get, pattern: "/session/new", name: "session_new", handler: "sessions_handle" },
-            Endpoint { method: .Post, pattern: "/session", name: "session_create", handler: "sessions_handle" },
-            Endpoint { method: .Post, pattern: "/session/logout", name: "session_logout", handler: "sessions_handle" },
-            Endpoint { method: .Post, pattern: "/session/recovery", name: "session_recovery", handler: "sessions_handle" },
-            Endpoint { method: .Post, pattern: "/session/redeem", name: "session_redeem", handler: "sessions_handle" },
+            Endpoint { method: .Get, pattern: "/session/new", name: "session_new", handler: "session_response" },
+            Endpoint { method: .Post, pattern: "/session", name: "session_create", handler: "session_response" },
+            Endpoint { method: .Post, pattern: "/session/logout", name: "session_logout", handler: "session_response" },
+            Endpoint { method: .Post, pattern: "/session/recovery", name: "session_recovery", handler: "session_response" },
+            Endpoint { method: .Post, pattern: "/session/redeem", name: "session_redeem", handler: "session_response" },
         ],
     }
 }

@@ -35,6 +35,13 @@ test "authentication has a single no-argument plan, one receipt and test-only pr
         let repeat = auth_generate(false)
         assert repeat.body.ok
         assert route_issue("/project") is .None
+        let identity = std.sys.Fs.read_text("/project/app/models/identity.blood")?
+        let declarations = std.sys.Fs.read_text("/project/config/routes/sessions.blood")?
+        assert identity.contains("priv struct Identity {")
+        assert identity.contains("fn active_identity(") && identity.contains("query_one<Identity>")
+        assert declarations.contains("name: \"Identity\", reader: \"active_identity\"")
+        assert declarations.count("handler: \"session_response\"") == 5
+        assert std.sys.Fs.read_text("/project/app/controllers/sessions.blood")?.contains("fn session_response(")
         for change in repeat.body.data.changes { assert change.operation == "unchanged" }
         let routes = std.sys.Fs.read_text("/project/config/routes.blood")?
         assert routes.count("resources.push(sessions_routes())") == 1
