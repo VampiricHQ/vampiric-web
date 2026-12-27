@@ -266,3 +266,47 @@ uses a typed loopback read when the migration is registered. Run
 handler and test. The resource is `Post` in API-only applications and
 `PostApi` in a full-stack application so the existing HTML reader can coexist.
 Use `vamp destroy api Post --dry-run` to inspect removal of the API alone.
+
+## Add one column without replacing app code
+
+Start with a registered Post model and a migration. Use an explicit storage
+default so that rows created before the change still load.
+
+```sh
+vamp generate field Post 'summary:str=Pending' --dry-run --json
+vamp generate field Post 'summary:str=Pending' --json
+vamp db migrate
+vamp test test/posts_tests.blood
+```
+
+The preview reads declarations and receipts, never live rows. The three
+changes are one numbered migration, its registry entry and a field-specific
+receipt. Review the separate ordered `data.app_edits` for the model, input
+type, validation, editor, form, fixtures and request tests. Wire only the
+features the application exposes. The CLI leaves all those files untouched.
+Keep the old reader predicate. Render new fields explicitly and escape them.
+The editor and view steps apply to full scaffolds. Skip those steps in a
+model-only project.
+
+Text, integer and boolean defaults use the generator's normal typed parser.
+An exact repeat checks ownership. An edited migration, existing column or
+changed default needs review. Use an explicit staged migration for a required
+field with no safe default. To rename a field start with
+`vamp context Post --field title`, then write a data-preserving migration.
+Adding a column never renames another.
+
+### Repeat the handoff
+
+Create a fresh tiny_journal app. Generate a Post scaffold with `title:str`,
+`body:str` and `published:bool=false`. Opt into `published = 1` in the
+shared reader scope and run the field command above. Copy the
+[populated](../../test/cases/field/existing.blood.in) and
+[editable](../../test/cases/field/editable.blood.in) cases to
+`test/existing_tests.blood` and `test/summary_tests.blood`. The editor
+case should fail first. Give the maintainer the app and the field plan.
+Require a green suite without changing the two independent cases.
+
+A fresh maintainer used this procedure to wire summary in the five source
+and test files named by the plan. All 12 tests passed again independently.
+The guide now points out the inline input literals in generated tests.
+This is one correctness trial with no recorded token counts.
