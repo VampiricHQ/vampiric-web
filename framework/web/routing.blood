@@ -9,7 +9,7 @@ pub enum PathKey { Id(i64), Slug(str) }
 @derive(Copy)
 pub struct InvalidPath {}
 
-pub struct RouteIssue { pub first: str, pub second: str, pub reason: str }
+pub struct RouteIssue { pub first: str, pub second: str, pub reason: str, pub index: u64 }
 pub struct RouteParent { pub path: str, pub key: str, pub kind: PathKind = .Id }
 pub struct ReadAction { pub id: u32, pub name: str, pub handler: str }
 
@@ -178,11 +178,11 @@ pub fn validate_routes(rows: [NamedRoute]) fails { RouteIssue } {
         for part in row.info.pattern.split("/") {
             if parameter(part) { count += 1 }
         }
-        if count != row.kinds.len() { fail RouteIssue { first: origin.clone(), second: origin.clone(), reason: "missing parameter type" } }
-        if row.info.handler.trim().is_empty() { fail RouteIssue { first: origin.clone(), second: origin.clone(), reason: "missing handler" } }
+        if count != row.kinds.len() { fail RouteIssue { first: origin.clone(), second: origin.clone(), reason: "missing parameter type", index: i } }
+        if row.info.handler.trim().is_empty() { fail RouteIssue { first: origin.clone(), second: origin.clone(), reason: "missing handler", index: i } }
         for j in 0..i {
             if overlap(rows[j], row) is .Some(reason) {
-                fail RouteIssue { first: rows[j].info.origin.clone(), second: origin.clone(), reason }
+                fail RouteIssue { first: rows[j].info.origin.clone(), second: origin.clone(), reason, index: i }
             }
         }
     }

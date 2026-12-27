@@ -30,3 +30,24 @@ test "duplicate route names fail at registration" {
     let builder = http.RouterBuilder.new()
     assert (try register_routes(mut builder, routes)) is .Err(_)
 }
+
+test "named reader paths round trip through the compiled router and fail before ambiguous boot" {
+    let rows = journal_routes(true, true, true)
+    let index = app_metadata(.None)?
+    for item in rows {
+        if item.id != POSTS_INDEX && item.id != POSTS_SHOW && item.id != POSTS_EVENTS
+            && item.id != PAGES_INDEX && item.id != PAGES_SHOW { continue }
+        let named = vamp_web.named_route(item.id, item.info.clone())
+        let keys: Vec<vamp_web.PathKey> = if named.kinds.is_empty() { [] } else { [.Id(12)] }
+        let url = named.path(keys)?
+        let matched = app_metadata(.Some("GET $url"))?
+        assert matched.routes == [item.info.clone()]
+        assert index.routes.contains(item.info)
+    }
+    let builder = http.RouterBuilder.new()
+    rows[1].info.handler = ""
+    assert (try register_routes(mut builder, rows)) is .Err
+    rows[1].info.handler = "Stream.handle"
+    rows[1].id = rows[0].id
+    assert (try register_routes(mut builder, rows)) is .Err
+}
