@@ -4,6 +4,8 @@ Keep the editable rules in `app/models/`. Build on Blood's [SQL layers](https://
 
 ## D01 Share typed queries, validation and transactions
 
+- [x] Verified [paging](../framework/journal/test/query_tests.blood), [transaction boundaries](../framework/journal/test/transaction_tests.blood), generated models and [a task counting 101 public rows](../framework/test/runner_smoke_tests.blood) alongside two hidden drafts.
+
 **Requires** G06 S05
 
 **Files** `framework/web/{model,query,transaction,model_tests,transaction_tests}.blood`, `framework/journal/app/models/{post,page}.blood`, `framework/vamp/templates/components/`

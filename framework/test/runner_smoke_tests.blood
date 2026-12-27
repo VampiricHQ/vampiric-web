@@ -32,7 +32,9 @@ test "CountPosts follows the reader policy and task discovery never opens a data
         let seed = r#"namespace task_blog
 
 priv fn seed_app() -> Vec<sql.Query> {
-    [sql"INSERT INTO posts(title, body, published) VALUES ('A','draft',0),('B','draft',0),('C','visible',1)"]
+    let rows: Vec<sql.Query> = [sql"INSERT INTO posts(title, body, published) VALUES ('A','draft',0),('B','draft',0),('C','visible',1)"]
+    for _i in 0..100 { rows.push(sql"INSERT INTO posts(title, body, published) VALUES ('D', 'visible', 1)") }
+    rows
 }
 "#
         std.sys.write_text("$root/db/seeds.blood", seed)?
@@ -43,7 +45,10 @@ priv fn seed_app() -> Vec<sql.Query> {
         let model = "$root/app/models/post.blood"
         let source = std.sys.Fs.read_text(model)?
         std.sys.write_text(model, source.replace("sql\"1 = 0\"", "sql\"published = 1\""))?
-        assert_visible_count(bin, root, 1)?
+        assert_visible_count(bin, root, 101)?
+        let match_id = scaffold_ok(bin, root, ["runner", "CountPosts", r#"{"id":103}"#, "--environment", "test", "--json"])?
+        let filtered = std.json.decode<CliResponse>(match_id)?
+        assert std.json.decode<CountResponse>(std.json.encode(filtered.data))?.count == 1
         let extra = app_invoke(bin, root, ["runner", "CountPosts", r#"{"unexpected":true}"#, "--environment", "test", "--json"])?
         assert extra.status == .Code(2) && extra.stdout.contains("VAMP_TASK_ARGUMENTS")
         let missing = app_invoke(bin, root, ["runner", "NoSuchTask", "--environment", "test", "--json"])?
