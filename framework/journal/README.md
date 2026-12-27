@@ -66,3 +66,9 @@ Delivery is local and best effort. A failed notification increments the miss cou
 The journal uses one in-memory topic, up to 64 clients, eight pending frames per connection, a 16 KiB write queue, a 15-second heartbeat and a five-second write timeout. The stream runs on the reactor and uses no database connection. Extra clients receive a 503 with `Retry-After`. A failed topic subscription ends with 204. The server counts refused subscriptions, missed notifications and connections closed for slow delivery.
 
 From `framework/`, run `blood test --engine native journal/test/sse_tests.blood` to verify two clients, a third refusal, private draft silence, exact event bytes, delayed reads and cleanup.
+
+## Recovering a missed update
+
+The [native Blood reader](config/post_reader.blood) connects to the public stream and fetches only `/posts` or a numeric post URL. It refreshes on the first connection, after reconnecting and on a `posts_changed` hint. The [refresh state](../web/stream_client.blood) coalesces bursts, ignores stale responses and revalidates every 30 seconds as the stream receives heartbeats. Connection retry delays grow from 500 ms to 8 seconds. Run `blood test --engine native journal/test/posts_live_tests.blood` for two real readers, including a missed withdrawal.
+
+In a browser, use the **Refresh** link on a list or detail page. Automatic browser refresh remains disabled. The [Chromium host probe](../probes/wasm/README.md#chromium-host-probe) could not start the Blood module directly, and no Blood-only DOM and EventSource integration has been verified. The [browser suite](../test/browser/README.md) verifies ordinary links with scripts disabled.

@@ -13,3 +13,5 @@ The test builds its own journal binary, migrates a fresh database and starts a l
 Verified on Linux with Chromium and ChromeDriver 159.0.8154.112.
 
 The separate [Wasm host probe](../../probes/wasm/README.md#chromium-host-probe) tests pre-submit feedback with scripts enabled. It reports a blocked browser capability as skipped.
+
+The keyboard suite also verifies reader refresh with scripts disabled. It opens the draft-only list, publishes from a separate Blood client, clicks **Refresh** and follows the new post link. After withdrawal, the detail page's **Refresh** link must replace the old article with the missing-page heading. This passed on Chromium and ChromeDriver 159.0.8154.112. Automatic browser refresh remains gated by the [Wasm host probe](../../probes/wasm/README.md#chromium-host-probe).

@@ -60,3 +60,60 @@ test "reconnect backs off, refetches on open and ignores replies after disposal"
     assert view.begin() is .None && !view.can_connect(50_000)
     assert view.html == .Some("reader")
 }
+
+priv fn publish_while_connected(port: u16, mut detail: PostReader) -> bool
+    needs { http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { FeedError, http.ClientError, http.InvalidHeader } {
+    let stream = connect_reader(mut detail, port)?
+    defer stream.close()
+    if detail.view.html is .Some { return false }
+    if request(port, "/editor/posts/1/publish", "token=test")?.status != 303 { return false }
+    if !receive_reader(mut detail, mut stream, port)? { return false }
+    (detail.view.html ?? "").contains("Snow")
+}
+
+priv fn follow_posts(port: u16) -> bool
+    needs { http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { FeedError, http.ClientError, http.InvalidHeader } {
+    let index = post_reader(.None)
+    let detail = post_reader(.Some(1))
+    let list_stream = connect_reader(mut index, port)?
+    defer list_stream.close()
+    if !(index.view.html ?? "").contains("No published posts yet.") { return false }
+    if !publish_while_connected(port, mut detail)? { return false }
+    if !receive_reader(mut index, mut list_stream, port)? || !(index.view.html ?? "").contains("Snow") { return false }
+    if request(port, "/editor/posts/1/withdraw", "token=test")?.status != 303 { return false }
+    if !receive_reader(mut index, mut list_stream, port)? || (index.view.html ?? "").contains("Snow") { return false }
+    // The detail client missed withdrawal. Reopening must revalidate before another hint.
+    let reconnected = connect_reader(mut detail, port)?
+    defer reconnected.close()
+    detail.view.html is .None && (index.view.html ?? "").contains("No published posts yet.")
+}
+
+@timeout(ms: 30_000)
+test "two native readers converge after publication and a missed withdrawal" {
+    provide { Sockets, http.ClientFetch(LOCAL_CLIENT), sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let _ = save_draft(.None, .{ title: "Snow", body: "White" })?
+        provide { http.SseHub.Memory(POSTS_HUB), PostRefresh } {
+            let signals = std.sys.Signals.open([.Hup])?
+            defer { let _ = try signals.close() }
+            let pool = http.WorkerPool.new(.{ workers: 2, offload: .{ max_in_flight: 4 } })?
+            defer pool.release()
+            let (server, handle) = vamp_server.bind(.{ drain_ms: 500 })?
+            defer handle.release()
+            let config = worker_config(handle.port(), true)
+            config.events = .Some(.{ heartbeat_ms: 50 })
+            scope {
+                let driver = fork {
+                    defer handle.shutdown()
+                    provide { http.TlsNone } { follow_posts(handle.port()) ?? false }
+                }
+                let served: Option<()> = try serve_journal(move server, signals, config, pool)
+                let valid = std.tasks.Task.join_ok(move driver)
+                assert served is .Some(()) && valid
+                assert pool.in_flight() == 0 && http.SseHub.subscriber_count(POSTS_TOPIC) == 0
+            }
+        }
+    }
+}
