@@ -119,7 +119,7 @@ Use a disposable app built by the local `vamp`. Paths start at the repo root unl
 
 ## P08 Override one generator template
 
-**In progress** · The [reader heading override](../framework/vamp/generate/README.md#override-the-reader-list-heading) passed four focused tests, including a template arriving during preview and safe removal. Compare two independent generated apps before accepting P08.
+- [x] The [heading recipe](../framework/vamp/generate/README.md#override-the-reader-list-heading) passed a [two-app comparison](../framework/test/template_smoke_tests.blood). Only the view and receipt differed. Both apps checked and passed tests. Edited input stopped a repeat. Thirteen focused checks also passed for template ownership and staged removal.
 
 **Requires** P04
 

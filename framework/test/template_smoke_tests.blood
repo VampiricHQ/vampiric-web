@@ -1,0 +1,54 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct TemplateChange { path: str, operation: str }
+@derive(std.Json)
+priv struct TemplatePlan { changes: Vec<TemplateChange> }
+@derive(std.Json)
+priv struct TemplateReply { data: TemplatePlan }
+
+@timeout(ms: 3_600_000)
+test "the same scaffold in two clean apps changes only the heading and its receipt" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let bin = tmp.join("vamp")?
+        build_example("vamp.main", bin, "reader-template")?
+        let web = std.sys.Fs.resolve("web")?
+        let left = tmp.join("left")?
+        let right = tmp.join("right")?
+        let override = r#"{"version":1,"heading":"Latest {{plural}}"}"#
+        let view = "app/views/posts.blood"
+        let receipt = ".vamp/generators/scaffold-post.json"
+        let plan = ""
+        for side in [left.clone(), right.clone()] {
+            std.sys.Fs.create_dir(side)?
+            let _ = scaffold_ok(bin, side, ["new", "garden", "--local", web.clone()])?
+            let root = "$side/garden"
+            if side == right {
+                std.sys.Fs.make_dir_all("$root/lib/templates/vamp")?
+                std.sys.write_text("$root/lib/templates/vamp/reader.index.json", override)?
+            }
+            plan = scaffold_ok(bin, root, ["generate", "scaffold", "Post", "title:str", "--dry-run", "--json"])?
+            assert !std.sys.Fs.exists("$root/$view")?
+            let applied = scaffold_ok(bin, root, ["generate", "scaffold", "Post", "title:str", "--json"])?
+            assert plan == applied
+            let _ = scaffold_ok(bin, root, ["check"])?
+            let _ = scaffold_ok(bin, root, ["test"])?
+        }
+        let report = std.json.decode<TemplateReply>(plan)?
+        let differences: Vec<str> = []
+        for edit in report.data.changes {
+            let a = std.sys.Fs.read_text("$left/garden/${edit.path}")?
+            let b = std.sys.Fs.read_text("$right/garden/${edit.path}")?
+            if a != b { differences.push(edit.path.clone()) }
+        }
+        assert differences.len() == 2 && differences.contains(view) && differences.contains(receipt)
+        let before = std.sys.Fs.read_text("$right/garden/$view")?
+        assert before.contains("Latest posts") && before.replace("Latest posts", "posts") == std.sys.Fs.read_text("$left/garden/$view")?
+        std.sys.write_text("$right/garden/lib/templates/vamp/reader.index.json", override.replace("Latest", "Archived"))?
+        let stopped = app_invoke(bin, "$right/garden", ["generate", "scaffold", "Post", "title:str", "--json"])?
+        assert stopped.status == .Code(3) && stopped.stdout.contains("VAMP_PLAN_CONFLICT")
+        assert before == std.sys.Fs.read_text("$right/garden/$view")?
+    }
+}
