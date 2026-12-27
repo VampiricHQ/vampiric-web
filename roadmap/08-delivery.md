@@ -38,6 +38,8 @@ Use a disposable app built by the local `vamp`. Paths start at the repo root unl
 
 ## P03 Register a plugin with a command and generator
 
+- [x] [Plugin lifecycle](../framework/vamp/generate/README.md#register-a-local-plugin) verified in a new ledger app. Preview worked with a broken handler, apply repeated without changes and removal preserved ownership.
+
 **Requires** G09 C07
 
 **Files** `framework/vamp/{commands,plugins,plugins_tests}.blood`, `framework/vamp/generate/plugin.blood`, `framework/vamp/templates/plugin/`, app-relative `config/plugins.blood` and `app/plugins/`

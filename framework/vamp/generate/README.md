@@ -310,3 +310,40 @@ A fresh maintainer used this procedure to wire summary in the five source
 and test files named by the plan. All 12 tests passed again independently.
 The guide now points out the inline input literals in generated tests.
 This is one correctness trial with no recorded token counts.
+
+## Register a local plugin
+
+In a new generated app, create a plugin and inspect its contract.
+
+```sh
+vamp generate plugin Reports --dry-run --json
+vamp generate plugin Reports
+vamp plugin --json
+vamp plugin reports --help
+vamp docs reports/report
+vamp plugin reports summary --json
+vamp generate reports/report Sales --dry-run --json
+vamp generate reports/report Sales
+vamp check
+vamp lint
+vamp test
+```
+
+Edit the pure `reports_summary() -> str` function in `app/plugins/reports.blood`
+and its test in `test/plugins/reports_tests.blood`. The generated binding in
+`config/plugins.blood` contains a versioned descriptor and the typed function.
+Discovery and previews read that binding as data. Only an explicit command
+invocation builds the app and calls its registered handler.
+
+Version 1 supports one pure summary and one built-in `typed-report-v1` recipe
+per plugin. The recipe writes `app/reports/sales.blood`, its focused test and
+a receipt. It accepts exactly two local identifiers such as `reports/report`.
+Core names, unknown effects, mounts, different versions, duplicate bindings
+and undeclared operations fail validation. Editors can inspect the output of
+a recipe even when the handler has a compile error. An identical second apply
+reports unchanged files.
+
+Preview removal with `vamp destroy reports/report Sales --dry-run`. Remove
+the report before its plugin. Use `vamp destroy reports/report Sales`, then
+`vamp destroy plugin Reports`. Modified files require review. Run the full
+app suite after removal.

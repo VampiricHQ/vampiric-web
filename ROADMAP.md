@@ -94,6 +94,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] W06 · English and French presentation stays local to each request. The CLI checks typed substitutions.
 - [x] D06 · Composite resource, association and scaffold generation carries the complete ordered key.
 - [x] D07 · Opt-in protected fields, explicit access and verified resumable backfills.
+- [x] P03 · Local plugins expose a typed command and a reversible namespaced report generator.
 
 ## What to ship first
 
