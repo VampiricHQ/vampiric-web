@@ -1,10 +1,60 @@
-# Benchmark plan
+# Benchmarks
 
-**Under construction.** Vampiric is still taking shape. The [local search experiment](benchmarks/search/README.md) records tool timings and response sizes. Framework and model rankings remain open.
+The [HTTP report](benchmarks/http/report/index.html) compares four servers.
+The [local search experiment](benchmarks/search/README.md) records tool timings
+and response sizes. The agent evaluation below is a separate experiment.
 
 ## Web frameworks
 
-An exploratory loopback baseline for simple JSON and HTML requests (no database) compares Vampiric, Phoenix, Express and Rails under keep-alive load with `oha`. The [HTTP benchmark package](benchmarks/http/README.md) holds the four apps, the Blood harness, raw `oha` output and the static visual report. Treat it as a stack baseline on a shared host, not the Night Journal comparison below.
+### HTTP/1.1 loopback · December 27, 2026
+
+Vampiric handled the most requests per second at **all ten test points**.
+The lead over Express, the next fastest server, ranged from **1.17× to 2.20×**.
+Vampiric also had the lowest median p50 and p95 latency throughout the sweep.
+Express had the lowest p99 for JSON at 50 connections (1.35 ms versus 1.49 ms).
+Vampiric had the lowest p99 at the other nine points.
+
+Each throughput column gives requests per second. The last two columns
+give **Vampiric** latency in milliseconds. Each value is the median of three
+fresh-process rounds, with one second of warmup per endpoint and four seconds
+per timed sample.
+
+| Path | Clients | Vampiric | Node / Express | Phoenix | Rails | vs Express | p95 ms | p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| /json | 10 | **258,498** | 165,660 | 100,256 | 19,789 | 1.56× | 0.06 | 0.15 |
+| /json | 25 | **389,994** | 219,096 | 128,929 | 24,027 | 1.78× | 0.10 | 0.36 |
+| /json | 50 | **354,510** | 260,194 | 130,424 | 25,078 | 1.36× | 0.35 | 1.49 |
+| /json | 100 | **568,998** | 296,495 | 136,156 | 25,975 | 1.92× | 0.42 | 1.48 |
+| /json | 200 | **584,168** | 265,936 | 151,039 | 24,020 | 2.20× | 1.09 | 2.86 |
+| /html | 10 | **227,792** | 194,229 | 90,662 | 17,246 | 1.17× | 0.07 | 0.20 |
+| /html | 25 | **360,344** | 260,786 | 121,495 | 19,982 | 1.38× | 0.12 | 0.47 |
+| /html | 50 | **414,271** | 238,996 | 143,560 | 19,890 | 1.73× | 0.23 | 1.04 |
+| /html | 100 | **485,575** | 252,711 | 143,269 | 20,317 | 1.92× | 0.49 | 1.62 |
+| /html | 200 | **518,975** | 264,081 | 142,396 | 20,619 | 1.97× | 1.00 | 2.42 |
+
+All **96,619,133** timed requests returned 200 with zero reported errors,
+including 50,699,868 handled by Vampiric. The runner checked the content type,
+exact 27-byte JSON and 128-byte HTML responses and missing-route behavior
+before timing each server. The raw byte totals agree with the request counts.
+
+The [parallel server](framework/server/README.md#parallel-listeners-for-short-requests)
+uses six Blood tasks to accept and handle connections on one port. Short
+requests avoid a round trip through a worker queue. This run used the
+[probe merged in fe28d62](https://github.com/maplepreneur/vampiric-web/commit/fe28d62)
+and the existing competitor apps. The [previous run](https://github.com/maplepreneur/vampiric-web/blob/d1f2b07/benchmarks/http/results/summary.csv)
+used worker offload under different host load.
+
+Each server got the same eight logical CPUs on an AMD Ryzen AI 9 HX 370.
+The client used the other sixteen. This was a busy shared Linux host.
+Scheduling and the distribution of keep-alive connections can affect individual
+cells. Express and Vampiric serve constant HTML while Phoenix and Rails render
+templates. The run excludes storage, authentication, TLS and real network
+latency. It cannot establish an overall language ranking or predict database
+throughput.
+
+[Reproduce the run](benchmarks/http/README.md) · [All medians](benchmarks/http/results/summary.csv) · [Raw samples](benchmarks/http/results/raw/) · [Host and configuration](benchmarks/http/results/latest.json)
+
+### Full application comparison
 
 Use Night Journal as the shared application. Build the app, benchmark harness and scoring tools in Blood. Compare external results for Rails and other frameworks only when their published methodology matches the response contract, fixtures, database, warmup, concurrency and hardware. Record versions, compiler flags and dependencies. Test correctness before timing anything.
 

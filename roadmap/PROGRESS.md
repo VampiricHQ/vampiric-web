@@ -2,6 +2,17 @@
 
 The [verified checklist](../ROADMAP.md#verified-work) tracks complete tasks. The dated entries here record intermediate work too. To pick up one task, run `blood run tools/roadmap/main.blood -- --next` at the repository root, then replace `--next` with the chosen ID. Run the listed evidence checks from their package directories.
 
+## December 27, 2026 · HTTP performance
+
+[PR 234](https://github.com/maplepreneur/vampiric-web/pull/234) added a bounded
+parallel listener group. [PR 235](https://github.com/maplepreneur/vampiric-web/pull/235)
+preserved the worker mode and connected the group's inline dispatch to the
+HTTP harness. S02–S04 still cover worker isolation, overload and drain.
+Use the [server guide](../framework/server/README.md#parallel-listeners-for-short-requests)
+for admission limits and the [recorded run](../BENCHMARKS.md) for throughput,
+latency and the one p99 result where Express led. This experiment covers
+stateless handlers. It leaves generated database applications on the worker path.
+
 ## December 26, 2026 · merged baseline
 
 At [the merge of PR 196](https://github.com/maplepreneur/vampiric-web/pull/196), **65 of 98** tasks had verified entries. The count includes the eleven interactivity tasks in the denominator. A merged implementation can still have an open acceptance test.
