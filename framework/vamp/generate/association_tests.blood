@@ -1,0 +1,79 @@
+namespace vamp
+
+priv fn association_plan(args: Vec<str>, preview: bool = false, kind: str = "resource") -> Reply needs { std.sys.Fs } {
+    execute_generation("/project", generators(), GenerationRequest { name: "generate $kind", args: args.clone(), dry_run: preview })
+}
+
+test "reference fields reserve their stored key and distinguish unique and join links" {
+    let spec = parse_resource(["Comment", "post:references", "body:str"])?
+    assert spec.fields[0].name == "post_id" && spec.fields[0].kind == .Integer
+    assert normalized_fields(spec) == ["post:references", "body:str"]
+    let unique = parse_resource(["Profile", "person:references:unique"])?
+    assert normalized_fields(unique) == ["person:references:unique"]
+    let pair = parse_resource(["Tagging", "tag:references:join", "post:references:join"])?
+    assert normalized_fields(pair) == ["tag:references:join", "post:references:join"]
+    let invalid: Vec<Vec<str>> = [
+        ["Comment", "post:references", "post_id:i64"],
+        ["Comment", "post_id:i64", "post:references"],
+        ["Comment", "post:references=1"],
+        ["Comment", "post:references:join"],
+        ["Comment", "post:references:cascade"],
+        ["Comment", "post:references", "post:str"],
+    ]
+    for args in invalid { assert (try parse_resource(args)) is .Err(_) }
+}
+
+test "an association resolves its existing migration and typed parent before planning" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        let args: Vec<str> = ["Comment", "post:references", "body:str"]
+        assert !association_plan(args, true).body.ok
+        assert !std.sys.Fs.exists("/project/app")?
+        assert association_plan(["Post", "title:str"]).body.ok
+        let original = std.sys.Fs.read_text("/project/app/models/post.blood")?
+        let preview = association_plan(args, true)
+        assert preview.body.ok && !std.sys.Fs.exists("/project/app/models/comment.blood")?
+        assert association_plan(args).body.ok
+        for change in association_plan(args).body.data.changes { assert change.operation == "unchanged" }
+        assert std.sys.Fs.read_text("/project/app/models/post.blood")? == original
+        let source = std.sys.Fs.read_text("/project/app/models/comment.blood")?
+        let migration = std.sys.Fs.read_text("/project/db/migrate/002_create_comments.blood")?
+        assert migration.contains(r#"REFERENCES \"posts\"(id) ON DELETE RESTRICT"#)
+        assert migration.contains("CREATE INDEX") && migration.contains("post_id")
+        assert source.contains("post_id: i64") && !source.contains("input.post_id")
+        assert source.contains("fn create_comment(") && source.contains("fn comment_post(")
+        assert source.contains("fn posts_with_comments(") && source.contains("sql.in_list(")
+        let original_batch = registered_batch("/project", "blog", DestroyRequest { kind: "resource", record: "Comment", dry_run: true })?
+        assert inverse_batch("/project", original_batch)?.plan.edits.len() > 1
+        std.sys.write_text("/project/app/models/post.blood", original.replace("id: i64", "id: str"))?
+        assert !association_plan(["Reply", "post:references"], true).body.ok
+    }
+}
+
+test "irregular plurals, unique foreign keys and join pair indexes resolve without editing parents" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        assert association_plan(["Person", "--plural", "people", "name:str"]).body.ok
+        assert association_plan(["Tag", "name:str"]).body.ok
+        assert association_plan(["Profile", "person:references:unique"]).body.ok
+        let profile = std.sys.Fs.read_text("/project/db/migrate/003_create_profiles.blood")?
+        assert !std.sys.Fs.read_text("/project/app/controllers/profiles.blood")?.contains("rows[0].clone()")
+        assert profile.contains("UNIQUE") && profile.contains(r#"REFERENCES \"people\"(id)"#)
+        assert association_plan(["Tagging", "person:references:join", "tag:references:join"]).body.ok
+        let pair = std.sys.Fs.read_text("/project/db/migrate/004_create_taggings.blood")?
+        assert pair.contains(r#"UNIQUE (\"person_id\", \"tag_id\")"#)
+    }
+}
+
+test "association fixtures use explicit parent authorization and ordinary inputs never carry IDs" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        assert association_plan(["Post", "title:str"]).body.ok
+        assert association_plan(["Comment", "post:references", "body:str"]).body.ok
+        let fixture = std.sys.Fs.read_text("/project/test/fixtures/comments_tests.blood")?
+        assert fixture.contains("create_comment(") && !fixture.contains("post_id:")
+        let tests = std.sys.Fs.read_text("/project/test/comments_tests.blood")?
+        assert tests.contains("sql.QueryBudget(2)") && tests.contains("posts_with_comments(")
+        assert tests.contains("comment_post(") && tests.contains("sql.Error.NotFound")
+    }
+}

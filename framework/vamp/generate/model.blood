@@ -10,7 +10,7 @@ priv fn model_record(spec: ResourceSpec, input: bool) -> str {
     let fields = if input { "" } else { "    id: i64,\n" }
     let copyable = true
     for field in spec.fields {
-        if input && field.initial is .Some(_) { continue }
+        if input && (field.initial is .Some(_) || field.reference is .Some(_)) { continue }
         if field.kind == .Text { copyable = false }
         fields.push("    ${field.name}: ${model_type(field.kind)},\n")
     }
@@ -33,7 +33,7 @@ priv fn model_source(app: str, spec: ResourceSpec) -> str {
     for field in spec.fields {
         let column = storage_identifier(field.name)
         columns.push(column.clone())
-        if field.initial is .Some(_) { continue }
+        if field.initial is .Some(_) || field.reference is .Some(_) { continue }
         let binding = "$${input.${field.name}}"
         writable.push(column.clone())
         values.push(binding.clone())
@@ -66,7 +66,12 @@ priv fn model_source(app: str, spec: ResourceSpec) -> str {
         source.push("        return sql$update.returning_one<$record>()?\n")
         insert.push(" (${std.text.join(writable, ", ")}) VALUES (${std.text.join(values, ", ")})")
     }
-    source.push("    }\n    sql${std.json.encode("$insert RETURNING $fields")}.returning_one<$record>()?\n}\n")
+    if associated(spec) {
+        source.push("    }\n    fail sql.Error.Usage\n}\n")
+        source.push(association_writer(spec))
+    } else {
+        source.push("    }\n    sql${std.json.encode("$insert RETURNING $fields")}.returning_one<$record>()?\n}\n")
+    }
     source.push(model_writer(ctx, spec))
     source
 }

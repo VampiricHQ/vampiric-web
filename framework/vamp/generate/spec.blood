@@ -10,10 +10,21 @@ priv enum FieldDefault {
 @derive(Eq, Copy)
 priv enum FieldKind { Text, Integer, Boolean }
 
+@derive(Eq, Copy)
+priv enum ReferenceKind { Many, Unique, Join }
+
+priv struct Reference {
+    key: str
+    kind: ReferenceKind
+    parent: Option<ResourceNames> = .None
+    parent_input: str = ""
+}
+
 priv struct FieldSpec {
     name: str
     kind: FieldKind
     initial: Option<FieldDefault>
+    reference: Option<Reference> = .None
 }
 
 priv struct ResourceSpec {
@@ -57,6 +68,16 @@ priv fn parse_field(token: str) -> FieldSpec fails { SpecError } {
     if parts.before == "id" || !valid_identifier(parts.before) {
         fail bad_field(token, "Use a lowercase field name such as post_title. The id field is automatic")
     }
+    if parts.after.starts_with("references") {
+        let kind: ReferenceKind = match parts.after {
+            "references" => .Many,
+            "references:unique" => .Unique,
+            "references:join" => .Join,
+            _ => fail bad_field(token, "Use post:references, person:references:unique or two :references:join fields"),
+        }
+        return FieldSpec { name: "${parts.before}_id", kind: .Integer, initial: .None,
+            reference: .Some(Reference { key: parts.before.clone(), kind }) }
+    }
     let default_pair: Option<std.text.Pair> = try parts.after.split_once("=")
     let type_name = match default_pair {
         .Some(pair) => pair.before.clone(),
@@ -91,14 +112,21 @@ priv fn parse_resource(args: Vec<str>) -> ResourceSpec fails { SpecError } {
         InvalidName { input, hint } => fail SpecError { argument: input, hint },
     }
     let fields: Vec<FieldSpec> = []
+    let joins = 0u64
     for i in 1..parsed.tokens.len() {
         let token = parsed.tokens[i]
         let field = parse_field(token)?
+        if field.reference is .Some(link) && link.kind == .Join { joins += 1 }
         for other in fields {
+            if (field.reference is .Some(link) && link.key == other.name) ||
+               (other.reference is .Some(prior) && prior.key == field.name) {
+                fail bad_field(token, "A reference reserves both its name and stored key")
+            }
             if other.name == field.name { fail bad_field(token, "Declare each field only once") }
         }
         fields.push(field)
     }
+    if joins != 0 && joins != 2 { fail bad_field(record, "Declare exactly two :references:join fields for a unique pair") }
     ResourceSpec { names, fields }
 }
 

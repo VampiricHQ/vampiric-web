@@ -41,6 +41,11 @@ priv fn receipt_path(name: str, resource: ResourceSpec) -> str fails { Diagnosti
 priv fn normalized_fields(resource: ResourceSpec) -> Vec<str> {
     let fields: Vec<str> = []
     for field in resource.fields {
+        if field.reference is .Some(link) {
+            let suffix = match link.kind { .Many => "", .Unique => ":unique", .Join => ":join" }
+            fields.push("${link.key}:references$suffix")
+            continue
+        }
         let kind = match field.kind { .Text => "str", .Integer => "i64", .Boolean => "bool" }
         let default_text = match field.initial {
             .Some(value) => "=${blood_literal(value)}",
