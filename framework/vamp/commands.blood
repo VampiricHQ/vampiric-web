@@ -12,7 +12,7 @@ priv struct CommandInfo {
 }
 
 @derive(Copy)
-priv enum Handler { Version, Help, Commands, Tool, Generate, Server, Database, Inspect, New }
+priv enum Handler { Version, Help, Commands, Tool, Generate, Server, Database, Inspect, New, Destroy }
 
 priv struct Command {
     info: CommandInfo
@@ -43,6 +43,7 @@ priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
     for command in move database_commands() { entries.push(command) }
     for command in move inspect_commands() { entries.push(command) }
     entries.push(new_command())
+    entries.push(destroy_command())
     for info in move generator_help(available) { entries.push(Command { info, handler: .Generate }) }
     entries
 }
@@ -95,7 +96,7 @@ priv struct HelpArgs {
 @derive(cli.Command, Copy)
 priv struct NoArgs {}
 
-priv enum Action { Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), Server(ServerRequest), Database(DatabaseRequest), Inspect(InspectRequest), New(NewRequest) }
+priv enum Action { Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), Server(ServerRequest), Database(DatabaseRequest), Inspect(InspectRequest), New(NewRequest), Destroy(DestroyRequest) }
 priv struct Invocation { json: bool, action: Action }
 
 priv fn help_topic(entries: Vec<Command>, topic: Vec<str>) -> Reply {
@@ -120,6 +121,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
             .Server => .Server(ServerRequest { name: name.clone(), options: cli.parse<ServerOptions>(args)? }),
             .Database => parse_database(name, cli.parse<DatabaseOptions>(args)?),
             .New => parse_new(cli.parse<NewOptions>(args)?),
+            .Destroy => destroy_action(cli.parse<DestroyRequest>(args)?),
             .Inspect => {
                 let req = InspectRequest { name: name.clone() }
                 if name == "context" {

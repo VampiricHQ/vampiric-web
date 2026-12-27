@@ -122,6 +122,8 @@ These are future checks. Run framework tests from `framework/`. Build the CLI th
 
 ## G07 Reverse an untouched generation
 
+- [x] Verified [a disposable scaffold lifecycle](../framework/test/destroy_smoke_tests.blood). The CLI refused edited, referenced and applied outputs and preserved the pre-generation app on successful reversal.
+
 **Requires** G06
 
 **Files** `framework/vamp/generate/destroy.blood`, `framework/vamp/generate/destroy_tests.blood`, `framework/vamp/commands.blood`

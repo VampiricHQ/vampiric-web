@@ -90,3 +90,164 @@ priv fn inverse_batch(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } 
     })
     Prepared { state: work.state, receipt: work.receipt, plan }
 }
+
+@derive(cli.Command)
+priv struct DestroyRequest {
+    @cli.Command(positional: true)
+    kind: str
+    @cli.Command(positional: true)
+    record: str
+    dry_run: bool = false
+}
+
+priv fn destroy_command() -> Command {
+    Command { handler: .Destroy, info: CommandInfo {
+        path: "destroy", usage: "vamp destroy GENERATOR MODEL [--dry-run]",
+        description: "Reverse one unedited generation by its receipt.",
+        arguments: ["GENERATOR", "MODEL", "[--dry-run]"], requires_app: true, mutating: true,
+        examples: ["vamp destroy model Post --dry-run --json"],
+    } }
+}
+
+priv fn destroy_action(move req: DestroyRequest) -> Action {
+    let name = "generate ${req.kind}"
+    for generator in generators() {
+        if generator.info.path != name { continue }
+        if (try component_resource(name, [req.record.clone()])) is .Ok(_) { return .Destroy(req) }
+        return .Print(spec_error("destroy", req.record, "Use a model name such as Post"))
+    }
+    .Print(spec_error("destroy", req.kind, "Choose one registered generator"))
+}
+
+
+priv fn registered_batch(root: str, app: str, req: DestroyRequest) -> Batch needs { std.sys.Fs } fails { Diagnostic } {
+    let generator = "generate ${req.kind}"
+    let requested = component_resource(generator, [req.record.clone()]) ?? fail plan_problem(".", "Invalid resource name")
+    let path = receipt_path(generator, requested)?
+    let invalid = plan_problem(path, "Expected the unedited receipt for this generator and model")
+    let snapshot_before = snapshot(root, [path.clone()])?
+    let saved = original(snapshot_before, path)? ?? fail invalid
+    let prior = std.json.decode<Receipt>(saved) ?? fail invalid
+    if prior.template != generator_template(generator) {
+        fail plan_problem(path, "Generator template changed. Use the matching vamp version or review the recorded files manually")
+    }
+    if prior.version != 1 || prior.generator != generator || prior.model != requested.names.record ||
+        needs_migration(generator) != (prior.migration is .Some(_)) { fail invalid }
+    let resource = existing_spec(prior, path)?
+    let ctx = if generator == "generate route" || generator == "generate test" {
+        context_for(root, generator, resource)?
+    } else { RenderContext { app: app.clone() } }
+    if prior.migration is .Some(version) { ctx.number = migration_digits(version) }
+    for entry in generators() {
+        if entry.info.path == generator {
+            let render = entry.plan
+            let proposals = render(resource, ctx).clone()
+            let batch = Batch { name: generator.clone(), resource: resource.clone(), migration: prior.migration, proposals }
+            if batch.proposals.is_empty() || receipt_for(batch) != prior { fail invalid }
+            return batch
+        }
+    }
+    fail invalid
+}
+
+priv fn destroy_sources(root: str) -> Vec<str> needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let paths: Vec<str> = []
+    let dirs: Vec<str> = [root.clone()]
+    while !dirs.is_empty() {
+        let directory = dirs.pop() ?? break
+        for item in std.sys.Fs.list(directory)? {
+            if item.name.starts_with(".") || item.name == "tmp" { continue }
+            let path = std.path.join(directory, item.name)
+            if item.kind == .Dir {
+                dirs.push(path)
+            } else if item.kind != .File {
+                fail plan_problem(item.name, "Expected regular files in the app source tree")
+            } else if item.name.ends_with(".blood") || item.name == "package.lock" {
+                paths.push(std.path.relative(root, path))
+            }
+        }
+    }
+    paths.sort_by { a, b => a.cmp(b) }
+    paths
+}
+
+/// Typecheck the proposed tree in isolation, then include every checked input in the apply snapshot.
+priv fn check_inverse(app: Project, mut work: Prepared)
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let paths = destroy_sources(app.root)?
+    let complete = snapshot(app.root, paths)?
+    for file in work.state.files {
+        if file.content != original(complete, file.path)? { fail plan_problem(file.path, "Source changed since preview") }
+    }
+    if complete.migrations != work.state.migrations { fail plan_problem("db/migrate", "Migration list changed since preview") }
+    let stage = std.r#test.TempDir.new()?
+    defer stage.close_quiet()
+    for path in paths {
+        let bytes = original(complete, path)?
+        for edit in work.plan.edits {
+            if edit.change.path == path { bytes = edit.after.clone() }
+        }
+        if bytes is .Some(content) {
+            let target = stage.join(path)?
+            std.sys.Fs.make_dir_all(std.path.parent(target) ?? stage.path())?
+            exclusive(target, content)?
+        }
+    }
+    let candidate = locate_project(stage.path())?
+    let checked = adapt_report(candidate, "check", run_blood(candidate, ["check"])?)
+    if !checked.body.ok {
+        let file = if checked.body.errors.is_empty() { "package.blood" } else { checked.body.errors[0].path.clone() ?? "package.blood" }
+        fail plan_problem(file, "The remaining app did not pass blood check. Review references before removal")
+    }
+    if paths != destroy_sources(app.root)? { fail plan_problem(".", "Source list changed during verification") }
+    work.state = complete
+}
+
+/// Check for a newly introduced reference after the potentially slow compiler and database calls.
+priv fn publish_inverse(app: Project, work: Prepared) needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
+    let expected: Vec<str> = []
+    for file in work.state.files {
+        if !file.path.starts_with(".vamp/generators/") { expected.push(file.path.clone()) }
+    }
+    if destroy_sources(app.root)? != expected { fail plan_problem(".", "Source list changed during verification") }
+    apply_plan(app.root, work)?
+}
+
+priv fn apply_inverse(app: Project, batch: Batch, work: Prepared)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    if batch.migration is .Some(version) {
+        let options = DatabaseOptions { environment: "development", database: .None }
+        let path = database_target(app, options)?
+        if std.sys.Fs.resolve(path)? != path { fail plan_problem(path, "Use a direct development database path") }
+        std.sys.Fs.make_dir_all(std.path.join(app.root, "tmp"))?
+        let .Some(guard) = std.sys.Fs.try_lock_path(path)? else {
+            fail plan_problem(path, "Database is busy. Retry after the other operation completes")
+        }
+        defer guard.release()
+        let status = execute_database(DatabaseRequest { name: "db status", options })
+        let unsafe = plan_problem(path, "Expected the newest migration to be pending. Check vamp db status")
+        if !status.body.ok { fail unsafe }
+        let report = status.body.data.database ?? fail unsafe
+        if report.migrations.len() != work.state.migrations.len() { fail unsafe }
+        if !pending_migration(report.migrations, version, "create_${batch.resource.names.plural}") { fail unsafe }
+        publish_inverse(app, work)?
+        return
+    }
+    publish_inverse(app, work)?
+}
+
+priv fn execute_destroy(req: DestroyRequest) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ToolRunner } {
+    try {
+        let app = locate_project(std.sys.Fs.resolve(".")?)?
+        let batch = registered_batch(app.root, app.name, req)?
+        let work = inverse_batch(app.root, batch)?
+        if !req.dry_run {
+            check_inverse(app, mut work)?
+            apply_inverse(app, batch, work)?
+        }
+        plan_reply("destroy", work.plan)
+    } catch {
+        std.sys.IoError { path, .. } => plan_reply("destroy", Plan { errors: [plan_problem(path, "Cannot stage the remaining app")] }),
+        diagnostic => plan_reply("destroy", Plan { errors: [diagnostic] }),
+    }
+}
