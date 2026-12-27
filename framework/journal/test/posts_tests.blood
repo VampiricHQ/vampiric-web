@@ -434,3 +434,97 @@ test "invalid title summary links to one described input with escaped, preserved
         let _ = editor_post("/editor/posts", "token=test-token&title=title&body[]=a", 400)
     }
 }
+
+test "conditional requests respect visibility editing and the selected representation" {
+    provide { TestDatabase, Journal(editor_fixture()) } {
+        seed_posts(false)?
+        let _ = write_post(.Publish(42))?
+        let path = "/posts/42"
+        let page = http.call(.Get, path)
+        assert page.status == 200 && page.header("Cache-Control") == .Some("no-cache")
+        let tag = page.header("ETag") ?? ""
+        assert !tag.is_empty()
+        assert page.header("Last-Modified") is .None
+        let headers = "If-None-Match: \"old\", W/$tag\r\n"
+        for method in [http.Method.Get, http.Method.Head] {
+            let unchanged = http.call(method, path, headers)
+            assert unchanged.status == 304 && unchanged.body.as_bytes().is_empty()
+            assert unchanged.header("Vary") == page.header("Vary")
+            assert unchanged.header("Cache-Control") == page.header("Cache-Control")
+            assert unchanged.header("ETag") == .Some(tag.clone())
+        }
+        let head = http.call(.Head, path)
+        assert head.status == 200 && head.header("ETag") == .Some(tag.clone())
+        // The Blood serializer computes the original Content-Length before suppressing HEAD bytes.
+        let wire = std.bytes.Bytes.new()
+        http.write_response(mut wire, move head, [], false, .HeadOnly)
+        let output = std.bytes.to_str(wire.view_of())?
+        assert output.ends_with("\r\n\r\n") && !output.contains("First snow")
+        assert http.call(.Get, path, "If-None-Match: *").status == 304
+        assert http.call(.Get, path, "If-None-Match: \"other\"\r\nIf-None-Match: W/$tag").status == 304
+        assert http.call(.Get, path, "If-None-Match: $tag\r\nIf-None-Match: bad").status == 200
+        assert http.call(.Get, path, "${headers}Vamp-Locale: fr").status == 200
+        assert http.call(.Get, path, "${headers}Vamp-Frame: ${post_frame(42).id()}").status == 200
+        let private = http.call(.Get, path, "$LOCAL_HOST$headers")
+        assert private.status == 200 && private.header("Cache-Control") == .Some("no-store") && private.header("ETag") is .None
+        let _ = write_post(.SavePost { id: .Some(42), draft: .{ title: "Different", body: "Today" } })?
+        let _ = write_post(.Publish(42))?
+        let changed = http.call(.Get, path, headers)
+        assert changed.status == 200 && changed.header("ETag") != .Some(tag.clone())
+        let _ = write_post(.Withdraw(42))?
+        let gone = http.call(.Get, path, headers)
+        assert gone.status == 404 && gone.header("ETag") is .None
+        assert http.call(.Head, path, "If-None-Match: *").status == 404
+    }
+}
+
+test "conditional lists and details track edits during authorized reads only" {
+    provide { TestDatabase, Journal(.{}) } {
+        seed_posts(false)?
+        let empty = http.call(.Get, "/posts").header("ETag") ?? ""
+        assert !empty.is_empty()
+        let _ = write_post(.Publish(42))?
+        assert http.call(.Get, "/posts", "If-None-Match: $empty").status == 200
+        let visible = http.call(.Get, "/posts").header("ETag") ?? ""
+        assert !visible.is_empty()
+        assert visible != empty
+        assert http.call(.Get, "/posts", "If-None-Match: $visible").status == 304
+        let _ = write_post(.Withdraw(42))?
+        assert http.call(.Get, "/posts", "If-None-Match: $visible").status == 200
+        assert http.call(.Get, "/posts/42", "If-None-Match: *").status == 404
+        assert http.call(.Post, "/posts", "If-None-Match: *").status == 405
+    }
+}
+
+/// A scheduled policy changes the authorized projection without a write or notification.
+priv layer ScheduledStore: Store needs { Store, std.sys.Clock } {
+    fn query(move op: Query) -> Records fails { sql.Error } {
+        if (op is .PostPage || op is .Posts) && std.sys.Clock.wall().ns < 10_000_000_000 { return .Posts([]) }
+        Store.query(move op)?
+    }
+}
+
+priv layer ScheduledReader: http.App needs { Store, std.sys.Clock } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        register_routes(mut router, journal_routes(false, false))?
+    }
+    fn handle(mut req: http.Request) -> http.Response { journal_action(req, .{}) }
+}
+
+test "scheduled visibility takes priority over an old validator even without a database revision" {
+    provide { std.sys.Clock.Test, sql.sqlite.Memory, vamp_web.Events.Disabled, InlineStore, ScheduledStore, ScheduledReader } {
+        seed_posts(false)?
+        let _ = write_post(.Publish(42))?
+        std.sys.Clock.TestControl.advance(std.time.seconds(9))
+        let before = http.call(.Get, "/posts").header("ETag") ?? ""
+        assert !before.is_empty()
+        let check = "If-None-Match: $before"
+        assert http.call(.Get, "/posts", check).status == 304
+        assert http.call(.Get, "/posts/42", "If-None-Match: *").status == 404
+        std.sys.Clock.TestControl.advance(std.time.seconds(1))
+        let list = http.call(.Get, "/posts", check)
+        assert list.status == 200 && list.header("ETag") != .Some(before)
+        assert std.bytes.to_str(list.body.as_bytes())?.contains("First snow")
+        assert http.call(.Get, "/posts/42", check).status == 200
+    }
+}
