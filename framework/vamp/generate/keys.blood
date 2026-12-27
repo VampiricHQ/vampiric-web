@@ -1,0 +1,219 @@
+namespace vamp
+
+priv fn validate_key(spec: ResourceSpec, declaration: str) -> Vec<str> fails { SpecError } {
+    let parts = declaration.split(",")
+    let invalid = bad_field(declaration, "Use two to four distinct required i64 fields in key order, for example --key tenant_id,user_id")
+    if parts.len() < 2 || parts.len() > 4 || associated(spec) { fail invalid }
+    let ordered: Vec<str> = []
+    for name in parts {
+        if ordered.contains(name) { fail invalid }
+        let found = false
+        for field in spec.fields {
+            if field.name == name && field.kind == .Integer && field.initial is .None { found = true }
+        }
+        if !found { fail invalid }
+        ordered.push(name.clone())
+    }
+    ordered
+}
+
+priv fn key_columns(parts: [str]) -> str {
+    let names: Vec<str> = []
+    for name in parts { names.push(storage_identifier(name)) }
+    std.text.join(names, ", ")
+}
+
+priv fn editable_fields(spec: ResourceSpec) -> ResourceSpec {
+    let result = spec.clone()
+    result.fields = []
+    for field in spec.fields {
+        if !spec.key.contains(field.name) { result.fields.push(field.clone()) }
+    }
+    result
+}
+
+priv fn key_declarations(spec: ResourceSpec) -> str {
+    let fields = ""
+    let mapping = ""
+    let inputs = ""
+    let path: Vec<str> = []
+    for i in 0..spec.key.len() {
+        let name = spec.key[i]
+        fields.push("    $name: i64,\n")
+        mapping.push("$name: row.$name, ")
+        inputs.push("$name: values[$i], ")
+        path.push("$${key.$name}")
+    }
+    let source = r#"@derive(Copy, Eq, Show)
+priv struct __RECORD__Key {
+__KEY_FIELDS__}
+
+priv fn parse___NAME___key(segments: [str]) -> __RECORD__Key fails { vamp_web.InvalidPath } {
+    let values = vamp_web.key_parts(segments, __ARITY__)?
+    __RECORD__Key { __INPUTS__}
+}
+
+priv fn __NAME___path(key: __RECORD__Key) -> str {
+    "__PATH__"
+}
+
+priv fn __NAME___key(row: __RECORD__) -> __RECORD__Key {
+    __RECORD__Key { __MAPPING__}
+}
+
+"#
+    source.replace("__KEY_FIELDS__", fields).replace("__ARITY__", "${spec.key.len()}")
+        .replace("__INPUTS__", inputs).replace("__MAPPING__", mapping).replace("__PATH__", std.text.join(path, "/"))
+}
+
+priv fn key_model(spec: ResourceSpec, ctx: RenderContext) -> str {
+    let writable = editable_fields(spec)
+    let record = model_record(spec, false).replace("    id: i64,\n", "")
+    let input = model_record(writable, true)
+    let predicate: Vec<str> = []
+    let invalid: Vec<str> = []
+    let fields: Vec<str> = []
+    let values: Vec<str> = []
+    let assignments: Vec<str> = []
+    let validation = ""
+    for part in spec.key {
+        let name = storage_identifier(part)
+        predicate.push("$name = $${key.$part}")
+        invalid.push("key.$part <= 0")
+        fields.push(name.clone())
+        values.push("$${key.$part}")
+    }
+    for field in writable.fields {
+        if field.initial is .Some { continue }
+        let name = storage_identifier(field.name)
+        let value = "$${input.${field.name}}"
+        fields.push(name.clone())
+        values.push(value.clone())
+        assignments.push("$name = $value")
+        if field.kind == .Text {
+            validation.push("    if input.${field.name}.trim().is_empty() { fail sql.Error.Usage }\n")
+        }
+    }
+    let table = storage_identifier(spec.names.plural)
+    let insert = "INSERT INTO $table (${std.text.join(fields, ", ")}) VALUES (${std.text.join(values, ", ")}) RETURNING *"
+    let order = key_columns(spec.key)
+    let update = if assignments.is_empty() { "scoped___NAME__(key, access)?" } else {
+        let query = "UPDATE $table SET ${std.text.join(assignments, ", ")} WHERE ($$access) AND ($$identity) RETURNING *"
+        "let identity = __NAME___predicate(key)?\n    sql${std.json.encode(query)}.returning_one<__RECORD__>()?"
+    }
+    let source = r#"namespace __APP__
+
+__RECORD_DEF____INPUT_DEF____KEY_DEF__priv fn __NAME___predicate(key: __RECORD__Key) -> sql.Query fails { sql.Error } {
+    if __INVALID__ { fail .Usage }
+    sql__PREDICATE__
+}
+
+priv fn scoped___NAME__(key: __RECORD__Key, access: sql.Query) -> __RECORD__ needs { sql.Db } fails { sql.Error } {
+    if access.is_empty() { fail .Usage }
+    let identity = __NAME___predicate(key)?
+    sql"SELECT * FROM \"__PLURAL__\" WHERE ($access) AND ($identity)".query_one<__RECORD__>()?
+}
+
+priv fn visible___PLURAL__(id: Option<__RECORD__Key>) -> Vec<__RECORD__> needs { sql.Db } fails { sql.Error } {
+    let access = sql"1 = 0"
+    let identity = if id is .Some(key) { __NAME___predicate(key)? } else { sql"1 = 1" }
+    sql__LIST__.query_as<__RECORD__>()?
+}
+
+priv fn create___NAME__(key: __RECORD__Key, input: __RECORD__Input) -> __RECORD__ needs { sql.Db } fails { sql.Error } {
+    let _ = __NAME___predicate(key)?
+__VALIDATE__    sql__INSERT__.returning_one<__RECORD__>()?
+}
+
+priv fn update___NAME__(key: __RECORD__Key, access: sql.Query, input: __RECORD__Input) -> __RECORD__
+    needs { sql.Db } fails { sql.Error } {
+    if access.is_empty() { fail .Usage }
+__VALIDATE__    __UPDATE__
+}
+
+priv fn delete___NAME__(key: __RECORD__Key, access: sql.Query) -> __RECORD__ needs { sql.Db } fails { sql.Error } {
+    if access.is_empty() { fail .Usage }
+    let identity = __NAME___predicate(key)?
+    sql"DELETE FROM \"__PLURAL__\" WHERE ($access) AND ($identity) RETURNING *".returning_one<__RECORD__>()?
+}
+"#
+    let list = "SELECT * FROM $table WHERE ($$access) AND ($$identity) ORDER BY $order LIMIT 100"
+    render_component(source.replace("__RECORD_DEF__", record).replace("__INPUT_DEF__", input)
+        .replace("__KEY_DEF__", key_declarations(spec)).replace("__INVALID__", std.text.join(invalid, " || "))
+        .replace("__PREDICATE__", std.json.encode(std.text.join(predicate, " AND ")))
+        .replace("__VALIDATE__", validation).replace("__INSERT__", std.json.encode(insert))
+        .replace("__UPDATE__", update).replace("__LIST__", std.json.encode(list)), ctx, spec)
+}
+
+priv fn key_fixture(spec: ResourceSpec, ctx: RenderContext) -> str {
+    let source = r#"namespace __APP__
+
+priv fn __NAME___input() -> __RECORD__Input {
+    __RECORD__Input {
+__SAMPLE__    }
+}
+
+priv fn __NAME___fixture(key: __RECORD__Key) -> __RECORD__ needs { sql.Db } fails { sql.Error } {
+    create___NAME__(key, __NAME___input())?
+}
+"#
+    let sample = ""
+    for field in spec.fields {
+        if !spec.key.contains(field.name) && field.initial is .None {
+            sample.push("        ${field.name}: ${example_literal(field)},\n")
+        }
+    }
+    render_component(source.replace("__SAMPLE__", sample), ctx, spec)
+}
+
+priv fn example_key(spec: ResourceSpec, first: i64) -> str {
+    let fields = ""
+    for i in 0..spec.key.len() {
+        let value = if i == 0 { "$first" } else { "${i + 6}" }
+        fields.push("${spec.key[i]}: $value, ")
+    }
+    "${spec.names.record}Key { $fields}"
+}
+
+priv fn key_test(spec: ResourceSpec, ctx: RenderContext) -> str {
+    let source = r#"namespace __APP__
+
+test "__RECORD__ preserves the ordered key and the authorized scope across writes" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let first = __FIRST__
+        let second = __SECOND__
+        let one = __NAME___fixture(first)?
+        let two = __NAME___fixture(second)?
+        assert __NAME___key(one) == first && __NAME___key(two) == second
+        assert parse___NAME___key(__NAME___path(first).split("/"))? == first
+        assert visible___PLURAL__(.None)?.is_empty()
+        assert visible___PLURAL__(.Some(second))?.is_empty()
+        let permit = sql"\"__TENANT__\" = 1"
+        assert scoped___NAME__(first, permit)? == one
+        assert (try scoped___NAME__(second, permit)) is .Err(.NotFound)
+        assert (try update___NAME__(second, permit, __NAME___input())) is .Err(.NotFound)
+        assert (try delete___NAME__(second, permit)) is .Err(.NotFound)
+        assert update___NAME__(first, permit, __NAME___input())? == one
+        assert delete___NAME__(first, permit)? == one
+        assert (try scoped___NAME__(first, permit)) is .Err(.NotFound)
+        assert scoped___NAME__(second, sql"1 = 1")? == two
+    }
+}
+"#
+    render_component(source.replace("__FIRST__", example_key(spec, 1)).replace("__SECOND__", example_key(spec, 2))
+        .replace("__TENANT__", spec.key[0]), ctx, spec)
+}
+
+priv fn key_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
+    let files = migration_files(spec, ctx)
+    let controller = controller_source(ctx, spec).replace("id: i64", "id: ${spec.names.record}Key")
+    let has_text = false
+    for field in spec.fields { if field.kind == .Text { has_text = true } }
+    if !has_text { controller = controller.replace("rows[0].clone()", "rows[0]") }
+    files.push(Proposal { path: spec.names.model.clone(), content: key_model(spec, ctx) })
+    files.push(Proposal { path: spec.names.controller.clone(), content: controller })
+    files.push(Proposal { path: "test/fixtures/${spec.names.plural}_tests.blood", content: key_fixture(spec, ctx) })
+    files.push(Proposal { path: spec.names.request_test.clone(), content: key_test(spec, ctx) })
+    files
+}
