@@ -1,0 +1,80 @@
+namespace http_bench
+
+priv const JSON_ROUTE: u32 = 1
+priv const HTML_ROUTE: u32 = 2
+
+@derive(std.Json)
+priv struct Greeting {
+    message: str,
+}
+
+priv fn hello_page() -> html.Html {
+    html"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Hello</title></head><body><h1>Hello, World!</h1></body></html>"
+}
+
+priv layer BenchRoutes: http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_with_plan(.Get, "/json", JSON_ROUTE, .Worker {})?
+        b.add_with_plan(.Get, "/html", HTML_ROUTE, .Worker {})?
+    }
+
+    fn handle(_meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(http.Response.empty(404))
+    }
+}
+
+priv layer BenchWorkers: http.WorkerHandler {
+    fn handle(meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id == JSON_ROUTE {
+            return .Reply(http.Response.json(200, Greeting { message: "Hello, World!" }))
+        }
+        if meta.route_id == HTML_ROUTE {
+            return .Reply(http.Response.html(200, hello_page()))
+        }
+        .Reply(http.Response.text(404, "not found"))
+    }
+}
+
+priv layer Runtime = {
+    std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+    std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, std.tasks.PoolTasks,
+    http.Ticker.None, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None
+}
+
+priv fn arg_u64(args: [str], flag: str, default: u64) -> u64 {
+    let i: u64 = 0
+    while i + 1 < args.len() {
+        if args[i] == flag {
+            return std.num.parse_u64(args[i + 1]) ?? default
+        }
+        i += 1
+    }
+    default
+}
+
+pub fn main() -> u8
+    needs { std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, http.WorkerLimitExceeded, http.RouteConflict } {
+    let args = std.os.args()
+    let port = arg_u64(args, "--port", 4001).to_u16()
+    let workers = arg_u64(args, "--workers", 8)
+    let max_in_flight = arg_u64(args, "--max-in-flight", 256)
+    let drain_ms = arg_u64(args, "--drain-ms", 500)
+    if workers == 0 || workers > max_in_flight || max_in_flight > vamp_web.SERVER_CONNECTIONS {
+        std.sys.Stdio.eprintln("invalid worker limits")
+        return 2
+    }
+    provide { Runtime } {
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer { let _ = try signals.close() }
+        let pool = http.WorkerPool.new(.{ workers, offload: .{ max_in_flight } })?
+        defer pool.release()
+        let (server, handle) = vamp_server.bind(.{ port, drain_ms })?
+        defer handle.release()
+        let limits = vamp_web.ServerLimits { workers, max_in_flight, drain_ms, sse: false }
+        provide { BenchRoutes, BenchWorkers } {
+            vamp_server.serve_workers(move server, signals, pool, .Some(limits))?
+        }
+    }
+    0
+}
