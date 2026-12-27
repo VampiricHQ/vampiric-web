@@ -1,0 +1,47 @@
+namespace vamp
+
+test "cache clear requires a known environment and refuses database and application overrides" {
+    let parsed = dispatch(["cache", "clear", "--json"])
+    assert parsed.json && parsed.action is .Database(req) && req.options.environment == "development"
+    assert dispatch(["cache", "clear", "--environment", "test"]).action is .Database(req) && req.options.environment == "test"
+    for flag in ["--db", "--database", "--app", "--environment"] {
+        assert exit_code(immediate(["cache", "clear", flag.clone(), "elsewhere"]).status) == 2
+    }
+    assert render(immediate(["help", "cache", "clear"])).contains("--environment")
+}
+
+test "cache clear advances just one namespace including its first use" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let _ = sql"CREATE TABLE fragment_generations (
+            app TEXT NOT NULL, environment TEXT NOT NULL, generation BIGINT NOT NULL,
+            PRIMARY KEY(app, environment))".exec()?
+        assert advance_generation("journal", "development")? == 2
+        assert advance_generation("journal", "test")? == 2
+        assert advance_generation("garden", "development")? == 2
+        assert advance_generation("journal", "development")? == 3
+        assert sql"SELECT count(*) FROM fragment_generations WHERE generation = 2".scalar<i64>()? == 2
+        assert sql"SELECT generation FROM fragment_generations WHERE app = 'journal' AND environment = 'development'".scalar<i64>()? == 3
+    }
+}
+
+test "cache clear reports an app without a cache migration and leaves absent data absent" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Fixed } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let file = temp.join("development.sqlite3")?
+        assert !cache_clear("journal", "development", file)?.body.ok && !std.sys.Fs.exists(file)?
+        provide { sql.sqlite.Open(file, .{}) } {
+            let _ = sql"CREATE TABLE posts (id INTEGER)".exec()?
+        }
+        let missing = cache_clear("journal", "development", file)?
+        assert !missing.body.ok && missing.body.errors[0].code == "VAMP_CACHE_MIGRATION"
+        provide { sql.sqlite.Open(file, .{}) } {
+            let _ = sql"CREATE TABLE fragment_generations (
+                app TEXT NOT NULL, environment TEXT NOT NULL, generation BIGINT NOT NULL,
+                PRIMARY KEY(app, environment))".exec()?
+        }
+        let done = cache_clear("journal", "development", file)?
+        assert done.body.ok && done.body.data.generation == .Some(2)
+        assert render(done).contains("journal") && render(done).contains("development")
+    }
+}

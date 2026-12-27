@@ -46,6 +46,7 @@ priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
     for command in move job_commands() { entries.push(command) }
     entries.push(mail_command())
     for command in move inspect_commands() { entries.push(command) }
+    entries.push(cache_command())
     entries.push(expand_command())
     entries.push(api_command())
     entries.push(locales_command())
@@ -142,7 +143,10 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
         match command.handler {
             .Generate => parse_generation(name, args),
             .Server => parse_server(name, cli.parse<ServerOptions>(args)?),
-            .Database => if name == "db fixtures load" {
+            .Database => if name == "cache clear" {
+                let opts = cli.parse<CacheOptions>(args)?
+                parse_database(name, DatabaseOptions { environment: opts.environment, database: .None })
+            } else if name == "db fixtures load" {
                 let _ = cli.parse<NoArgs>(args)?
                 parse_database(name, DatabaseOptions { environment: "test", database: .None })
             } else if name == "db rollback" { rollback_request(cli.parse<RollbackOptions>(args)?) } else {
