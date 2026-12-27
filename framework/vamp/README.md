@@ -462,3 +462,12 @@ reader in `model.blood` with an authorized projection before using real data.
 Do not edit the route helper namespace when moving the prefix. A reserved
 path, duplicate helper or duplicate resource must fail `vamp check`.
 The host owns the listener, request limits and deployment.
+
+Both `vamp check` and `vamp check --changed` read the generated declarations
+without compiling or launching the application inspector. Keep the mount as
+a literal `vamp_web.EngineMount { prefix: "/weekly", scope: "reports_engine" }`
+in its generated route function. Keep the namespace tied to the directory.
+The static check composes host readers, editor routes, stream paths, typed
+API routes and engine mounts in registration order. Computed mounts or routes
+that do not follow those declarations require a manual route review.
+`vamp routes` and `vamp context` still use the application inspector.
