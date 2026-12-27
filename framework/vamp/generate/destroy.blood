@@ -31,8 +31,9 @@ priv fn reject_overlap(state: Snapshot, receipt: str, expected: Receipt) fails {
             continue
         }
         let other = std.json.decode<Receipt>(saved) ?? fail invalid
-        if expected.generator == "generate storage" && other.generator == "generate mailbox" {
-            fail plan_problem(file.path, "Remove dependent mailboxes before private storage")
+        if expected.generator == "generate storage" &&
+            (other.generator == "generate mailbox" || other.generator == "generate rich_text") {
+            fail plan_problem(file.path, "Remove dependent services before private storage")
         }
         if installs_queue(expected) && (job_migration(other.generator) is .Some || other.generator == "generate storage") {
             fail plan_problem(file.path, "Remove queue dependents before the shared queue")
@@ -127,7 +128,7 @@ priv struct DestroyRequest {
 priv fn destroy_command() -> Command {
     Command { handler: .Destroy, info: CommandInfo {
         path: "destroy", usage: "vamp destroy GENERATOR MODEL [FIELD] [--dry-run]",
-        description: "Reverse one unedited generation by its receipt. FIELD selects a generate field receipt.",
+        description: "Reverse one unedited generation by its receipt. FIELD selects a field or rich_text receipt.",
         arguments: ["GENERATOR", "MODEL", "[FIELD]", "[--dry-run]"], requires_app: true, mutating: true,
         examples: ["vamp destroy model Post --dry-run --json", "vamp destroy field Post summary --dry-run --json"],
     } }
@@ -141,14 +142,14 @@ priv fn destroy_resource(name: str, record: str) -> ResourceSpec fails { SpecErr
 
 priv fn destroy_action(move req: DestroyRequest) -> Action {
     let name = "generate ${req.kind}"
-    if req.kind == "field" {
+    if req.kind == "field" || req.kind == "rich_text" {
         // Field receipts are per-field (field-<model>-<field>.json), so the
         // field name selects the receipt the typed generator recorded.
         if req.field is .Some(selector) && valid_identifier(selector) { return .Destroy(req) }
-        return .Print(spec_error("destroy field", req.record, "Use vamp destroy field Post summary"))
+        return .Print(spec_error("destroy ${req.kind}", req.record, "Supply a model and field name"))
     }
     if req.field is .Some(_) {
-        return .Print(spec_error("destroy", req.field ?? "", "A field selector only applies to vamp destroy field"))
+        return .Print(spec_error("destroy", req.field ?? "", "A field selector only applies to vamp destroy field or rich_text"))
     }
     if (try recipe_key(req.kind)) is .Ok(_) && (try component_resource(name, [req.record.clone()])) is .Ok(_) {
         return .Destroy(req)
@@ -164,7 +165,7 @@ priv fn destroy_action(move req: DestroyRequest) -> Action {
 
 priv fn registered_batch(root: str, app: str, req: DestroyRequest) -> Batch needs { std.sys.Fs } fails { Diagnostic } {
     let generator = "generate ${req.kind}"
-    let requested = if generator == "generate field" {
+    let requested = if generator == "generate field" || generator == "generate rich_text" {
         let selector = req.field ?? fail plan_problem(".", "Use vamp destroy field Post summary")
         if !valid_identifier(selector) { fail plan_problem(".", "Invalid field name") }
         // The receipt path only needs the field name; the recorded receipt
