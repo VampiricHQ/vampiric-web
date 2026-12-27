@@ -1,0 +1,118 @@
+namespace vamp
+
+priv fn job_generator() -> Generator {
+    Generator { info: CommandInfo {
+        path: "generate job", usage: "vamp generate job NAME [--dry-run]",
+        description: "Register a record job and install the application queue once.",
+        arguments: ["NAME", "[--dry-run]"], requires_app: true, mutating: true,
+        examples: ["vamp generate job PublishPost --dry-run --json"],
+    }, plan: job_files }
+}
+
+priv const QUEUE_MIGRATION: str = "create_vamp_jobs"
+
+/// Store literal SQL in the migration so future framework changes cannot alter an applied checksum.
+priv fn queue_migration_source(app: str, number: str) -> str {
+    let source = "namespace $app\n"
+    let version = number.parse_i64() ?? 0
+    for pg in [false, true] {
+        let function = if pg { "create_pg_vamp_jobs" } else { "create_vamp_jobs" }
+        source.push("\npriv fn ${function}_$number() -> sql.Migration {\n")
+        source.push("    sql.Migration {\n        version: $version, name: \"$QUEUE_MIGRATION\",\n")
+        source.push("        up: ${blood_literal(.Text(vamp_web.job_schema(pg)))},\n    }\n}\n")
+    }
+    source
+}
+
+priv fn queue_installer(app: str, number: str) -> Vec<Proposal> {
+    if number.is_empty() { return [] }
+    [
+        Proposal { path: "db/migrate/${number}_$QUEUE_MIGRATION.blood", content: queue_migration_source(app, number) },
+        Proposal { path: "db/migrations.blood", registration: .Some("migration $number"),
+                   content: "        ${QUEUE_MIGRATION}_$number()," },
+    ]
+}
+
+priv fn queue_number(files: [str]) -> Option<str> fails { Diagnostic } {
+    let number: Option<str> = .None
+    for file in files {
+        if !file.ends_with("_$QUEUE_MIGRATION.blood") { continue }
+        if number is .Some { fail plan_problem("db/migrate", "Keep one application queue migration") }
+        number = .Some((file.split_once("_") ?? fail plan_problem(file, "Invalid queue migration name")).before)
+    }
+    number
+}
+
+/// Later jobs observe the shared migration and its registration without claiming ownership.
+priv fn shared_queue(root: str) -> Vec<Proposal> needs { std.sys.Fs } fails { Diagnostic } {
+    let app = locate_project(root)?
+    let state = snapshot(root, ["db/migrations.blood"])?
+    let source = original(state, "db/migrations.blood")? ?? fail plan_problem("db/migrations.blood", "Missing migration registry")
+    let _ = migration_number(state.migrations, source, .None)?
+    let number = queue_number(state.migrations)? ?? fail plan_problem("db/migrate", "Restore the shared queue migration")
+    queue_installer(app.name, number)
+}
+
+priv fn job_source(ctx: RenderContext, spec: ResourceSpec) -> str {
+    let template = r#"namespace __APP__
+
+/// Pass the transaction that wrote the record. Dispatch pending notifications after it commits.
+priv fn enqueue___NAME__(tx: sql.Tx, record_id: i64, mut pending: vamp_web.PendingChanges,
+    options: vamp_web.JobOptions = .{}) -> i64
+    needs { sql.Db } fails { sql.Error, vamp_web.JobIssue } {
+    let job = vamp_web.record_job("__RECORD__", record_id, options)
+    vamp_server.enqueue_in(tx, app_jobs(), job, mut pending)?
+}
+
+priv fn perform___NAME__(tx: sql.Tx, job_id: i64, data: vamp_web.RecordJob) -> vamp_web.JobResult__EFFECTS__ {
+__BODY__
+}
+"#
+    let body = "    // Reload the record by data.record_id and guard writes by job_id before enabling this handler.\n    .Unconfigured"
+    let effects = ""
+    if spec.names.record == "PublishPost" {
+        effects = "\n    needs { sql.Db } fails { sql.Error }"
+        body = r#"    // The example records one publication request. An explicit application rule decides visibility.
+    let current = tx.scalar_opt<i64>(sql"SELECT id FROM posts WHERE id = ${data.record_id}")? ?? return .Missing
+    let _ = tx.exec(sql"INSERT INTO vamp_job_effects (job_id, record_id) VALUES ($job_id, $current)
+                         ON CONFLICT (job_id) DO NOTHING")?
+    .Complete"#
+    }
+    render_component(template.replace("__BODY__", body).replace("__EFFECTS__", effects), ctx, spec)
+}
+
+priv fn job_test_source(ctx: RenderContext, spec: ResourceSpec) -> str {
+    let template = r#"namespace __APP__
+
+test "__RECORD__ enqueues one typed record per key and leaves dispatch until commit" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let changes = sql.tx_write(|mut tx: sql.Tx| -> vamp_web.PendingChanges {
+            let pending = vamp_web.PendingChanges {}
+            let id = enqueue___NAME__(tx, 42, mut pending, key: .Some("example"))?
+            assert id == enqueue___NAME__(tx, 42, mut pending, key: .Some("example"))?
+            pending
+        })?
+        assert changes.topics == ["jobs:default"]
+        assert sql"SELECT COUNT(*) FROM vamp_jobs".scalar<i64>()? == 1
+        let payload = sql"SELECT payload FROM vamp_jobs".scalar<str>()?
+        assert std.json.decode<vamp_web.RecordJob>(payload)?.record_id == 42
+    }
+}
+"#
+    render_component(template, ctx, spec)
+}
+
+priv fn job_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
+    let record = spec.names.record
+    let name = spec.names.singular
+    let files = queue_installer(ctx.app, ctx.number)
+    files.push(Proposal { path: "app/jobs/$name.blood", content: job_source(ctx, spec) })
+    files.push(Proposal { path: "test/${name}_job_tests.blood", content: job_test_source(ctx, spec) })
+    files.push(Proposal { path: "config/jobs.blood", registration: .Some("job $record"),
+        content: "        vamp_web.JobKind { name: \"$record\" }," })
+    let propagate = if record == "PublishPost" { "?" } else { "" }
+    files.push(Proposal { path: "config/jobs.blood", registration: .Some("perform $record"),
+        content: "    if kind == \"$record\" { return perform_${name}(tx, id, data)$propagate }" })
+    files
+}

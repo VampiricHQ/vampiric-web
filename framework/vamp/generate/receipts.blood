@@ -120,6 +120,10 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
     proposals.push(Proposal { path: receipt.clone(), content: "${std.json.encode(expected)}\n" })
     let paths = proposal_paths(proposals)
     let observed = paths.clone()
+    let shared: Vec<Proposal> = if batch.name == "generate job" && batch.migration is .None {
+        shared_queue(root)?
+    } else { [] }
+    for item in shared { observed.push(item.path.clone()) }
     if batch.name.contains("/") { observed.push(PLUGIN_REGISTRY.clone()) }
     if batch.name == "generate field" { observed.push(batch.resource.names.model.clone()) }
     if batch.name == "generate stream" {
@@ -148,6 +152,10 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
         }
     }
     let state = snapshot(root, observed)?
+    for item in shared {
+        let text = original(state, item.path)? ?? fail plan_problem(item.path, "Restore the shared queue migration")
+        verify_owned(text, item)?
+    }
     if std.sys.Fs.exists(std.path.join(root, ".vamp-apply")) ?? true { fail recovery_error() }
     if original(state, receipt)? is .Some(saved) {
         let prior = std.json.decode<Receipt>(saved) ?? fail plan_problem(receipt, "Review the invalid generation receipt")
