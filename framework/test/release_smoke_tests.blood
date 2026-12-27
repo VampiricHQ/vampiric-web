@@ -34,7 +34,19 @@ test "move a full release, boot with no compiler and keep it running across an i
         let _ = scaffold_ok(bin, tmp.path(), ["new", "garden", "--local", web.clone()])?
         let root = tmp.join("garden")?
         let _ = scaffold_ok(bin, root, ["generate", "scaffold", "Post", "title:str", "body:str"])?
+        let _ = scaffold_ok(bin, root, ["test", "test/profile_tests.blood"])?
+        assert scaffold_ok(bin, root, ["lint", "--json"])?.contains("\"count\":0")
         let original = std.sys.Fs.read_text("$root/main.blood")?
+        std.sys.write_text("$root/config/credentials.json", "[\"VAMP_SECRET_SAMPLE\"]")?
+        let required = std.sys.command(bin)
+        required.cwd = root.clone()
+        required.args = ["credentials", "check", "--json"]
+        required.env = .Some(["VAMP_SECRET_SAMPLE="])
+        let absent = std.sys.Process.run_status(required)?
+        assert absent.status == .Code(1) && absent.stdout.contains("VAMP_SECRET_SAMPLE")
+        required.env = .Some(["VAMP_SECRET_SAMPLE=fixture-sentinel"])
+        let present = std.sys.Process.run_status(required)?
+        assert present.status == .Code(0) && !present.stdout.contains("fixture-sentinel") && present.stderr.is_empty()
         std.sys.write_text("$root/.env", "VAMP_SECRET=not-for-publication")?
         std.sys.write_text("$root/private.sqlite3", "private rows")?
         let command = std.sys.command(bin)
@@ -69,10 +81,19 @@ test "move a full release, boot with no compiler and keep it running across an i
         let migration = std.sys.Process.run_status(release_process(exe, payload, ["db", "migrate", "--database", db.clone()]))?
         std.r#test.assert_eq(migration.stderr, migration.status, .Code(0))
         let cmd = release_process(exe, payload, ["server", "--port", "0", "--database", db.clone()])
+        let unconfigured = std.sys.Process.run_status(cmd)?
+        assert unconfigured.status == .Code(2) && unconfigured.stderr.contains("credentials")
+        cmd.env = .Some(["VAMP_SECRET_SAMPLE=fixture-sentinel", "VAMP_PROFILE=development"])
+        let bad_profile = std.sys.Process.run_status(cmd)?
+        assert bad_profile.status == .Code(2) && !bad_profile.stderr.contains("fixture-sentinel")
+        cmd.env = .Some(["PATH=/absent", "HOME=/absent", "VAMP_SECRET_SAMPLE=fixture-sentinel"])
         let child = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
         defer child.abort()
         let port = ready_port(mut child)?
         let list = fetch(port, "/posts", 200)?
+        let observed = http.Client.execute(http.ClientRequest.get("http://127.0.0.1:$port/posts"))?
+        assert observed.headers.get("Referrer-Policy") == .Some("same-origin")
+        assert observed.headers.get("X-Frame-Options") == .Some("DENY")
         let _ = fetch(port, "/up", 200)?
         let _ = fetch(port, "/ready", 200)?
         let _ = fetch(port, "/editor/posts/new", 404)?
