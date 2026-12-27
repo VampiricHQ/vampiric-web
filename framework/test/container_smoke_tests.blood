@@ -1,0 +1,248 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct RuntimeManifest { schema: i64, files: Vec<ShippedFile>, image: RehearsalPlan }
+
+priv struct RehearsalImage { tag: str, css: str, path: str }
+
+priv fn docker_cmd(args: [str]) -> std.sys.Command {
+    let cmd = std.sys.command("docker")
+    cmd.args = args.to_vec()
+    cmd.timeout_ns = 60_000_000_000
+    cmd
+}
+
+priv fn container_ok(stage: str, cmd: std.sys.Command) -> str
+    needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let result = std.sys.Process.run_status(cmd)?
+    if result.status != .Code(0) { std.sys.Stdio.eprintln("$stage failed (${result.status}): ${result.stderr} ${result.stdout}"); fail std.sys.io(.Invalid, "$stage\n${result.stderr}\n${result.stdout}") }
+    result.stdout.trim().clone()
+}
+
+priv fn rehearsal_cleanup(args: [str]) needs { std.sys.Process } {
+    let _ = try std.sys.Process.run_status(docker_cmd(args))
+}
+
+priv fn stage_image(bin: str, root: str, tag: str) -> RehearsalImage
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, std.NotFound, InvalidImage } {
+    let command = std.sys.command(bin)
+    command.cwd = root.clone()
+    command.args = ["build", "--release", "--json"]
+    command.timeout_ns = 720_000_000_000
+    let receipt = std.json.decode<BuildDocument>(container_ok("package $tag", command)?)?
+    if !(receipt.ok && receipt.data.binary.starts_with("tmp/releases/")) { fail std.sys.io(.Invalid, "rehearsal assertion") }
+    let folder = receipt.data.binary.strip_suffix("/bin/garden")?
+    let payload = "$root/$folder"
+    let release = std.json.decode<RuntimeManifest>(std.sys.Fs.read_text("$payload/release.json")?)?
+    if !(release.schema == 1) { fail std.sys.io(.Invalid, "rehearsal assertion") }
+    let recipe = image_recipe(release.image)?
+    let css = ""
+    for row in release.files {
+        let bytes = std.sys.Fs.read("$payload/${row.path}")?
+        if !(std.enc.hex_str(std.crypto.sha256(bytes)) == row.sha256) { fail std.sys.io(.Invalid, "rehearsal assertion") }
+        if row.path.ends_with(".css") { css = row.path.strip_prefix("public")?.clone() }
+    }
+    if !(css.starts_with("/assets/") && css != "/assets/vamp.css") { fail std.sys.io(.Invalid, "rehearsal assertion") }
+    let file = "$root/tmp/Containerfile"
+    std.sys.write_text(file, recipe)?
+    let cmd = docker_cmd(["build", "--pull=false", "--network", "none", "--file", file, "-t", tag.clone(), payload.clone()])
+    cmd.timeout_ns = 150_000_000_000
+    let _ = container_ok("build local image", cmd)?
+    RehearsalImage { tag: tag.clone(), css, path: payload }
+}
+
+priv fn replace_fixture(path: str, before: str, after: str)
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let original = std.sys.Fs.read_text(path)?
+    if original.count(before) != 1 { fail std.sys.io(.Invalid, "fixture marker $path $before") }
+    std.sys.write_text(path, original.replace(before, after))?
+}
+
+/// The extra rows and pause exist only in this test's private app.
+priv fn release_fixture(root: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    replace_fixture("$root/app/models/post.blood", "sql\"1 = 0\"", "sql\"1 = 1\"")?
+    replace_fixture("$root/app/views/posts.blood", "All posts</a>", "Release A · All posts</a>")?
+    std.sys.write_text("$root/db/seeds.blood", r#"namespace garden
+
+priv fn seed_app() -> Vec<sql.Query> {
+    [sql"INSERT INTO posts(title,body) VALUES ('Camellia','Winter garden'), ('Drain','Only for the test')"]
+}
+"#)?
+    let ready = "if info.name == \"ready\""
+    let fixture = r#"if info.name == "posts_show" && req.param(0) == .Some("2") {
+        let _ = sql"INSERT INTO posts(title,body) VALUES ('In flight','Only for the test')".exec() ?? return http.Response.status(500)
+        // Leave headroom below the worker reply timeout of three seconds.
+        std.sys.Clock.sleep(std.time.millis(1800))
+    }
+    if info.name == "ready""#
+    replace_fixture("$root/config/routes.blood", ready, fixture)?
+}
+
+priv fn candidate_fixture(root: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    replace_fixture("$root/app/views/posts.blood", "Release A ·", "Release B ·")?
+    let injection = r#"    table.routes.push(Route { method: .Post, info: vamp_web.RouteInfo {
+        method: "POST", pattern: "/test-readiness", name: "test_readiness", handler: "app_response", origin: "config/routes.blood",
+    } })
+    table
+}"#
+    replace_fixture("$root/config/routes.blood", "    table\n}", injection)?
+    let ready = "if info.name == \"ready\""
+    let fixture = r#"if info.name == "test_readiness" {
+        let _ = sql"INSERT INTO posts(title,body) VALUES ('Fault','Only for this candidate')".exec() ?? return http.Response.status(500)
+        return http.Response.empty(204)
+    }
+    if info.name == "ready" && (sql"SELECT COUNT(*) FROM posts WHERE title='Fault'".scalar<i64>() ?? 1) > 0 {
+        return http.Response.empty(503)
+    }
+    if info.name == "ready""#
+    replace_fixture("$root/config/routes.blood", ready, fixture)?
+}
+
+priv fn run_server(image: RehearsalImage, name: str, data: str, probe: str) -> std.sys.Command {
+    docker_cmd(["run", "--pull", "never", "-d", "--name", name.clone(), "--network", "none", "--read-only",
+                "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                "--mount", "type=bind,src=$data,dst=/data",
+                "--mount", "type=bind,src=$probe,dst=/probe,readonly",
+                image.tag.clone(), "server", "--port", "3000", "--database", STORE,
+                "--workers", "2", "--max-in-flight", "4", "--drain-ms", "6000"])
+}
+
+priv fn probe_http(name: str, path: str, status: str, marker: str)
+    needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = docker_cmd(["exec", name.clone(), "/probe", "--rehearse", path.clone(), status.clone(), marker.clone()])
+    let result = container_ok("verify $path $status $marker", cmd)?
+    if !(result == "verified $path $status") { fail std.sys.io(.Invalid, "rehearsal assertion") }
+}
+
+priv fn live_image(image: RehearsalImage, name: str, data: str, probe: str, marker: str)
+    needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let _ = container_ok("start $marker", run_server(image, name, data, probe))?
+    probe_http(name, "/up", "200", "")?
+    probe_http(name, "/ready", "200", "")?
+    probe_http(name, "/posts", "200", "Camellia")?
+    probe_http(name, "/posts/1", "200", "Winter garden")?
+    probe_http(name, "/posts/1", "200", marker)?
+    probe_http(name, image.css, "200", "*")?
+}
+
+priv fn stop_image(name: str, expected: str)
+    needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    if expected == "0" { let _ = container_ok("terminate", docker_cmd(["kill", "--signal", "TERM", name.clone()]))? }
+    let wait = docker_cmd(["wait", name.clone()])
+    wait.timeout_ns = 15_000_000_000
+    let code = container_ok("bounded shutdown", wait)?
+    if code != expected { fail std.sys.io(.Invalid, "container exited with $code instead of $expected") }
+    let _ = container_ok("remove stopped app", docker_cmd(["rm", name.clone()]))?
+}
+
+priv fn drain_image(name: str, probe: str)
+    needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    // Run in a second process namespace so termination cannot discard the probe result.
+    let helper = "$name-drain"
+    let args: Vec<str> = ["run", "--pull", "never", "--name", helper.clone(), "--rm", "--read-only",
+        "--network", "container:$name", "--user", "65532:65532", "--cap-drop", "ALL", "--entrypoint", "/probe",
+        "--mount", "type=bind,src=$probe,dst=/probe,readonly", LOCAL_BASE, "--rehearse", "/posts/2", "200", "Drain"]
+    let child = std.sys.spawn_io(docker_cmd(args), .{ stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+    defer child.abort()
+    defer rehearsal_cleanup(["rm", "--force", helper])
+    probe_http(name, "/posts", "200", "In flight")?
+    if !(child.wait_within(1_000_000)? is .None) { fail std.sys.io(.Invalid, "drain probe already exited") }
+    stop_image(name, "0")?
+    if !(child.wait_within(10_000_000_000)? == .Some(.Code(0))) { fail std.sys.io(.Invalid, "response lost while draining") }
+}
+
+priv fn database_files(dir: str)
+    needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    // Only the private, disposable fixture directory and its database are shared
+    // with UID 65532. The outer temporary directory remains mode 0700.
+    let chmod = std.sys.command("chmod")
+    chmod.args = ["0777", dir.clone()]
+    let _ = container_ok("private mount", chmod)?
+    chmod.args = ["0666", "$dir/production.sqlite3"]
+    let _ = container_ok("disposable database", chmod)?
+}
+
+@timeout(ms: 3_600_000)
+test "exercise two isolated releases, drain, reject a candidate and restore a compatible backup" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
+        if std.sys.Env.var("VAMP_TEST_CONTAINER") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_CONTAINER=1 with a local Docker daemon and the pinned base preloaded")
+        }
+        let _ = container_ok("preload the pinned runtime base", docker_cmd(["image", "inspect", LOCAL_BASE, "--format", "{{.Id}}"]))?
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let name = "vamp-local-${std.enc.hex_str(std.sys.Random.bytes(10)?)}"
+        let one = "$name:a"
+        let two = "$name:b"
+        defer rehearsal_cleanup(["image", "rm", one.clone()])
+        defer rehearsal_cleanup(["image", "rm", two.clone()])
+        defer rehearsal_cleanup(["rm", "--force", name.clone()])
+        let bin = tmp.join("vamp")?
+        let probe = tmp.join("probe")?
+        build_example("vamp.main", bin, "rehearse-cli", 600_000_000_000)?
+        build_example("server_probe.main", probe, "rehearse-http", 600_000_000_000)?
+        let web = std.sys.Fs.resolve("web")?
+        let root = tmp.join("garden")?
+        let _ = scaffold_ok(bin, tmp.path(), ["new", "garden", "--local", web])?
+        let _ = scaffold_ok(bin, root, ["generate", "scaffold", "Post", "title:str", "body:str"])?
+        release_fixture(root)?
+        let first = stage_image(bin, root, one)?
+        candidate_fixture(root)?
+        let second = stage_image(bin, root, two)?
+        if !(first.path != second.path && first.css == second.css) { fail std.sys.io(.Invalid, "rehearsal assertion") }
+        std.sys.Stdio.eprintln("built A and B with the same schema and stylesheet")
+        let store = tmp.join("data")?
+        std.sys.Fs.create_dir(store)?
+        let db = "$store/production.sqlite3"
+        let binary = "${first.path}/bin/garden"
+        for action in ["migrate", "seed"] {
+            let _ = container_ok(action, release_process(binary, first.path, ["db", action.clone(), "--database", db.clone()]))?
+        }
+        let backup = tmp.join("offline.sqlite3")?
+        if !(!std.sys.Fs.exists("$db-wal")?) { fail std.sys.io(.Invalid, "rehearsal assertion") }
+        let _ = std.sys.Fs.copy_file(db, backup)?
+        let saved = std.crypto.sha256(std.sys.Fs.read(backup)?)
+        database_files(store)?
+        live_image(first, name, store, probe, "Release A")?
+        drain_image(name, probe)?
+        std.sys.Stdio.eprintln("A served the seeded post and drained an admitted request on SIGTERM")
+        live_image(second, name, store, probe, "Release B")?
+        std.sys.Stdio.eprintln("B served the persistent post and fingerprinted assets")
+        // Only the test's private B artifact has this route. Use its own database worker.
+        probe_http(name, "/test-readiness", "204", "")?
+        probe_http(name, "/ready", "503", "")?
+        probe_http(name, "/up", "200", "")?
+        stop_image(name, "0")?
+        std.sys.Stdio.eprintln("B retained the post and failed readiness on demand")
+        live_image(first, name, store, probe, "Release A")?
+        stop_image(name, "0")?
+        // Inspect and damage a separate offline copy. Keep the rollback database intact.
+        if std.sys.Fs.exists("$db-wal")? { fail std.sys.io(.Invalid, "Uncheckpointed rollback database") }
+        let incompatible = tmp.join("incompatible")?
+        std.sys.Fs.create_dir(incompatible)?
+        let bad = "$incompatible/production.sqlite3"
+        let _ = std.sys.Fs.copy_file(db, bad)?
+        let schema = container_ok("rollback schema", release_process(binary, first.path, ["db", "status", "--database", bad.clone()]))?
+        if !(schema.contains("\"state\":\"applied\"")) { fail std.sys.io(.Invalid, "rehearsal assertion") }
+        provide { sql.sqlite.Open(bad, .{}) } {
+            if sql"UPDATE schema_migrations SET checksum='incompatible' WHERE version=1".exec()? != 1 {
+                fail std.sys.io(.Invalid, "No migration to alter")
+            }
+        }
+        database_files(incompatible)?
+        let _ = container_ok("start incompatible A", run_server(first, name, incompatible, probe))?
+        stop_image(name, "1")?
+        std.sys.Stdio.eprintln("A resumed the first schema, then refused the intentionally incompatible copy")
+        let restored = tmp.join("restored")?
+        std.sys.Fs.create_dir(restored)?
+        let copy = "$restored/production.sqlite3"
+        if !(std.crypto.sha256(std.sys.Fs.read(backup)?) == saved) { fail std.sys.io(.Invalid, "rehearsal assertion") }
+        let _ = std.sys.Fs.copy_file(backup, copy)?
+        if !(std.crypto.sha256(std.sys.Fs.read(copy)?) == saved) { fail std.sys.io(.Invalid, "rehearsal assertion") }
+        database_files(restored)?
+        live_image(first, name, restored, probe, "Release A")?
+        stop_image(name, "0")?
+        std.sys.Stdio.eprintln("verified an independent restore on a fresh path")
+    }
+}
