@@ -1,0 +1,33 @@
+namespace vamp_web
+
+@timeout(ms: 150_000)
+test "live PostgreSQL adapter obeys the shared contract and recovers after bounded pool exhaustion and restart" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live } {
+        if std.sys.Env.var("VAMP_TEST_PG") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_PG=1 with initdb, pg_ctl and createdb on PATH")
+        }
+        let root = std.r#test.TempDir.new()?
+        defer root.close_quiet()
+        let fixture = vamp_test.start_pg(root.join("pg")?)?
+        defer fixture.stop_quiet()
+        let config = local_postgres(std.sys.Fs.read_text(fixture.config_path)?)?
+        let pool = sql.pg.PoolConfig {
+            pg: .{ host: "127.0.0.1", port: config.port, user: config.user.clone(), password: config.password.clone(),
+                   database: config.database.clone(), sslmode: .Disable, connect_timeout_ms: 3000 },
+            max_size: 1, acquire_timeout_ms: 150, test_on_checkout: true,
+        }
+        provide { sql.pg.Open(pool) } {
+            adapter_contract()?
+            let tx = sql.Db.begin(.Deferred)?
+            let blocked = try sql"SELECT 1".scalar<i64>()
+            sql.Db.rollback(tx)?
+            assert blocked is .Err(.Timeout)
+            assert sql"SELECT COUNT(*) FROM records".scalar<i64>()? == 1
+            fixture.restart()?
+            assert sql"SELECT COUNT(*) FROM records".scalar<i64>()? == 1
+        }
+        fixture.stop()?
+        assert !fixture.running()
+    }
+}

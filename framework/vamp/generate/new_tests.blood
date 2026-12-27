@@ -69,3 +69,11 @@ test "new CLI options are parsed before touching disk" {
     let files = bundled_app("garden")
     for file in files { assert !file.content.contains("__APP__") }
 }
+
+test "app vendoring omits the framework test member and preserves runtime dependencies" {
+    let before = "Package {\n    name: \"vamp_web\"\n    deps: [Dep { name: \"html\", source: .Blood }]\n"
+    let tests = "    // vamp:begin workspace tests\n    test_deps: [Dep { name: \"vamp_test\" }]\n    // vamp:end workspace tests\n"
+    assert vendor_manifest("$before$tests}\n")? == "$before}\n"
+    assert vendor_manifest("$before}\n")? == "$before}\n"
+    assert (try vendor_manifest("$before    // vamp:begin workspace tests\n}\n")) is .Err(_)
+}
