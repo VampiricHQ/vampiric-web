@@ -138,6 +138,8 @@ Keep the editable rules in `app/models/`. Build on Blood's [SQL layers](https://
 
 ## D09 Load isolated test fixtures
 
+**In progress** · The [fixture graph](../framework/web/fixtures.blood) and typed scaffold registry landed in PRs 195 and 196. The independent generated-app check is still due.
+
 - D09 (1/3) and (2/3) landed: the fixture graph is validated in isolation and generators register typed builders in `test/fixtures/registry_tests.blood`, reusing seeded parents. The generated Post+Comment end-to-end load (3/3) is still pending, so D09 stays open.
 
 **Requires** D04
