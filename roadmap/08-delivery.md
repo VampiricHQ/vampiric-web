@@ -21,6 +21,8 @@ Use a disposable app built by the local `vamp`. Paths start at the repo root unl
 
 ## P02 Package the compiled application
 
+- [x] [Run a release](../framework/vamp/README.md#package-a-native-release). Five unit tests and the [moved-app check](../framework/test/release_smoke_tests.blood) passed without a compiler on the execution path. The previous version kept serving through a missing-asset failure. Container rehearsal remains P06.
+
 **Requires** P01 G09 W02
 
 **Files** `framework/vamp/{commands,release,release_tests}.blood`, `framework/vamp/templates/{app,release}/`, `framework/test/release_smoke_tests.blood`

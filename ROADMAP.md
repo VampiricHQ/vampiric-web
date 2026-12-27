@@ -84,6 +84,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] S09 · Cross-process public refresh through PostgreSQL revisions
 - [x] D04 · SQLite migration verification and data-free schema snapshots
 - [x] T03 · Independent agent exercises and offline, paired scoring
+- [x] P02 · Frozen Linux x64 packages with a movable executable and verified assets
 
 ## What to ship first
 
