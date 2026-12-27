@@ -287,7 +287,22 @@ priv fn test_arguments(app: Project, opts: TestOptions) -> Vec<str> needs { std.
     args
 }
 
-priv fn build_app(app: Project, options: ReportOptions = .{}, frozen: bool = false) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+priv fn build_leaf(app: Project, inspect: bool) -> str {
+    if inspect { "${app.name}-inspect" } else { app.name.clone() }
+}
+
+priv fn build_arguments(app: Project, path: str, frozen: bool, inspect: bool) -> Vec<str> {
+    let args: Vec<str> = ["build", app.entry.clone(), "-o", path.clone()]
+    if inspect {
+        args.push("--dev")
+        args.push("--slot")
+        args.push("vamp-inspect")
+    }
+    if frozen { args.push("--frozen") }
+    args
+}
+
+priv fn build_app(app: Project, options: ReportOptions = .{}, frozen: bool = false, inspect: bool = false) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     let dir = std.path.join(app.root, "tmp/bin")
     if std.sys.Fs.resolve(dir)? != dir {
         fail Diagnostic { code: "VAMP_BUILD_PATH", message: "Expected a local tmp/bin directory." }
@@ -295,15 +310,23 @@ priv fn build_app(app: Project, options: ReportOptions = .{}, frozen: bool = fal
     std.sys.Fs.make_dir_all(dir)?
     let stage = std.r#test.TempDir.new_in(dir, "build")?
     defer stage.close_quiet()
-    let path = stage.join(app.name)?
-    let build_args: Vec<str> = ["build", app.entry.clone(), "-o", path.clone()]
-    if frozen { build_args.push("--frozen") }
+    let leaf = build_leaf(app, inspect)
+    let path = stage.join(leaf)?
+    let target = app.clone()
+    if inspect && app.member == "." && context_source(app.root, "config/inspector.blood") is .Some(entry) &&
+        entry.starts_with("namespace ${app.name}.inspector\n") {
+        // Compile all source before trusting metadata from a smaller entry.
+        let check = run_blood(app, ["check", "."])?
+        if check.status != 0 { return adapt_report(app, "check", check, options) }
+        target.entry = "${app.name}.inspector.main"
+    }
+    let build_args = build_arguments(target, path, frozen, inspect)
     let child = run_blood(app, build_args)?
     let result = adapt_report(app, "build", child, options)
     if result.body.ok {
-        std.sys.Fs.rename(path, std.path.join(dir, app.name))?
-        result.body.data.binary = "tmp/bin/${app.name}"
-        result.body.data.summary = "Built tmp/bin/${app.name}"
+        std.sys.Fs.rename(path, std.path.join(dir, leaf))?
+        result.body.data.binary = "tmp/bin/$leaf"
+        result.body.data.summary = "Built tmp/bin/$leaf"
     }
     result
 }

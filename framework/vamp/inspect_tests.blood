@@ -97,3 +97,27 @@ test "middleware and initializers display ordered hook metadata without triggeri
         assert exit_code(immediate([name.clone(), "--run"]).status) == 2
     }
 }
+
+test "inspection compiles in a separate development slot without replacing the application" {
+    let app = Project { root: "/site", workspace: "/site", member: ".", name: "garden", entry: "garden.main", pin: "0.0.24" }
+    assert build_arguments(app, "/stage/garden", false, false) == ["build", "garden.main", "-o", "/stage/garden"]
+    assert build_arguments(app, "/stage/garden", true, false) == ["build", "garden.main", "-o", "/stage/garden", "--frozen"]
+    let inspect = build_arguments(app, "/stage/context", false, true)
+    assert inspect.contains("--dev") && inspect.contains("vamp-inspect") && !inspect.contains("--release")
+    assert build_leaf(app, true) != build_leaf(app, false)
+}
+
+test "both generated app profiles provide a read-only metadata entry" {
+    for files in [bundled_app("garden"), bundled_api("garden")] {
+        let found = 0u64
+        for item in files {
+            if item.path == "config/inspector.blood" {
+                assert item.content.starts_with("namespace garden.inspector\n")
+                assert item.content.contains("garden.dispatch_metadata(std.os.args())")
+                found += 1
+            }
+            if item.path == "config/metadata.blood" && item.content.contains("pub fn dispatch_metadata(") { found += 1 }
+        }
+        assert found == 2
+    }
+}
