@@ -51,10 +51,19 @@ priv fn drop_job(move job: StoreJob) {
     reply.release()
 }
 
-priv fn serve_store(queue: std.sync.Channel<StoreJob>) needs { sql.Db, std.sys.Clock, vamp_web.Events, vamp_web.Instrumentation } {
+priv fn serve_store(queue: std.sync.Channel<StoreJob>)
+    needs { sql.Db, std.sys.Clock, vamp_web.Events, vamp_web.Instrumentation, StorageHealth } {
+    let last = 0u64
     loop {
-        let next: Option<StoreJob> = try queue.recv()
-        let job = next ?? return
+        if std.perf.now_ns() - last >= STORAGE_INTERVAL_NS {
+            StorageHealth.record(can_read_storage())
+            last = std.perf.now_ns()
+        }
+        let job = match queue.recv_timeout(STORAGE_INTERVAL_NS) {
+            .Ok(item) => move item,
+            .Err(.Timeout) => continue,
+            .Err(.Closed) => return,
+        }
         let StoreJob { query, reply, trace, queued_ns } = move job
         let start = std.perf.now_ns()
         let result = try execute_query(move query)

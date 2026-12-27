@@ -4,6 +4,8 @@ Use a disposable app built by the local `vamp`. Paths start at the repo root unl
 
 ## P01 Trace a request and report readiness
 
+- [x] Verified [trace redaction and bounded metrics](../framework/web/instrumentation_tests.blood) and [native failure and recovery](../framework/test/journal_smoke_tests.blood). Probes stay quiet, liveness stays up and readiness follows the storage check.
+
 **Requires** S08 C05
 
 **Files** `framework/web/{instrumentation,instrumentation_tests,server,http_worker}.blood`, `framework/journal/config/routes.blood`, `framework/test/journal_smoke_tests.blood`

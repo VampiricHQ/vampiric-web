@@ -44,10 +44,15 @@ priv fn start_journal(options: BootOptions, css: str) -> u8
 priv fn trace_catalog(config: AppConfig) -> Vec<vamp_web.TraceRoute> {
     let catalog: Vec<vamp_web.TraceRoute> = []
     for route in move journal_routes(!config.css.is_empty(), config.editor is .Some, config.events is .Some) {
-        let source = match route.info.resource {
-            "Post" => "app/controllers/posts.blood",
-            "Page" => "app/controllers/pages.blood",
-            _ => "config/routes.blood",
+        let source = match route.info.handler {
+            "editor_request" => "app/controllers/editor.blood",
+            "Stream.handle" => "../server/sse.blood",
+            "LiveProbes.handle" => "config/health.blood",
+            _ => match route.info.resource {
+                "Post" => "app/controllers/posts.blood",
+                "Page" => "app/controllers/pages.blood",
+                _ => "config/routes.blood",
+            },
         }
         catalog.push(vamp_web.TraceRoute { id: route.id, pattern: route.info.pattern,
             operation: route.info.handler, source })
@@ -80,12 +85,17 @@ priv fn serve_journal(move server: http.BoundServer, signals: std.sys.SignalWatc
         }
         let queue = std.sync.Channel.new<StoreJob>(2)
         defer queue.close_drain(drop_job)
-        scope {
-            let owner = fork { serve_store(queue) }
-            defer std.tasks.Task.join_ok(move owner)
-            defer queue.close()
-            provide { Actions(config, queue) } {
-                vamp_server.serve_observed_workers(move server, signals, pool, limits)?
+        let handle = server.handle()
+        defer handle.release()
+        provide { LocalHealth, LiveProbes(handle) } {
+            StorageHealth.record(can_read_storage())
+            scope {
+                let owner = fork { serve_store(queue) }
+                defer std.tasks.Task.join_ok(move owner)
+                defer queue.close()
+                provide { Actions(config, queue) } {
+                    vamp_server.serve_observed_workers(move server, signals, pool, limits)?
+                }
             }
         }
     }

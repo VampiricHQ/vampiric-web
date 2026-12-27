@@ -1,0 +1,39 @@
+namespace journal
+
+priv const STORAGE_INTERVAL_NS: u64 = 250_000_000
+priv const STORAGE_EXPIRY_NS: u64 = 1_000_000_000
+
+// Preparing this query checks both live tables without scanning any user rows.
+priv fn can_read_storage() -> bool needs { sql.Db } {
+    if !(schema_ready() ?? false) { return false }
+    let count = sql"SELECT count(*) FROM posts, pages WHERE 0".scalar<i64>() ?? return false
+    count == 0
+}
+
+priv shareable service StorageHealth {
+    fn record(ok: bool)
+    fn available() -> bool
+}
+
+priv layer LocalHealth: StorageHealth {
+    let success: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn record(ok: bool) { success.store(if ok { std.perf.now_ns() } else { 0 }, .Release) }
+    fn available() -> bool {
+        let last = success.load(.Acquire)
+        last > 0 && std.perf.now_ns() - last <= STORAGE_EXPIRY_NS
+    }
+}
+
+// The reactor reads the owner's cached result. Never start an SQL query from here.
+priv layer LiveProbes(handle: http.ServerHandle): http.Exchange needs { http.Exchange, StorageHealth } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id == UP { return .Reply(http.Response.empty(200)) }
+        if meta.route_id == READY {
+            let ok = handle.is_ready() && StorageHealth.available()
+            return .Reply(http.Response.empty(if ok { 200 } else { 503 }))
+        }
+        http.Exchange.handle(meta, mut req, body)
+    }
+
+    ..
+}
