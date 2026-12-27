@@ -78,3 +78,57 @@ test "release identity comes from matching vendored manifests" {
         assert mismatch is .None
     }
 }
+
+test "explicit release targets get their own version directory and isolated compiler invocation" {
+    for target in ["linux-x64", "linux-arm64"] {
+        let action = dispatch(["build", "--release", "--target", target.clone(), "--json"])
+        let .Tool(command) = action.action else { fail std.Malformed { at: 0 } }
+        assert command.name == "build" && command.target == .Some(target.clone()) && command.package_release
+        assert bundle_folder("0.0.1", target)? == "tmp/releases/0.0.1/$target"
+        provide { std.sys.Env.Empty } {
+            let build = bundle_command("/stage", "garden.main", .{ binary: "/bin/garden", target: target.clone() })
+            assert build.args.contains("--frozen") && build.args.contains("--target")
+            assert build.args.contains(target) && build.args.contains("release-$target")
+            assert (build.env ?? []).contains("BLOOD_CPU=generic")
+        }
+    }
+    for version in ["", ".", "..", "../1", "1/2", "x y"] {
+        assert (try bundle_folder(version, "linux-x64")) is .Err(_)
+    }
+    for target in ["wasm32-unknown", "ios-arm64", "windows-x64", "unknown", "../linux-x64"] {
+        assert immediate(["build", "--release", "--target", target.clone()]).status is .Usage
+    }
+    assert immediate(["build", "--target", "linux-arm64"]).status is .Usage
+}
+
+test "the target ELF inspector rejects mismatched CPU ABI and undeclared native libraries" {
+    let target = target_named("linux-arm64") ?? fail std.Malformed { at: 0 }
+    let header = "Format: elf64-littleaarch64\nArch: aarch64\n"
+    let elf = "  [Requesting program interpreter: /lib/ld-linux-aarch64.so.1]\n  (NEEDED) Shared library: [libc.so.6]\n  (NEEDED) Shared library: [libm.so.6]\n  Name: GLIBC_2.17  Flags: none\n  Name: GLIBC_2.38  Flags: none\n"
+    let runtime = inspect_bundle(target, header, elf)?
+    assert runtime.cpu == "aarch64" && runtime.abi == "gnu" && runtime.glibc == "2.38"
+    assert runtime.libraries == ["libc.so.6", "libm.so.6"]
+    assert (try inspect_bundle(target, header.replace("Arch: aarch64", "Arch: x86_64"), elf)) is .Err(_)
+    assert (try inspect_bundle(target, header, elf.replace("/lib/ld-linux-aarch64.so.1", "/lib/ld-musl-aarch64.so.1"))) is .Err(_)
+    assert (try inspect_bundle(target, header, elf.replace("libm.so.6", "libunknown.so.1"))) is .Err(_)
+    assert (try inspect_bundle(target, header, "")) is .Err(_)
+}
+
+test "sibling manifests must agree on app revision lock and asset set while retaining distinct targets" {
+    let runtime = BundleRuntime { cpu: "x86_64", abi: "gnu", loader: "/lib64/ld-linux-x86-64.so.2",
+        libraries: ["libc.so.6"], glibc: "2.34" }
+    let first = Release { app: "garden", version: "1", framework: "0.0.1", blood: "0.0.24", target: "linux-x64",
+        revision: "src", assets: .Some("styles"), schema: 3, lock: "lock", files: [], runtime: .Some(runtime), image: .None }
+    let other = first.clone()
+    other.target = "linux-arm64"
+    assert compatible_bundle(first, other, "linux-arm64")
+    assert !compatible_bundle(first, first, "linux-arm64")
+    other.lock = "changed"
+    assert !compatible_bundle(first, other, "linux-arm64")
+    other.lock = "lock"
+    other.assets = .Some("different")
+    assert !compatible_bundle(first, other, "linux-arm64")
+    other.assets = .Some("styles")
+    other.revision = "other"
+    assert !compatible_bundle(first, other, "linux-arm64")
+}

@@ -3,9 +3,10 @@ namespace vamp
 priv const RELEASE_GUARD: str = "priv const RELEASE_BUILD: bool = false"
 priv const RUNTIME_AMD64: str = "docker.io/library/ubuntu:26.04@sha256:59ece4bf6b7ecc5850550e13c2703fd252715fa4b0108bddb402651f68274c4c"
 
-@derive(cli.Command, Copy)
+@derive(cli.Command)
 priv struct BuildOptions {
     release: bool = false
+    target: Option<str> = .None
     limit: Option<u64> = .None
     verbose: bool = false
 }
@@ -36,7 +37,9 @@ priv struct Release {
     assets: Option<str> = .None
     lock: str
     files: Vec<ReleaseFile>
-    image: ImagePlan
+    @std.Json(omit_empty) image: Option<ImagePlan> = .None
+    @std.Json(omit_empty) revision: str = ""
+    @std.Json(omit_empty) runtime: Option<BundleRuntime> = .None
 }
 
 priv fn release_error(message: str) -> Diagnostic {
@@ -162,24 +165,25 @@ priv fn release_framework(root: str) -> str needs { std.sys.Fs } fails { Diagnos
     expected
 }
 
-priv fn package_release(app: Project, opts: ReportOptions) -> Reply
+priv fn package_release(app: Project, opts: ReportOptions, requested: Option<str>) -> Reply
     needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError, vamp_web.AssetError } {
     let host = host_spelling()
-    if host != "linux-x64" || app.member != "." {
-        fail release_error("Use a generated application workspace on Linux x64.")
+    let target = requested.clone() ?? host.clone()
+    if !server_bundle(host) || !server_bundle(target) || app.member != "." {
+        fail release_error("Use a generated application workspace on a Linux x64 or arm64 host.")
     }
     let tools = doctor(app)
     if app.pin != "0.0.24" || !tools.body.ok { fail release_error("Check the pinned compiler and linker with vamp doctor.") }
     let lock = digest_file(app.root, "package.lock")?
     let manifest = manifest_text("${app.root}/package.blood")?
     let version = string_field(manifest, "package.blood", "version")?
-    if !safe_token(version) { fail release_error("Expected a plain app version.") }
+    if !safe_token(version) || version.starts_with(".") { fail release_error("Expected a plain app version.") }
     let api = inspect_path(app.root, "config/api_only.blood", false)? &&
         (context_source(app.root, "config/api_only.blood") ?? "").contains("priv const API_ONLY: bool = true")
     let parent = "${app.root}/tmp/releases"
     if std.sys.Fs.resolve(parent)? != parent { fail release_error("Expected an app-local tmp/releases.") }
     std.sys.Fs.make_dir_all(parent)?
-    let stage = std.r#test.TempDir.new_in(parent, "staging")?
+    let stage = std.r#test.TempDir.new_in(parent, "staging-$target")?
     defer stage.close_quiet()
     let sources = stage.join("source")?
     let payload = stage.join("payload")?
@@ -194,21 +198,32 @@ priv fn package_release(app: Project, opts: ReportOptions) -> Reply
         fail release_error("Staged declarations differ from the original application.")
     }
     let binary = "bin/${app.name}"
-    let command = tool_command(sources, "blood", ["--json", "build", app.entry.clone(), "--frozen", "-o", "$payload/$binary"])
+    let revision = if requested is .Some { staged_revision(sources)? } else { "" }
+    let command = if requested is .Some { bundle_command(sources, app.entry, .{ binary: "$payload/$binary", target: target.clone() }) }
+        else { tool_command(sources, "blood", ["--json", "build", app.entry.clone(), "--frozen", "-o", "$payload/$binary"]) }
     command.timeout_ns = 600_000_000_000
     let child = ToolRunner.run(command)?
     let compiled = adapt_report(copy, "build", child, opts)
     if !compiled.body.ok { return compiled }
+    if digest_file(sources, "package.lock")? != lock || (requested is .Some && staged_revision(sources)? != revision) {
+        fail release_error("Staged sources changed while building $target.")
+    }
     files.push(digest_file(payload, binary)?)
-    let schema = release_schema(payload, binary)?
+    let runtime: Option<BundleRuntime> = if requested is .Some { .Some(check_bundle(payload, binary, target)?) } else { .None }
+    let schema = if target == host { release_schema(payload, binary)? } else { declared_schema(sources)? }
+    let image: Option<ImagePlan> = if target == "linux-x64" { .Some(ImagePlan { base: RUNTIME_AMD64, entry: "/app/$binary" }) } else { .None }
     let release = Release {
         app: app.name.clone(), version, framework, blood: app.pin.clone(),
-        target: host, assets, schema, files, lock: lock.sha256,
-        image: ImagePlan { base: RUNTIME_AMD64, entry: "/app/$binary" },
+        target, assets, schema, files, lock: lock.sha256, revision, runtime, image,
     }
     let text = "${std.json.encode(release)}\n"
     exclusive("$payload/release.json", text)?
     if !valid_files(payload, release.files) { fail release_error("Release validation failed.") }
+    if requested is .Some {
+        let folder = publish_bundle(app.root, payload, release, text)?
+        return success("build", Data { summary: "Packaged $folder. Runtime unverified.",
+            binary: "$folder/$binary", release: .Some(release) })
+    }
     let digest = std.enc.hex_str(std.crypto.sha256(text))
     let folder = "tmp/releases/${release.version}-$digest"
     let dest = "${app.root}/$folder"
@@ -220,11 +235,15 @@ priv fn package_release(app: Project, opts: ReportOptions) -> Reply
     success("build", Data { summary: "Packaged $folder", binary: "$folder/$binary", release: .Some(release) })
 }
 
-priv fn release_app(app: Project, opts: ReportOptions) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } {
-    try { package_release(app, opts)? } catch {
+priv fn release_app(app: Project, opts: ReportOptions, requested: Option<str> = .None) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } {
+    let reply = try { package_release(app, opts, requested)? } catch {
         vamp_web.AssetError.Declaration | vamp_web.AssetError.Manifest | vamp_web.AssetError.Limit =>
             failure("build", release_error("Check the asset declaration and fingerprints.")),
         std.sys.IoError { .. } => failure("build", release_error("Release file unavailable. Check inputs and tmp/releases.")),
         diagnostic => failure("build", diagnostic),
     }
+    if !reply.body.ok && requested is .Some(target) {
+        reply.body.data.summary = "Failed to build $target. Run vamp doctor --target $target."
+    }
+    reply
 }
