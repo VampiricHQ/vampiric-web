@@ -130,3 +130,16 @@ See [the executable example](../../test/scaffold_smoke_tests.blood) and
 [policy fixtures](../../test/fixtures/scaffold/) for both Post and Page.
 A true Boolean value alone never opens a generated reader. Run the example
 with `blood test --engine native test/scaffold_smoke_tests.blood`.
+
+## Register a named task
+
+In a generated app, preview `vamp generate task CountPosts --dry-run --json`
+after creating Post. Omit `--dry-run` to write a typed handler under
+`app/tasks/`, a focused test under `test/tasks/` and two keyed registrations
+in `config/tasks.blood`. Run `vamp test test/tasks/count_posts_tests.blood`.
+
+`CountPosts` calls `visible_posts` with an optional positive ID. The same
+convention applies to regular plurals such as `CountBlogPosts`. Other names
+such as `InspectEnvironment` start with a read-only environment example.
+When changing a task, keep its strict argument type, public signature and
+registration test in sync. Read-only tasks run under `sql.ReadOnly`.

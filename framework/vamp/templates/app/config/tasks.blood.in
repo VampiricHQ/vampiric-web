@@ -1,0 +1,62 @@
+namespace __APP__
+
+priv fn app_tasks() -> Vec<vamp_web.TaskInfo> {
+    [
+        // vamp:begin tasks
+        // vamp:end tasks
+    ]
+}
+
+priv fn find_task(name: str) -> vamp_web.TaskInfo fails { Usage } {
+    for task in move app_tasks() {
+        if task.name == name { return task }
+    }
+    fail Usage {}
+}
+
+@derive(Copy)
+priv struct TaskPending {}
+
+priv fn run_task(name: str, input: str, environment: str) -> vamp_web.TaskResult
+    needs { sql.Db } fails { sql.Error, Usage, TaskPending } {
+    if !schema_ready()? { fail TaskPending {} }
+    // vamp:begin task_handlers
+    // vamp:end task_handlers
+    fail Usage {}
+}
+
+priv fn task_error(status: u8, code: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(code)}\n")?
+    status
+}
+
+priv fn dispatch_task(args: [str]) -> u8
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args[0] == "tasks" && args.len() == 1 {
+        std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(app_tasks())}\n")?
+        return 0
+    }
+    if args[0] != "runner" || args.len() != 6 { return task_error(2, "usage")? }
+    let task = find_task(args[1]) ?? return task_error(2, "unknown_task")?
+    let environment = args[2]
+    let path = args[3]
+    if environment != "development" && environment != "test" { return task_error(2, "environment")? }
+    if args[4] != "read" && args[4] != "write" { return task_error(2, "usage")? }
+    if task.writes && args[4] != "write" { return task_error(2, "write_required")? }
+    if !std.sys.Fs.exists(path)? { return task_error(1, "prepare")? }
+    let result = try {
+        provide { sql.sqlite.Open(path, .{}) } {
+            if task.writes {
+                run_task(task.name, args[5], environment)?
+            } else {
+                provide { sql.ReadOnly } { run_task(task.name, args[5], environment)? }
+            }
+        }
+    } catch {
+        Usage {} => return task_error(2, "arguments")?,
+        TaskPending {} => return task_error(1, "prepare")?,
+        _ => return task_error(1, "task_failed")?,
+    }
+    std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(result)}\n")?
+    0
+}
