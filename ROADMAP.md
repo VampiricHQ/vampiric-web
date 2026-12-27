@@ -81,6 +81,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] T01 · Independent HTTP acceptance and frozen app CI with bounded workers
 - [x] W02 · Fingerprinting and scriptless HTML navigation with browser history
 - [x] T02 · Clock-driven scheduled publication and an independent maintainer trial
+- [x] S09 · Cross-process public refresh through PostgreSQL revisions
 
 ## What to ship first
 

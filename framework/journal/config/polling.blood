@@ -1,0 +1,79 @@
+namespace journal
+
+@derive(std.Json)
+priv struct PollSnapshot {
+    event: str = "poller",
+    state: str,
+    delay_ms: u64,
+    failures: u64,
+    lag_ms: u64,
+    skipped: u64,
+}
+
+priv fn log_poll(state: vamp_web.RevisionCursor) needs { std.sys.Stdio } {
+    let phase = match state.phase {
+        .Starting => "starting",
+        .Tracking => "tracking",
+        .Retrying => "retrying",
+    }
+    let detail = PollSnapshot { state: phase, delay_ms: state.delay_ms, failures: state.failures,
+                                lag_ms: state.lag_ms, skipped: state.skipped }
+    let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("${std.json.encode(detail)}\n")
+}
+
+// This task owns its pool. Neither the web pool nor a transaction crosses a task boundary.
+priv fn poll_posts(settings: vamp_web.LocalPostgres, ready: std.sync.Channel<bool>, stop: std.sync.Channel<bool>)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio,
+            http.SseHub, vamp_server.StreamStats } fails { sql.Error } {
+    let config = postgres_pool(settings, 1)
+    config.pg.application_name = "vamp-posts-poller"
+    config.pg.options = "-c statement_timeout=1000"
+    config.pg.connect_timeout_ms = 1000
+    provide { sql.pg.Open(config), PostRefresh } {
+        let cursor = vamp_web.RevisionCursor.new(settings.poll_ms)
+        let first = topic_revision(POSTS_TOPIC)?
+        let _ = cursor.observe(first, std.sys.Clock.now() / 1_000_000)
+        log_poll(cursor)
+        let _ = ready.try_send(true)
+        loop {
+            match stop.recv_timeout(cursor.delay_ms * 1_000_000) {
+                .Err(.Timeout) => (),
+                _ => return,
+            }
+            let revision = try topic_revision(POSTS_TOPIC)
+            let now = std.sys.Clock.now() / 1_000_000
+            let prior = cursor.phase
+            match revision {
+                .Ok(next) => {
+                    if cursor.observe(next, now) { vamp_web.refresh_posts() }
+                },
+                .Err(_) => cursor.failed(now),
+            }
+            if cursor.phase != prior || (cursor.phase == .Retrying && cursor.failures % 12 == 0) { log_poll(cursor) }
+        }
+    }
+}
+
+priv fn serve_polled(options: BootOptions, move assets: vamp_server.AssetBundle, settings: vamp_web.LocalPostgres,
+    signals: std.sys.SignalWatcher) -> u8
+    needs { sql.Db, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.sys.Dns, std.sys.TlsRoots,
+            std.tasks.Tasks, std.sys.Random, http.SseHub, vamp_web.Events, vamp_server.StreamStats }
+    fails { std.sys.IoError, http.RouteConflict } {
+    if settings.polling == 0 { return report(1, "Realtime needs a PostgreSQL polling budget of at least one")? }
+    let ready = std.sync.Channel.new<bool>(1)
+    defer ready.release()
+    let stop = std.sync.Channel.new<bool>(1)
+    defer stop.release()
+    scope {
+        let task = fork {
+            defer ready.close()
+            let _ = try poll_posts(settings, ready, stop)
+        }
+        defer std.tasks.Task.join_ok(move task)
+        defer stop.close()
+        if !(ready.recv_timeout(4_000_000_000) is .Ok(true)) {
+            return report(1, "Cannot read PostgreSQL topic revisions. Check migrations and polling settings")?
+        }
+        start_journal(options, move assets, signals)?
+    }
+}

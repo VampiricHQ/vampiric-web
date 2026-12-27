@@ -23,14 +23,22 @@ priv fn local_config(port: u16, editor: bool, css: str) -> AppConfig
 }
 
 /// A configuration file is the only PostgreSQL input. Endpoint selection is always loopback.
-priv fn journal_pool(path: str) -> sql.pg.PoolConfig needs { std.sys.Fs } fails { sql.Error } {
+priv fn journal_settings(path: str) -> vamp_web.LocalPostgres needs { std.sys.Fs } fails { sql.Error } {
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 16384) ?? fail sql.Error.Usage
     let source = bytes.to_str() ?? fail sql.Error.Usage
-    let settings = vamp_web.local_postgres(source) ?? fail sql.Error.Usage
+    vamp_web.local_postgres(source) ?? fail sql.Error.Usage
+}
+
+priv fn journal_pool(path: str) -> sql.pg.PoolConfig needs { std.sys.Fs } fails { sql.Error } {
+    let settings = journal_settings(path)?
+    postgres_pool(settings, settings.web)
+}
+
+priv fn postgres_pool(settings: vamp_web.LocalPostgres, capacity: u64) -> sql.pg.PoolConfig {
     sql.pg.PoolConfig {
         pg: .{ host: "127.0.0.1", port: settings.port, user: settings.user.clone(), password: settings.password.clone(),
                database: settings.database.clone(), sslmode: .Disable, connect_timeout_ms: 3000 },
-        max_size: settings.web, acquire_timeout_ms: settings.checkout_ms, test_on_checkout: true,
+        max_size: capacity, acquire_timeout_ms: settings.checkout_ms, test_on_checkout: true,
     }
 }
 
@@ -38,9 +46,10 @@ priv fn open_postgres(options: BootOptions) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Signals, std.sys.Net, std.sys.Poll, std.sys.Random,
             std.sys.Dns, std.sys.TlsRoots, std.tasks.Tasks, vamp_server.StreamStats } fails { std.sys.IoError } {
     try {
-        let pool = journal_pool(options.database)?
+        let settings = journal_settings(options.database)?
+        let pool = postgres_pool(settings, settings.web)
         provide { sql.pg.Open(pool) } {
-            if options.action == .Serve { return serve_database(options)? }
+            if options.action == .Serve { return serve_database(options, .Some(settings))? }
             if options.action == .Create { fail sql.Error.Usage }
             let lock = std.sys.Fs.try_lock_path(options.database) ?? fail sql.Error.Connection
             let .Some(guard) = lock else { fail sql.Error.Busy }
