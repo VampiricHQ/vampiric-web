@@ -1,0 +1,82 @@
+namespace tiny_journal
+
+priv fn public_body(path: str, status: u16) -> str needs { http.App, std.r#test.Asserts } {
+    let response = http.call(.Get, path, "Host: 127.0.0.1:3000\r\n")
+    std.r#test.assert_eq("GET $path", response.status, status)
+    match move response.body { .Text(text) => text, _ => "" }
+}
+
+priv fn assert_publication(released: bool) needs { http.App, std.r#test.Asserts } {
+    let list = public_body("/posts", 200)
+    let detail = public_body("/posts/2", if released { 200 } else { 404 })
+    assert list.contains("Archive") && list.contains("/posts/1")
+    assert list.contains("Noon bell") == released && list.contains("href=\"/posts/2\"") == released
+    assert detail.contains("Noon bell") == released && detail.contains("Twelve strokes") == released
+    assert !list.contains("Never publish") && !detail.contains("Secret note")
+    assert public_body("/posts/3", 404) == public_body("/posts/999", 404)
+}
+
+test "noon is inclusive on the list and detail even without a timer notification" {
+    let config = AppConfig { editor: .Some(LocalEditor { host: "127.0.0.1:3000", token: "local" }) }
+    let headers = "Host: 127.0.0.1:3000\r\nOrigin: http://127.0.0.1:3000\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+    provide { std.sys.Clock.Test, sql.sqlite.Memory, Application(config, app_routes(true)) } {
+        let history = migrations()
+        assert sql.migrate(history.slice(0, 2))? == 2
+        let _ = sql"INSERT INTO posts (title, body, published) VALUES ('Archive', 'Always visible', 1), ('Noon bell', 'Twelve strokes', 0), ('Never publish', 'Secret note', 0)".exec()?
+        assert sql.migrate(history)? == 1
+        assert sql.migrate(history)? == 0
+        assert public_body("/posts/1", 200).contains("Always visible")
+        let edit = public_body("/editor/posts/2/edit", 200)
+        assert edit.contains("name=\"publish_at\"") && edit.contains("UTC")
+        let action = "/editor/posts/2/publish"
+        assert http.call(.Post, action, headers, "token=local&publish_at=bad").status == 422
+        assert http.call(.Post, action, headers, "token=local&publish_at=1&publish_at=2").status == 400
+        assert http.call(.Post, action, headers, "token=local&publish_at=1970-01-01T12%3A00").status == 303
+        let _ = sql"UPDATE posts SET publish_at = 42 WHERE id = 3".exec()?
+        std.sys.Clock.TestControl.advance(std.time.seconds(43199))
+        assert_publication(false)
+        let view = vamp_web.Refresh.new(true)
+        view.opened(0)
+        let initial = view.begin() ?? 0
+        view.finish(initial, 404, "")
+        assert view.html is .None
+        std.sys.Clock.TestControl.advance(std.time.seconds(1))
+        assert_publication(true)
+        let html = public_body("/posts", 200)
+        assert html.contains("href=\"/posts\"") && html.contains("Refresh")
+        view.tick(30000)
+        let fresh = view.begin() ?? 0
+        assert fresh > 0
+        view.finish(fresh, 200, public_body("/posts/2", 200))
+        assert (view.html.clone() ?? "").contains("Twelve strokes")
+        std.sys.Clock.TestControl.advance(std.time.seconds(1))
+        assert_publication(true)
+        assert http.call(.Post, "/editor/posts/2/withdraw", headers, "token=local").status == 303
+        assert_publication(false)
+        view.tick(60000)
+        let last = view.begin() ?? 0
+        assert last > fresh
+        view.finish(last, 404, public_body("/posts/2", 404))
+        assert view.html is .None
+    }
+}
+
+priv fn at_boundary() needs { sql.Db, std.sys.Clock.TestControl } fails { sql.Error } {
+    let _ = sql.migrate(migrations())?
+    let _ = sql"INSERT INTO posts (title, body, published, publish_at) VALUES ('Boundary', 'Public at noon', 1, 43200)".exec()?
+    std.sys.Clock.TestControl.advance(std.time.seconds(43200))
+}
+
+test "inclusive list boundary" {
+    provide { std.sys.Clock.Test, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        at_boundary()?
+        assert public_body("/posts", 200).contains("href=\"/posts/1\"")
+    }
+}
+
+test "inclusive detail boundary" {
+    provide { std.sys.Clock.Test, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        at_boundary()?
+        assert public_body("/posts/1", 200).contains("Public at noon")
+    }
+}
