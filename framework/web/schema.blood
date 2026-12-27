@@ -1,0 +1,98 @@
+namespace vamp_web
+
+@derive(std.Json, Eq)
+pub struct SchemaColumn {
+    pub name: str,
+    pub storage: str,
+    pub required: bool,
+    pub default_sql: Option<str>,
+    pub primary_key: i64,
+}
+
+@derive(std.Json, Eq)
+pub struct ForeignKey {
+    pub group_id: i64,
+    pub ordinal: i64,
+    pub column: str,
+    pub target_table: str,
+    pub target_column: Option<str>,
+    pub on_delete: str,
+    pub on_update: str,
+    pub match_rule: str,
+}
+
+@derive(std.Json, Eq)
+pub struct IndexColumn {
+    pub name: str,
+    pub descending: bool,
+    pub collation: str,
+}
+
+@derive(std.Json, Eq)
+pub struct SchemaIndex {
+    pub name: str,
+    pub origin: str,
+    pub unique: bool,
+    pub columns: Vec<IndexColumn>,
+}
+
+@derive(std.Json, Eq)
+pub struct SchemaTable {
+    pub name: str,
+    pub columns: Vec<SchemaColumn>,
+    pub foreign_keys: Vec<ForeignKey>,
+    pub indexes: Vec<SchemaIndex>,
+    pub definition_digest: str = "",
+}
+
+@derive(std.Json, Eq)
+pub struct SchemaMigration {
+    pub version: i64,
+    pub name: str,
+    pub checksum: str,
+}
+
+@derive(std.Json, Eq)
+pub struct SchemaSnapshot {
+    pub format: u64 = 1,
+    pub adapter: str = "sqlite",
+    pub migrations: Vec<SchemaMigration>,
+    pub tables: Vec<SchemaTable>,
+    pub ledger: Option<SchemaTable> = .None,
+}
+
+pub fn schema_difference(expected: SchemaSnapshot, actual: SchemaSnapshot) -> Option<str> {
+    if actual.format != expected.format { return .Some("format") }
+    if actual.adapter != expected.adapter { return .Some("adapter") }
+    if actual.ledger != expected.ledger { return .Some("migration history") }
+    for i in 0..expected.migrations.len() {
+        let row = expected.migrations[i]
+        if i >= actual.migrations.len() || actual.migrations[i] != row {
+            return .Some("migration ${row.version} ${row.name}")
+        }
+    }
+    if actual.migrations.len() > expected.migrations.len() {
+        let row = actual.migrations[expected.migrations.len()]
+        return .Some("migration ${row.version} ${row.name}")
+    }
+    for i in 0..expected.tables.len() {
+        let table = expected.tables[i]
+        if i >= actual.tables.len() { return .Some("table ${table.name}") }
+        let found = actual.tables[i]
+        if found != table {
+            let name = if found.name.cmp(table.name) == .Less { found.name } else { table.name }
+            return .Some("table $name")
+        }
+    }
+    if actual.tables.len() > expected.tables.len() {
+        return .Some("table ${actual.tables[expected.tables.len()].name}")
+    }
+    .None
+}
+
+pub fn schema_text(schema: SchemaSnapshot) -> str { "${std.json.encode(schema)}\n" }
+
+/// The snapshot is a receipt for the application-owned migrations. Never execute its contents.
+pub fn checked_schema(text: str, expected: SchemaSnapshot) fails { InvalidDatabase } {
+    if text != schema_text(expected) { fail InvalidDatabase {} }
+}

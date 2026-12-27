@@ -1,0 +1,34 @@
+namespace vamp_web
+
+priv fn small_schema() -> SchemaSnapshot {
+    let keys: Vec<SchemaColumn> = [SchemaColumn { name: "id", storage: "INTEGER", required: false, default_sql: .None, primary_key: 1 }]
+    let table = SchemaTable { name: "posts", columns: keys, foreign_keys: [], indexes: [] }
+    SchemaSnapshot {
+        tables: [table],
+        migrations: [SchemaMigration { version: 1, name: "create_posts", checksum: "abc" }],
+    }
+}
+
+test "schema snapshots compare migration identity before the first changed table" {
+    let original = small_schema()
+    let current = original.clone()
+    assert schema_difference(original, current) is .None
+    current.tables[0].columns[0].storage = "TEXT"
+    assert schema_difference(original, current) == .Some("table posts")
+    current.migrations[0].checksum = "edited"
+    assert schema_difference(original, current) == .Some("migration 1 create_posts")
+    current.migrations = []
+    assert schema_difference(original, current) == .Some("migration 1 create_posts")
+    current.adapter = "postgres"
+    assert schema_difference(original, current) == .Some("adapter")
+}
+
+test "schema files are canonical and cannot contain extra keys or executable replacements" {
+    let schema = small_schema()
+    let text = schema_text(schema)
+    assert schema_text(schema) == text
+    assert (try checked_schema(text, schema)) is .Ok(_)
+    assert (try checked_schema(text.replace("INTEGER", "DROP TABLE posts"), schema)) is .Err(_)
+    assert (try checked_schema(text.replace("sqlite", "pg"), schema)) is .Err(_)
+    assert (try checked_schema(text.replace("\"version\":1", "\"unsafe\":true,\"version\":1"), schema)) is .Err(_)
+}
