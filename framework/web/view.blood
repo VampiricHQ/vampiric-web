@@ -1,0 +1,60 @@
+namespace vamp_web
+
+/// Only a rendered value can occupy the content slot. Strings stay in text contexts.
+pub fn page_layout(title: str, site: str, content: html.Html, stylesheet: str = "/assets/vamp.css")
+    -> html.Html fails { html.Error } {
+    let css = html.Url.parse_local(stylesheet)?
+    html.strict"""
+        <!doctype html>
+        <html lang="en">
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>$title · $site</title>
+          <link rel="stylesheet" href="$css">
+        </head>
+        <body>
+          <div class="mx-auto max-w-2xl px-5 py-10 sm:px-8 sm:py-16">
+            <header class="border-b border-base-300 pb-5 text-sm font-semibold tracking-widest uppercase text-base-content/70">$site</header>
+            <main class="mt-8 wrap-anywhere">$content</main>
+          </div>
+        </body>
+        </html>
+        """?
+}
+
+pub fn reader_row(path: str, label: str, id: str) -> html.Html fails { html.Error } {
+    let href = html.Url.parse_local(path)?
+    html.strict"""
+        <li id="$id" class="list-row px-0 py-5">
+          <a class="link list-col-grow min-w-0 font-serif text-xl underline-offset-4 sm:text-2xl" href="$href">$label</a>
+        </li>
+        """?
+}
+
+priv fn check_control_id(id: str) fails { html.Error } {
+    if id.is_empty() { fail html.Error.InvalidAttr { name: "id" } }
+    for i in 0..id.len() {
+        let byte = id.byte(i)
+        if !std.text.is_ascii_alnum(byte) && byte != '-' && byte != '_' {
+            fail html.Error.InvalidAttr { name: "id" }
+        }
+    }
+}
+
+pub fn field_error(id: str, message: str) -> html.Html fails { html.Error } {
+    check_control_id(id)?
+    html.strict"""
+        <p class="text-error" id="$id-error">$message</p>
+        """?
+}
+
+/// A link moves keyboard focus to the invalid control with the corresponding description.
+pub fn error_summary(id: str, label: str) -> html.Html fails { html.Error } {
+    check_control_id(id)?
+    html.strict"""
+        <p role="alert" class="mb-6 text-error">
+          Check the highlighted field. <a class="link" href="#$id">$label</a>
+        </p>
+        """?
+}
