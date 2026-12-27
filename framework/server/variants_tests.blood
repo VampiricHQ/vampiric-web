@@ -122,10 +122,18 @@ test "native variant capability has fixed limits and a missing worker leaves ori
 
 test "opt in to running the bounded image child with private temporary input" {
     provide { std.sys.SystemFs, std.sys.SystemProcess } {
-        let root = "tmp/variant-smoke"
-        if !(std.sys.Fs.exists("$root/tmp/bin/vamp-variants") ?? false) {
+        let fixture = "tmp/variant-smoke"
+        let executable = "$fixture/tmp/bin/vamp-variants"
+        if !(std.sys.Fs.exists(executable) ?? false) {
             std.r#test.skip("build the Linux worker in tmp/variant-smoke/tmp/bin to exercise process isolation")
         }
+        assert variant_available(fixture)
+        let app = std.r#test.TempDir.new_in(std.sys.Fs.resolve(fixture)?, "app")?
+        defer app.close_quiet()
+        let root = app.path()
+        std.sys.Fs.make_dir_all("$root/tmp/bin")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(executable), std.path.OsPath.from_str("$root/tmp/bin/vamp-variants"))?
+        std.sys.Fs.create_dir_mode("$root/storage", 448)?
         assert variant_available(root)
         provide { VariantProcessor.Native(root) } {
             let bytes = VariantProcessor.process(tiny_png(), .Thumbnail)?
