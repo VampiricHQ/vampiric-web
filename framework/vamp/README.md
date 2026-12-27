@@ -259,3 +259,29 @@ Use `vamp routes --json` for runtime routes and `vamp api schema` for the
 version 1 wire contract. The latter exports only declared API endpoints.
 Use `vamp api schema --json` to read the same object under `data.api`
 in a CLI envelope. Neither command needs a running app or a database.
+
+## Package a native release
+
+From a generated Linux x64 application run `vamp doctor` and `vamp build --release --json`.
+Use the relative `data.binary` path to find the bundle in `tmp/releases/`.
+Move that entire version directory. Keep the executable, `release.json`
+and fingerprinted assets together. Launch from the moved directory with a writable,
+absolute database path outside the bundle. For an application named garden run
+
+```sh
+bin/garden db migrate --database /data/garden.sqlite3
+bin/garden server --port 3000 --database /data/garden.sqlite3
+```
+
+Run migration once as an explicit operation before bringing up the loopback
+listener. Check `/up` and `/ready`. The server refuses `--editor` and ignores
+the development asset switch. The release directory includes neither the
+database nor the compiler. Keep credentials out of source and public assets.
+
+Packaging stages the pinned workspace in a private directory, validates vendored
+versions, builds with the frozen lock, checks migration order and hashes the
+payload before promotion. Inspect `release.json` for target, schema, package
+versions, byte sizes and SHA-256 digests. Failed builds leave earlier directories
+intact. The image plan records a pinned runtime, UID, library and volume
+requirements. Container rehearsal belongs to P06. Only native Linux x64 has
+passed the moved-bundle exercise. The image plan does not deploy anything.

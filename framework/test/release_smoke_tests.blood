@@ -1,0 +1,87 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct ShippedFile { path: str, bytes: u64, sha256: str }
+@derive(std.Json)
+priv struct ShippedApp { app: str, blood: str, schema: i64, files: Vec<ShippedFile> }
+@derive(std.Json)
+priv struct BuildResult { binary: str, release: ShippedApp }
+@derive(std.Json)
+priv struct BuildDocument { ok: bool, data: BuildResult }
+
+priv fn release_process(program: str, root: str, args: [str]) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    cmd.args = args.to_vec()
+    cmd.cwd = root.clone()
+    cmd.env = .Some(["PATH=/absent", "HOME=/absent", "VAMP_ASSET_SOURCE=1"])
+    cmd.timeout_ns = 60_000_000_000
+    cmd
+}
+
+@timeout(ms: 1_800_000)
+test "move a full release, boot with no compiler and keep it running across an invalid next build" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let bin = tmp.join("vamp")?
+        build_example("vamp.main", bin, "release-cli", 600_000_000_000)?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(bin, tmp.path(), ["new", "garden", "--local", web.clone()])?
+        let root = tmp.join("garden")?
+        let _ = scaffold_ok(bin, root, ["generate", "scaffold", "Post", "title:str", "body:str"])?
+        let original = std.sys.Fs.read_text("$root/main.blood")?
+        std.sys.write_text("$root/.env", "VAMP_SECRET=not-for-publication")?
+        std.sys.write_text("$root/private.sqlite3", "private rows")?
+        let command = std.sys.command(bin)
+        command.cwd = root.clone()
+        command.args = ["build", "--release", "--json"]
+        command.timeout_ns = 720_000_000_000
+        let built = std.sys.Process.run_status(command)?
+        std.r#test.assert_eq("${built.stdout}\n${built.stderr}", built.status, .Code(0))
+        let receipt = std.json.decode<BuildDocument>(built.stdout)?
+        assert receipt.ok && receipt.data.binary.starts_with("tmp/releases/")
+        assert !built.stdout.contains(root) && !built.stdout.contains("not-for-publication")
+        assert std.sys.Fs.read_text("$root/main.blood")? == original
+        let folder = receipt.data.binary.strip_suffix("/bin/garden")?
+        let payload = tmp.join("moved")?
+        std.sys.Fs.rename("$root/$folder", payload)?
+        let release = std.json.decode<ShippedApp>(std.sys.Fs.read_text("$payload/release.json")?)?
+        assert release.app == "garden" && release.blood == "0.0.24" && release.schema == 1
+        assert release.files.len() == 3 && std.sys.Fs.list(payload)?.len() == 3
+        let css = ""
+        for row in release.files {
+            let bytes = std.sys.Fs.read("$payload/${row.path}")?
+            assert std.enc.hex_str(std.crypto.sha256(bytes)) == row.sha256
+            assert row.bytes == bytes.len()
+            if row.path.ends_with(".css") { css = row.path.strip_prefix("public")?.clone() }
+        }
+        assert css.starts_with("/assets/") && css != "/assets/vamp.css"
+        let exe = "$payload/bin/garden"
+        let db = tmp.join("deployed.sqlite3")?
+        assert !std.sys.Fs.exists(db)?
+        let disabled = std.sys.Process.run_status(release_process(exe, payload, ["server", "--editor", "--port", "0", "--database", db.clone()]))?
+        assert disabled.status == .Code(2) && !std.sys.Fs.exists(db)?
+        let migration = std.sys.Process.run_status(release_process(exe, payload, ["db", "migrate", "--database", db.clone()]))?
+        std.r#test.assert_eq(migration.stderr, migration.status, .Code(0))
+        let cmd = release_process(exe, payload, ["server", "--port", "0", "--database", db.clone()])
+        let child = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+        defer child.abort()
+        let port = ready_port(mut child)?
+        let list = fetch(port, "/posts", 200)?
+        let _ = fetch(port, "/up", 200)?
+        let _ = fetch(port, "/ready", 200)?
+        let _ = fetch(port, "/editor/posts/new", 404)?
+        let style = fetch(port, css, 200)?
+        std.sys.Fs.remove("$root/public/assets/vamp.css")?
+        let missing = app_invoke(bin, root, ["build", "--release", "--json"])?
+        let again = fetch(port, "/posts", 200)?
+        stop(mut child)?
+        assert list.contains(css) && !style.is_empty() && list == again
+        assert missing.status == .Code(1) && std.sys.Fs.list("$root/tmp/releases")?.is_empty()
+    }
+}
