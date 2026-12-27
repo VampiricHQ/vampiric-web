@@ -1,0 +1,318 @@
+namespace vamp
+
+priv fn authentication_generator() -> Generator {
+    Generator { info: CommandInfo {
+        path: "generate authentication", usage: "vamp generate authentication [--dry-run]",
+        description: "Add experimental session forms, an identity migration and a default-deny policy.",
+        requires_app: true, mutating: true, arguments: ["[--dry-run]"],
+        examples: ["vamp generate authentication --dry-run --json"],
+    }, plan: authentication_files }
+}
+
+priv fn authentication_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
+    let files = migration_files(spec, ctx)
+    files.push(Proposal { path: "config/routes.blood", registration: .Some("editor guard authentication"),
+        content: "    allowed = false" })
+    files.push(Proposal { path: "config/routes.blood", registration: .Some("sessions"),
+        content: "    resources.push(sessions_routes())" })
+    files.push(Proposal { path: "config/routes.blood", registration: .Some("handler Identity"),
+        content: "        if resource == \"Identity\" { return sessions_handle(req, action, config) }" })
+    for file in [
+        ("app/models/identity.blood", AUTH_MODEL),
+        ("app/policies/private.blood", AUTH_POLICY),
+        ("app/controllers/sessions.blood", AUTH_CONTROLLER),
+        ("app/views/sessions.blood", AUTH_FORM),
+        ("config/routes/sessions.blood", AUTH_ROUTES),
+        ("test/sessions_tests.blood", AUTH_TESTS),
+    ] {
+        let text = file.1.replace("__APP__", ctx.app).replace("__NUMBER__", ctx.number)
+        files.push(Proposal { path: file.0.clone(), content: text })
+    }
+    files
+}
+
+priv const AUTH_MODEL: str = r#"namespace __APP__
+
+// The identity provider owns credentials. This table only gates local access.
+priv fn active_identity(actor: u64) -> Option<i64> needs { sql.Db } {
+    let id = vamp_web.positive_id("$actor") ?? return .None
+    try sql"SELECT id FROM identities WHERE id = $id AND active = 1".scalar<i64>()
+}
+"#
+
+priv const AUTH_POLICY: str = r#"namespace __APP__
+
+priv layer PrivateAccess: vamp_web.AccessPolicy {
+    fn allows(_actor: u64, _owner: u64, _operation: vamp_web.Access) -> bool { false }
+}
+
+/// Bind the result into the private query before asking for a row by ID.
+/// A background delivery must call this again with the delivery operation.
+priv fn private_owner(handle: str, operation: vamp_web.Access) -> Option<i64>
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy } {
+    let actor = vamp_web.owner_scope(handle, operation) ?? return .None
+    active_identity(actor)
+}
+"#
+
+priv const AUTH_ROUTES: str = r#"namespace __APP__
+
+// Install reviewed providers here. Sharing live sessions and attempt budgets across
+// workers is an explicit part of the application's deployment configuration.
+priv fn sessions_handle(req: http.Request, action: str, config: AppConfig) -> http.Response {
+    provide { DisabledAuthentication } { session_response(req, action, config) }
+}
+
+priv fn sessions_routes() -> ResourceRoutes {
+    ResourceRoutes {
+        resource: vamp_web.ResourceInfo {
+            name: "Identity", reader: "private_owner", model: "app/models/identity.blood",
+            controller: "app/controllers/sessions.blood", view: "app/views/sessions.blood",
+            migrations: [migration_path(create_identities___NUMBER__())], request_test: "test/sessions_tests.blood",
+        },
+        endpoints: [
+            Endpoint { method: .Get, pattern: "/session/new", name: "session_new", handler: "sessions_handle" },
+            Endpoint { method: .Post, pattern: "/session", name: "session_create", handler: "sessions_handle" },
+            Endpoint { method: .Post, pattern: "/session/logout", name: "session_logout", handler: "sessions_handle" },
+            Endpoint { method: .Post, pattern: "/session/recovery", name: "session_recovery", handler: "sessions_handle" },
+            Endpoint { method: .Post, pattern: "/session/redeem", name: "session_redeem", handler: "sessions_handle" },
+        ],
+    }
+}
+"#
+
+priv const AUTH_FORM: str = r#"namespace __APP__
+
+priv fn session_form(token: str) -> http.Response {
+    let body = html"""
+        <h1>Sign in</h1>
+        <form class="fieldset" method="post" action="/session">
+          <input type="hidden" name="token" value="$token">
+          <label>Account <input class="input w-full" name="subject" autocomplete="username" required></label>
+          <label>Provider assertion <input class="input w-full" type="password" name="proof" required></label>
+          <button class="btn" type="submit">Sign in</button>
+        </form>
+        <form class="fieldset" method="post" action="/session/recovery">
+          <input type="hidden" name="token" value="$token">
+          <label>Account <input class="input w-full" name="subject" required></label>
+          <button class="btn" type="submit">Request recovery</button>
+        </form>
+        <form class="fieldset" method="post" action="/session/redeem">
+          <input type="hidden" name="token" value="$token">
+          <label>Recovery ticket <input class="input w-full" type="password" name="ticket" required></label>
+          <button class="btn" type="submit">Recover account</button>
+        </form>
+        <form class="fieldset" method="post" action="/session/logout">
+          <input type="hidden" name="token" value="$token">
+          <button class="btn" type="submit">Sign out</button>
+        </form>
+        """
+    let page = vamp_web.page_layout("Sign in", "__APP__", body) ?? return http.Response.status(500)
+    http.Response.html(200, move page)
+}
+"#
+
+priv const AUTH_CONTROLLER: str = r#"namespace __APP__
+
+/// The default adapter never loads a provider, credentials or a recovery destination.
+priv service Authentication default DisabledAuthentication {
+    fn respond(req: http.Request, action: str) -> http.Response
+}
+
+priv layer DisabledAuthentication: Authentication {
+    fn respond(_req: http.Request, _action: str) -> http.Response { http.Response.status(503) }
+}
+
+priv fn session_response(req: http.Request, action: str, _config: AppConfig) -> http.Response needs { Authentication } {
+    Authentication.respond(req, action).with_header("Cache-Control", "no-store").with_header("X-Frame-Options", "DENY")
+}
+
+priv fn denied_session() -> http.Response { http.Response.text(403, "Unable to sign in") }
+
+priv fn session_redirect(cookie: str) -> http.Response {
+    http.Response.status(303).with_header("Location", "/session/new").with_header("Set-Cookie", cookie)
+}
+
+priv fn success_response(visit: vamp_web.SessionVisit, policy: vamp_web.SessionPolicy) -> http.Response
+    needs { sql.Db, vamp_web.Sessions } {
+    let actor = visit.actor ?? return denied_session()
+    if active_identity(actor) is .None {
+        vamp_web.sign_out(visit.handle) ?? return http.Response.status(503)
+        return denied_session()
+    }
+    let cookie = vamp_web.session_cookie(visit.handle, policy) ?? return http.Response.status(503)
+    session_redirect(cookie)
+}
+
+/// Only install this layer after supplying reviewed providers and a trusted authority.
+priv layer ConfiguredAuthentication(host: str, secure: bool): Authentication
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.Attempts, vamp_web.SessionClock } {
+    fn respond(req: http.Request, action: str) -> http.Response {
+        let policy = vamp_web.SessionPolicy { secure }
+        let input = vamp_server.session_input(req, host, secure) ?? return denied_session()
+        let form = vamp_web.session_request(input) ?? return denied_session()
+        if req.method() == .Get && action == "session_new" {
+            let cookie = vamp_web.session_cookie(form.handle, policy) ?? return http.Response.status(503)
+            return session_form(form.form_token).with_header("Set-Cookie", cookie)
+        }
+        if req.method() != .Post { return denied_session() }
+        let text = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? return denied_session()
+        let fields = http.parse_query_pairs(text) ?? return denied_session()
+        if action == "session_logout" {
+            let _ = vamp_web.checked_fields(fields, ["token"]) ?? return denied_session()
+            vamp_web.sign_out(form.handle) ?? return denied_session()
+            return session_redirect(vamp_web.clear_session_cookie(policy))
+        }
+        if action == "session_recovery" {
+            let values = vamp_web.checked_fields(fields, ["token", "subject"]) ?? return denied_session()
+            vamp_web.request_recovery(values[1])
+            return http.Response.text(202, "If eligible, follow your provider's instructions.")
+        }
+        if action == "session_redeem" {
+            let values = vamp_web.checked_fields(fields, ["token", "ticket"]) ?? return denied_session()
+            let visit = vamp_web.recover_session(form.handle, values[1]) ?? return denied_session()
+            return success_response(visit, policy)
+        }
+        if action == "session_create" {
+            let values = vamp_web.checked_fields(fields, ["token", "subject", "proof"]) ?? return denied_session()
+            let visit = vamp_web.sign_in(form.handle, values[1], values[2]) ?? return denied_session()
+            return success_response(visit, policy)
+        }
+        denied_session()
+    }
+}
+"#
+
+priv const AUTH_TESTS: str = r#"namespace __APP__
+
+// Deliberately deterministic. Never install these providers in an application build.
+priv layer FixtureTokens: vamp_web.SessionTokens {
+    let next: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(1)
+    fn issue() -> str fails { vamp_web.SessionError } {
+        let key = next.fetch_add(1, .AcqRel)
+        "fixture_cookie_0000000000000000000000000000000000_$key"
+    }
+    fn matches(stored: str, supplied: str) -> bool { stored == supplied }
+}
+
+priv layer FixtureClock: vamp_web.SessionClock { fn now_ms() -> u64 { 10_000 } }
+
+priv layer FixtureIdentities: vamp_web.Identities {
+    let used: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+    fn authenticate(subject: str, proof: str) -> Option<u64> {
+        if proof != "test-proof" { return .None }
+        if subject == "Lee" { return .Some(1) }
+        if subject == "Sam" { return .Some(2) }
+        .None
+    }
+    fn active(actor: u64) -> bool { actor == 1 || actor == 2 }
+    fn request_recovery(_subject: str) {}
+    fn redeem(ticket: str) -> Option<vamp_web.Recovery> {
+        if ticket != "fixture-ticket" || used.swap(true, .AcqRel) { return .None }
+        .Some(.{ actor: 1, expires_ms: 20_000 })
+    }
+}
+
+priv layer OwnRecords: vamp_web.AccessPolicy {
+    fn allows(actor: u64, owner: u64, operation: vamp_web.Access) -> bool {
+        actor == owner && (operation == .Read || operation == .Deliver || operation == .Subscribe)
+    }
+}
+
+priv layer SessionRequests: http.App needs { Authentication } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        register_routes(mut router, app_routes(false))?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(response) { return response }
+        let info = app_routes(false).routes[req.route_id.to_u64() - 1].info
+        session_response(req, info.name, .{})
+    }
+}
+
+priv const SESSION_HOST: str = "Host: 127.0.0.1:3000\r\n"
+priv fn post_session(path: str, handle: str, token: str, fields: str = "") -> http.Response needs { http.App } {
+    let headers = "${SESSION_HOST}Origin: http://127.0.0.1:3000\r\nCookie: vamp_session=$handle\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+    http.call(.Post, path, headers, "token=$token$fields")
+}
+
+priv fn read_handle(headers: str) -> str fails { std.NotFound } {
+    headers.split_once("Set-Cookie: vamp_session=")?.after.split_once(";")?.before.clone()
+}
+
+priv fn fixture_note(handle: str, id: i64) -> Option<str>
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy } {
+    let owner = private_owner(handle, .Read) ?? return .None
+    try sql"SELECT title FROM private_notes WHERE owner_id = $owner AND id = $id".scalar<str>()
+}
+
+test "live providers are disabled and all private operations require an explicit policy" {
+    assert !local_editor_allowed()
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        assert http.call(.Get, "/session/new", SESSION_HOST).status == 503
+    }
+    provide { PrivateAccess } {
+        for op in [vamp_web.Access.Read, vamp_web.Access.Write, vamp_web.Access.Command, vamp_web.Access.Download,
+                   vamp_web.Access.Subscribe, vamp_web.Access.Deliver] {
+            assert !vamp_web.AccessPolicy.allows(1, 1, op)
+        }
+    }
+}
+
+test "independent owners see only scoped drafts and revoked access cannot deliver" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, FixtureClock, FixtureTokens, FixtureIdentities,
+              vamp_web.Sessions.Memory(.{ secure: false }), vamp_web.Attempts.Window(20, 60_000), OwnRecords,
+              ConfiguredAuthentication("127.0.0.1:3000", false), SessionRequests } {
+        let _ = sql.migrate(migrations())?
+        let _ = sql"INSERT INTO identities (id, active) VALUES (1, 1), (2, 1)".exec()?
+        let _ = sql"CREATE TABLE private_notes (id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL, title TEXT NOT NULL)".exec()?
+        let _ = sql"INSERT INTO private_notes VALUES (1, 1, 'Lee note'), (2, 2, 'Sam note')".exec()?
+        let form = http.call(.Get, "/session/new", SESSION_HOST)
+        assert form.status == 200 && form.headers.contains("Cache-Control: no-store")
+        let handle = read_handle(form.headers)?
+        let visit = vamp_web.Sessions.visit(handle, .None)?
+        assert fixture_note(handle, 1) is .None
+        let token = visit.form_token
+        assert (std.bytes.to_str(form.body.as_bytes()) ?? "").contains("value=\"$token\"")
+        assert post_session("/session", handle, "not-a-token", "&subject=Lee&proof=test-proof").status == 403
+        assert post_session("/session", handle, token, "&subject=Lee&subject=Sam&proof=test-proof").status == 403
+        let missing = post_session("/session", handle, token, "&subject=Nobody&proof=test-proof")
+        let denied = post_session("/session", handle, token, "&subject=Lee&proof=wrong")
+        assert missing.status == 403 && denied.status == 403
+        assert missing.body.as_bytes() == denied.body.as_bytes()
+        let login = post_session("/session", handle, token, "&subject=Lee&proof=test-proof")
+        assert login.status == 303
+        let lee = read_handle(login.headers)?
+        assert lee != handle && vamp_web.actor_for(handle) is .None
+        let sam = vamp_web.sign_in(vamp_web.Sessions.create()?.handle, "Sam", "test-proof")?
+        assert fixture_note(lee, 1) == .Some("Lee note") && fixture_note(lee, 2) is .None
+        assert fixture_note(sam.handle, 1) is .None && fixture_note(sam.handle, 2) == .Some("Sam note")
+        assert private_owner(lee, .Subscribe) == .Some(1)
+        assert private_owner(lee, .Deliver) == .Some(1)
+        assert private_owner(lee, .Write) is .None
+        assert private_owner(lee, .Download) is .None && private_owner(lee, .Command) is .None
+        let _ = sql"UPDATE identities SET active = 0 WHERE id = 1".exec()?
+        assert private_owner(lee, .Deliver) is .None && fixture_note(lee, 1) is .None
+        let logout = post_session("/session/logout", sam.handle, sam.form_token)
+        assert logout.status == 303 && logout.headers.contains("Max-Age=0")
+        assert fixture_note(sam.handle, 2) is .None
+    }
+}
+
+test "recovery responses are generic and a redeemed ticket cannot replay" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, FixtureClock, FixtureTokens, FixtureIdentities,
+              vamp_web.Sessions.Memory(.{ secure: false }), vamp_web.Attempts.Window(10, 60_000),
+              ConfiguredAuthentication("127.0.0.1:3000", false), SessionRequests } {
+        let _ = sql.migrate(migrations())?
+        let _ = sql"INSERT INTO identities (id, active) VALUES (1, 1)".exec()?
+        let start = vamp_web.Sessions.create()?
+        let first = post_session("/session/recovery", start.handle, start.form_token, "&subject=Lee")
+        let second = post_session("/session/recovery", start.handle, start.form_token, "&subject=Nobody")
+        assert first.status == 202 && second.status == 202 && first.body.as_bytes() == second.body.as_bytes()
+        let ticket = "&ticket=fixture-ticket"
+        assert post_session("/session/redeem", start.handle, start.form_token, ticket).status == 303
+        let next = vamp_web.Sessions.create()?
+        assert post_session("/session/redeem", next.handle, next.form_token, ticket).status == 403
+    }
+}
+"#

@@ -121,7 +121,7 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 ## A02 Generate authentication and authorize every access path
 
-**In progress** · [Identity](../framework/web/identity.blood) and [access decisions](../framework/web/policy_tests.blood) landed in PR 191. Generation and end-to-end authorization checks remain open.
+**In progress** · [Identity](../framework/web/identity.blood) and [access decisions](../framework/web/policy_tests.blood) landed in PR 191. [Authentication generation](../framework/web/IDENTITIES.md) now adds a disabled live provider, typed session routes and a default-deny policy. The independent generated-app check remains open.
 
 **Requires** A01 D01 G06
 

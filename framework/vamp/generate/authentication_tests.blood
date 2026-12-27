@@ -1,0 +1,83 @@
+namespace vamp
+
+priv fn auth_generate(preview: bool) -> Reply needs { std.sys.Fs } {
+    execute_generation("/project", generators(), GenerationRequest {
+        name: "generate authentication", args: [], dry_run: preview,
+    })
+}
+
+test "authentication has a single no-argument plan, one receipt and test-only providers" {
+    let help = immediate(["help", "generate", "authentication"])
+    assert help.body.ok && render(help).contains("vamp generate authentication")
+    assert (try component_resource("generate authentication", ["Account"])) is .Err(_)
+    provide { std.sys.MemFs } {
+        component_root()?
+        assert !auth_generate(true).body.ok
+        let path = "/project/config/routes.blood"
+        let base = std.sys.Fs.read_text(path)?
+        std.sys.write_text(path, "$base\n    // vamp:begin editor_guards\n    // vamp:end editor_guards\n")?
+        let preview = auth_generate(true)
+        std.r#test.assert_eq(render(preview), preview.body.ok, true)
+        assert !std.sys.Fs.exists("/project/app/controllers/sessions.blood")?
+        let applied = auth_generate(false)
+        assert applied.body.ok && preview.body.data.changes == applied.body.data.changes
+        for path in ["app/models/identity.blood", "app/policies/private.blood", "app/controllers/sessions.blood",
+                     "app/views/sessions.blood", "config/routes/sessions.blood", "db/migrate/001_create_identities.blood",
+                     "test/sessions_tests.blood", ".vamp/generators/authentication-identity.json"] {
+            assert std.sys.Fs.exists("/project/$path")?
+            let text = std.sys.Fs.read_text("/project/$path")?
+            if path == "test/sessions_tests.blood" {
+                assert text.contains("FixtureIdentities")
+            } else {
+                assert !text.contains("FixtureIdentities") && !text.contains("test-proof")
+            }
+        }
+        let repeat = auth_generate(false)
+        assert repeat.body.ok
+        assert route_issue("/project") is .None
+        for change in repeat.body.data.changes { assert change.operation == "unchanged" }
+        let routes = std.sys.Fs.read_text("/project/config/routes.blood")?
+        assert routes.count("resources.push(sessions_routes())") == 1
+        assert routes.count("return sessions_handle(req, action, config)") == 1
+        assert routes.count("allowed = false") == 1
+        let reverse = registered_batch("/project", "blog", .{ kind: "authentication", record: "Identity" })?
+        assert reverse.migration == .Some(1)
+        assert destroy_action(.{ kind: "authentication", record: "Identity" }) is .Destroy
+        let controller = "/project/app/controllers/sessions.blood"
+        std.sys.write_text(controller, "changed")?
+        assert !auth_generate(false).body.ok
+        assert std.sys.Fs.read_text(controller)? == "changed"
+    }
+}
+
+test "authentication leaves API-only apps and route registries without markers unchanged" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        let marker = "/project/config/api_only.blood"
+        std.sys.write_text(marker, "namespace garden")?
+        assert !auth_generate(false).body.ok
+        std.sys.Fs.remove(marker)?
+        std.sys.write_text("/project/config/routes.blood", "namespace garden")?
+        assert !auth_generate(false).body.ok
+        assert !std.sys.Fs.exists("/project/app/controllers/sessions.blood")?
+    }
+}
+
+test "the app rejects the demo editor and omits it from discovery when a guard disables it" {
+    let matches = 0u64
+    for file in bundled_app("sample") {
+        if file.path == "main.blood" {
+            assert file.content.contains("options.editor && !local_editor_allowed()")
+            matches += 1
+        }
+        if file.path == "config/metadata.blood" {
+            assert file.content.contains("app_routes(local_editor_allowed(), true)")
+            matches += 1
+        }
+        if file.path == "config/routes.blood" {
+            assert file.content.contains("// vamp:begin editor_guards")
+            matches += 1
+        }
+    }
+    assert matches == 3
+}

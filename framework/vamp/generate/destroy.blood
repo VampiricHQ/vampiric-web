@@ -121,6 +121,11 @@ priv fn destroy_command() -> Command {
     } }
 }
 
+priv fn destroy_resource(name: str, record: str) -> ResourceSpec fails { SpecError } {
+    if name == "generate authentication" && record == "Identity" { return component_resource(name, [])? }
+    component_resource(name, [record.clone()])?
+}
+
 priv fn destroy_action(move req: DestroyRequest) -> Action {
     let name = "generate ${req.kind}"
     if req.kind == "field" {
@@ -137,7 +142,7 @@ priv fn destroy_action(move req: DestroyRequest) -> Action {
     }
     for generator in generators() {
         if generator.info.path != name { continue }
-        if (try component_resource(name, [req.record.clone()])) is .Ok(_) { return .Destroy(req) }
+        if (try destroy_resource(name, req.record)) is .Ok(_) { return .Destroy(req) }
         return .Print(spec_error("destroy", req.record, "Use a model name such as Post"))
     }
     .Print(spec_error("destroy", req.kind, "Choose one registered generator"))
@@ -155,7 +160,7 @@ priv fn registered_batch(root: str, app: str, req: DestroyRequest) -> Batch need
         placeholder.fields = [FieldSpec { name: selector.clone(), kind: .Text, initial: .Some(.Text("")) }]
         placeholder
     } else {
-        component_resource(generator, [req.record.clone()]) ?? fail plan_problem(".", "Invalid resource name")
+        destroy_resource(generator, req.record) ?? fail plan_problem(".", "Invalid resource name")
     }
     let path = receipt_path(generator, requested)?
     let invalid = plan_problem(path, "Expected the unedited receipt for this generator and model")
