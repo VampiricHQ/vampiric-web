@@ -1,0 +1,17 @@
+namespace vamp_web
+
+/// The receiver refreshes its ordinary public URL. No resource data crosses this boundary.
+pub service Events default Events.Disabled {
+    fn posts_changed(payload: str) -> bool
+    fn record_miss()
+}
+
+pub layer Events.Disabled: Events {
+    fn posts_changed(_payload: str) -> bool { true }
+    fn record_miss() {}
+}
+
+/// Delivery is best effort. Never turn an already committed write into a failed request.
+pub fn refresh_posts() needs { Events } {
+    if !Events.posts_changed("refresh") { Events.record_miss() }
+}

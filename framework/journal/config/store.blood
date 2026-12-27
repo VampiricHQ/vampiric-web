@@ -24,18 +24,42 @@ priv service Store {
     fn query(move op: Query) -> Records fails { sql.Error }
 }
 
-priv fn execute_query(move op: Query) -> Records needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+// The store owns the outer transaction. Lower-level model writes can be batched
+// or rolled back without emitting intermediate changes.
+priv fn write_post(op: Query) -> Records needs { sql.Db, vamp_web.Events } fails { sql.Error } {
+    let id: Option<i64> = match op {
+        .SavePost { id, .. } => id,
+        .Publish(key) => .Some(key),
+        .Withdraw(key) => .Some(key),
+        _ => fail sql.Error.Usage,
+    }
+    let (result, changed) = sql.tx_write(|mut tx: sql.Tx| -> (Records, bool) {
+        provide { sql.InTx(tx.id()) } {
+            let before: Vec<Post> = if id is .Some { visible_posts(id)? } else { [] }
+            let result: Records = match op {
+                .SavePost { id, draft } => try {
+                    Records.Post(save_draft(id, draft)?)
+                } catch {
+                    DraftError.BlankTitle => .BlankTitle,
+                    _ => ?,
+                },
+                .Publish(key) => .Post(publish_post(key)?),
+                .Withdraw(key) => .Post(withdraw_post(key)?),
+                _ => fail sql.Error.Usage,
+            }
+            let changed = if result is .Post(row) { before != visible_posts(.Some(row.id))? } else { false }
+            (result, changed)
+        }
+    })?
+    if changed { vamp_web.refresh_posts() }
+    result
+}
+
+priv fn execute_query(move op: Query) -> Records needs { sql.Db, std.sys.Clock, vamp_web.Events } fails { sql.Error } {
+    if op is .SavePost || op is .Publish || op is .Withdraw { return write_post(op)? }
     match move op {
         .Posts(id) => .Posts(visible_posts(id)?),
         .PostForEditor(id) => .Post(post_for_editor(id)?),
-        .SavePost { id, draft } => try {
-            Records.Post(save_draft(id, draft)?)
-        } catch {
-            DraftError.BlankTitle => .BlankTitle,
-            _ => ?,
-        },
-        .Publish(id) => .Post(publish_post(id)?),
-        .Withdraw(id) => .Post(withdraw_post(id)?),
         .Pages(id) => .Pages(visible_pages(id)?),
         .SavePage { id, input } => try {
             Records.Page(save_page(id, input)?)
@@ -44,10 +68,11 @@ priv fn execute_query(move op: Query) -> Records needs { sql.Db, std.sys.Clock }
             _ => ?,
         },
         .Archive(id) => .Page(archive_page(id)?),
+        _ => fail sql.Error.Usage,
     }
 }
 
-priv layer InlineStore: Store needs { sql.Db, std.sys.Clock } {
+priv layer InlineStore: Store needs { sql.Db, std.sys.Clock, vamp_web.Events } {
     fn query(move op: Query) -> Records fails { sql.Error } { execute_query(move op)? }
 }
 
@@ -61,7 +86,7 @@ priv fn drop_job(move job: StoreJob) {
     reply.release()
 }
 
-priv fn serve_store(queue: std.sync.Channel<StoreJob>) needs { sql.Db, std.sys.Clock } {
+priv fn serve_store(queue: std.sync.Channel<StoreJob>) needs { sql.Db, std.sys.Clock, vamp_web.Events } {
     loop {
         let next: Option<StoreJob> = try queue.recv()
         let job = next ?? return

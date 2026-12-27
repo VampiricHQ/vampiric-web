@@ -1,0 +1,72 @@
+namespace journal
+
+priv service Observed {
+    fn sent() -> u64
+    fn missed() -> u64
+    fn visible() -> bool
+    fn valid() -> bool
+}
+
+// Read immediately using the ordinary public projection on the original database.
+priv layer Recorder(accept: bool): vamp_web.Events, Observed needs { sql.Db } {
+    let sends: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let misses: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let seen: std.sync.Atomic<u8> = std.sync.Atomic.new<u8>(0)
+    let invalid: std.sync.WaitFlag = std.sync.WaitFlag.new()
+
+    fn posts_changed(payload: str) -> bool {
+        let _ = sends.fetch_add(1, .AcqRel)
+        let posts: Option<Vec<Post>> = try visible_posts(.Some(42))
+        if payload != "refresh" || posts is .None { invalid.notify_all() }
+        seen.store(if posts is .Some(rows) && !rows.is_empty() { 1 } else { 0 }, .Release)
+        accept
+    }
+    fn record_miss() { let _ = misses.fetch_add(1, .AcqRel) }
+    fn sent() -> u64 { sends.load(.Acquire) }
+    fn missed() -> u64 { misses.load(.Acquire) }
+    fn visible() -> bool { seen.load(.Acquire) == 1 }
+    fn valid() -> bool { !invalid.is_set() }
+}
+
+test "only committed changes to the reader projection invalidate posts" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true), InlineStore } {
+        seed_posts(false)?
+        let _ = Store.query(.SavePost { id: .None, draft: .{ title: "Private", body: "Hidden" } })?
+        let _ = Store.query(.SavePost { id: .Some(42), draft: .{ title: "New", body: "Hidden" } })?
+        let bad = Store.query(.SavePost { id: .Some(42), draft: .{ title: "", body: "Hidden" } })?
+        assert bad is .BlankTitle
+        let _ = Store.query(.Withdraw(42))?
+        assert Observed.sent() == 0
+
+        let _ = Store.query(.Publish(42))?
+        assert Observed.sent() == 1 && Observed.visible()
+        let _ = Store.query(.Publish(42))?
+        assert Observed.sent() == 1
+        let _ = Store.query(.SavePost { id: .Some(42), draft: .{ title: "Edit", body: "Updated" } })?
+        assert Observed.sent() == 2 && !Observed.visible()
+        let _ = Store.query(.SavePost { id: .Some(42), draft: .{ title: "Edit", body: "Updated" } })?
+        assert Observed.sent() == 2
+
+        let _ = Store.query(.Publish(42))?
+        let _ = Store.query(.Withdraw(42))?
+        let _ = Store.query(.Withdraw(42))?
+        assert Observed.sent() == 4 && !Observed.visible()
+        assert Observed.missed() == 0 && Observed.valid()
+    }
+}
+
+priv layer FailedCommit: sql.Db needs { sql.Db } {
+    fn commit(_tx_id: u64) fails { sql.Error } { fail sql.Error.Transaction }
+    ..
+}
+
+test "failed commit rolls back publication without sending a refresh" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true) } {
+        seed_posts(false)?
+        provide { FailedCommit, InlineStore } {
+            assert (try Store.query(.Publish(42))) is .Err(.Transaction)
+        }
+        assert !post_for_editor(42)?.published
+        assert Observed.sent() == 0
+    }
+}
