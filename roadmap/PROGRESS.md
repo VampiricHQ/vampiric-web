@@ -31,3 +31,21 @@ The stack through PR 196 includes fixes for generator ownership, schema readines
 - **P04 verified.** The [archive walkthrough](../tools/package_cli/README.md) exercises a moved installation, an app release, damaged bytes and a mismatched library. The original cold test timed out. [PR 204](https://github.com/maplepreneur/vampiric-web/pull/204) increased the bounded native compilation allowance. The full installation test then passed.
 - Both [example packages](../examples) ran locally and passed all four tests. The visibility example returned 404, 200 and 404 as the same post changed state. Roadmap, template packing, scoring, report and documentation protocol packages passed 25 more native checks in a clean snapshot. The protocol probe matched the installed documentation, refused execution and handled disconnects.
 - [PR 200](https://github.com/maplepreneur/vampiric-web/pull/200) closed a gap between preview and apply. A late file creation survives publication, and a registration larger than the snapshot limit is rejected before writing.
+
+## December 27, 2026 · 70 of 98 verified
+
+The count at [the merge of PR 219](https://github.com/maplepreneur/vampiric-web/pull/219) includes five additional completed tasks since PR 196. P04 has its own distribution entry above.
+
+| Task | Acceptance evidence |
+| --- | --- |
+| A02 | A [fresh authentication app](../framework/test/authentication_smoke_tests.blood) exercised two identities, metadata by record and route, and refusal of the development editor. The live identity adapter remains disabled. |
+| P08 | [Two generated apps](../framework/test/template_smoke_tests.blood) differed only in the overridden view and its receipt. A changed template blocks replay or removal until reconciled. |
+| P06 | The [local container rehearsal](../framework/docs/local-release.md) passed under Docker with networking disabled. A held request drained, a failed candidate rolled back and an incompatible database was refused. A verified backup worked at a fresh path. |
+| D09 | The [fixture exercise](../framework/test/cli_smoke_tests.blood) repeated a parent and child load, rejected an alias, rolled back a failing child and rejected a cycle. No persistent application database was used. |
+
+### Work in progress
+
+- B02 through B04 have a [worker, schedule and checkpoint installer](../framework/web/JOBS.md). Keep the combined fresh-app exercise with B05. The recording provider is the only mail transport in scope.
+- B10's [cache tests](../framework/journal/test/cache_tests.blood) cover revision changes, withdrawal, temporal expiry and stale fills on disk. The PostgreSQL revision exercise passed on 18.7. Verify the CLI clear operation before completing B10.
+- A03 now rejects a chunked request before handing it to a handler at the default as well as reduced byte limit. A [parsed head regression](../framework/server/profiles_tests.blood) reproduces the original gap. Check the generated app and its relocated release together.
+- H03, unverified native targets and public deployment retain their earlier limits. Count only passing opt-in tests, and distinguish each host or emulator in the evidence.
