@@ -27,3 +27,7 @@ The index is built from the registry and the recipes in `vamp/docs.blood`.
 Change a command's help and example with its implementation. Run `blood test vamp/docs_tests.blood`.
 Edit generated guidance under `vamp/templates/app/`. From the checkout root run
 `blood run tools/templates/main.blood`, then run again with `-- --check`.
+
+When generator output changes, review its receipt revision in `vamp/generate/receipts.blood`.
+Keep the exact version examples in `vamp/expand_tests.blood` in sync, including composed scaffolds.
+Run `blood test vamp/expand_tests.blood vamp/generate/` before committing the generator.
