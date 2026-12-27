@@ -6,7 +6,7 @@ pub struct Setup {
     pub scratch: str
     pub browser: str
     pub driver: str
-    pub post: bool
+    pub post_topic: Option<str> = .None
 }
 
 // Only fixed phase labels cross the command boundary. Never copy a page,
@@ -61,7 +61,7 @@ priv fn application(cfg: Setup, move args: Vec<str>) -> std.sys.Command {
 
 priv fn launch(cfg: Setup) -> std.sys.IoChild needs { std.sys.Process } fails { Rejected } {
     let args: Vec<str> = ["server", "--port", "0", "--workers", "2", "--max-in-flight", "8", "--drain-ms", "1000"]
-    if cfg.post {
+    if cfg.post_topic is .Some {
         args.push("--editor")
         args.push("--realtime")
         args.push("sse")
@@ -118,13 +118,14 @@ priv fn exercise(cfg: Setup, mut log: Trace) -> Report
     stage(mut log, "initial readiness")
     let first = launch(cfg)?
     defer first.abort()
-    let base = endpoint(mut first, cfg.post)?
-    if cfg.post {
-        create_draft(session, base, mut log)?
+    let base = endpoint(mut first, cfg.post_topic is .Some)?
+    if cfg.post_topic is .Some(topic) {
+        let routes = post_routes(topic)
+        create_draft(session, base, routes, mut log)?
         stage(mut log, "two subscriptions before restart")
-        let left = subscribe(base)?
+        let left = subscribe(base, routes)?
         defer left.close()
-        let right = subscribe(base)?
+        let right = subscribe(base, routes)?
         defer right.close()
         // Both readers stay connected until the server initiates shutdown.
         stage(mut log, "stream interruption during graceful shutdown")
@@ -137,11 +138,12 @@ priv fn exercise(cfg: Setup, mut log: Trace) -> Report
     stage(mut log, "readiness after restart")
     let second = launch(cfg)?
     defer second.abort()
-    let origin = endpoint(mut second, cfg.post)?
-    let report = if cfg.post {
-        verify_posts(session, origin, mut log)?
+    let origin = endpoint(mut second, cfg.post_topic is .Some)?
+    let report = if cfg.post_topic is .Some(topic) {
+        let routes = post_routes(topic)
+        verify_posts(session, origin, routes, mut log)?
         stage(mut log, "measure verified post")
-        let samples = measure_post(cfg, origin)?
+        let samples = measure_post(cfg, origin, routes.detail)?
         Report { scenario: "post", subscribers: 2, slow_reader: true, refresh: "html", pages: samples }
     } else {
         stage(mut log, "browser navigation after restart")

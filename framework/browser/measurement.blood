@@ -45,7 +45,7 @@ priv fn accepted_page(html: str, cache: str, elapsed: u64) -> Page fails { Rejec
 // A second profile has never seen the article or its stylesheet. A repeat
 // navigation in that same profile gives a warm observation. Time includes the
 // WebDriver round trips needed to observe the expected visible text.
-priv fn measure_post(cfg: Setup, origin: str) -> Vec<Page>
+priv fn measure_post(cfg: Setup, origin: str, detail: str) -> Vec<Page>
     needs { std.sys.Process, std.sys.Clock, http.Client } fails { Rejected } {
     let (driver, endpoint) = start_driver(cfg.driver, cfg.scratch) ?? fail Rejected {}
     defer driver.abort()
@@ -54,12 +54,12 @@ priv fn measure_post(cfg: Setup, origin: str) -> Vec<Page>
     let pages: Vec<Page> = []
     for cache in ["cold", "warm"] {
         let start = std.sys.Clock.now()
-        visit(session, "$origin/posts/1")?
+        visit(session, "$origin$detail")?
         check_detail(session)?
         let elapsed = std.sys.Clock.now() - start
-        let html = page(origin, "/posts/1", 200)?
+        let html = page(origin, detail, 200)?
         let sample = accepted_page(html, cache, elapsed)?
-        sample.transfer_bytes = transferred(session, "$origin/posts/1")
+        sample.transfer_bytes = transferred(session, "$origin$detail")
         pages.push(sample)
     }
     pages

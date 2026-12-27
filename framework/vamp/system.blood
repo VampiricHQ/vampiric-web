@@ -18,15 +18,45 @@ priv fn system_driver_error() -> Diagnostic {
         hint: .Some("Check chromium --version and chromedriver --version, then rerun vamp test system.") }
 }
 
-priv fn system_issue(trace: vamp_browser.Trace) -> Diagnostic {
+// Use the same registered fragment and receipt as the generator. A stale
+// registration must fail before the suite can fall back to health checks.
+priv fn system_post_topic(root: str) -> Option<str> needs { std.sys.Fs } fails { Diagnostic } {
+    let path = ".vamp/generators/stream-post.json"
+    let registry = "config/routes.blood"
+    let problem = Diagnostic { code: "VAMP_SYSTEM_STREAM", path: .Some(registry.clone()),
+        message: "Post stream registration and receipt must match.",
+        hint: .Some("Check $path and the stream Post block before rerunning vamp test system.") }
+    let registered = inspect_path(root, registry, false) ?? fail problem
+    let routes = if registered { context_source(root, registry) ?? fail problem } else { "" }
+    let found = inspect_path(root, path, false) ?? fail problem
+    if !found {
+        for line in routes.lines() {
+            if line.trim() == "// vamp:key stream Post" || line.trim() == "// vamp:done stream Post" { fail problem }
+        }
+        return .None
+    }
+    let text = manifest_text("$root/$path") ?? fail problem
+    let receipt = std.json.decode<Receipt>(text) ?? fail problem
+    if receipt.version != 1 || receipt.generator != "generate stream" || receipt.model != "Post" ||
+       receipt.template != generator_template(receipt.generator) { fail problem }
+    let spec = existing_spec(receipt, path) ?? fail problem
+    let entry = Proposal { path: registry.clone(), registration: .Some("stream Post"), content: stream_entry(spec) }
+    let digest = std.enc.hex_str(std.crypto.sha256(owned_text(entry)))
+    if !receipt.outputs.contains(OutputDigest { path: registry, key: .Some("stream Post"), digest }) { fail problem }
+    verify_owned(routes, entry) ?? fail problem
+    .Some(spec.names.plural)
+}
+
+priv fn system_issue(trace: vamp_browser.Trace, topic: Option<str> = .None) -> Diagnostic {
     if trace.phase == "ChromeDriver startup" {
         let issue = system_driver_error()
         issue.evidence = "Completed  ${std.text.join(trace.completed, " > ")}"
         return issue
     }
+    let reader = if topic is .Some(name) { "visible_$name" } else { "reader" }
     Diagnostic { code: "VAMP_SYSTEM", message: "System check failed during ${trace.phase}.",
         evidence: "Completed  ${std.text.join(trace.completed, " > ")}",
-        hint: .Some("Check the generated routes, local editor and visible_posts policy. Run vamp help test system.") }
+        hint: .Some("Check the generated routes, local editor and $reader policy. Run vamp help test system.") }
 }
 
 priv fn execute_system(tool: ToolRequest) -> Reply
@@ -38,6 +68,7 @@ priv fn execute_system(tool: ToolRequest) -> Reply
         let app = locate_project(std.sys.Fs.resolve(".")?)?
         let browser = std.sys.which("chromium", .BinaryOnly) ?? fail system_driver_error()
         let driver = std.sys.which("chromedriver", .BinaryOnly) ?? fail system_driver_error()
+        let post_topic = system_post_topic(app.root)?
         // Keep the Chromium profile socket below the Linux length limit, even
         // when running inside a nested temporary test directory.
         let temp = std.r#test.TempDir.new_in("/tmp", "vamp-system")?
@@ -53,13 +84,11 @@ priv fn execute_system(tool: ToolRequest) -> Reply
                 fail Diagnostic { code: "VAMP_SYSTEM_BUILD", message: "System app build failed. Check vamp build and package.lock." }
             }
         }
-        let routes = context_source(app.root, "config/routes.blood") ?? ""
         let settings = vamp_browser.Setup {
-            browser, driver, binary, root: app.root.clone(), scratch: temp.path(),
-            post: routes.contains("// vamp:key stream Post\n"),
+            browser, driver, binary, root: app.root.clone(), scratch: temp.path(), post_topic,
         }
         let trace = vamp_browser.Trace {}
-        let report = vamp_browser.run(settings, mut trace) ?? fail system_issue(trace)
+        let report = vamp_browser.run(settings, mut trace) ?? fail system_issue(trace, settings.post_topic)
         if result.body.data.ci is .Some(ci) {
             let done = ci.clone()
             done.steps.push("test system")

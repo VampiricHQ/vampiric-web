@@ -58,6 +58,21 @@ pub fn element(session: str, selector: str) -> str needs { http.Client } fails {
     element_id(webdriver("POST", "$session/element", query)?)?
 }
 
+/// Submit a navigation command exactly once. Chromium can acknowledge a
+/// click before the new document replaces the old one, even at the same URL.
+pub fn navigate(session: str, command: str, data: str = "{}")
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, BrowserError } {
+    let old = element(session, "html")?
+    let _ = webdriver("POST", command, data)?
+    let started = std.sys.Clock.now()
+    while std.sys.Clock.now() - started < 5_000_000_000 {
+        let current: Option<str> = try element(session, "html")
+        if current is .Some(root) && root != old { return }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    fail BrowserError.Unexpected("navigation did not replace the document")
+}
+
 priv fn spawn_driver(driver_path: str, home: str) -> std.sys.IoChild
     needs { std.sys.Process } fails { std.sys.IoError } {
     let command = std.sys.command(driver_path)

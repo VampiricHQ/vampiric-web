@@ -108,6 +108,11 @@ vamp generate stream Post
 ```
 
 The generated `stream Post` registration selects the full scenario.
+To use `/articles`, append `--plural articles` to both generators and set
+the `visible_articles` reader policy. The suite checks
+`.vamp/generators/stream-post.json` against `config/routes.blood` and uses
+that plural for forms, reader links, events and measurements. Missing or
+inconsistent stream ownership reports `VAMP_SYSTEM_STREAM`.
 The suite leaves the reader policy under application control. A closed
 policy or incompatible form fails the scenario. After opening the reader
 scope, keep privacy tests meaningful by using `published: false` on hidden

@@ -138,13 +138,20 @@ network event yields `null`. CSS and other subresources are excluded.
 The [negative test](framework/browser/measurement_tests.blood) deliberately
 supplies a wrong post body. A failed assertion publishes no timing report.
 
-In [one recorded session](bench/http/browser-sample.json) on December 27,
-2026, Chromium and ChromeDriver 159.0.8154.112 read the visible title and
-body in **482.7 ms cold** and **252.5 ms warm**. Both document responses
-contained 854 bytes of HTML and transferred 1,088 bytes. Other builds ran
-on the host during this exercise. Two observations do not establish a
-cache speedup. These timings include the driver and are separate from
-server throughput, browser paint metrics and model token counts.
+On December 27, 2026, Chromium and ChromeDriver 159.0.8154.112 read the
+visible title and body of two independently generated apps. The first
+used the default Post routes. The second used `--plural articles` for both
+the scaffold and the stream. Each row records one session. Both visits
+transferred the same number of document bytes within that session.
+
+| Generated route | Cold | Warm | HTML bytes | Transfer bytes |
+| --- | ---: | ---: | ---: | ---: |
+| [`/posts/1`](bench/http/browser-sample.json) | 482.7 ms | 252.5 ms | 854 | 1,088 |
+| [`/articles/1`](bench/http/browser-articles.json) | 380.9 ms | 83.6 ms | 863 | 1,097 |
+
+Other builds ran on the host. These individual observations establish
+neither a cache speedup nor a performance difference between route names.
+Keep them separate from throughput, browser paint and model token counts.
 
 ## AI efficiency and accuracy
 

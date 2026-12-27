@@ -12,7 +12,7 @@ test "an incorrect body cannot contribute a browser sample, even with a matching
 
 test "the app receives a private database and none of the parent process environment" {
     let command = application(Setup { browser: "", driver: "", binary: "/private/app", root: "/workspace",
-        scratch: "/private", post: true }, ["db", "prepare"])
+        scratch: "/private", post_topic: .Some("posts") }, ["db", "prepare"])
     assert command.args == ["db", "prepare", "--database", "/private/system.sqlite3"]
     assert command.env == .Some(["VAMP_ENV=test", "VAMP_PROFILE=development", "VAMP_ASSET_SOURCE=1"])
 }
@@ -39,4 +39,15 @@ test "retry only a pre-session port collision, ignoring partial driver output" {
     assert driver_banner("IPv4 port not available. Exiting...\n") == .Busy
     assert driver_banner("ChromeDriver was started successfully on port 0.\n") == .Invalid
     assert driver_banner("ChromeDriver was started successfully on port 99999.\n") == .Invalid
+}
+
+test "Post editor, reader and stream routes use the same registered topic" {
+    let regular = post_routes("posts")
+    assert regular.new_form == "/editor/posts/new" && regular.edit == "/editor/posts/1/edit"
+    assert regular.list == "/posts" && regular.detail == "/posts/1"
+    assert regular.events == "/posts/events" && regular.changed == "posts_changed"
+    let custom = post_routes("articles")
+    assert custom.new_form == "/editor/articles/new" && custom.edit == "/editor/articles/1/edit"
+    assert custom.list == "/articles" && custom.detail == "/articles/1"
+    assert custom.events == "/articles/events" && custom.changed == "articles_changed"
 }

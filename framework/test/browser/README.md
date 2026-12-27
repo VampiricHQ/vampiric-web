@@ -34,9 +34,9 @@ VAMP_TEST_SYSTEM=1 blood test --engine native test/browser/browser_tests.blood
 Set `VAMP_TEST_SYSTEM_CI=1` in addition to run the generated app's full
 `vamp ci --system --json` profile in the same fixture.
 
-The native [fixture](browser_tests.blood) creates a new application, generates
-`Post title:str body:str published:bool` with `vamp generate scaffold`, runs
-`vamp generate stream Post` and sets its own reader predicate to
+The native [fixture](browser_tests.blood) creates a new application, runs
+`vamp generate scaffold Post title:str body:str published:bool --plural articles`
+and `vamp generate stream Post --plural articles`, then sets its reader predicate to
 `sql"published = 1"`. The fixture changes the private examples in its generated
 tests to drafts and keeps every privacy assertion. It checks the missing-driver
 error using an empty PATH,
@@ -50,6 +50,11 @@ private SQLite database, two workers and an OS-selected port. A ready event
 and successful `/ready` request precede navigation. Failures report the
 current phase and completed checks. The report omits process output, page
 contents, paths, request headers, form tokens and raw driver logs.
+
+The suite checks the stream receipt against its generated registration.
+The fixture uses `/editor/articles`, `/articles`, `/articles/1`,
+`/articles/events` and the `articles_changed` event. The model still owns
+the `post_1` element. Unit cases cover the default `posts` plural as well.
 
 The Post journey rejects a whitespace title, verifies that the body survives,
 creates a draft and restarts with two Blood readers connected. Both reconnect.

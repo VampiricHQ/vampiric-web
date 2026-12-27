@@ -1,7 +1,7 @@
 namespace vamp_test
 
 priv fn exercise_editor(session: str, port: u16, mode: str) -> str
-    needs { http.Client } fails { http.ClientError, vamp_browser.BrowserError } {
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
     let media = """
         {"cmd":"Emulation.setEmulatedMedia","params":{"features":[{"name":"prefers-color-scheme","value":"$mode"}]}}
         """
@@ -17,7 +17,7 @@ priv fn exercise_editor(session: str, port: u16, mode: str) -> str
     let _ = vamp_browser.webdriver("POST", "$session/element/$summary/value", "{\"text\":\" \"}")?
     let _ = vamp_browser.element(session, "details[open]")?
     let title = vamp_browser.element(session, "#title")?
-    let _ = vamp_browser.webdriver("POST", "$session/element/$title/value", "{\"text\":\" \\uE007\"}")?
+    vamp_browser.navigate(session, "$session/element/$title/value", "{\"text\":\" \\uE007\"}")?
     let invalid = vamp_browser.element(session, "details[open] #title[aria-invalid=true]")?
     let active = vamp_browser.element_id(vamp_browser.webdriver("GET", "$session/element/active")?)?
     if active != invalid { fail vamp_browser.BrowserError.Unexpected("invalid title must receive focus") }
@@ -35,7 +35,7 @@ priv fn exercise_editor(session: str, port: u16, mode: str) -> str
 }
 
 priv fn create_and_reject_edit(session: str, port: u16)
-    needs { http.Client } fails { vamp_browser.BrowserError, http.ClientError } {
+    needs { http.Client, std.sys.Clock } fails { vamp_browser.BrowserError, http.ClientError } {
     let base = "http://127.0.0.1:$port"
     let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$base/editor/posts/new\"}")?
     let title = vamp_browser.element(session, "input#title")?
@@ -43,13 +43,13 @@ priv fn create_and_reject_edit(session: str, port: u16)
     let _ = vamp_browser.webdriver("POST", "$session/element/$title/value", "{\"text\":\"Snow\"}")?
     let _ = vamp_browser.webdriver("POST", "$session/element/$body/value", "{\"text\":\"White\"}")?
     let save = vamp_browser.element(session, "button[type=submit]")?
-    let _ = vamp_browser.webdriver("POST", "$session/element/$save/click")?
+    vamp_browser.navigate(session, "$session/element/$save/click")?
     if vamp_browser.webdriver("GET", "$session/url")? != .Str("$base/editor/posts/1/edit") {
         fail vamp_browser.BrowserError.Unexpected("create must redirect to edit")
     }
     let edit = vamp_browser.element(session, "form[action='/editor/posts/1'] input#title")?
     let _ = vamp_browser.webdriver("POST", "$session/element/$edit/clear")?
-    let _ = vamp_browser.webdriver("POST", "$session/element/$edit/value", "{\"text\":\" \\uE007\"}")?
+    vamp_browser.navigate(session, "$session/element/$edit/value", "{\"text\":\" \\uE007\"}")?
     let bad = vamp_browser.element(session, "form[action='/editor/posts/1'] input[aria-invalid=true]")?
     if vamp_browser.element_id(vamp_browser.webdriver("GET", "$session/element/active")?)? != bad {
         fail vamp_browser.BrowserError.Unexpected("invalid edit must focus the title")
@@ -59,25 +59,25 @@ priv fn create_and_reject_edit(session: str, port: u16)
         fail vamp_browser.BrowserError.Unexpected("invalid edit lost the body")
     }
     let back = vamp_browser.element(session, "form a[href='/posts']")?
-    let _ = vamp_browser.webdriver("POST", "$session/element/$back/click")?
+    vamp_browser.navigate(session, "$session/element/$back/click")?
 }
 
 priv fn refresh_links(session: str, port: u16)
-    needs { http.Client, std.r#test.Asserts } fails { vamp_browser.BrowserError, http.ClientError, http.InvalidHeader } {
+    needs { http.Client, std.sys.Clock, std.r#test.Asserts } fails { vamp_browser.BrowserError, http.ClientError, http.InvalidHeader } {
     let form = fetch(port, "/editor/posts/new", 200)?
     let key = token(form) ?? fail vamp_browser.BrowserError.Unexpected("missing form token")
     create_and_reject_edit(session, port)?
     let refresh = vamp_browser.element(session, "#posts a[href='/posts']")?
     let _ = submit(port, "/editor/posts/1/publish", "token=$key")?
-    let _ = vamp_browser.webdriver("POST", "$session/element/$refresh/click")?
+    vamp_browser.navigate(session, "$session/element/$refresh/click")?
     let link = vamp_browser.element(session, "#posts a[href='/posts/1']")?
-    let _ = vamp_browser.webdriver("POST", "$session/element/$link/click")?
-    let _ = vamp_browser.webdriver("POST", "$session/back")?
+    vamp_browser.navigate(session, "$session/element/$link/click")?
+    vamp_browser.navigate(session, "$session/back")?
     let _ = vamp_browser.element(session, "#posts a[href='/posts/1']")?
-    let _ = vamp_browser.webdriver("POST", "$session/forward")?
+    vamp_browser.navigate(session, "$session/forward")?
     let detail = vamp_browser.element(session, "#post_1 a[href='/posts/1']")?
     let _ = submit(port, "/editor/posts/1/withdraw", "token=$key")?
-    let _ = vamp_browser.webdriver("POST", "$session/element/$detail/click")?
+    vamp_browser.navigate(session, "$session/element/$detail/click")?
     let heading = vamp_browser.element(session, "h1")?
     let text = vamp_browser.webdriver("GET", "$session/element/$heading/text")?
     if text != .Str("Page not found") { fail vamp_browser.BrowserError.Unexpected("withdrawn post remained visible") }

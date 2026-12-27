@@ -1,7 +1,7 @@
 namespace vamp_test
 
 @timeout(ms: 3_600_000)
-test "an isolated generated Post app is exercised by vamp test system on two boots" {
+test "a generated Post stream with an explicit articles plural runs on two boots" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio } {
         if std.sys.Env.var("VAMP_TEST_SYSTEM") != .Some("1") {
             std.r#test.skip("set VAMP_TEST_SYSTEM=1 with matching Chromium and ChromeDriver on PATH")
@@ -13,8 +13,8 @@ test "an isolated generated Post app is exercised by vamp test system on two boo
         let root = temp.join("orchard")?
         let web = std.sys.Fs.resolve("web")?
         let _ = scaffold_ok(bin, temp.path(), ["new", "orchard", "--local", web])?
-        let _ = scaffold_ok(bin, root, ["generate", "scaffold", "Post", "title:str", "body:str", "published:bool"])?
-        let _ = scaffold_ok(bin, root, ["generate", "stream", "Post"])?
+        let _ = scaffold_ok(bin, root, ["generate", "scaffold", "Post", "title:str", "body:str", "published:bool", "--plural", "articles"])?
+        let _ = scaffold_ok(bin, root, ["generate", "stream", "Post", "--plural", "articles"])?
         let post = "$root/app/models/post.blood"
         let rule = std.sys.Fs.read_text(post)?.replace("sql\"1 = 0\"", "sql\"published = 1\"")
         assert rule.contains("sql\"published = 1\"")
@@ -22,7 +22,7 @@ test "an isolated generated Post app is exercised by vamp test system on two boo
         // The original closed policy used published rows as its hidden examples.
         // Exercise the exact same privacy assertions with actual drafts now
         // that this fixture has opted published posts into the public scope.
-        let path = "$root/test/posts_tests.blood"
+        let path = "$root/test/articles_tests.blood"
         let privacy = std.sys.Fs.read_text(path)?
         assert privacy.contains("published: true,") && privacy.contains("&published=true")
         let drafts = privacy.replace("published: true,", "published: false,").replace("&published=true", "")
