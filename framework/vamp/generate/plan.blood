@@ -135,9 +135,9 @@ priv struct Plan {
     errors: Vec<Diagnostic> = []
 }
 
-priv fn registration_block(path: str) -> str fails { Diagnostic } {
+priv fn registration_block(path: str, key: str) -> str fails { Diagnostic } {
     match path {
-        "config/routes.blood" => "routes",
+        "config/routes.blood" => if key.starts_with("handler ") { "handlers" } else { "routes" },
         "db/migrations.blood" => "migrations",
         _ => fail plan_problem(path, "Unknown registration file"),
     }
@@ -150,7 +150,7 @@ priv fn fragment(key: str, content: str) -> str {
 priv fn insert_fragment(proposal: Proposal, source: str, key: str) -> str fails { Diagnostic } {
     let path = proposal.path
     let content = proposal.content
-    let block = registration_block(path)?
+    let block = registration_block(path, key)?
     let invalid = plan_problem(path, "Inspect the unique vamp:begin $block and vamp:end $block lines")
     if key.is_empty() || key.contains("\n") || key.contains("\r") || content.contains("// vamp:") {
         fail invalid

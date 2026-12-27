@@ -1,0 +1,85 @@
+namespace vamp
+
+/// Keep record spelling canonical in the receipt even for Rails-style CreatePosts.
+priv fn component_resource(name: str, args: Vec<str>) -> ResourceSpec fails { SpecError } {
+    if name != "generate migration" || args.is_empty() || !args[0].starts_with("Create") {
+        return parse_resource(args)?
+    }
+    let invalid = bad_field(args[0], "Use CreatePosts or a model name such as Person --plural people")
+    let plural = args[0].strip_prefix("Create") ?? fail invalid
+    let forms: Vec<str> = []
+    if (try plural.strip_suffix("ies")) is .Ok(stem) { forms.push("${stem}y") }
+    if (try plural.strip_suffix("es")) is .Ok(stem) { forms.push(stem.clone()) }
+    if (try plural.strip_suffix("s")) is .Ok(stem) { forms.push(stem.clone()) }
+    let spelled = resource_names(plural, .None) ?? fail invalid
+    for stem in forms {
+        if (try resource_names(stem, .None)) is .Ok(candidate) && candidate.plural == spelled.singular {
+            let next = args.clone()
+            next[0] = stem.clone()
+            return parse_resource(next)?
+        }
+    }
+    fail invalid
+}
+
+priv fn migration_digits(number: u64) -> str {
+    let result = "$number"
+    while result.len() < 3 { result = "0$result" }
+    result
+}
+
+priv fn migration_number(files: Vec<str>, registry: str, previous: Option<u64>) -> u64 fails { Diagnostic } {
+    let problem = plan_problem("db/migrations.blood", "Match each numbered migration to one ordered registration in db/migrate")
+    let registered: Vec<str> = []
+    let inside = false
+    let seen = false
+    for line in registry.lines() {
+        let text = line.trim()
+        if text == "// vamp:begin migrations" {
+            if seen { fail problem }
+            seen = true
+            inside = true
+        } else if text == "// vamp:end migrations" {
+            if !inside { fail problem }
+            inside = false
+        } else if inside && !text.is_empty() && !text.starts_with("//") {
+            let fn_name = text.strip_suffix("(),") ?? fail problem
+            registered.push(fn_name)
+        }
+    }
+    if !seen || inside || registered.len() != files.len() { fail problem }
+    let highest = 0u64
+    let found = false
+    for name in registered {
+        let matched = false
+        for file in files {
+            let base = file.strip_suffix(".blood") ?? fail problem
+            let pair = base.split_once("_") ?? fail problem
+            let number = pair.before.parse_u64() ?? fail problem
+            if number == 0 || number >= 9223372036854775807 || pair.before != migration_digits(number) ||
+                !valid_identifier(pair.after) { fail problem }
+            if name != "${pair.after}_${pair.before}" { continue }
+            if matched || number <= highest { fail problem }
+            highest = number
+            matched = true
+            if previous == .Some(number) { found = true }
+        }
+        if !matched { fail problem }
+    }
+    if previous is .Some(n) {
+        if !found { fail problem }
+        return n
+    }
+    highest + 1
+}
+
+priv fn resource_registration(spec: ResourceSpec) -> Vec<Proposal> {
+    let name = spec.names.record
+    let plural = spec.names.plural
+    [
+        Proposal { path: "config/routes.blood", registration: .Some("GET /$plural"),
+                   content: "    resources.push(${plural}_routes())" },
+        Proposal { path: "config/routes.blood", registration: .Some("handler $name"),
+                   content: "        if resource == \"$name\" { return ${plural}_handle(req, action, config) }" },
+    ]
+}

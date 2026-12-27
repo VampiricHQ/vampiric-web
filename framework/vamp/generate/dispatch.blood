@@ -6,7 +6,7 @@ priv struct GenerationRequest {
     dry_run: bool
 }
 
-priv fn generators() -> Vec<Generator> { [] }
+priv fn generators() -> Vec<Generator> { component_generators() }
 
 priv fn parse_generation(name: str, args: Vec<str>) -> Action {
     let inputs: Vec<str> = []
@@ -26,8 +26,11 @@ priv fn execute_generation(root: str, available: Vec<Generator>, request: Genera
     needs { std.sys.Fs } {
     let name = request.name
     try {
-        let proposals = propose(available, name, request.args)?
-        let work = prepare(root, Batch { name: name.clone(), resource: parse_resource(request.args)?, proposals })?
+        let resource = component_resource(name, request.args)?
+        let ctx = context_for(root, name, resource)?
+        let proposals = propose(available, name, request.args, ctx)?
+        let migration: Option<u64> = try ctx.number.parse_u64()
+        let work = prepare(root, Batch { name: name.clone(), resource, proposals, migration })?
         if !request.dry_run && work.plan.errors.is_empty() { apply_plan(root, work)? }
         plan_reply(name, work.plan)
     } catch {
@@ -38,7 +41,7 @@ priv fn execute_generation(root: str, available: Vec<Generator>, request: Genera
 
 priv fn generate_in_project(request: GenerationRequest) -> Reply needs { std.sys.Fs } {
     try {
-        let _ = parse_resource(request.args)?
+        let _ = component_resource(request.name, request.args)?
         let project = locate_project(std.sys.Fs.resolve(".")?)?
         execute_generation(project.root, generators(), request)
     } catch {

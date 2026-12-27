@@ -125,9 +125,14 @@ priv struct Proposal {
     registration: Option<str> = .None
 }
 
+priv struct RenderContext {
+    app: str = ""
+    number: str = ""
+}
+
 priv struct Generator {
     info: CommandInfo
-    plan: fn(ResourceSpec) -> Vec<Proposal>
+    plan: fn(ResourceSpec, RenderContext) -> Vec<Proposal>
 }
 
 priv fn generator_help(generators: Vec<Generator>) -> Vec<CommandInfo> {
@@ -137,11 +142,11 @@ priv fn generator_help(generators: Vec<Generator>) -> Vec<CommandInfo> {
     entries
 }
 
-priv fn propose(generators: Vec<Generator>, path: str, args: Vec<str>) -> Vec<Proposal> fails { SpecError } {
+priv fn propose(generators: Vec<Generator>, path: str, args: Vec<str>, ctx: RenderContext = .{}) -> Vec<Proposal> fails { SpecError } {
     for generator in generators {
         if generator.info.path == path {
             let build = generator.plan
-            return build(parse_resource(args)?).clone()
+            return build(component_resource(path, args)?, ctx).clone()
         }
     }
     fail bad_field(path, "Choose an installed generator from vamp generate")

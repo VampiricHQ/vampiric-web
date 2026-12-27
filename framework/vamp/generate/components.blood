@@ -1,0 +1,53 @@
+namespace vamp
+
+priv fn component_info(kind: str, description: str) -> CommandInfo {
+    let name = if kind == "migration" { "CreatePosts" } else { "Post" }
+    CommandInfo {
+        path: "generate $kind", usage: "vamp generate $kind MODEL [FIELD:TYPE ...] [--dry-run]",
+        description: description.clone(), requires_app: true, mutating: true,
+        arguments: ["MODEL", "[FIELD:TYPE[=DEFAULT] ...]", "[--plural NAME]", "[--dry-run]"],
+        examples: ["vamp generate $kind $name title:str --dry-run --json"]
+    }
+}
+
+priv fn migration_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
+    let name = "create_${spec.names.plural}"
+    [
+        Proposal { path: "db/migrate/${ctx.number}_$name.blood", content: migration_source(ctx.app, spec, ctx.number) },
+        Proposal { path: "db/migrations.blood", registration: .Some("migration ${ctx.number}"),
+                   content: "        ${name}_${ctx.number}()," },
+    ]
+}
+
+priv fn model_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
+    [Proposal { path: spec.names.model.clone(), content: model_source(ctx.app, spec) }]
+}
+
+priv fn component_generators() -> Vec<Generator> {
+    [
+        Generator { info: component_info("migration", "Add a pending create-table migration."), plan: migration_files },
+        Generator { info: component_info("model", "Generate a typed model with a private reader query."), plan: model_files },
+    ]
+}
+
+priv fn needs_migration(name: str) -> bool {
+    name == "generate migration" || name == "generate resource" || name == "generate scaffold"
+}
+
+priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
+    needs { std.sys.Fs } fails { Diagnostic } {
+    let project = locate_project(root)?
+    let ctx = RenderContext { app: project.name.clone() }
+    if needs_migration(name) {
+        let receipt = receipt_path(name, spec)?
+        let state = snapshot(root, [receipt.clone(), "db/migrations.blood"])?
+        let source = original(state, "db/migrations.blood")? ?? fail plan_problem("db/migrations.blood", "Missing migration registry")
+        let number: Option<u64> = .None
+        if original(state, receipt)? is .Some(bytes) {
+            let previous = std.json.decode<Receipt>(bytes) ?? fail plan_problem(receipt, "Cannot read migration receipt")
+            number = previous.migration
+        }
+        ctx.number = migration_digits(migration_number(state.migrations, source, number)?)
+    }
+    ctx
+}
