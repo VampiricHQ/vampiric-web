@@ -1,0 +1,37 @@
+namespace vamp
+
+test "expand requires one symbol and reserves compiler switches" {
+    assert dispatch(["expand", "garden.Post", "--json"]).action is .Expand(_)
+    assert dispatch(["expand", "Post", "--full"]).action is .Expand(_)
+    let bad: Vec<Vec<str>> = [["expand"], ["expand", "A", "B"], ["expand", "--all"], ["expand", "--", "--all"]]
+    for words in bad { assert exit_code(immediate(words).status) == 2 }
+}
+
+test "compact expansion keeps the declaration and member names without source" {
+    let app = Project { root: "/repo/garden", workspace: "/repo", member: "garden", name: "garden", entry: "garden.main", pin: "0.0.24" }
+    let output = r#"{"target":"garden.Post","binding":"garden.Post","count":2,"items":[{"name":"garden.Show_for_Post","source":"show source","error":null},{"name":"garden.Row_for_Post","source":"row source","error":null}]}"#
+    let index = r#"[{"name":"garden.Post","file":"garden/app/models/post.blood","kind":"struct"}]"#
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/garden/app/models")?
+        std.sys.write_text("/repo/garden/app/models/post.blood", "namespace garden\n\n@derive(sql.Row, Show)\npriv struct Post { id: i64 }\n")?
+        let expansion = read_expansion(app, output, index, false)?
+        assert expansion.path == "app/models/post.blood" && expansion.line == .Some(4)
+        assert expansion.members == ["garden.Row_for_Post", "garden.Show_for_Post"]
+        assert expansion.sources.is_empty()
+        let full = read_expansion(app, output, index, true)?
+        assert full.sources == ["row source", "show source"]
+        assert (try read_expansion(app, "{}", index, false)) is .Err(_)
+        assert (try read_expansion(app, output, "[]", false)) is .Err(_)
+    }
+}
+
+test "changed input metadata revises model and composed generator templates only" {
+    assert generator_template("generate model") == 2
+    assert generator_template("generate scaffold") == 2
+    assert generator_template("generate resource") == 2
+    assert generator_template("generate migration") == 1
+    let spec = parse_resource(["Post", "title:str", "published:bool=false"])?
+    let source = model_source("garden", spec)
+    assert source.count("vamp_web.FormFields") == 1
+    assert source.contains("vamp_web.FormFields, Eq, Show)\npriv struct PostInput")
+}

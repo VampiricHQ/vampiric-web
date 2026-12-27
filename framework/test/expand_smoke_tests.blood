@@ -1,0 +1,35 @@
+namespace vamp_test
+
+@timeout(ms: 300000)
+test "expand inspects a typed app without emitting source files and rejects a malformed derive" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "expand-smoke")?
+        let root = temp.join("garden")?
+        std.sys.Fs.make_dir_all("$root/vendor/vamp_web")?
+        std.sys.write_text("$root/vendor/vamp_web/package.blood", std.sys.Fs.read_text("web/package.blood")?)?
+        std.sys.write_text("$root/vendor/vamp_web/derive.blood", std.sys.Fs.read_text("web/derive.blood")?)?
+        std.sys.write_text("$root/workspace.blood", "Workspace {\n members: [\".\", \"vendor/vamp_web\"]\n toolchain: \"0.0.24\"\n}")?
+        std.sys.write_text("$root/package.blood", "Package {\n name: \"garden\"\n version: \"0.0.1\"\n entry: \"garden.main\"\n deps: [Dep { name: \"vamp_web\" }]\n}")?
+        let source = "namespace garden\n\n@derive(vamp_web.FormFields)\npriv struct PostInput { title: str }\n\npub fn main() {}\n"
+        std.sys.write_text("$root/main.blood", source)?
+        let query = ["expand", "PostInput", "--json"]
+        let compact = app_invoke(bin, root, query)?
+        std.r#test.assert_eq(compact.stdout, compact.status, .Code(0))
+        assert compact.stdout == app_invoke(bin, root, query)?.stdout
+        assert compact.stdout.contains("garden.FormFields_for_PostInput")
+        assert compact.stdout.contains("main.blood") && compact.stdout.contains("\"line\":4")
+        assert !compact.stdout.contains("sources")
+        let full = app_invoke(bin, root, ["expand", "garden.PostInput", "--full", "--json"])?
+        assert full.status == .Code(0) && full.stdout.contains("fn form_fields()")
+        let unknown = app_invoke(bin, root, ["expand", "MissingSymbol", "--json"])?
+        assert unknown.status == .Code(1) && unknown.stdout.contains("VAMP_UNKNOWN_SYMBOL")
+        assert std.sys.Fs.read_text("$root/main.blood")? == source
+        assert !std.sys.Fs.exists("$root/tmp")?
+        std.sys.write_text("$root/main.blood", source.replace("title: str", "title: u64"))?
+        let invalid = app_invoke(bin, root, ["check", "--json"])?
+        assert invalid.status == .Code(1) && invalid.stdout.contains("title") && invalid.stdout.contains("main.blood")
+    }
+}

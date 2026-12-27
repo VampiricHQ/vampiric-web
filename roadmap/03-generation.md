@@ -138,6 +138,8 @@ These are future checks. Run framework tests from `framework/`. Build the CLI th
 
 ## G08 Make compile-time generation inspectable
 
+- [x] Verified [FormFields](../framework/web/derive_tests.blood) and [real compiler expansion](../framework/test/expand_smoke_tests.blood) for a generated input, including missing symbols and malformed derives.
+
 **Requires** G06 C02
 
 **Files** `framework/web/derive.blood`, `framework/web/derive_tests.blood`, `framework/vamp/expand.blood`, `framework/vamp/commands.blood`
