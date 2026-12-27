@@ -58,3 +58,11 @@ From `framework/`, run `blood test --engine native journal/test/http_worker_test
 The [store](config/store.blood) compares the affected post through `visible_posts` before and after the write, inside the same transaction. A public change sends a single `refresh` hint after commit. Raw model helpers never publish during a transaction. A draft-only edit, a rejected write or a rollback sends nothing.
 
 Delivery is local and best effort. A failed notification increments the miss count and leaves a successful write intact. A crash between commit and notification can lose the hint. Readers can recover by fetching the public URL again. Run `blood test --engine native journal/test/events_tests.blood` from `framework/` to check the commit boundary.
+
+## Public post stream
+
+`GET /posts/events` opens a loopback Server-Sent Events (SSE) connection when the stream is enabled. The fixed `posts_changed` event has only the data `refresh`. Refetch the ordinary posts list or detail URL after connecting or receiving a hint. A missing detail clears its old content. There is no replay log.
+
+The journal uses one in-memory topic, up to 64 clients, eight pending frames per connection, a 16 KiB write queue, a 15-second heartbeat and a five-second write timeout. The stream runs on the reactor and uses no database connection. Extra clients receive a 503 with `Retry-After`. A failed topic subscription ends with 204. The server counts refused subscriptions, missed notifications and connections closed for slow delivery.
+
+From `framework/`, run `blood test --engine native journal/test/sse_tests.blood` to verify two clients, a third refusal, private draft silence, exact event bytes, delayed reads and cleanup.

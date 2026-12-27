@@ -59,6 +59,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] S04 · Verified multicore HTTP execution, admission and overload
 - [x] S05 · Public invalidations after the outer transaction commits
 - [x] N01 · Target discovery, isolated builds and host execution checks
+- [x] S06 · Bounded live post stream with two real subscribers
 
 ## What to ship first
 

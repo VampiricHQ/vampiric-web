@@ -88,6 +88,8 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 
 ## S06 Stream public invalidations
 
+- [x] Verified [real SSE connections](../framework/journal/test/sse_tests.blood), draft silence, exact public frames, heartbeat, overflow, admission and cleanup. The hub is local to one reactor.
+
 **Requires** S05
 
 **Files** `framework/web/sse.blood`, `framework/web/server.blood`, `framework/journal/config/routes.blood`, `framework/journal/test/sse_tests.blood`

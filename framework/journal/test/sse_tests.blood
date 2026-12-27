@@ -48,3 +48,86 @@ test "rejected subscriptions end without opening an unregistered stream" {
         http.SseHub.unsubscribe_all(other)
     }
 }
+
+priv fn open_events(port: u16) -> http.HttpStream
+    needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
+    let req = http.ClientRequest.get("http://127.0.0.1:$port/posts/events")
+        .with_timeout(.{ total_ms: 10_000, headers_ms: 3_000, idle_ms: 2_000 })
+    http.HttpStream.open(req, .{ allow_http: true, allow_private_ips: true, max_body_bytes: .Some(8_192) })?
+}
+
+priv const CHANGE: str = "event: posts_changed\ndata: refresh\n\n"
+priv const HEARTBEAT: str = ": keepalive\n\n"
+
+// HTTP chunks may split or combine frames. Check every byte through the next heartbeat.
+priv fn until_heartbeat(mut stream: http.HttpStream, expected: str) -> bool
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 8_192 {
+        let chunk = stream.next_chunk()? ?? return false
+        bytes.push_bytes(chunk)
+        let raw = std.bytes.to_str(bytes.view_of()) ?? return false
+        if raw.ends_with(HEARTBEAT) {
+            let body = std.text.replace(raw, HEARTBEAT, "")
+            if body == expected { return true }
+            if !expected.starts_with(body) { return false }
+        }
+    }
+    false
+}
+
+priv fn exercise_events(port: u16) -> bool
+    needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, http.Client }
+    fails { http.ClientError, http.InvalidHeader } {
+    let fast = open_events(port)?
+    defer fast.close()
+    if fast.status() != 200 || !(fast.header("Content-Type") ?? "").contains("text/event-stream") { return false }
+    let stalled = open_events(port)?
+    defer stalled.close()
+    if stalled.status() != 200 { return false }
+    let excess = request(port, "/posts/events")?
+    if excess.status != 503 || excess.retry_after != "1" { return false }
+    let draft = request(port, "/editor/posts", "title=Secret&body=Private&token=test")?
+    if draft.status != 303 || !until_heartbeat(mut fast, "")? { return false }
+    if request(port, "/editor/posts/1/publish", "token=test")?.status != 303 { return false }
+    if !until_heartbeat(mut fast, CHANGE)? { return false }
+    if request(port, "/editor/posts/1/publish", "token=test")?.status != 303 { return false }
+    if request(port, "/editor/posts/1/withdraw", "token=test")?.status != 303 { return false }
+    if !until_heartbeat(mut fast, CHANGE)? { return false }
+    if !until_heartbeat(mut stalled, "$CHANGE$CHANGE")? { return false }
+    request(port, "/posts/1")?.status == 404
+}
+
+@timeout(ms: 30_000)
+test "two sockets see only committed refresh frames and both unsubscribe on close" {
+    provide { Sockets, http.ClientFetch(LOCAL_CLIENT), sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        provide { http.SseHub.Memory(POSTS_HUB), PostRefresh } {
+            let signals = std.sys.Signals.open([.Quit])?
+            defer { let _ = try signals.close() }
+            let pool = http.WorkerPool.new(.{ workers: 2, offload: .{ max_in_flight: 4 } })?
+            defer pool.release()
+            let (server, handle) = vamp_server.bind(.{ drain_ms: 500 })?
+            defer handle.release()
+            let config = worker_config(handle.port(), true)
+            config.events = .Some(.{ max_clients: 2, heartbeat_ms: 50 })
+            scope {
+                let driver = fork {
+                    defer handle.shutdown()
+                    let checked = provide { http.TlsNone } { exercise_events(handle.port()) ?? false }
+                    let deadline = http.read_deadline(std.sys.Clock.now(), 2_000)
+                    while http.SseHub.subscriber_count(POSTS_TOPIC) != 0 && std.sys.Clock.now() < deadline {
+                        if handle.wait_timeout(1_000_000) { break }
+                    }
+                    (checked, http.SseHub.subscriber_count(POSTS_TOPIC))
+                }
+                let served: Option<()> = try serve_journal(move server, signals, config, pool)
+                let (valid, remaining) = std.tasks.Task.join_ok(move driver)
+                assert served is .Some(()) && valid
+                assert remaining == 0 && pool.in_flight() == 0
+                assert vamp_server.StreamStats.snapshot().refused == 1
+                assert vamp_server.StreamStats.snapshot().missed == 0
+            }
+        }
+    }
+}
