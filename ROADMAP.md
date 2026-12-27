@@ -100,6 +100,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] D08 · Plan and apply a new forward migration to reverse an index change.
 - [x] S12 · Generated Post streams notify two Blood subscribers and reconcile a missed withdrawal.
 - [x] A01 · Experimental session and form protection in a test-only loopback fixture.
+- [x] A02 · Generated session routes, provider-backed sign-in and per-operation authorization with a disabled live adapter.
 - [x] T04 · Offline agent exercise with pinned replay, reviewed evidence and two live readers.
 - [x] B01 · Transactional typed jobs with an idempotent shared queue migration.
 - [x] P04 · A verified local Linux x64 archive can create and package an app after relocation.
