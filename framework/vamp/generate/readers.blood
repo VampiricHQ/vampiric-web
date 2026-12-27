@@ -18,6 +18,11 @@ priv fn __PLURAL___show(id: i64) -> __RECORD__ needs { sql.Db } fails { sql.Erro
     rows[0].clone()
 }
 "#
+    if associated(spec) {
+        let copyable = true
+        for field in spec.fields { if field.kind == .Text { copyable = false } }
+        if copyable { return render_component(source.replace("rows[0].clone()", "rows[0]"), ctx, spec) }
+    }
     render_component(source, ctx, spec)
 }
 
@@ -132,6 +137,7 @@ __EDITOR_DISPATCH__    http.Response.status(404)
 }
 
 priv fn model_test_source(ctx: RenderContext, spec: ResourceSpec) -> str {
+    if associated(spec) { return association_examples(ctx, spec) }
     let source = r#"namespace __APP__
 
 test "__RECORD__ reader scope denies an existing record on both paths" {

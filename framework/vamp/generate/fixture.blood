@@ -14,10 +14,15 @@ priv fn fixture_source(app: str, spec: ResourceSpec) -> str {
     let record = spec.names.record
     let source = "namespace $app\n\npriv fn ${name}_input() -> ${record}Input {\n    ${record}Input {\n"
     for field in spec.fields {
-        if field.initial is .None { source.push("        ${field.name}: ${example_literal(field)},\n") }
+        if field.initial is .None && field.reference is .None { source.push("        ${field.name}: ${example_literal(field)},\n") }
     }
     source.push("    }\n}\n\n")
     source.push("priv fn ${name}_fixture() -> $record needs { sql.Db } fails { ${record}Error, sql.Error } {\n")
+    if associated(spec) {
+        source.push(parent_setup(spec, "    "))
+        source.push("    create_$name(${name}_input()${parent_arguments(spec, true)})?\n}\n")
+        return source
+    }
     source.push("    save_$name(.None, ${name}_input())?\n}\n")
     source
 }
