@@ -1,0 +1,145 @@
+namespace vamp_test
+
+priv enum BrowserError { Startup, Request(str), Unexpected(str) }
+
+priv fn driver_origin(mut driver: std.sys.IoChild) -> str fails { std.sys.IoError, BrowserError } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 4_096 {
+        if driver.read_stdout_within(mut bytes, 5_000_000_000)? == 0 { break }
+        let output = std.bytes.to_str(bytes.view_of()) ?? fail BrowserError.Startup
+        if (try output.split_once("started successfully on port ")) is .Ok(ready) {
+            if (try ready.after.split_once(".")) is .Ok(number) {
+                let port = std.num.parse_u16(number.before) ?? fail BrowserError.Startup
+                if port > 0 { return "http://127.0.0.1:$port" }
+            }
+        }
+    }
+    fail BrowserError.Startup
+}
+
+priv fn webdriver(method: str, url: str, data: str = "{}") -> std.json.Value
+    needs { http.Client } fails { http.ClientError, BrowserError } {
+    let request = match method {
+        "GET" => http.ClientRequest.get(url),
+        "POST" => http.ClientRequest.post(url).with_json_body(data),
+        "DELETE" => http.ClientRequest.delete(url),
+        _ => fail BrowserError.Request(method.clone()),
+    }
+    let response = http.Client.execute(request.with_timeout(.{ total_ms: 15_000 }))?
+    let payload = std.json.decode<std.json.Value>(response.text()?) ?? fail BrowserError.Request(url.clone())
+    let value = payload.get("value") ?? fail BrowserError.Request(url.clone())
+    if response.status != 200 {
+        let reason = value.get("message") ?? fail BrowserError.Request(url.clone())
+        fail BrowserError.Request(reason.as_str() ?? "WebDriver request failed")
+    }
+    value
+}
+
+priv const ELEMENT_KEY: str = "element-6066-11e4-a52e-4f735466cecf"
+
+priv fn element_id(value: std.json.Value) -> str fails { BrowserError } {
+    let id = value.get(ELEMENT_KEY) ?? fail BrowserError.Unexpected("expected a WebDriver element")
+    id.as_str() ?? fail BrowserError.Unexpected("missing element id")
+}
+
+priv fn element(session: str, selector: str) -> str needs { http.Client } fails { http.ClientError, BrowserError } {
+    let query = "{\"using\":\"css selector\",\"value\":${std.json.encode(selector)}}"
+    element_id(webdriver("POST", "$session/element", query)?)?
+}
+
+priv fn exercise_editor(session: str, port: u16, mode: str) -> str
+    needs { http.Client } fails { http.ClientError, BrowserError } {
+    let media = """
+        {"cmd":"Emulation.setEmulatedMedia","params":{"features":[{"name":"prefers-color-scheme","value":"$mode"}]}}
+        """
+    let _ = webdriver("POST", "$session/goog/cdp/execute", media)?
+    let _ = webdriver("POST", "$session/url", "{\"url\":\"http://127.0.0.1:$port/editor/posts/new\"}")?
+    let root = element(session, "html")?
+    let scheme = webdriver("GET", "$session/element/$root/css/color-scheme")?
+    if !(scheme.as_str() ?? "").contains(mode) { fail BrowserError.Unexpected("expected $mode theme") }
+    let background = webdriver("GET", "$session/element/$root/css/background-color")?
+    let summary = element(session, "details[open] summary")?
+    let _ = webdriver("POST", "$session/element/$summary/value", "{\"text\":\"\\uE007\"}")?
+    let _ = element(session, "details:not([open])")?
+    let _ = webdriver("POST", "$session/element/$summary/value", "{\"text\":\" \"}")?
+    let _ = element(session, "details[open]")?
+    let title = element(session, "#title")?
+    let _ = webdriver("POST", "$session/element/$title/value", "{\"text\":\" \\uE007\"}")?
+    let invalid = element(session, "details[open] #title[aria-invalid=true]")?
+    let active = element_id(webdriver("GET", "$session/element/active")?)?
+    if active != invalid { fail BrowserError.Unexpected("invalid title must receive focus") }
+    let _ = element(session, "#title-error")?
+    background.as_str() ?? fail BrowserError.Unexpected("missing background color")
+}
+
+priv fn keyboard_check(browser: str, driver_path: str, profile: str, port: u16)
+    needs { http.Client, std.sys.Process } fails { std.sys.IoError, BrowserError, http.ClientError } {
+    let command = std.sys.command(driver_path)
+    command.args = ["--port=0"]
+    command.timeout_ns = 60_000_000_000
+    let driver = std.sys.spawn_io(command, .{
+        stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true,
+    })?
+    defer driver.abort()
+    let origin = driver_origin(mut driver)?
+    let directory = std.json.encode("--user-data-dir=$profile")
+    let payload = """
+        {"capabilities":{"alwaysMatch":{"browserName":"chrome","goog:chromeOptions":{
+          "binary":${std.json.encode(browser)},
+          "args":["--headless","--disable-background-networking","--disable-dev-shm-usage",$directory],
+          "prefs":{"profile.managed_default_content_settings.javascript":2}
+        }}}}
+        """
+    let created = webdriver("POST", "$origin/session", payload)?
+    let id = created.get("sessionId") ?? fail BrowserError.Startup
+    let session = "$origin/session/${id.as_str() ?? fail BrowserError.Startup}"
+    let _ = webdriver("POST", "$session/timeouts", "{\"implicit\":2000}")?
+    let light = exercise_editor(session, port, "light")?
+    let dark = exercise_editor(session, port, "dark")?
+    let _ = webdriver("DELETE", session)?
+    if light == dark { fail BrowserError.Unexpected("theme change did not affect the page background") }
+}
+
+@timeout(ms: 240_000)
+test "keyboard disclosure and title focus in light and dark without scripts" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        if std.sys.Env.var("VAMP_TEST_BROWSER") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_BROWSER=1 with Chromium and ChromeDriver on PATH")
+        }
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? ""
+        let driver = std.sys.which("chromedriver", .BinaryOnly) ?? ""
+        if browser.is_empty() || driver.is_empty() {
+            std.r#test.fail_msg("VAMP_TEST_BROWSER=1 needs chromium and matching chromedriver on PATH")
+        }
+        let failure = {
+            let temp = std.r#test.TempDir.new()?
+            defer temp.close_quiet()
+            let bin = temp.join("journal")?
+            build_example("journal.main", bin, "keyboard")?
+            let path = temp.join("night.db")?
+            let migrate = journal_command(bin, ["db", "migrate", "--database", path.clone()])
+            let result = std.sys.Process.run_status(migrate)?
+            std.r#test.assert_eq(result.stderr, result.status, .Code(0))
+            let server = launch(bin, path, true)?
+            defer server.abort()
+            let port = ready_port(mut server)?
+            let message = try {
+                keyboard_check(browser, driver, temp.join("profile")?, port)?
+                ""
+            } catch {
+                BrowserError.Startup => "ChromeDriver did not report a usable port or session",
+                BrowserError.Request(reason) => "WebDriver request failed $reason",
+                BrowserError.Unexpected(reason) => reason,
+                _ => ?,
+            }
+            stop(mut server)?
+            message
+        }
+        if !failure.is_empty() { std.r#test.fail_msg(failure) }
+    }
+}
