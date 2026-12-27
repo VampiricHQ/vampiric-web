@@ -64,21 +64,22 @@ priv fn enqueue___NAME__(tx: sql.Tx, record_id: i64, mut pending: vamp_web.Pendi
     vamp_server.enqueue_in(tx, app_jobs(), job, mut pending)?
 }
 
-priv fn perform___NAME__(tx: sql.Tx, job_id: i64, data: vamp_web.RecordJob) -> vamp_web.JobResult__EFFECTS__ {
+priv fn perform___NAME__(tx: sql.Tx, job_id: i64, data: vamp_web.RecordJob) -> vamp_web.JobResult
+    needs { sql.Db } fails { sql.Error } {
+    let recorded = tx.scalar_opt<i64>(sql"SELECT record_id FROM vamp_job_effects WHERE job_id = $job_id")?
+    if recorded == .Some(data.record_id) { return .Complete }
 __BODY__
 }
 "#
     let body = "    // Reload the record by data.record_id and guard writes by job_id before enabling this handler.\n    .Unconfigured"
-    let effects = ""
     if spec.names.record == "PublishPost" {
-        effects = "\n    needs { sql.Db } fails { sql.Error }"
         body = r#"    // The example records one publication request. An explicit application rule decides visibility.
     let current = tx.scalar_opt<i64>(sql"SELECT id FROM posts WHERE id = ${data.record_id}")? ?? return .Missing
     let _ = tx.exec(sql"INSERT INTO vamp_job_effects (job_id, record_id) VALUES ($job_id, $current)
                          ON CONFLICT (job_id) DO NOTHING")?
     .Complete"#
     }
-    render_component(template.replace("__BODY__", body).replace("__EFFECTS__", effects), ctx, spec)
+    render_component(template.replace("__BODY__", body), ctx, spec)
 }
 
 priv fn job_test_source(ctx: RenderContext, spec: ResourceSpec) -> str {
@@ -100,6 +101,26 @@ test "__RECORD__ enqueues one typed record per key and leaves dispatch until com
     }
 }
 "#
+    if spec.names.record == "PublishPost" {
+        template.push(r#"
+test "PublishPost reloads its target and keeps one effect after a crash before acknowledgement" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+        let _ = sql.migrate([sql.Migration { version: 1, name: "jobs", up: vamp_web.job_schema(false) }])?
+        let _ = sql"CREATE TABLE posts (id INTEGER PRIMARY KEY)".exec()?
+        let id = vamp_server.enqueue(app_jobs(), vamp_web.record_job("PublishPost", 42))?
+        let lease = vamp_server.claim_job("default", 0)? ?? fail sql.Error.NotFound
+        assert run_job_handler(lease)? == .Missing
+        let _ = sql"INSERT INTO posts (id) VALUES (42)".exec()?
+        assert run_job_handler(lease)? == .Complete
+        let retry = vamp_server.claim_job("default", 60)? ?? fail sql.Error.NotFound
+        assert retry.id == id && run_job_handler(retry)? == .Complete
+        assert !vamp_server.finish_job(lease, .Complete, 61)?
+        assert vamp_server.finish_job(retry, .Complete, 61)?
+        assert sql"SELECT COUNT(*) FROM vamp_job_effects WHERE job_id = $id AND record_id = 42".scalar<i64>()? == 1
+    }
+}
+"#)
+    }
     render_component(template, ctx, spec)
 }
 
@@ -111,8 +132,7 @@ priv fn job_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
     files.push(Proposal { path: "test/${name}_job_tests.blood", content: job_test_source(ctx, spec) })
     files.push(Proposal { path: "config/jobs.blood", registration: .Some("job $record"),
         content: "        vamp_web.JobKind { name: \"$record\" }," })
-    let propagate = if record == "PublishPost" { "?" } else { "" }
     files.push(Proposal { path: "config/jobs.blood", registration: .Some("perform $record"),
-        content: "    if kind == \"$record\" { return perform_${name}(tx, id, data)$propagate }" })
+        content: "    if kind == \"$record\" { return perform_${name}(tx, id, data)? }" })
     files
 }

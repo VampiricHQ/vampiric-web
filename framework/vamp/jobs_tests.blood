@@ -1,0 +1,31 @@
+namespace vamp
+
+test "job command grammar separates one-shot work, bounded inspection and parked retry" {
+    assert dispatch(["jobs", "work", "--once", "--queue", "mail", "--json"]).action is .Jobs(_)
+    assert dispatch(["jobs", "list", "--environment", "test", "--json"]).action is .Jobs(_)
+    assert dispatch(["jobs", "retry", "7"]).action is .Jobs(_)
+    let bad: Vec<Vec<str>> = [
+        ["jobs", "retry", "0"], ["jobs", "retry", "-1"], ["jobs", "retry", "7", "8"],
+        ["jobs", "retry", "1", "--once"], ["jobs", "work", "1"], ["jobs", "list", "--once"],
+        ["jobs", "list", "--queue", "bad name"], ["jobs", "list", "--environment", "production"],
+        ["jobs", "list", "--database", "postgres://private"],
+    ]
+    for words in bad {
+        let result = immediate(words)
+        assert exit_code(result.status) == 2 && !render(result).contains("private")
+    }
+}
+
+test "job commands render a compact bounded report and reject malformed application output" {
+    let list = vamp_web.JobReport { jobs: [.{ id: 1, kind: "PublishPost", version: 1, queue: "default",
+        due_at: 125, state: "ready", attempts: 1 }] }
+    let reply = job_reply("jobs list", .{ status: 0, stdout: std.json.encode(list) })
+    assert reply.body.ok && render(reply).contains("PublishPost")
+    assert reply.body.data.jobs is .Some(report) && report.jobs.len() == 1
+    for status in [0u8, 1u8] {
+        let malformed = job_reply("jobs list", .{ status, stdout: "private payload" })
+        assert !malformed.body.ok && !render(malformed).contains("private")
+    }
+    let retry = job_reply("jobs retry", .{ status: 1, stdout: "\"not_parked\"" })
+    assert !retry.body.ok && retry.body.errors[0].code == "VAMP_JOB_NOT_PARKED"
+}

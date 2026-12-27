@@ -57,3 +57,32 @@ test "a shared queue cannot be removed while a later job depends on it" {
         assert !std.sys.Fs.exists("/project/db/migrate/001_create_vamp_jobs.blood")?
     }
 }
+
+test "the job planner and focused test fit a single command context query" {
+    provide { std.sys.SystemFs } {
+        let result = command_focus(std.sys.Fs.resolve(".")?, "generate job")?
+        let wire = std.json.encode(result.body)
+        assert wire.contains("job_files") && wire.contains("job_source") && wire.contains("job_test_source")
+        assert wire.contains("vamp/job_generator_tests.blood") && wire.len() <= 2048
+    }
+}
+
+test "both profiles run jobs before HTTP boot and stop polling on process signals" {
+    for files in [bundled_app("press"), bundled_api("api_press")] {
+        let found = 0u64
+        for file in files {
+            if file.path == "main.blood" {
+                let begin = file.content.split_once("let options = try {")?
+                assert begin.before.contains("dispatch_jobs(args)")
+                found += 1
+            }
+            if file.path == "config/jobs.blood" {
+                assert file.content.contains("std.sys.Signals.try_recv(") && file.content.contains("std.sys.Signals.wait(")
+                assert file.content.contains("vamp_server.claim_job(") && file.content.contains("vamp_server.finish_job(")
+                assert !file.content.contains("http.")
+                found += 1
+            }
+        }
+        assert found == 2
+    }
+}

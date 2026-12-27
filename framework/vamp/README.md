@@ -400,3 +400,14 @@ It keeps `tmp/bin/APP-inspect` separate from the application binary.
 Older workspaces use the ordinary entry for metadata. The
 [scale exercise](../../bench/agents/README.md#how-much-context-does-a-growing-application-return)
 shows how to compare one resource with 100 using native Blood tests.
+
+## Process background jobs
+
+After generating a job and migrating, run `vamp jobs work --once` to
+try one delivery. Use `vamp jobs work` in a separate process to poll.
+Stop that process with Ctrl-C or SIGTERM. Inspect the latest 50 jobs
+using `vamp jobs list --json`. Select a non-default queue with
+`--queue NAME` on work and list. After correcting the cause, return a
+parked job to the queue with `vamp jobs retry ID`. See
+[leases and replay](../web/JOBS.md#run-work-separately-from-http)
+for the transaction boundary and duplicate delivery precautions.

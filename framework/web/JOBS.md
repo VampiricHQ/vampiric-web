@@ -73,3 +73,37 @@ when its handler runs. It reloads the row and records a publication
 request in `vamp_job_effects`, guarded by the job ID. Publication stays
 under the application's explicit visibility rule. Other generated
 handlers return `.Unconfigured` until you implement them.
+
+## Run work separately from HTTP
+
+Start `vamp jobs work` in its own process. Use `vamp jobs work --once`
+to attempt at most one due job. An empty queue is successful.
+`vamp jobs list --json` returns at most 50 records in descending ID order
+with state, queue, attempts, timing and a short error code. It omits
+arguments, lease tokens, keys and stack traces. The default queue is
+`default`. Select a queue with `--queue NAME` on work and list.
+
+The worker polls every 250 milliseconds when idle. SIGINT or SIGTERM
+stops further claims. The independent web process can keep serving
+requests. A short claim transaction increments the attempt counter and
+writes a fresh 60-second token. The worker commits that claim before
+calling application code. `vamp_server.renew_job` can extend a live
+lease. Renewal, completion and failure all require the current token
+before expiry. Losing a lease prevents an old worker from acknowledging
+a replacement's work.
+
+The first retry follows a five-second delay. Later delays double up to
+one hour. Five attempts exhaust the default budget. A crash after the
+last claim parks the row on the next poll after expiry. Permanent
+failures, missing records and unconfigured handlers also park immediately.
+After inspecting and correcting the cause, run `vamp jobs retry ID`.
+This resets the attempt budget for a parked row and retains both ID
+and deduplication key.
+
+Delivery is **at least once**. A worker can finish an effect and die
+before acknowledging the job. Guard local effects by job ID inside
+the same transaction that changes application data. The generated
+PublishPost test demonstrates replay across an expired lease.
+For external delivery, pass the same idempotency key on each attempt
+if the provider supports one. Network delivery can still occur twice.
+Avoid holding a local write transaction during any external operation.
