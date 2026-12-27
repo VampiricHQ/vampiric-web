@@ -90,6 +90,8 @@ Keep the editable rules in `app/models/`. Build on Blood's [SQL layers](https://
 
 ## D06 Keep composite identity intact
 
+- [x] [Composite resources](../framework/vamp/README.md) passed the two-tenant, foreign-key and editor checks. Three migrations and ten generated app tests passed. The schema dump retained tuple order.
+
 **Requires** D02 D04
 
 **Files** `framework/web/{keys,keys_tests}.blood`, `framework/vamp/generate/{spec,resource,keys_tests}.blood`, `framework/vamp/templates/components/`

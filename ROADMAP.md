@@ -92,6 +92,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] T06 · Optional app skill and read-only Blood MCP documentation
 - [x] L06 · Constant-size app guidance and a 100-resource inspection exercise
 - [x] W06 · English and French presentation stays local to each request. The CLI checks typed substitutions.
+- [x] D06 · Composite resource, association and scaffold generation carries the complete ordered key.
 
 ## What to ship first
 
