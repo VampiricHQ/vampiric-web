@@ -1,0 +1,370 @@
+namespace vamp_client
+
+priv const EDIT_ORIGIN: str = "http://127.0.0.1:8080"
+priv const EDIT_GET: str = "/editor/posts/7/edit"
+priv const SAVE_POST: str = "/editor/posts/7"
+priv const EDIT_TARGET: str = "post_editor"
+
+priv fn active_editor() -> EditorRoot {
+    EditorRoot {
+        id: 9, target: EDIT_TARGET, shell: .{ origin: EDIT_ORIGIN, main: "main", revision: "v1" },
+        readback: EDIT_GET, save: SAVE_POST, transition: .Some((.Publish, "$SAVE_POST/publish")),
+    }
+}
+
+priv fn example_form() -> Submission {
+    Submission {
+        action: .{ origin: EDIT_ORIGIN, path: SAVE_POST, method: "POST" }, button: .Save,
+        fields: [("token", "test-key"), ("title", "  "), ("body", "<old> & Café\r\nline 2")],
+    }
+}
+
+priv fn edit_response(status: u16, path: str) -> EditorReply {
+    EditorReply { status, origin: EDIT_ORIGIN, path: path.clone(), media: "text/html; charset=utf-8",
+                  candidate: .Inert(EDIT_TARGET), revision: "v1" }
+}
+
+priv fn edit_ticket(n: u64) -> EditTicket { EditTicket { root: 9, serial: n } }
+
+test "unavailable frame adapter leaves both editing and posting native" {
+    provide { NativeForms } {
+        let state = FrameEditor { root: 9 }
+        assert edit_link(mut state, .{ origin: EDIT_ORIGIN, path: EDIT_GET }, EDIT_TARGET) == .Native
+        assert submit_edit(mut state, example_form()) == .Native
+        assert state.pending is .None && state.serial == 0
+    }
+}
+
+test "save, publish and withdraw each preserve the action and exact successful fields" {
+    let root = active_editor()
+    let form = example_form()
+    assert accepts_submission(root, form)
+    for field in ["token", "title", "body", "extra"] {
+        let extra = form.clone()
+        extra.fields.push((field.clone(), "extra"))
+        assert !accepts_submission(root, extra)
+    }
+    form.fields[0].1 = ""
+    assert !accepts_submission(root, form)
+    form.fields = [("token", "test-key")]
+    assert !accepts_submission(root, form)
+    form.button = .Publish
+    assert !accepts_submission(root, form)
+    form.action.path = "$SAVE_POST/publish"
+    assert accepts_submission(root, form)
+    form.button = .Withdraw
+    assert !accepts_submission(root, form)
+    root.transition = .Some((.Withdraw, "$SAVE_POST/withdraw"))
+    form.action.path = "$SAVE_POST/withdraw"
+    assert accepts_submission(root, form)
+    form.fields.push(("title", "leaked"))
+    assert !accepts_submission(root, form)
+}
+
+@derive(Copy)
+priv struct EditorProbe {
+    mounted: u64 = 9
+    transition: EditorButton = .Publish
+    get: bool = true
+    post: PostStart = .Sent
+    install: bool = true
+}
+
+priv layer FormHost.Recording(log: std.sync.Channel<str>, fixture: EditorProbe): FormHost {
+    fn current() -> Option<EditorRoot> {
+        let root = active_editor()
+        root.id = fixture.mounted
+        if fixture.transition == .Withdraw { root.transition = .Some((.Withdraw, "$SAVE_POST/withdraw")) }
+        .Some(root)
+    }
+    fn busy(id: u64, on: bool) {
+        let _ = log.try_send(if on { "busy $id" } else { "ready $id" })
+    }
+    fn get(ticket: EditTicket, path: str, target: str) -> bool {
+        let _ = log.try_send("GET ${ticket.serial} $target $path")
+        fixture.get
+    }
+    fn post(ticket: EditTicket, form: Submission, target: str) -> PostStart {
+        let name = match form.button { .Save => "save", .Publish => "publish", .Withdraw => "withdraw" }
+        if form.fields[0] != ("token", "test-key") { return .Uncertain }
+        if form.button == .Save && form.fields[2].1 != "<old> & Café\r\nline 2" { return .Uncertain }
+        let _ = log.try_send("POST ${ticket.serial} $target $name ${form.action.path}")
+        fixture.post
+    }
+    fn cancel_read(ticket: EditTicket) { let _ = log.try_send("cancel ${ticket.serial}") }
+    fn install(ticket: EditTicket, target: str) -> bool {
+        let _ = log.try_send("install ${ticket.serial} $target")
+        fixture.install
+    }
+    fn correct(id: u64, field: str) { let _ = log.try_send("announce and focus $id $field") }
+    fn navigate(path: str) { let _ = log.try_send("navigate $path") }
+    fn clear(id: u64) { let _ = log.try_send("clear $id") }
+    fn uncertain(id: u64) { let _ = log.try_send("uncertain $id") }
+    fn retained(id: u64) { let _ = log.try_send("retained $id") }
+}
+
+@tag("form-trace")
+test "only the declared edit link may update a frame and only the newest GET can install" {
+    let log = std.sync.Channel.new<str>(24)
+    provide { FormHost.Recording(log, .{}) } {
+        let state = FrameEditor { root: 9 }
+        let link = VisitLink { origin: EDIT_ORIGIN, path: EDIT_GET }
+        assert edit_link(mut state, link, "other") == .Native
+        link.opt_out = true
+        assert edit_link(mut state, link, EDIT_TARGET) == .Native
+        link.opt_out = false
+        assert edit_link(mut state, link, EDIT_TARGET) == .Read(edit_ticket(1))
+        assert edit_link(mut state, link, EDIT_TARGET) == .Read(edit_ticket(2))
+        assert finish_edit(mut state, edit_ticket(1), .None) == .Discard
+        assert finish_edit(mut state, edit_ticket(2), .Some(edit_response(200, EDIT_GET))) == .Installed
+        let fallback = edit_response(200, EDIT_GET)
+        fallback.candidate = .Multiple
+        assert edit_link(mut state, link, EDIT_TARGET) == .Read(edit_ticket(3))
+        assert finish_edit(mut state, edit_ticket(3), .Some(fallback)) == .Navigate
+    }
+    assert std.sync.Channel.into_vec(move log) == [
+        "GET 1 post_editor $EDIT_GET", "cancel 1", "GET 2 post_editor $EDIT_GET",
+        "install 2 post_editor", "GET 3 post_editor $EDIT_GET", "navigate $EDIT_GET",
+    ]
+}
+
+@tag("form-trace")
+test "blank title correction preserves the body, blocks repeat submit and follows each 303 with a GET" {
+    let log = std.sync.Channel.new<str>(48)
+    provide { FormHost.Recording(log, .{}) } {
+        let state = FrameEditor { root: 9 }
+        let form = example_form()
+        assert submit_edit(mut state, form) == .Write(edit_ticket(1))
+        assert submit_edit(mut state, form) == .Blocked
+        let invalid = edit_response(422, SAVE_POST)
+        invalid.invalid = .Some("title")
+        assert finish_edit(mut state, edit_ticket(1), .Some(invalid)) == .Corrected
+        assert form.fields[2].1 == "<old> & Café\r\nline 2"
+        form.fields[1].1 = "New"
+        assert submit_edit(mut state, form) == .Write(edit_ticket(2))
+        assert submit_edit(mut state, form) == .Blocked
+        let saved = edit_response(303, SAVE_POST)
+        saved.location = .Some(EDIT_GET)
+        assert finish_edit(mut state, edit_ticket(2), .Some(saved.clone())) == .Read(edit_ticket(3))
+        assert submit_edit(mut state, form) == .Blocked
+        assert finish_edit(mut state, edit_ticket(2), .Some(saved.clone())) == .Discard
+        assert finish_edit(mut state, edit_ticket(3), .Some(edit_response(200, EDIT_GET))) == .Installed
+        form.button = .Publish
+        form.action.path = "$SAVE_POST/publish"
+        form.fields = [("token", "test-key")]
+        assert submit_edit(mut state, form) == .Write(edit_ticket(4))
+        saved.path = form.action.path.clone()
+        assert finish_edit(mut state, edit_ticket(4), .Some(saved)) == .Read(edit_ticket(5))
+        let miss = edit_response(200, EDIT_GET)
+        miss.candidate = .Inert("other")
+        assert finish_edit(mut state, edit_ticket(5), .Some(miss)) == .Navigate
+    }
+    assert std.sync.Channel.into_vec(move log) == [
+        "busy 9", "POST 1 post_editor save $SAVE_POST", "ready 9", "install 1 post_editor", "announce and focus 9 title",
+        "busy 9", "POST 2 post_editor save $SAVE_POST", "GET 3 post_editor $EDIT_GET", "ready 9", "install 3 post_editor",
+        "busy 9", "POST 4 post_editor publish $SAVE_POST/publish", "GET 5 post_editor $EDIT_GET", "ready 9", "navigate $EDIT_GET",
+    ]
+}
+
+@tag("form-trace")
+test "ambiguous writes require explicit read back and never issue another POST" {
+    let log = std.sync.Channel.new<str>(24)
+    provide { FormHost.Recording(log, .{ transition: .Withdraw }) } {
+        let state = FrameEditor { root: 9 }
+        let form = example_form()
+        form.button = .Withdraw
+        form.action.path = "$SAVE_POST/withdraw"
+        form.fields = [("token", "test-key")]
+        assert submit_edit(mut state, form) == .Write(edit_ticket(1))
+        assert finish_edit(mut state, edit_ticket(1), .None) == .Uncertain
+        assert submit_edit(mut state, form) == .Blocked
+        assert finish_edit(mut state, edit_ticket(1), .Some(edit_response(200, form.action.path))) == .Discard
+        assert read_back(mut state) == .Read(edit_ticket(2))
+        assert submit_edit(mut state, form) == .Blocked
+        assert finish_edit(mut state, edit_ticket(2), .Some(edit_response(200, EDIT_GET))) == .Installed
+    }
+    assert std.sync.Channel.into_vec(move log) == [
+        "busy 9", "POST 1 post_editor withdraw $SAVE_POST/withdraw", "ready 9", "uncertain 9",
+        "GET 2 post_editor $EDIT_GET", "install 2 post_editor",
+    ]
+}
+
+@tag("form-trace")
+test "removed forms cannot overwrite replacements or replay detached writes" {
+    let log = std.sync.Channel.new<str>(32)
+    let state = FrameEditor { root: 9 }
+    provide { FormHost.Recording(log, .{}) } {
+        assert submit_edit(mut state, example_form()) == .Write(edit_ticket(1))
+        detach_editor(mut state)
+        detach_editor(mut state)
+    }
+    provide { FormHost.Recording(log, .{ mounted: 10 }) } {
+        assert finish_edit(mut state, edit_ticket(1), .Some(edit_response(403, SAVE_POST))) == .Discard
+        let other = FrameEditor { root: 10 }
+        assert submit_edit(mut other, example_form()) == .Write(.{ root: 10, serial: 1 })
+        assert finish_edit(mut other, edit_ticket(1), .Some(edit_response(403, SAVE_POST))) == .Discard
+        detach_editor(mut other)
+    }
+    assert std.sync.Channel.into_vec(move log) == [
+        "busy 9", "POST 1 post_editor save $SAVE_POST", "ready 9",
+        "busy 10", "POST 1 post_editor save $SAVE_POST", "ready 10",
+    ]
+}
+
+@tag("form-trace")
+test "unsupported submissions stay native and an access denial removes protected markup" {
+    let log = std.sync.Channel.new<str>(16)
+    provide { FormHost.Recording(log, .{}) } {
+        let state = FrameEditor { root: 9 }
+        let form = example_form()
+        form.encoding = "multipart/form-data"
+        assert submit_edit(mut state, form) == .Native
+        form = example_form()
+        form.action.origin = "https://other.test"
+        assert submit_edit(mut state, form) == .Native
+        form = example_form()
+        assert submit_edit(mut state, form) == .Write(edit_ticket(1))
+        assert finish_edit(mut state, edit_ticket(1), .Some(edit_response(403, SAVE_POST))) == .Denied
+        assert submit_edit(mut state, form) == .Blocked
+    }
+    assert std.sync.Channel.into_vec(move log) == ["busy 9", "POST 1 post_editor save $SAVE_POST", "ready 9", "clear 9"]
+}
+
+test "frame targets and submissions require exact safe bindings without query data" {
+    let root = active_editor()
+    let form = example_form()
+    for path in ["/s?token=x", "//other.test", "/\\other.test", "/foo#bar", "/foo/..", "/a%2fb", "/a\nb"] {
+        root.save = path.clone()
+        form.action.path = path.clone()
+        assert !accepts_submission(root, form)
+    }
+    root = active_editor()
+    form = example_form()
+    form.action.target = "_blank"
+    assert !accepts_submission(root, form)
+    form.action.target = "_self"
+    form.action.method = "GET"
+    assert !accepts_submission(root, form)
+    form.action.method = "post"
+    assert accepts_submission(root, form)
+    root.target = "post_editor\nOther"
+    assert !accepts_submission(root, form)
+    root = active_editor()
+    form.fields[1] = ("token", "duplicate")
+    assert !accepts_submission(root, form)
+}
+
+@tag("form-trace")
+test "only guaranteed unsent forms can resume native POST and a failed read back stays blocked" {
+    let log = std.sync.Channel.new<str>(24)
+    let state = FrameEditor { root: 9 }
+    provide { FormHost.Recording(log, .{ post: .NotSent }) } {
+        assert submit_edit(mut state, example_form()) == .Native
+        assert state.pending is .None
+    }
+    provide { FormHost.Recording(log, .{ post: .Uncertain, get: false }) } {
+        assert submit_edit(mut state, example_form()) == .Uncertain
+        assert submit_edit(mut state, example_form()) == .Blocked
+        assert read_back(mut state) == .Navigate
+        assert submit_edit(mut state, example_form()) == .Blocked
+    }
+    assert std.sync.Channel.into_vec(move log) == [
+        "busy 9", "POST 1 post_editor save $SAVE_POST", "ready 9",
+        "busy 9", "POST 2 post_editor save $SAVE_POST", "ready 9", "uncertain 9",
+        "GET 3 post_editor $EDIT_GET", "navigate $EDIT_GET",
+    ]
+}
+
+@tag("form-trace")
+test "a native submit supersedes a slow editor GET and a detached read cannot update the frame" {
+    let log = std.sync.Channel.new<str>(12)
+    provide { FormHost.Recording(log, .{}) } {
+        let state = FrameEditor { root: 9 }
+        let link = VisitLink { origin: EDIT_ORIGIN, path: EDIT_GET }
+        assert edit_link(mut state, link, EDIT_TARGET) == .Read(edit_ticket(1))
+        let native = example_form()
+        native.action.opt_out = true
+        assert submit_edit(mut state, native) == .Native
+        assert finish_edit(mut state, edit_ticket(1), .Some(edit_response(200, EDIT_GET))) == .Discard
+        assert edit_link(mut state, link, EDIT_TARGET) == .Read(edit_ticket(2))
+        detach_editor(mut state)
+        assert finish_edit(mut state, edit_ticket(2), .None) == .Discard
+    }
+    assert std.sync.Channel.into_vec(move log) == [
+        "GET 1 post_editor $EDIT_GET", "cancel 1", "GET 2 post_editor $EDIT_GET", "cancel 2",
+    ]
+}
+
+@tag("form-trace")
+test "failed 422 installation retains the draft and failed redirected installation locks the old form" {
+    let log = std.sync.Channel.new<str>(24)
+    provide { FormHost.Recording(log, .{ install: false }) } {
+        let state = FrameEditor { root: 9 }
+        let invalid = edit_response(422, SAVE_POST)
+        invalid.invalid = .Some("title")
+        assert submit_edit(mut state, example_form()) == .Write(edit_ticket(1))
+        assert finish_edit(mut state, edit_ticket(1), .Some(invalid)) == .Retained
+        let created = edit_response(303, SAVE_POST)
+        created.location = .Some("/editor/posts/8/edit")
+        assert submit_edit(mut state, example_form()) == .Write(edit_ticket(2))
+        assert finish_edit(mut state, edit_ticket(2), .Some(created)) == .Read(edit_ticket(3))
+        assert finish_edit(mut state, edit_ticket(3), .Some(edit_response(200, "/editor/posts/8/edit"))) == .Navigate
+        assert submit_edit(mut state, example_form()) == .Blocked
+    }
+    assert std.sync.Channel.into_vec(move log) == [
+        "busy 9", "POST 1 post_editor save $SAVE_POST", "ready 9", "install 1 post_editor", "retained 9",
+        "busy 9", "POST 2 post_editor save $SAVE_POST", "GET 3 post_editor /editor/posts/8/edit",
+        "ready 9", "install 3 post_editor", "navigate /editor/posts/8/edit",
+    ]
+}
+
+@tag("form-trace")
+test "unexpected responses and unsafe redirects never send another write" {
+    for (status, path) in [(307u16, EDIT_GET), (303u16, "//other.test"), (303u16, "/a?token=x"), (500u16, EDIT_GET)] {
+        let log = std.sync.Channel.new<str>(12)
+        provide { FormHost.Recording(log, .{}) } {
+            let state = FrameEditor { root: 9 }
+            let page = edit_response(status, SAVE_POST)
+            page.location = .Some(path.clone())
+            assert submit_edit(mut state, example_form()) == .Write(edit_ticket(1))
+            assert finish_edit(mut state, edit_ticket(1), .Some(page)) == .Uncertain
+            assert submit_edit(mut state, example_form()) == .Blocked
+        }
+        assert std.sync.Channel.into_vec(move log) == [
+            "busy 9", "POST 1 post_editor save $SAVE_POST", "ready 9", "uncertain 9",
+        ]
+    }
+}
+
+test "a form can only install a single inert editor for this shell revision" {
+    let root = active_editor()
+    let req = EditRequest { phase: .Edit, target: EDIT_TARGET, path: EDIT_GET, shell: root.shell.clone() }
+    let page = edit_response(200, EDIT_GET)
+    assert editor_region(req, root, page)
+    for candidate in [VisitRegion.Missing, .Multiple, .Active, .Inert("other")] {
+        page.candidate = candidate.clone()
+        assert !editor_region(req, root, page)
+    }
+    page.candidate = .Inert(EDIT_TARGET)
+    page.media = "text/plain"
+    assert !editor_region(req, root, page)
+    page.media = "text/html"
+    page.revision = "v2"
+    assert !editor_region(req, root, page)
+    root.shell.revision = "v2"
+    assert !editor_region(req, root, page)
+}
+
+@tag("form-trace")
+test "a root replaced outside the request cannot be cleared, focused or navigated by a late reply" {
+    let state = FrameEditor { root: 9 }
+    let log = std.sync.Channel.new<str>(12)
+    provide { FormHost.Recording(log, .{}) } {
+        assert submit_edit(mut state, example_form()) == .Write(edit_ticket(1))
+    }
+    provide { FormHost.Recording(log, .{ mounted: 11 }) } {
+        assert finish_edit(mut state, edit_ticket(1), .Some(edit_response(401, SAVE_POST))) == .Discard
+        assert state.state == .Detached && state.pending is .None
+    }
+    assert std.sync.Channel.into_vec(move log) == ["busy 9", "POST 1 post_editor save $SAVE_POST"]
+}

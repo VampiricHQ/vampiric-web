@@ -1,0 +1,272 @@
+namespace vamp_client
+
+@derive(Copy, Eq)
+priv enum EditorButton { Save, Publish, Withdraw }
+
+/// Scope lives on the form's frame. A replacement receives a new unique id.
+priv struct EditorRoot {
+    id: u64
+    target: str
+    shell: VisitShell
+    readback: str
+    save: str
+    transition: Option<(EditorButton, str)> = .None
+}
+
+/// The adapter resolves submitter overrides before collecting successful
+/// controls. These values exist only for the duration of the dispatch.
+priv struct Submission {
+    action: VisitLink
+    encoding: str = "application/x-www-form-urlencoded"
+    button: EditorButton
+    fields: Vec<(str, str)>
+}
+
+@derive(Copy, Eq)
+priv struct EditTicket { root: u64, serial: u64 }
+
+@derive(Copy, Eq)
+priv enum EditResult {
+    Native, Blocked, Read(EditTicket), Write(EditTicket), Installed, Corrected,
+    Navigate, Uncertain, Retained, Denied, Discard,
+}
+
+@derive(Copy, Eq)
+priv enum PostStart { Sent, NotSent, Uncertain }
+
+priv struct EditorReply {
+    origin: str
+    path: str
+    status: u16
+    location: Option<str> = .None
+    revision: str = ""
+    media: str = ""
+    candidate: VisitRegion = .Missing
+    invalid: Option<str> = .None
+}
+
+priv service FormHost default NativeForms {
+    fn current() -> Option<EditorRoot>
+    fn get(ticket: EditTicket, path: str, target: str) -> bool
+    fn post(ticket: EditTicket, form: Submission, target: str) -> PostStart
+    fn cancel_read(ticket: EditTicket)
+    fn busy(id: u64, on: bool)
+    fn install(ticket: EditTicket, target: str) -> bool
+    fn correct(id: u64, field: str)
+    fn clear(id: u64)
+    fn navigate(path: str)
+    fn uncertain(id: u64)
+    fn retained(id: u64)
+}
+
+priv layer NativeForms: FormHost {
+    fn current() -> Option<EditorRoot> { .None }
+    fn get(_ticket: EditTicket, _path: str, _target: str) -> bool { false }
+    fn post(_ticket: EditTicket, _form: Submission, _target: str) -> PostStart { .NotSent }
+    fn cancel_read(_ticket: EditTicket) {}
+    fn busy(_id: u64, _on: bool) {}
+    fn install(_ticket: EditTicket, _target: str) -> bool { false }
+    fn correct(_id: u64, _field: str) {}
+    fn clear(_id: u64) {}
+    fn navigate(_path: str) {}
+    fn uncertain(_id: u64) {}
+    fn retained(_id: u64) {}
+}
+
+@derive(Copy, Eq)
+priv enum EditPhase { Edit, Write(EditorButton), Follow, ReadBack }
+
+priv struct EditRequest {
+    phase: EditPhase
+    target: str
+    path: str
+    shell: VisitShell
+}
+
+@derive(Copy, Eq)
+priv enum EditorState { Ready, Uncertain, Denied, Detached }
+
+/// No token, draft or returned markup is kept across requests.
+priv struct FrameEditor {
+    root: u64
+    serial: u64 = 0
+    pending: Option<EditRequest> = .None
+    state: EditorState = .Ready
+}
+
+priv fn editor_path(origin: str, path: str, root: EditorRoot) -> bool {
+    !path.contains("?") && destination(origin, path, root.shell)
+}
+
+priv fn valid_editor(root: EditorRoot) -> bool {
+    if root.target.is_empty() || root.target.len() > 128 { return false }
+    for i in 0..root.target.len() {
+        let c = root.target.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '_' && c != '-' { return false }
+    }
+    editor_path(root.shell.origin, root.readback, root)
+}
+
+priv fn frame_action(root: EditorRoot, action: VisitLink, method: str) -> bool {
+    action.method.eq_ignore_ascii_case(method) && !action.opt_out && !action.download && !action.modified &&
+        (action.target.is_empty() || action.target.eq_ignore_ascii_case("_self")) &&
+        editor_path(action.origin, action.path, root) && valid_editor(root)
+}
+
+priv fn accepts_submission(root: EditorRoot, form: Submission) -> bool {
+    if !frame_action(root, form.action, "POST") ||
+       !form.encoding.eq_ignore_ascii_case("application/x-www-form-urlencoded") { return false }
+    if form.button == .Save {
+        if form.action.path != root.save || form.fields.len() != 3 { return false }
+        if !form.fields.any({ p => p.0 == "title" }) || !form.fields.any({ p => p.0 == "body" }) { return false }
+    } else {
+        let .Some(change) = root.transition else { return false }
+        if change.0 != form.button || change.1 != form.action.path || change.1 == root.save ||
+           form.fields.len() != 1 { return false }
+    }
+    form.fields.any({ p => p.0 == "token" && !p.1.is_empty() })
+}
+
+priv fn can_start(state: FrameEditor) -> bool {
+    state.state == .Ready && (state.pending is .None || (state.pending is .Some(req) && req.phase == .Edit))
+}
+
+priv fn cancel_edit_link(mut state: FrameEditor) needs { FormHost } {
+    if state.pending is .Some(req) && req.phase == .Edit {
+        state.pending = .None
+        FormHost.cancel_read(EditTicket { root: state.root, serial: state.serial })
+    }
+}
+
+priv fn begin_edit(mut state: FrameEditor, root: EditorRoot, phase: EditPhase, path: str) -> EditTicket needs { FormHost } {
+    cancel_edit_link(mut state)
+    state.serial += 1
+    state.pending = .Some(EditRequest { phase, path: path.clone(), target: root.target.clone(), shell: root.shell.clone() })
+    EditTicket { root: state.root, serial: state.serial }
+}
+
+priv fn navigate_editor(mut state: FrameEditor, path: str) -> EditResult needs { FormHost } {
+    state.state = .Detached
+    FormHost.navigate(path)
+    .Navigate
+}
+
+priv fn get_editor(mut state: FrameEditor, root: EditorRoot, phase: EditPhase, path: str) -> EditResult needs { FormHost } {
+    let ticket = begin_edit(mut state, root, phase, path)
+    if FormHost.get(ticket, path, root.target) { return .Read(ticket) }
+    state.pending = .None
+    if phase == .Edit { return .Native }
+    if phase == .Follow { FormHost.busy(state.root, false) }
+    navigate_editor(mut state, path)
+}
+
+priv fn edit_link(mut state: FrameEditor, link: VisitLink, target: str) -> EditResult needs { FormHost } {
+    let root = FormHost.current() ?? return .Native
+    if target != root.target || !frame_action(root, link, "GET") {
+        if !link.modified && !link.download && (link.target.is_empty() || link.target.eq_ignore_ascii_case("_self")) {
+            cancel_edit_link(mut state)
+        }
+        return .Native
+    }
+    if state.root != root.id || !can_start(state) { return .Blocked }
+    get_editor(mut state, root, .Edit, link.path)
+}
+
+priv fn mark_uncertain(mut state: FrameEditor) -> EditResult needs { FormHost } {
+    state.state = .Uncertain
+    FormHost.busy(state.root, false)
+    FormHost.uncertain(state.root)
+    .Uncertain
+}
+
+/// NotSent is the only transport failure that can safely use native POST.
+priv fn submit_edit(mut state: FrameEditor, form: Submission) -> EditResult needs { FormHost } {
+    if !can_start(state) { return .Blocked }
+    let root = FormHost.current() ?? return .Native
+    if state.root != root.id { return .Blocked }
+    if !accepts_submission(root, form) {
+        cancel_edit_link(mut state)
+        return .Native
+    }
+    let ticket = begin_edit(mut state, root, .Write(form.button), form.action.path)
+    FormHost.busy(state.root, true)
+    let result = FormHost.post(ticket, form, root.target)
+    if result == .Sent { return .Write(ticket) }
+    state.pending = .None
+    if result == .Uncertain { return mark_uncertain(mut state) }
+    FormHost.busy(state.root, false)
+    .Native
+}
+
+priv fn read_back(mut state: FrameEditor) -> EditResult needs { FormHost } {
+    if state.state != .Uncertain || state.pending is .Some { return .Blocked }
+    let root = FormHost.current() ?? return .Blocked
+    if state.root != root.id || !valid_editor(root) { return .Blocked }
+    get_editor(mut state, root, .ReadBack, root.readback)
+}
+
+priv fn detach_editor(mut state: FrameEditor) needs { FormHost } {
+    state.state = .Detached
+    let .Some(req) = std.mem.replace(mut state.pending, .None) else { return }
+    if !(req.phase is .Write(_)) {
+        FormHost.cancel_read(EditTicket { root: state.root, serial: state.serial })
+    }
+    if req.phase is .Write(_) || req.phase == .Follow { FormHost.busy(state.root, false) }
+}
+
+priv fn editor_region(req: EditRequest, root: EditorRoot, reply: EditorReply) -> bool {
+    req.shell == root.shell && reply.revision == req.shell.revision &&
+        (reply.media.eq_ignore_ascii_case("text/html") || reply.media.eq_ignore_ascii_case("text/html; charset=utf-8")) &&
+        reply.candidate is .Inert(key) && key == req.target
+}
+
+priv fn finish_write(mut state: FrameEditor, ticket: EditTicket, root: EditorRoot,
+                    req: EditRequest, page: EditorReply) -> EditResult needs { FormHost } {
+    if page.status == 303 && page.location is .Some(path) && editor_path(page.origin, path, root) {
+        return get_editor(mut state, root, .Follow, path)
+    }
+    if page.status != 422 { return mark_uncertain(mut state) }
+    FormHost.busy(state.root, false)
+    if req.phase == .Write(.Save) && editor_region(req, root, page) &&
+       page.invalid is .Some(field) && (field == "title" || field == "body") &&
+       FormHost.install(ticket, req.target) {
+        FormHost.correct(state.root, field)
+        return .Corrected
+    }
+    FormHost.retained(state.root)
+    .Retained
+}
+
+priv fn finish_edit(mut state: FrameEditor, ticket: EditTicket, reply: Option<EditorReply>) -> EditResult needs { FormHost } {
+    if ticket.root != state.root || ticket.serial != state.serial { return .Discard }
+    let .Some(req) = std.mem.replace(mut state.pending, .None) else { return .Discard }
+    let .Some(root) = FormHost.current() else {
+        state.state = .Detached
+        return .Discard
+    }
+    if root.id != state.root || root.target != req.target || root.shell.origin != req.shell.origin {
+        state.state = .Detached
+        return .Discard
+    }
+
+    if reply is .Some(page) && page.origin == root.shell.origin && page.path == req.path {
+        if page.status == 401 || page.status == 403 || page.status == 404 {
+            state.state = .Denied
+            if req.phase is .Write(_) || req.phase == .Follow { FormHost.busy(state.root, false) }
+            FormHost.clear(state.root)
+            return .Denied
+        }
+        if req.phase is .Write(_) { return finish_write(mut state, ticket, root, req, page) }
+        if page.status == 200 && editor_region(req, root, page) {
+            if req.phase == .Follow { FormHost.busy(state.root, false) }
+            if FormHost.install(ticket, req.target) {
+                state.state = .Ready
+                return .Installed
+            }
+            return navigate_editor(mut state, req.path)
+        }
+    }
+    if req.phase is .Write(_) { return mark_uncertain(mut state) }
+    if req.phase == .Follow { FormHost.busy(state.root, false) }
+    navigate_editor(mut state, req.path)
+}

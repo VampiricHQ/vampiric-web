@@ -127,6 +127,8 @@ On December 27 the [portable client](../framework/client/README.md) shared Journ
 
 ## H07 Edit in place and preserve rejected input
 
+**In progress** · The [frame editor](../framework/client/FORMS.md) uses the H06 visit policy. Fourteen native tests include reversed reads, 422 corrections, duplicate submits, busy controls, access changes and uncertain writes. Four run in the VM too. The default host leaves forms alone. Verifying persisted writes in a browser still needs a mounted editor and H06 integration.
+
 **Requires** H04 H06
 
 **Files** `framework/client/{forms,forms_tests}.blood`, `framework/journal/app/views/posts.blood`, `framework/test/browser/frame_form_tests.blood`.
