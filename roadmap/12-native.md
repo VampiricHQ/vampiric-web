@@ -58,6 +58,8 @@ and an empty tool search path. Physical arm64 hardware remains unverified.
 
 ## N03 Share a typed reader between HTML and a native window
 
+- [x] [The desktop reader](../framework/vamp/NATIVE.md) launched on Wayland and cleared the selected post after withdrawal. The [live test](../framework/test/native_reader_tests.blood) also edited one capability-free display rule, verified both HTTP formats, blocked a client import of the server model and exercised keyboard focus, scroll and window shutdown.
+
 **Requires** N01 W03
 
 **Files** `framework/vamp/generate/client.blood`, `framework/vamp/templates/client/`, `framework/test/native_reader_tests.blood`, generated `shared/` and `clients/desktop/`
