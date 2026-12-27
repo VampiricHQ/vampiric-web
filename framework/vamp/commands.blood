@@ -214,6 +214,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                     return .Tool(ToolRequest { name: name.clone(), options: .{}, target })
                 }
                 let package_release = false
+                let release_target: Option<str> = .None
                 let options = if name == "test" {
                     cli.parse<TestOptions>(args)?
                 } else if name == "ci" {
@@ -225,6 +226,11 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                 } else if name == "build" {
                     let build = cli.parse<BuildOptions>(args)?
                     package_release = build.release
+                    if build.target is .Some(name) && (!build.release || !server_bundle(name)) {
+                        return .Print(usage_error("build", code: "VAMP_UNKNOWN_TARGET",
+                            message: "Use --release --target linux-x64 or linux-arm64.", next: "vamp help build"))
+                    }
+                    release_target = build.target
                     TestOptions { limit: build.limit, verbose: build.verbose }
                 } else if name == "lint" {
                     let report = cli.parse<ReportOptions>(args)?
@@ -245,7 +251,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                 if options.failed && (options.list || options.path is .Some(_) || options.filter is .Some(_)) {
                     return .Print(usage_error(name, code: "VAMP_INVALID_ARGUMENT", message: "Use --failed alone.", next: "vamp help test"))
                 }
-                .Tool(ToolRequest { name: name.clone(), options, package_release })
+                .Tool(ToolRequest { name: name.clone(), options, package_release, target: release_target })
             },
         }
     } catch {

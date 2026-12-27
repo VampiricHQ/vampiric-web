@@ -152,3 +152,53 @@ VAMP_TEST_SODIUM=1 blood test --engine native test/encrypted_provider_tests.bloo
 To opt in, add this package as an application workspace member with `vamp_web` available. Grant the direct `vamp_sodium` dependency `caps: [.Fs, .Random]` and `allow_ffi: true`. Relock using Blood 0.0.24. At the application boundary provide `std.sys.SystemFs`, `std.sys.Random.Live` and `vamp_sodium.Sodium`, then `vamp_sodium.LocalFields(directory, active_version)` inside that scope. The default framework workspace and generated apps have no sodium grant. Supply a trusted absolute directory outside the checkout and releases. Provision independent 32-byte binary keys as `1.key`, `2.key` and so on using your approved secrets system. Limit access to the service account. Keep prior versions available until all data and retained backups can be recovered. Review [key lifecycle and access controls](https://cheatsheetseries.owasp.org/cheatsheets/Key_Management_Cheat_Sheet.html) before deployment. The local adapter reads a file per operation and does not promise locked memory or secure erasure.
 
 For existing rows, ship nullable encrypted and key-version columns and a persisted checkpoint first. The example in `journal/test/encrypted_field_tests.blood` demonstrates a `FieldArchive` adapter over SQLite. Use `protect_batch(limit)` with 1 to 100 records per call. Compare the source revision and previous checkpoint, write only an empty destination, read it back, verify against the source and advance the checkpoint within one transaction per record. Stop on conflicts, reload the checkpoint and resume. Coordinate concurrent writers so no legacy-only writes occur behind that checkpoint. Check coverage before switching readers. Plaintext removal requires a separate reviewed migration.
+## Build the same Linux server for two CPUs
+
+From a generated app on Linux, choose a new package version for each release.
+Use the same source files and frozen lockfile for both builds. Blood 0.0.24,
+LLVM inspection tools and a suitable GNU linker and sysroot for each target
+must already be installed. A local cross compiler can be selected with
+`BLOOD_CC` or through the toolchain on PATH.
+
+```console
+vamp doctor --target linux-x64 --json
+vamp doctor --target linux-arm64 --json
+vamp build --release --target linux-x64 --json
+vamp build --release --target linux-arm64 --json
+```
+
+Each target has its own build slot and staging directory. The published
+directories are `tmp/releases/VERSION/linux-x64/` and
+`tmp/releases/VERSION/linux-arm64/`. Copy one complete directory for the
+matching machine. The source revision is a deterministic digest of the staged
+Blood source and lockfile. It includes vendored framework code and local edits.
+Both manifests must agree on that digest, dependency lock, application version,
+schema and immutable assets. A digest-checked read-only asset pool uses local
+hard links. No symlink into the application tree is required after relocation.
+
+`release.json` records the binary digest, CPU and generic tuning profile, ABI, GNU loader, imported
+libraries and highest required glibc symbol version. The build inspects the
+ELF header and runtime dependencies before publishing. Keep the existing x64
+container recipe for x64 only. Unavailable linkers or a mismatched sibling
+manifest leave existing bundles in place. Fix the indicated target and retry,
+or increment the package version for changed inputs.
+
+**Build and execution are separate.** The manifest reports `built` and
+`execution: unverified`. On the destination host, run the binary's
+`db migrate --database /private/path.sqlite3` explicitly before starting its
+server. Rehearse both public readers, health and readiness, a missing database,
+the fingerprinted stylesheet and a graceful restart. Save the runtime result
+separately with the exact binary digest.
+
+The local cross-target test uses Linux x64 and an emulated GNU/Linux arm64
+guest. With the arm64 cross toolchain configured on PATH, an absolute arm64
+sysroot in `VAMP_TEST_ARM64_SYSROOT` and `/usr/bin/qemu-aarch64-static`
+available, run `blood test --engine native test/target_release_tests.blood`
+from `framework/`. Each server runs from its own relocated bundle with an
+empty tool search path and a private database. Emulation leaves physical
+arm64 host verification outstanding. No remote deployment is performed.
+
+The local rehearsal uses Blood 0.0.24 with `BLOOD_CPU=generic`, Clang 23,
+glibc 2.44 for both architectures and QEMU user mode 11.1.3. The manifest
+records symbol requirements from each linked executable, which can be lower
+than the build system's installed glibc version.

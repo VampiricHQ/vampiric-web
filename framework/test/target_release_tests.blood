@@ -1,0 +1,125 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct RuntimeFacts {
+    cpu: str, abi: str, glibc: str, libraries: Vec<str>, loader: str, build: str, execution: str,
+}
+
+@derive(std.Json)
+priv struct ServerBundle {
+    target: str, revision: str, lock: str, schema: i64, assets: str,
+    files: Vec<ShippedFile>, runtime: RuntimeFacts,
+}
+
+priv fn guest_command(root: str, sysroot: str, args: [str]) -> std.sys.Command {
+    let binary = "$root/bin/garden"
+    if sysroot.is_empty() { return release_process(binary, root, args) }
+    let argv: Vec<str> = ["-L", sysroot.clone(), binary]
+    for arg in args { argv.push(arg.clone()) }
+    release_process("/usr/bin/qemu-aarch64-static", root, argv)
+}
+
+priv fn verify_guest(root: str, db: str, sysroot: str, css: str) -> Vec<str>
+    needs { std.sys.Process, std.r#test.Asserts, std.sys.Clock, std.sys.Fs, http.Client }
+    fails { std.sys.IoError, std.os.Errno, std.json.Bad, sql.Error, http.ClientError } {
+    let disabled = guest_command(root, sysroot, ["server", "--port", "0", "--database", "$root/bin/garden/missing.sqlite3"])
+    let failure = std.sys.Process.run_status(disabled)?
+    assert failure.status == .Code(1) && !failure.stdout.contains("\"event\":\"ready\"")
+    let migrate = guest_command(root, sysroot, ["db", "migrate", "--database", db.clone()])
+    let applied = std.sys.Process.run_status(migrate)?
+    std.r#test.assert_eq(applied.stderr, applied.status, .Code(0))
+    provide { sql.sqlite.Open(db, .{}) } {
+        let _ = sql"INSERT INTO posts(title,body,published) VALUES ('One garden','Visible to readers',1),('Hidden','Private',0)".exec()?
+    }
+    let responses: Vec<str> = []
+    for attempt in 0..2u64 {
+        let serve = guest_command(root, sysroot, ["server", "--port", "0", "--database", db.clone()])
+        let child = std.sys.spawn_io(serve, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+        defer child.abort()
+        let port = ready_port(mut child, 30_000_000_000)?
+        let _ = fetch(port, "/up", 200)?
+        let _ = fetch(port, "/ready", 200)?
+        let list = fetch(port, "/posts", 200)?
+        let post = fetch(port, "/posts/1", 200)?
+        let _ = fetch(port, "/posts/2", 404)?
+        let style = fetch(port, css, 200)?
+        assert list.contains(css) && list.contains("One garden") && !list.contains("Hidden")
+        assert post.contains("Visible to readers") && !style.is_empty()
+        if attempt == 0 {
+            responses = [list.clone(), post.clone(), style.clone()]
+        } else {
+            assert responses == [list.clone(), post.clone(), style.clone()]
+            provide { sql.sqlite.Open(db, .{}) } {
+                let _ = sql"ALTER TABLE posts RENAME TO disabled_posts".exec()?
+            }
+            let _ = fetch(port, "/ready", 503)?
+            let _ = fetch(port, "/up", 200)?
+        }
+        stop(mut child)?
+    }
+    responses
+}
+
+@timeout(ms: 3_600_000)
+test "one locked app ships separate native and emulated Linux server bundles with identical reader responses" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        let sysroot = std.sys.Env.var("VAMP_TEST_ARM64_SYSROOT") ?? ""
+        if std.os.target() != .Linux || std.os.host_arch() != .Some(.X86_64) || sysroot.is_empty() {
+            std.r#test.skip("set VAMP_TEST_ARM64_SYSROOT on Linux x64 with a cross linker and qemu-aarch64-static")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        let app = temp.join("garden")?
+        let web = std.sys.Fs.resolve("web")?
+        build_example("vamp.main", bin, "multi-release")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "garden", "--local", web.clone()])?
+        let _ = scaffold_ok(bin, app, ["generate", "scaffold", "Post", "title:str", "body:str", "published:bool=false"])?
+        let model = "$app/app/models/post.blood"
+        let before = std.sys.Fs.read_text(model)?
+        let after = before.replace("sql\"1 = 0\"", "sql\"published = 1\"")
+        assert after != before
+        std.sys.write_text(model, after)?
+        for target in ["linux-x64", "linux-arm64"] {
+            let output = scaffold_ok(bin, app, ["build", "--release", "--target", target.clone(), "--json"])?
+            assert output.contains("tmp/releases/0.0.1/$target/bin/garden")
+            assert !output.contains(app) && !output.contains(sysroot)
+        }
+        let folder = "$app/tmp/releases/0.0.1"
+        let host = std.json.decode<ServerBundle>(std.sys.Fs.read_text("$folder/linux-x64/release.json")?)?
+        let arm = std.json.decode<ServerBundle>(std.sys.Fs.read_text("$folder/linux-arm64/release.json")?)?
+        assert host.revision.len() == 64 && host.revision == arm.revision && host.lock == arm.lock
+        assert host.assets == arm.assets && host.schema == arm.schema && arm.schema == 1
+        assert host.target == "linux-x64" && host.runtime.cpu == "x86_64" && host.runtime.abi == "gnu"
+        assert arm.target == "linux-arm64" && arm.runtime.cpu == "aarch64" && arm.runtime.abi == "gnu"
+        assert arm.runtime.loader != host.runtime.loader && !arm.runtime.glibc.is_empty()
+        assert host.runtime.build == "built" && arm.runtime.build == "built"
+        assert host.runtime.execution == "unverified" && arm.runtime.execution == "unverified"
+        let css = ""
+        for row in host.files {
+            if row.path.ends_with(".css") {
+                css = row.path.strip_prefix("public")?.clone()
+                let first = std.sys.Fs.lstat("$folder/linux-x64/${row.path}")?
+                let second = std.sys.Fs.lstat("$folder/linux-arm64/${row.path}")?
+                assert first.inode == second.inode && (first.mode & 146) == 0
+            }
+        }
+        assert css.starts_with("/assets/")
+        std.sys.Fs.remove("$app/public/assets/vamp.css")?
+        let failed = app_invoke(bin, app, ["build", "--release", "--target", "linux-arm64", "--json"])?
+        assert failed.status == .Code(1) && failed.stdout.contains("linux-arm64")
+        let native = temp.join("native")?
+        let guest = temp.join("guest")?
+        std.sys.Fs.rename("$folder/linux-x64", native)?
+        std.sys.Fs.rename("$folder/linux-arm64", guest)?
+        assert !std.sys.Fs.exists("$native/main.blood")? && !std.sys.Fs.exists("$guest/package.lock")?
+        let first = verify_guest(native, temp.join("native.sqlite3")?, "", css)?
+        let second = verify_guest(guest, temp.join("guest.sqlite3")?, sysroot, css)?
+        assert first == second
+    }
+}
