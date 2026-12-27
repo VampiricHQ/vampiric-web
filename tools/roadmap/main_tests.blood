@@ -1,0 +1,80 @@
+namespace roadmap
+
+fn sample(id: str, deps: str) -> str {
+    "\n## $id Sample\n\n**Requires** $deps\n**Files** main.blood\n1. Test\n2. Build\n**Verify** blood test\n**Stop** Done\n"
+}
+
+fn fixture() -> Vec<Task> fails { Problem } {
+    let tasks = []
+    add_chapter(mut tasks, sample("S02", "S01 J01"))?
+    add_chapter(mut tasks, sample("S01", "F01"))?
+    add_chapter(mut tasks, sample("J01", "F01"))?
+    add_chapter(mut tasks, sample("F01", "none"))?
+    tasks
+}
+
+test "load numbered Markdown chapters and ignore reference guides" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.create_dir("roadmap")?
+        std.sys.write_text("roadmap/01-first.md", sample("F01", "none"))?
+        std.sys.write_text("roadmap/02-next.md", sample("C01", "F01").replace("\n", "\r\n"))?
+        std.sys.write_text("roadmap/CLI.md", "## Unnumbered heading")?
+        let tasks = load()?
+        assert render(tasks, ["--check"])?.starts_with("2 tasks,")
+        assert render(tasks, ["--list"])? == "F01 Sample  [start]\nC01 Sample  [F01]"
+    }
+}
+
+test "one brief includes prerequisite titles but no other tasks" {
+    let output = render(fixture()?, ["S02"])?
+    assert output.count("\n## ") == 1
+    assert output.contains("S01 Sample")
+    assert output.contains("J01 Sample")
+    assert !output.contains("F01 Sample")
+    assert output.contains("**Verify** blood test")
+}
+
+test "the goal path omits unrelated branches" {
+    let tasks = fixture()?
+    assert build_order(tasks)? == ["F01", "S01", "J01", "S02"]
+    assert render(tasks, ["--path", "S01"])? == "F01 Sample  [start]\nS01 Sample  [F01]"
+    assert render(tasks, ["--path", "S02"])? == render(tasks, ["--list"])?
+}
+
+test "ready needs all prerequisites and respects completed work" {
+    let tasks = fixture()?
+    assert render(tasks, ["--ready"])? == "F01 Sample  [start]"
+    assert render(tasks, ["--ready", "F01", "S01"])? == "J01 Sample  [F01]"
+    assert render(tasks, ["--ready", "F01", "J01", "S01"])? == "S02 Sample  [S01, J01]"
+    assert render(tasks, ["--ready", "F01", "J01", "S01", "S02"])? == ""
+}
+
+test "reject unknown goals and inconsistent completion history" {
+    let tasks = fixture()?
+    let cases: Vec<Vec<str>> = [["X01"], ["--path"], ["--path", "X01"], ["--ready", "S02"], ["--check", "F01"]]
+    for args in cases {
+        assert (render(tasks, args) ?? "rejected") == "rejected"
+    }
+}
+
+fn validate(text: str) -> bool fails { Problem } {
+    let tasks = []
+    add_chapter(mut tasks, text)?
+    let _ = build_order(tasks)?
+    true
+}
+
+test "bad headings, incomplete steps and missing fields fail validation" {
+    let first = sample("F01", "none")
+    assert validate(first)?
+    assert !(validate(first.replace("2. Build", "3. Build")) ?? false)
+    assert !(validate(first.replace("**Files**", "Target")) ?? false)
+    assert !(validate(first.replace("F01", "foo")) ?? false)
+}
+
+test "duplicate tasks, missing dependencies and cycles fail validation" {
+    let first = sample("F01", "none")
+    assert !(validate("$first$first") ?? false)
+    assert !(validate("$first${sample("A01", "X01")}") ?? false)
+    assert !(validate("$first${sample("A01", "B01")}${sample("B01", "A01")}") ?? false)
+}

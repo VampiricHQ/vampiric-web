@@ -53,4 +53,4 @@ Blood [compiles to native code without a garbage collector](https://github.com/a
 
 Faster checks and clearer compiler errors might also save an AI agent time and retries. Explicit types may cost more tokens to write. We’ll measure accuracy, token use and time to a passing change on the same tasks.
 
-[Benchmark plan](BENCHMARKS.md) · [Proposed workflow](DESIGN.md)
+[Parallel HTTP and realtime experiments](roadmap/04-server.md) · [Metaprogramming plan](roadmap/03-generation.md#g08-make-compile-time-generation-inspectable) · [Benchmark plan](BENCHMARKS.md) · [Proposed workflow](DESIGN.md)

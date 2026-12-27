@@ -4,7 +4,7 @@
 
 ## Web frameworks
 
-Use Night Journal as the shared application for Vampiric Web in Blood, Ruby on Rails, Express, Spring Boot, Laravel, Go with net/http, Rust with Axum, Django, Next.js and Phoenix in Elixir. Record versions, compiler flags and dependencies. Match the response contract, fixtures, database, warmup, concurrency and hardware. Test correctness before timing anything.
+Use Night Journal as the shared application. Build the app, benchmark harness and scoring tools in Blood. Compare external results for Rails and other frameworks only when their published methodology matches the response contract, fixtures, database, warmup, concurrency and hardware. Record versions, compiler flags and dependencies. Test correctness before timing anything.
 
 - Check that a draft stays off the list and returns the same response as a missing ID. Publish it and withdraw it again. Verify response bodies as well as status codes.
 - Measure the client experience in a fixed browser with the same viewport, device profile and network settings. Record bytes transferred and time until the post text appears. Report cold and warm cache visits separately.
@@ -12,6 +12,8 @@ Use Night Journal as the shared application for Vampiric Web in Blood, Ruby on R
 - Publish the harness, raw observations and hardware configuration before drawing conclusions.
 
 ## AI efficiency and accuracy
+
+The [evaluation and showcase plan](roadmap/10-proof.md) specifies the fixtures, failure cases, scoring checks and a public walkthrough. Compare ordinary repository search with [focused app context](roadmap/09-agents.md) on the same task and starter. Publish a trace only after review. Keep illustrative transcripts separate from recorded results.
 
 Inspired by [Agents on Rails](https://rubyonrails.org/ai), use working application tasks. Start with adding the publication rule, renaming a field and preserving a form after a failed save. Keep acceptance tests independent from the implementation.
 
