@@ -1,0 +1,50 @@
+namespace vamp_test
+
+@timeout(ms: 1800000)
+test "a second independent app between CI runs has its own policy and stable parallel failures" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "ci-app")?
+        let web = std.sys.Fs.resolve("web")?
+        let root = temp.join("tiny_journal")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "tiny_journal", "--local", web.clone()])?
+        let _ = scaffold_ok(bin, root, ["generate", "scaffold", "Page", "heading:str", "rank:i64", "active:bool"])?
+        assert !std.sys.Fs.exists("$root/app/models/post.blood")?
+        let path = "$root/app/models/page.blood"
+        let closed = std.sys.Fs.read_text(path)?
+        let public = closed.replace("sql\"1 = 0\"", "sql\"active = 1\"")
+        assert public != closed
+        std.sys.write_text(path, public)?
+        let tests = "$root/test/pages_tests.blood"
+        let independent = scaffold_fixture("pages")?
+        std.sys.write_text(tests, independent)?
+        let lock = std.sys.Fs.read_text("$root/package.lock")?
+        let result = scaffold_ok(bin, root, ["ci", "--parallel", "2", "--json"])?
+        assert result.contains("\"workers\":2") && result.contains("\"steps\":[\"doctor\",\"check\",\"lint\",\"test\",\"build\"]")
+        assert result.contains("Page scope is independent") && result.contains("\"failed\":0")
+        assert std.sys.Fs.read_text("$root/package.lock")? == lock
+        assert std.sys.Fs.exists("$root/tmp/bin/tiny_journal")?
+        let sentinel = "test \"newly introduced regression\" {\n    assert false\n}\n"
+        std.sys.write_text(tests, "${independent}\n${sentinel}")?
+        let first = ""
+        for workers in ["1", "2"] {
+            let run = app_invoke(bin, root, ["test", "--parallel", workers.clone(), "--json"])?
+            std.r#test.assert_eq(run.stdout, run.status, .Code(1))
+            assert run.stdout.contains("VAMP_TEST_FAILED") && run.stdout.contains("newly introduced regression")
+            if first.is_empty() { first = run.stdout.clone() } else { assert first == run.stdout }
+        }
+        std.sys.write_text(tests, independent)?
+        let _ = scaffold_ok(bin, root, ["test", "--parallel", "1"])?
+        assert !std.sys.Fs.exists("$root/tmp/development.sqlite3")?
+        assert !std.sys.Fs.exists("$root/tmp/test.sqlite3")?
+        assert !std.sys.Fs.exists("$root/:memory:")?
+        let absent = app_invoke(bin, root, ["test", "test/not_installed.blood", "--json"])?
+        assert absent.status == .Code(1)
+        std.sys.Fs.remove("$root/package.lock")?
+        let unlocked = app_invoke(bin, root, ["ci", "--json"])?
+        assert unlocked.status == .Code(1) && unlocked.stdout.contains("VAMP_LOCK")
+        assert !std.sys.Fs.exists("$root/package.lock")?
+    }
+}
