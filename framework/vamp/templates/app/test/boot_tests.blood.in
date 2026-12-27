@@ -20,3 +20,14 @@ test "registered migrations can run twice in a fresh in-memory database" {
         assert schema_ready()?
     }
 }
+
+test "request middleware and startup order are declared without opening persistent storage" {
+    let info = app_metadata(.None)?
+    assert info.middleware.len() == 4 && info.middleware[0].name == "request_id"
+    assert info.initializers[0].name == "database"
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        let unknown = http.call(.Get, "/missing")
+        assert unknown.status == 404
+        assert unknown.headers.contains("X-Request-ID:") && unknown.headers.contains("X-Content-Type-Options: nosniff")
+    }
+}

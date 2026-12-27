@@ -52,6 +52,8 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 ## W04 Add named resources and ordered middleware
 
+- [x] Verified [route expansion](../framework/web/routing_tests.blood), [middleware order and cleanup](../framework/web/middleware_tests.blood), real listener and worker dispatch, and a fresh app with four passing boot tests. Inspect both ordered lists with the [CLI](../framework/vamp/README.md).
+
 **Requires** G09
 
 **Files** `framework/web/{routing,middleware,routing_tests}.blood`, `framework/vamp/{commands,inspect}.blood`, `framework/vamp/generate/register.blood`, `framework/journal/config/{routes,app}.blood`.
