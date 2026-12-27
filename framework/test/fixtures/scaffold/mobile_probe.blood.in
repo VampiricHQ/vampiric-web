@@ -31,7 +31,8 @@ priv fn exercise(port: u16) -> u8 needs { vamp_mobile_http.ReaderHttp, std.sys.S
     if index.client.reader.phase != .List || index.client.reader.rows.len() != 1 { return 22 }
     let row = index.client.reader.rows[0]
     if row.title != "First snow" || row.body != "By morning" { return 23 }
-    let selected = detail.client.open(.Some(row.id)) ?? return 24
+    let id = row.id
+    let selected = detail.client.open(.Some(id)) ?? return 24
     let next = std.tasks.CancelSource.new()
     defer next.close()
     let visible = vamp_mobile_http.read_with_cancel(port, detail.client, selected, next.token()) ?? return 25
@@ -39,7 +40,7 @@ priv fn exercise(port: u16) -> u8 needs { vamp_mobile_http.ReaderHttp, std.sys.S
     if detail.client.reader.phase != .Detail || detail.client.reader.rows[0].body != row.body { return 26 }
 
     // Delay the successful refresh in the test harness until after suspension.
-    let refresh = detail.client.open(.Some(row.id)) ?? return 30
+    let refresh = detail.client.open(.Some(id)) ?? return 30
     next.cancel()
     if vamp_mobile_http.read_with_cancel(port, detail.client, refresh, next.token()) is .Some { return 36 }
     let delayed = vamp_mobile_http.ReaderHttp.get(detail.client, refresh) ?? return 31
@@ -61,6 +62,16 @@ priv fn exercise(port: u16) -> u8 needs { vamp_mobile_http.ReaderHttp, std.sys.S
     let result = vamp_mobile_http.ReaderHttp.get(index.client, again) ?? return 45
     index.accept(result.ticket(), result.status(), result.body())
     if index.client.reader.phase != .Empty || !index.client.reader.rows.is_empty() { return 46 }
+
+    // Replay the previously accepted responses with only the title changed.
+    // Each screen must apply the shared display rule even on a fresh HTTP 200.
+    let list_check = index.client.open(.None) ?? return 50
+    let detail_check = detail.client.open(.Some(id)) ?? return 51
+    index.accept(list_check.ticket, 200, public.body().replace("First snow", "Muted"))
+    detail.accept(detail_check.ticket, 200, visible.body().replace("First snow", "Muted"))
+    if index.client.reader.phase != .Retry || !index.client.reader.rows.is_empty() { return 52 }
+    if detail.client.reader.phase != .Retry || !detail.client.reader.rows.is_empty() { return 53 }
+
     index.sign_out()
     detail.sign_out()
     if index.resume() is .Some || detail.resume() is .Some { return 47 }
