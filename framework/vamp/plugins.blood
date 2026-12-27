@@ -1,0 +1,71 @@
+namespace vamp
+
+priv struct PluginRequest { slug: str = "", name: str = "", invoke: bool = false }
+
+priv fn plugin_command() -> Command {
+    Command { handler: .Plugin, info: CommandInfo {
+        path: "plugin", usage: "vamp plugin [SLUG [COMMAND]]", requires_app: true,
+        arguments: ["[SLUG]", "[COMMAND]"], description: "Inspect a registered plugin or run its pure summary.",
+        examples: ["vamp plugin --json", "vamp plugin reports summary"],
+    } }
+}
+
+priv fn plugin_action(args: Vec<str>, help: bool) -> Action {
+    if args.len() > 2 || (!args.is_empty() && !valid_slug(args[0])) ||
+        (args.len() == 2 && !valid_identifier(args[1])) {
+        return .Print(spec_error("plugin", "arguments", "Use vamp plugin reports summary"))
+    }
+    let request = PluginRequest { invoke: !help && args.len() == 2 }
+    if !args.is_empty() { request.slug = args[0].clone() }
+    if args.len() == 2 { request.name = args[1].clone() }
+    .Plugin(request)
+}
+
+priv fn plugin_info(root: str, slug: str, name: str) -> Reply needs { std.sys.Fs } fails { Diagnostic } {
+    let commands: Vec<CommandInfo> = []
+    for item in installed_plugins(root)? {
+        if !slug.is_empty() && item.slug != slug { continue }
+        let command = "plugin ${item.slug} ${item.command}"
+        let recipe = "generate ${item.slug}/${item.generator}"
+        if name.is_empty() || name == item.command {
+            commands.push(CommandInfo {
+                path: command.clone(), usage: "vamp $command", requires_app: true, examples: ["vamp $command --json"],
+                description: "Read-only app summary. Signature ${item.signature}.",
+            })
+        }
+        if name.is_empty() || name == item.generator {
+            commands.push(CommandInfo {
+                path: recipe.clone(), usage: "vamp $recipe NAME [--dry-run]", requires_app: true, mutating: true,
+                arguments: ["NAME", "[--dry-run]"], examples: ["vamp $recipe Sales --dry-run --json"],
+                description: "Generate a typed report and test from ${item.recipe}.",
+            })
+        }
+    }
+    if !slug.is_empty() && commands.is_empty() { fail plan_problem(PLUGIN_REGISTRY, "Unknown plugin operation. See vamp plugin") }
+    success("plugin", Data { commands, version: vamp_web.version() })
+}
+
+priv fn execute_plugin(request: PluginRequest) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } {
+    try {
+        let app = locate_project(std.sys.Fs.resolve(".")?)?
+        if !request.invoke { return plugin_info(app.root, request.slug, request.name)? }
+        let specs = installed_plugins(app.root)?
+        for spec in specs {
+            if spec.slug != request.slug || spec.command != request.name { continue }
+            let build = build_app(app)?
+            if !build.body.ok { return build }
+            let cmd = tool_command(app.root, "${app.root}/${build.body.data.binary}", ["plugin", std.json.encode(spec), spec.command.clone()])
+            let report = ToolRunner.run(cmd)?
+            let invalid = plan_problem(PLUGIN_REGISTRY, "Recheck the compiled plugin binding and its return type")
+            if report.status != 0 || report.stdout.len() > 4096 { fail invalid }
+            let message = std.json.decode<str>(report.stdout) ?? fail invalid
+            if message.is_empty() { fail invalid }
+            for i in 0..message.len() { if message.byte(i) < 32 || message.byte(i) == 127 { fail invalid } }
+            return success("plugin", Data { summary: message })
+        }
+        failure("plugin", plan_problem(PLUGIN_REGISTRY, "Unknown registered command. See vamp plugin"))
+    } catch {
+        std.sys.IoError { .. } => failure("plugin", plan_problem(PLUGIN_REGISTRY, "Check the local workspace")),
+        diagnostic => failure("plugin", diagnostic),
+    }
+}
