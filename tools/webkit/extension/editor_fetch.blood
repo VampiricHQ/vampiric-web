@@ -1,0 +1,143 @@
+namespace vamp_host_extension
+
+priv fn request_frame(window: u64, frame: u64, path: str, target: str, data: u64)
+    -> PostStart needs { Reader, Dom, WasmApi, Network, Page, EditorApi } {
+    let ctx = WasmApi.context(window)
+    let url = js_string(ctx, path)
+    let options = Network.object(ctx, 0, 0)
+    let headers = Network.object(ctx, 0, 0)
+    let controller = construct(ctx, c"AbortController", [])
+    let signal = wasm_object(controller, c"signal")
+    defer wasm_unref(url)
+    defer wasm_unref(options)
+    defer wasm_unref(headers)
+    defer wasm_unref(controller)
+    defer wasm_unref(signal)
+    if headers == 0 || options == 0 || signal == 0 || url == 0 { return .NotSent }
+    let op = behavior_number(window, c"vampNextEdit") + 1
+    if op > 2147483647 { return .NotSent }
+    let ok = callback(ctx, EditorApi.response_cb(), op)
+    let bad = callback(ctx, EditorApi.fail_cb(), op)
+    defer wasm_unref(ok)
+    defer wasm_unref(bad)
+    if ok == 0 || bad == 0 { return .NotSent }
+    set_string(headers, c"Vamp-Frame", target)
+    Dom.set(options, c"headers", headers)
+    Dom.set(options, c"signal", signal)
+    set_string(options, c"mode", "same-origin")
+    set_string(options, c"redirect", "manual")
+    set_string(options, c"cache", "no-store")
+    if data != 0 {
+        // URLSearchParams supplies a charset spelling the strict Journal
+        // form decoder rejects. Use the same media type as the native form.
+        set_string(headers, c"Content-Type", "application/x-www-form-urlencoded")
+        set_string(options, c"method", "POST")
+        Dom.set(options, c"body", data)
+    }
+    behavior_set(window, c"vampNextEdit", op)
+    behavior_set(frame, c"vampActive", op)
+    Dom.set(frame, c"vampEditAbort", controller)
+    let promise = method(window, c"fetch", [url, options])
+    defer wasm_unref(promise)
+    let next = method(promise, c"then", [ok, bad])
+    defer wasm_unref(next)
+    if next == 0 { return .Uncertain }
+    .Sent
+}
+
+priv fn active_editor_request(frame: u64, op: u64) -> Option<EditRequest> needs { Dom, WasmApi } {
+    if op == 0 || behavior_number(frame, c"vampActive") != op { return .None }
+    let state = edit_state(frame, behavior_number(frame, c"vampEditor"))
+    state.pending
+}
+
+priv fn complete_editor(window: u64, frame: u64, op: u64, incoming: u64, reply: Option<EditorReply>)
+    needs { Dom, WasmApi, Reader, EditorApi, BehaviorApi, Network, Page } {
+    if frame == 0 || op == 0 || behavior_number(frame, c"vampActive") != op { return }
+    let state = edit_state(frame, behavior_number(frame, c"vampEditor"))
+    let ticket = EditTicket { root: state.root, serial: state.serial }
+    provide { BrowserForms(window, frame, incoming, 0) } {
+        let _ = finish_edit(mut state, ticket, reply)
+    }
+    remember_edit(frame, state)
+}
+
+@c_fn("vamp_editor_fail")
+priv fn editor_fail(error: u64, op: u64) needs { Dom, WasmApi, Reader, EditorApi, BehaviorApi, Network, Page } {
+    let window = Dom.global(WasmApi.context(error), c"window")
+    let frame = current_frame(window)
+    defer wasm_unref(window)
+    defer wasm_unref(frame)
+    complete_editor(window, frame, op, 0, .None)
+}
+
+@c_fn("vamp_editor_response")
+priv fn editor_response(response: u64, op: u64) needs { Dom, WasmApi, Reader, EditorApi, BehaviorApi, Network, Page } {
+    let ctx = WasmApi.context(response)
+    let window = Dom.global(ctx, c"window")
+    let frame = current_frame(window)
+    defer wasm_unref(window)
+    defer wasm_unref(frame)
+    let req = active_editor_request(frame, op) ?? return
+    let status = wasm_scalar(WasmApi.property(response, c"status")) ?? 0
+    let reply = EditorReply { origin: req.shell.origin.clone(), path: req.path.clone(), status: 0 }
+    if status == 0 && string_prop(response, c"type") == "opaqueredirect" && req.phase is .Write(_) {
+        reply.opaque_redirect = true
+        complete_editor(window, frame, op, 0, .Some(reply))
+        return
+    }
+    if string_prop(response, c"url") != "${req.shell.origin}${req.path}" || status > 599 {
+        complete_editor(window, frame, op, 0, .None)
+        return
+    }
+    reply.status = status.to_u16()
+    let headers = wasm_object(response, c"headers")
+    let name = Dom.string(ctx, c"content-type")
+    defer wasm_unref(headers)
+    defer wasm_unref(name)
+    let media = take_string(method(headers, c"get", [name]))
+    let expected: u32 = if req.phase is .Write(_) { 422 } else { 200 }
+    if status == expected && (media.eq_ignore_ascii_case("text/html") || media.eq_ignore_ascii_case("text/html; charset=utf-8")) {
+        let html = method(response, c"text", [])
+        let ok = callback(ctx, EditorApi.body_cb(), op)
+        let bad = callback(ctx, EditorApi.fail_cb(), op)
+        defer wasm_unref(html)
+        defer wasm_unref(ok)
+        defer wasm_unref(bad)
+        let next = method(html, c"then", [ok, bad])
+        defer wasm_unref(next)
+        if next != 0 { return }
+    }
+    complete_editor(window, frame, op, 0, .Some(reply))
+}
+
+@c_fn("vamp_editor_body")
+priv fn editor_body(html: u64, op: u64) needs { Dom, WasmApi, Reader, EditorApi, BehaviorApi, Network, Page } {
+    let ctx = WasmApi.context(html)
+    let window = Dom.global(ctx, c"window")
+    let frame = current_frame(window)
+    defer wasm_unref(window)
+    defer wasm_unref(frame)
+    let req = active_editor_request(frame, op) ?? return
+    let parser = construct(ctx, c"DOMParser", [])
+    let mime = Dom.string(ctx, c"text/html")
+    let doc = method(parser, c"parseFromString", [html, mime])
+    defer wasm_unref(parser)
+    defer wasm_unref(mime)
+    defer wasm_unref(doc)
+    let incoming = parsed_editor(doc, take_string(read_attr(frame, c"data-vamp-read")))
+    defer wasm_unref(incoming)
+    // The response handler has checked the exact URL, media type and
+    // expected status before requesting the body.
+    let reply = EditorReply {
+        origin: req.shell.origin.clone(), path: req.path.clone(), media: "text/html",
+        status: if req.phase is .Write(_) { 422 } else { 200 }, revision: req.shell.revision.clone(),
+    }
+    if incoming != 0 {
+        reply.candidate = .Inert(EDITOR_NAME)
+        let invalid = unique(incoming, c":is(input#title,textarea#body)[aria-invalid=true]")
+        defer wasm_unref(invalid)
+        if invalid != 0 { reply.invalid = .Some(string_prop(invalid, c"name")) }
+    }
+    complete_editor(window, frame, op, incoming, .Some(reply))
+}

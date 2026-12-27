@@ -163,3 +163,27 @@ The driver then leaves for a blank document and goes Back. A persisted
 return reuses the Wasm module and disconnected observer, mounts fresh
 listeners and handles another keystroke without a second HTTP request.
 The separate packaged Journal test checks ordinary form submission.
+
+## Exercise frame editing and recovery
+
+Run both tests from `framework/` with the WebKit prerequisites.
+
+```sh
+VAMP_TEST_WEBKIT=1 xvfb-run -a dbus-run-session -- blood test --engine native test/browser/frame_form_tests.blood test/browser/frame_recovery_tests.blood
+```
+
+The comparison test starts ordinary and enhanced WebKit views against
+separate Journal databases. Each withdraws a story, submits a blank
+title, corrects the draft and publishes it. The enhanced view sends two
+Enter presses in one command. Both paths must issue four POSTs and make
+exactly three database updates. The rejected save keeps the escaped
+body and focuses the title. Only the enhanced path retains the original
+header and story URL.
+
+The recovery test uses controlled HTTP replies on a loopback fixture.
+It records a save and closes the connection before sending a response.
+The editor must block another save and offer a single manual read-back.
+Next, a delayed 422 arrives after the reader and editor have been
+replaced at the same URL. The fresh draft must remain untouched.
+A final 403 must clear the protected controls and prevent reopening
+the dismissed editor on that mount.

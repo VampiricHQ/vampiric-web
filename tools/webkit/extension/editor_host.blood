@@ -1,0 +1,152 @@
+namespace vamp_host_extension
+
+// Only immutable request metadata is kept on the isolated frame wrapper.
+// A replaced frame cannot supply a matching active operation.
+@derive(std.Json)
+priv struct EditMemo {
+    serial: u64 = 0
+    origin: str = ""
+    revision: str = ""
+    path: str = ""
+    phase: str = ""
+    record: Option<str> = .None
+    uncertain: bool = false
+    denied: bool = false
+}
+
+priv fn edit_state(frame: u64, id: u64) -> FrameEditor needs { Dom, WasmApi } {
+    let state = FrameEditor { root: id }
+    let memo = std.json.decode<EditMemo>(string_prop(frame, c"vampMemo")) ?? return state
+    state.serial = memo.serial
+    if memo.uncertain { state.state = .Uncertain }
+    if memo.denied { state.state = .Denied }
+    if !memo.path.is_empty() {
+        let phase: EditPhase = match memo.phase {
+            "edit" => .Edit,
+            "follow" => .Follow,
+            "back" => .ReadBack,
+            _ => .Write(editor_action(memo.phase) ?? return state),
+        }
+        state.pending = .Some(.{
+            phase, target: EDITOR_NAME, path: memo.path.clone(), record_readback: memo.record.clone(),
+            shell: .{ origin: memo.origin.clone(), revision: memo.revision.clone(), main: "content" },
+        })
+    }
+    state
+}
+
+priv fn remember_edit(frame: u64, state: FrameEditor) needs { Dom, WasmApi, Reader } {
+    let memo = EditMemo { serial: state.serial, uncertain: state.state == .Uncertain, denied: state.state == .Denied }
+    if state.pending is .Some(req) {
+        memo.origin = req.shell.origin.clone()
+        memo.revision = req.shell.revision.clone()
+        memo.path = req.path.clone()
+        memo.record = req.record_readback.clone()
+        memo.phase = match req.phase {
+            .Edit => "edit", .Follow => "follow", .ReadBack => "back",
+            .Write(button) => match button { .Save => "save", .Publish => "publish", .Withdraw => "withdraw" },
+        }
+    } else {
+        behavior_set(frame, c"vampActive")
+        behavior_set(frame, c"vampEditAbort")
+    }
+    set_string(frame, c"vampMemo", std.json.encode(memo))
+}
+
+priv fn editor_busy(frame: u64, on: bool) needs { Dom, WasmApi, BehaviorApi } {
+    let ctx = WasmApi.context(frame)
+    let controls = behavior_nodes(frame, c"button[type=submit]")
+    let busy = Dom.string(ctx, if on { c"true" } else { c"false" })
+    let disabled = BehaviorApi.flag(ctx, if on { 1 } else { 0 })
+    defer wasm_unref(controls)
+    defer wasm_unref(busy)
+    defer wasm_unref(disabled)
+    attribute(frame, c"aria-busy", busy)
+    for i in 0..behavior_number(controls, c"length") {
+        let button = WasmApi.element(controls, i.to_u32())
+        defer wasm_unref(button)
+        if button == 0 || disabled == 0 { continue }
+        if on {
+            if take_flag(WasmApi.property(button, c"disabled")) { continue }
+            behavior_set(button, c"vampDisabled", 1)
+        } else if behavior_number(button, c"vampDisabled") == 1 {
+            behavior_set(button, c"vampDisabled")
+        } else { continue }
+        Dom.set(button, c"disabled", disabled)
+    }
+}
+
+priv fn announce_edit(frame: u64, text: str, read: bool) needs { Reader, Dom, WasmApi } {
+    let doc = wasm_object(frame, c"ownerDocument")
+    let ctx = WasmApi.context(frame)
+    let tag = Dom.string(ctx, c"p")
+    let note = method(doc, c"createElement", [tag])
+    let alert = Dom.string(ctx, c"alert")
+    defer wasm_unref(doc)
+    defer wasm_unref(tag)
+    defer wasm_unref(note)
+    defer wasm_unref(alert)
+    attribute(note, c"role", alert)
+    set_string(note, c"textContent", text)
+    if read {
+        let name = Dom.string(ctx, c"a")
+        let link = method(doc, c"createElement", [name])
+        let href = read_attr(frame, c"data-vamp-read")
+        defer wasm_unref(name)
+        defer wasm_unref(link)
+        defer wasm_unref(href)
+        attribute(link, c"href", href)
+        attribute(link, c"data-vamp-readback", href)
+        set_string(link, c"textContent", "Check saved version")
+        wasm_unref(method(note, c"append", [link]))
+    }
+    wasm_unref(method(frame, c"prepend", [note]))
+}
+
+priv layer BrowserForms(window: u64, frame: u64, incoming: u64, data: u64): FormHost
+    needs { Dom, WasmApi, Reader, EditorApi, BehaviorApi, Network, Page } {
+    fn current() -> Option<EditorRoot> { editor_root(window, frame) }
+
+    fn get(_ticket: EditTicket, path: str, target: str) -> bool {
+        request_frame(window, frame, path, target, 0) == .Sent
+    }
+    fn post(_ticket: EditTicket, form: Submission, target: str) -> PostStart {
+        if data == 0 { return .NotSent }
+        request_frame(window, frame, form.action.path, target, data)
+    }
+    fn cancel_read(_ticket: EditTicket) {
+        let controller = wasm_object(frame, c"vampEditAbort")
+        defer wasm_unref(controller)
+        wasm_unref(method(controller, c"abort", []))
+    }
+    fn busy(_id: u64, on: bool) { editor_busy(frame, on) }
+    fn install(_ticket: EditTicket, _target: str) -> bool {
+        if incoming == 0 { return false }
+        let result = method(frame, c"replaceWith", [incoming])
+        defer wasm_unref(result)
+        if result == 0 { return false }
+        start_frame_client(WasmApi.context(window))
+        true
+    }
+    fn correct(_id: u64, field: str) {
+        let selector = if field == "title" { c"input#title[aria-invalid=true]" } else { c"textarea#body[aria-invalid=true]" }
+        let invalid = unique(incoming, selector)
+        defer wasm_unref(invalid)
+        wasm_unref(method(invalid, c"focus", []))
+    }
+    fn clear(_id: u64) {
+        wasm_unref(method(frame, c"replaceChildren", []))
+        announce_edit(frame, "Editing is no longer available.", false)
+    }
+    fn navigate(path: str) {
+        let location = wasm_object(window, c"location")
+        defer wasm_unref(location)
+        set_string(location, c"href", path)
+    }
+    fn uncertain(_id: u64) {
+        announce_edit(frame, "The result is unknown. Check the saved version before trying again. ", true)
+    }
+    fn retained(_id: u64) {
+        announce_edit(frame, "The server rejected this change. Check the fields and try again.", false)
+    }
+}

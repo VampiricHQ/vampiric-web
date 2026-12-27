@@ -1,0 +1,126 @@
+namespace vamp_host_extension
+
+priv extern service EditorApi {
+    @c_symbol("vamp_editor_click") fn click_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_editor_submit") fn submit_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_editor_response") fn response_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_editor_body") fn body_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_editor_fail") fn fail_cb() -> std.ffi.CFn<u64>
+}
+
+priv fn bind_editor(ctx: u64) needs { Dom, WasmApi, EditorApi } {
+    let doc = Dom.global(ctx, c"document")
+    defer wasm_unref(doc)
+    if !reader_listener(doc, c"submit", EditorApi.submit_cb()) { return }
+    let _ = reader_listener(doc, c"click", EditorApi.click_cb())
+}
+
+priv fn start_frame_client(ctx: u64) needs { Dom, WasmApi, Network } {
+    let doc = Dom.global(ctx, c"document")
+    defer wasm_unref(doc)
+    if behavior_number(doc, c"vampStarting") != 0 { return }
+    let resource = title_resource(ctx)
+    if resource == 0 { return }
+    behavior_set(doc, c"vampStarting", 1)
+    load_asset(ctx, resource, 1)
+}
+
+@c_fn("vamp_editor_click")
+priv fn editor_click(event: u64, _tag: u64) needs { Dom, WasmApi, Reader, EditorApi, BehaviorApi, Network, Page } {
+    let link = clicked_link(event) ?? return
+    if link.download || (!link.target.is_empty() && !link.target.eq_ignore_ascii_case("_self")) { return }
+    let target = wasm_object(event, c"target")
+    let selector = Dom.string(WasmApi.context(event), c"a[data-vamp-target],a[data-vamp-readback]")
+    let anchor = method(target, c"closest", [selector])
+    defer wasm_unref(target)
+    defer wasm_unref(selector)
+    defer wasm_unref(anchor)
+    if anchor == 0 || WasmApi.is_object(anchor) == 0 { return }
+    let window = Dom.global(WasmApi.context(event), c"window")
+    let frame = current_frame(window)
+    defer wasm_unref(window)
+    defer wasm_unref(frame)
+    let root = editor_root(window, frame) ?? return
+    if root.readback != link.path || root.shell.origin != link.origin ||
+       take_string(read_attr(anchor, c"data-vamp-visit")) == "false" { return }
+    link.opt_out = false
+    let state = edit_state(frame, root.id)
+    let result = provide { BrowserForms(window, frame, 0, 0) } {
+        if take_string(read_attr(anchor, c"data-vamp-readback")) == root.readback {
+            read_back(mut state)
+        } else { edit_link(mut state, link, take_string(read_attr(anchor, c"data-vamp-target"))) }
+    }
+    if result != .Native {
+        wasm_unref(method(event, c"preventDefault", []))
+        let visits = reader_state(window)
+        provide { BrowserVisits(window, 0) } { supersede(mut visits) }
+        remember_visit(window, visits)
+    }
+    remember_edit(frame, state)
+}
+
+priv fn form_fields(data: u64) -> Option<Vec<(str, str)>> needs { WasmApi, Dom } {
+    let array = Dom.global(WasmApi.context(data), c"Array")
+    let entries = method(array, c"from", [data])
+    defer wasm_unref(array)
+    defer wasm_unref(entries)
+    let n = behavior_number(entries, c"length")
+    if n > 3 || n == 0 { return .None }
+    let fields: Vec<(str, str)> = []
+    for i in 0..n {
+        let pair = WasmApi.element(entries, i.to_u32())
+        if pair == 0 { return .None }
+        defer WasmApi.unref(pair)
+        let key = take_string(WasmApi.element(pair, 0))
+        let value = WasmApi.element(pair, 1)
+        defer wasm_unref(value)
+        if value == 0 || WasmApi.is_object(value) != 0 { return .None }
+        // Preserve the actual data in FormData. Only test token presence here.
+        let present = if key == "token" && !string_prop(pair, c"1").is_empty() { "present" } else { "" }
+        fields.push((key, present))
+    }
+    .Some(fields)
+}
+
+@c_fn("vamp_editor_submit")
+priv fn editor_submit(event: u64, _tag: u64) needs { Dom, WasmApi, Reader, EditorApi, BehaviorApi, Network, Page } {
+    if take_flag(WasmApi.property(event, c"defaultPrevented")) { return }
+    let ctx = WasmApi.context(event)
+    let window = Dom.global(ctx, c"window")
+    let frame = current_frame(window)
+    let form = wasm_object(event, c"target")
+    defer wasm_unref(window)
+    defer wasm_unref(frame)
+    defer wasm_unref(form)
+    if !take_flag(method(frame, c"contains", [form])) { return }
+    let root = editor_root(window, frame) ?? return
+    let state = edit_state(frame, root.id)
+    if !can_start(state) { wasm_unref(method(event, c"preventDefault", [])); return }
+    let button = editor_action(take_string(read_attr(form, c"data-vamp-action"))) ?? return
+    let submitter = wasm_object(event, c"submitter")
+    defer wasm_unref(submitter)
+    if submitter == 0 || string_prop(submitter, c"type") != "submit" { return }
+    let overrides = Dom.string(ctx, c"[formaction],[formmethod],[formenctype],[formtarget],[formnovalidate]")
+    defer wasm_unref(overrides)
+    if take_flag(method(submitter, c"matches", [overrides])) { return }
+    let path = take_string(read_attr(form, c"action"))
+    if string_prop(form, c"action") != "${root.shell.origin}$path" { return }
+    let data = construct(ctx, c"FormData", [form, submitter])
+    defer wasm_unref(data)
+    if data == 0 { return }
+    let fields = form_fields(data) ?? return
+    let encoded = construct(ctx, c"URLSearchParams", [data])
+    defer wasm_unref(encoded)
+    if encoded == 0 { return }
+    let request = Submission {
+        action: .{ origin: root.shell.origin.clone(), path, method: string_prop(form, c"method"), target: string_prop(form, c"target") },
+        encoding: string_prop(form, c"enctype"), button, fields,
+    }
+    let result = provide { BrowserForms(window, frame, 0, encoded) } { submit_edit(mut state, request) }
+    if result != .Native { wasm_unref(method(event, c"preventDefault", [])) }
+    remember_edit(frame, state)
+}
+
+priv fn editor_roots() needs { Dom, WasmApi, Reader, EditorApi, BehaviorApi, Network, Page } {
+    editor_click(0, 0); editor_submit(0, 0); editor_response(0, 0); editor_body(0, 0); editor_fail(0, 0)
+}

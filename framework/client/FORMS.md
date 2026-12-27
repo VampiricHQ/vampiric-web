@@ -4,7 +4,13 @@
 has a [Blood state machine](forms.blood) and [decision tests](forms_tests.blood).
 It builds on [page visits](VISITS.md). The default `NativeForms` layer
 offers no mounted editor. Links and forms keep their ordinary behavior.
-The client exposes no new Wasm entry point. Browser integration remains open.
+The [WebKitGTK adapter](../../tools/webkit/extension/editor.blood) binds
+existing local Posts in the dedicated host. It adds no Wasm entry point.
+The browser constructs `FormData` with the actual submitter before the
+controls become busy. The adapter sends those fields once through
+`URLSearchParams` with an explicit form type. The request ticket keeps
+only mount and route metadata. Overrides and unsupported forms use the
+ordinary browser path.
 
 Run from `framework/` with Blood 0.0.24.
 
@@ -70,7 +76,6 @@ These are simulated transports. They do not count database writes.
 | 401, 403 or 404 | Clear the protected frame and block further writes on this mount. |
 | Ambiguous POST, invalid redirect or lost reply | Announce that the result is unknown. Offer an explicit `read_back` GET. Never replay the POST. |
 
-Before enabling this path, exercise blank title → correction → repeated
-submit → publish in a real browser. Count persisted writes and compare
-the reader, validation and saved data with the native path. Repeat with
+Run the [WebKit comparison and recovery checks](../../tools/webkit/README.md#exercise-frame-editing-and-recovery)
+to count persisted writes, compare ordinary and in-place forms and exercise
 withdrawal, a lost reply and a replacement mount.

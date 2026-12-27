@@ -129,7 +129,7 @@ Journal's [reader tests](../framework/journal/test/visit_tests.blood) verify a s
 
 ## H07 Edit in place and preserve rejected input
 
-**In progress** · The [frame editor](../framework/client/FORMS.md) uses the H06 visit policy. Sixteen native tests include reversed reads, 422 corrections, duplicate submits, busy controls, access changes, manual redirects and uncertain writes. Four run in the VM too. The default host leaves forms alone. Verifying persisted writes in a browser still needs a mounted editor and H06 integration.
+**Verified on Linux in the dedicated WebKitGTK host** · The [frame editor](../framework/client/FORMS.md) shares the H06 visit policy. Sixteen native tests and [two browser journeys](../tools/webkit/README.md#exercise-frame-editing-and-recovery) check the local editor against ordinary form submissions and exercise recovery after a lost response, a removed editor and a denial. New records still use ordinary submission.
 
 **Requires** H04 H06
 
@@ -140,7 +140,7 @@ Journal's [reader tests](../framework/journal/test/visit_tests.blood) verify a s
 3. For 422 install the returned form, retain the escaped body, announce errors and focus the first invalid field. On 303 follow the GET and update the declared region or navigate to the final page. On access denial discard protected UI. A frame mismatch after a write may cause a fresh GET, never a repeated POST.
 4. If the connection drops after submission, show that the outcome is uncertain and offer a read-back action. Check that pending completions from a removed form cannot affect its replacement.
 
-**Verify** Run `blood test client/forms_tests.blood` and `blood test --engine native test/browser/frame_form_tests.blood`. Reproduce blank title → correction → double submit → publish. Count actual writes. Repeat with enhancement disabled and compare persisted data, validation and reader responses.
+**Verify** Run `blood test --engine native client/forms_tests.blood` and `VAMP_TEST_WEBKIT=1 xvfb-run -a dbus-run-session -- blood test --engine native test/browser/frame_form_tests.blood test/browser/frame_recovery_tests.blood`. Reproduce blank title → correction → double submit → publish. Count actual writes. Repeat with enhancement disabled and compare persisted data, validation and reader responses.
 
 **Stop** The server decides valid input, access and redirects. No automatic retry after an ambiguous write.
 
