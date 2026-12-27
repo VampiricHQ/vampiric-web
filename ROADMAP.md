@@ -77,6 +77,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] L02 · Compact source locations, field context and framework command lookup
 - [x] W04 · Named resource routes, middleware and initializer inspection
 - [x] D03 · Journal and model contracts on SQLite and local PostgreSQL
+- [x] L04 · Changed and route test selection with explicit full-suite fallbacks
 
 ## What to ship first
 

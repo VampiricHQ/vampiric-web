@@ -56,6 +56,8 @@ These work items make [the conventions](CONVENTIONS.md) executable. Treat the tw
 
 ## L04 Select tests from the actual diff and explain coverage
 
+- [x] Verified [selection rules](../framework/vamp/impact_tests.blood) and a [disposable Git application](../framework/test/impact_smoke_tests.blood). Both focused and full tests rejected the same reader regression. Type checking stays app-wide.
+
 **Requires** L02 L03
 
 **Files** `framework/vamp/{commands,impact,impact_tests,toolchain}.blood`, `framework/test/impact_smoke_tests.blood`, `framework/test/fixtures/impact/`.
