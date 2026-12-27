@@ -1,0 +1,30 @@
+namespace vamp_server
+
+@derive(Copy)
+pub struct Config {
+    pub port: u16 = 0,
+    pub max_connections: u64 = 256,
+    pub max_body_bytes: u64 = 1_048_576,
+    pub read_ms: u64 = 15_000,
+    pub write_ms: u64 = 15_000,
+    pub drain_ms: u64 = 5_000,
+}
+
+pub fn bind(config: Config) -> (http.BoundServer, http.ServerHandle)
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    if config.max_connections == 0 || config.read_ms == 0 || config.write_ms == 0 {
+        fail std.sys.io(.Invalid, "server limits")
+    }
+    http.BoundServer.bind(.{
+        addr: http.LOOPBACK,
+        port: config.port,
+        max_conns: config.max_connections,
+        drain_ms: config.drain_ms,
+        config: .{
+            max_body: config.max_body_bytes,
+            idle_ms: config.read_ms,
+            read_progress_ms: config.read_ms,
+            write_ms: config.write_ms,
+        },
+    })?
+}
