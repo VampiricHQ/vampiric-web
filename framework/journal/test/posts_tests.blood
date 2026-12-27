@@ -333,3 +333,89 @@ test "a detail frame varies only for the matching visible record" {
         assert reader_frame("/posts/42", "post_42", 404) == unknown
     }
 }
+
+priv const EDITOR_FRAME: str = "Vamp-Frame: post_editor\r\n"
+
+fn compare_editor_frame(move page: http.Response, move frame: http.Response, status: u16) -> str
+    needs { std.r#test.Asserts } fails { std.NotFound } {
+    assert page.status == status && frame.status == status
+    assert page.headers.contains("Vary: Vamp-Frame")
+    assert frame.headers.contains("Vary: Vamp-Frame")
+    let full = editor_text(move page)
+    let part = editor_text(move frame)
+    assert full.contains("<!doctype html>")
+    assert full.contains("href=\"/assets/vamp.css\"")
+    let extracted = full.split_once("<section ")?.after.split_once("</section>")?.before
+    assert part == "<section $extracted</section>"
+    assert part.starts_with("<section id=\"post_editor\" data-vamp-frame>")
+    assert part.contains("<details open>")
+    assert part.contains("<summary class=\"link underline-offset-4\">")
+    assert part.contains("<label for=\"title\"")
+    assert part.contains("name=\"token\" value=\"test-token\"")
+    part
+}
+
+test "direct visits and targeted editor requests share an accessible form" {
+    provide { TestDatabase, Journal(editor_fixture()) } {
+        seed_posts(false)?
+        for path in ["/editor/posts/new", "/editor/posts/42/edit"] {
+            let page = http.call(.Get, path, LOCAL_HOST)
+            let frame = http.call(.Get, path, "$LOCAL_HOST$EDITOR_FRAME")
+            let part = compare_editor_frame(move page, move frame, 200)?
+            assert part.contains("Save as draft")
+            if path == "/editor/posts/42/edit" {
+                assert part.contains("action=\"/editor/posts/42\"")
+                assert part.contains("action=\"/editor/posts/42/publish\"")
+                assert part.contains("By morning")
+            }
+            let other = http.call(.Get, path, "${LOCAL_HOST}Vamp-Frame: posts")
+            assert editor_text(move other).contains("<!doctype html>")
+            assert http.call(.Get, path, EDITOR_FRAME).status == 403
+        }
+        assert http.call(.Get, "/editor/posts/999/edit", "$LOCAL_HOST$EDITOR_FRAME").status == 404
+    }
+}
+
+test "a rejected edit opens the frame with escaped input and title focus" {
+    provide { TestDatabase, Journal(editor_fixture()) } {
+        seed_posts(false)?
+        let path = "/editor/posts/42"
+        let body = "title=++&body=%3Cem%3Edraft%3C%2Fem%3E&token=test-token"
+        let page = http.call(.Post, path, FORM_HEADERS, body)
+        let frame = http.call(.Post, path, "$FORM_HEADERS$EDITOR_FRAME", body)
+        let part = compare_editor_frame(move page, move frame, 422)?
+        assert part.contains("&lt;em&gt;draft&lt;/em&gt;")
+        assert !part.contains("<em>draft</em>")
+        assert part.contains("aria-describedby=\"title-error\" autofocus")
+        assert part.contains("id=\"title-error\"")
+        assert !part.contains("/publish")
+        assert post_for_editor(42)?.body == "By morning"
+        let denied = http.call(.Post, path, "$FORM_HEADERS$EDITOR_FRAME", "title=New&body=X&token=wrong")
+        assert denied.status == 403
+        let saved = http.call(.Post, path, "$FORM_HEADERS$EDITOR_FRAME", "title=New&body=X&token=test-token")
+        assert saved.status == 303
+        assert saved.headers.contains("Location: /editor/posts/42/edit")
+        assert post_for_editor(42)?.body == "X"
+    }
+}
+
+test "the Edit link is local and a frame hint cannot put an editor on a reader route" {
+    provide { TestDatabase, Journal(editor_fixture()) } {
+        seed_posts(false)?
+        let _ = publish_post(42)?
+        let local = http.call(.Get, "/posts/42", "$LOCAL_HOST$EDITOR_FRAME")
+        assert local.headers.contains("Cache-Control: no-store")
+        if local.body is .Text(text) {
+            assert text.contains("<!doctype html>")
+            assert text.contains("href=\"/editor/posts/42/edit\"")
+            assert text.contains("data-vamp-target=\"post_editor\"")
+            assert !text.contains("<form")
+            assert !text.contains("test-token")
+        } else { std.r#test.fail_msg("expected a full reader page") }
+        assert !reader("/posts/42", 200).contains("/editor/")
+        let _ = withdraw_post(42)?
+        let missing = http.call(.Get, "/posts/42", "$LOCAL_HOST$EDITOR_FRAME")
+        assert missing.status == 404
+        assert missing.body == .Text(reader("/posts/999", 404))
+    }
+}

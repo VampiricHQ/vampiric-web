@@ -32,3 +32,15 @@ Run `blood test journal/test/posts_tests.blood` from `framework/`. These tests u
 The reader app defaults to no editor routes. For local development a listener bound to `127.0.0.1` can opt into the editor through [local_config](config/app.blood). Each run gets a fresh form token. Only that host and port may open the editor. Writes require the same origin and a form token. This local experiment has no user accounts. Use fictional data.
 
 Open `/editor/posts/new` to write a draft. A blank title leaves the submitted body on the form. A successful save redirects to `/editor/posts/{id}/edit`. Publish or withdraw the saved version from that page. Saving an edit makes the post private again.
+
+## HTML regions
+
+Direct visits return complete documents. A matching `Vamp-Frame` header asks
+for the region alone, using the same handler and renderer. List, detail and
+editor regions use `posts`, `post_ID` and `post_editor`. Unknown targets
+keep the full page. Responses vary by the header and local editor responses
+disable caching. The server checks host, origin and form token independently.
+The editor form remains usable with browser scripting disabled.
+
+Run `blood test web/frame_tests.blood journal/test/posts_tests.blood` to verify
+full and targeted responses and escaped validation failures.
