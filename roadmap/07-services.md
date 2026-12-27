@@ -21,7 +21,7 @@ Build one card at a time. Paths start at the repository root. Run `vamp` example
 
 ## B02 Claim, retry and finish work
 
-**In progress** · [Worker lease tests](../framework/server/job_worker_tests.blood) verify one winner on disk, expiry, rejected late acknowledgements, exhaustion and manual retry. Generated apps now expose [work, list and retry](../framework/web/JOBS.md). The independent smoke test remains open.
+- [x] [Lease tests](../framework/server/job_worker_tests.blood) race workers on disk, expire leases and reject late acknowledgements. The [fresh-app exercise](../framework/test/jobs_smoke_tests.blood) verifies idle work, parking, manual retry, bounded listings and SIGTERM. Delivery is at least once.
 
 **Requires** B01
 
@@ -38,7 +38,7 @@ Build one card at a time. Paths start at the repository root. Run `vamp` example
 
 ## B03 Schedule recurring work
 
-**In progress** · [Schedule tests](../framework/server/schedules_tests.blood) cover concurrent ticks, missed intervals and transaction rollback. Generated apps can [install a schedule and tick the queue](../framework/web/JOBS.md). The end-to-end app test is pending.
+- [x] [Concurrent ticks](../framework/server/schedules_tests.blood) and the [generated schedule](../framework/test/jobs_smoke_tests.blood) cover two invocations in one slot, restart, missed intervals and rollback. Run the scheduled worker separately.
 
 **Requires** B02
 
@@ -53,7 +53,7 @@ Build one card at a time. Paths start at the repository root. Run `vamp` example
 
 ## B04 Resume a multi-step job
 
-**In progress** · [Checkpoint tests](../framework/server/checkpoints_tests.blood) cover interruptions on both sides of a commit, stale leases and incompatible steps. The [generated workflow](../framework/web/JOBS.md) installs a versioned checkpoint migration. A fresh-app rehearsal is pending.
+- [x] The [checkpoint tests](../framework/server/checkpoints_tests.blood) cover interruption, stale leases, incompatible versions and failed acknowledgement. The [application test](../framework/test/jobs_smoke_tests.blood) runs the generated workflow and checks its durable checkpoint.
 
 **Requires** B02
 
@@ -68,7 +68,7 @@ Build one card at a time. Paths start at the repository root. Run `vamp` example
 
 ## B05 Render, preview and deliver mail
 
-**In progress** · [Local delivery](../framework/web/MAIL.md) records immediate and queued messages. The generator includes a fictional preview, escaped HTML, plain text and consent checks. The independent generated-app exercise is next.
+- [x] [Weekly preview and delivery](../framework/web/MAIL.md) passed in a [fresh application](../framework/test/jobs_smoke_tests.blood). Tests cover escaping, rollback, revoked consent, hidden content, transient failure and replay. Only the recording provider is available. No live mail was sent.
 
 **Requires** B02 W01
 

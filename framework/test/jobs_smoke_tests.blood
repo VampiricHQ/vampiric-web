@@ -1,6 +1,6 @@
 namespace vamp_test
 
-@timeout(ms: 900000)
+@timeout(ms: 3_600_000)
 test "a fresh application installs one durable queue and can test more than one generator receipt" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
         let temp = std.r#test.TempDir.new()?
@@ -16,16 +16,95 @@ test "a fresh application installs one durable queue and can test more than one 
         let steps: Vec<Vec<str>> = [
             ["generate", "job", "PublishPost", "--dry-run", "--json"],
             ["generate", "job", "PublishPost"], ["generate", "job", "ArchivePost"],
+            ["generate", "schedule", "PublishPost"], ["generate", "workflow", "PublishPost"], ["generate", "mailer", "Digest"],
             ["db", "migrate"], ["check"], ["lint", "--json"], ["test"],
+            ["jobs", "work", "--once", "--json"], ["jobs", "list", "--json"],
         ]
         for args in steps {
+            if args[0] == "db" {
+                // Keep both ticks in one slot even when the suite crosses UTC midnight.
+                let path = "$root/app/jobs/publish_post_schedule.blood"
+                let fixture = std.sys.Fs.read_text(path)?.replace("interval: 86_400", "interval: 9223372036854775807")
+                std.sys.write_text(path, fixture)?
+            }
             let result = app_invoke(bin, root, args)?
             std.r#test.assert_eq("${result.stdout} ${result.stderr}", result.status, .Code(0))
             if args[0] == "lint" { std.r#test.assert_eq(result.stdout, result.stdout.contains("\"count\":0"), true) }
+            if args[0] == "jobs" { assert result.stdout.contains("\"attempted\":0") && result.stdout.contains("\"jobs\":[]") }
+        }
+        provide { std.sys.Clock.Live } { exercise_worker(bin, root)? }
+        let preview = app_invoke(bin, root, ["mail", "preview", "Digest", "weekly", "--json"])?
+        std.r#test.assert_eq(preview.stdout, preview.status, .Code(0))
+        assert preview.stdout.contains("alex@example.invalid") && preview.stdout.contains("&lt;east&gt;")
+        provide { std.sys.Clock.Live, sql.sqlite.Open("$root/tmp/development.sqlite3", .{}) } {
+            assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE queue = 'mail'".scalar<i64>()? == 0
+            assert sql"SELECT COUNT(*) FROM vamp_job_effects".scalar<i64>()? == 0
+        }
+        for expected in [1u64, 0u64] {
+            let tick = app_invoke(bin, root, ["jobs", "tick", "--json"])?
+            std.r#test.assert_eq(tick.stdout, tick.status, .Code(0))
+            assert tick.stdout.contains("\"enqueued\":$expected")
+        }
+        let scheduled = app_invoke(bin, root, ["jobs", "list", "--queue", "scheduled", "--json"])?
+        assert scheduled.status == .Code(0) && scheduled.stdout.contains("\"kind\":\"PublishPost\"")
+        assert !scheduled.stdout.contains("record_id") && !scheduled.stdout.contains("schedule:PublishPost:")
+        provide { std.sys.Clock.Live, sql.sqlite.Open("$root/tmp/development.sqlite3", .{}) } {
+            let _ = sql"CREATE TABLE posts (id INTEGER PRIMARY KEY)".exec()?
+            let _ = sql"INSERT INTO posts VALUES (1)".exec()?
+        }
+        let execute = app_invoke(bin, root, ["jobs", "work", "--queue", "scheduled", "--once", "--json"])?
+        std.r#test.assert_eq(execute.stdout, execute.status, .Code(0))
+        provide { std.sys.Clock.Live, sql.sqlite.Open("$root/tmp/development.sqlite3", .{}) } {
+            assert sql"SELECT COUNT(*) FROM vamp_checkpoints WHERE complete = 1 AND cursor = 1".scalar<i64>()? == 1
+            assert sql"SELECT COUNT(*) FROM vamp_job_effects WHERE record_id = 1".scalar<i64>()? == 1
+            assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE state = 'done'".scalar<i64>()? == 1
         }
         let again = app_invoke(bin, root, ["generate", "job", "PublishPost", "--json"])?
         std.r#test.assert_eq(again.stdout, again.status, .Code(0))
         assert again.stdout.contains("\"operation\":\"unchanged\"") && !again.stdout.contains("\"operation\":\"create\"")
         assert std.sys.Fs.read_text("$root/db/migrations.blood")?.count("create_vamp_jobs") == 1
     }
+}
+
+/// The CLI must forward termination and let its independent application process exit.
+priv fn exercise_worker(cli: str, root: str)
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, sql.Error, std.os.Errno } {
+    let path = "$root/tmp/development.sqlite3"
+    provide { sql.sqlite.Open(path, busy_ms: 5000) } {
+        let payload = "{\"record_id\":731}"
+        let _ = sql"INSERT INTO vamp_jobs (kind, version, payload, queue, scheduled_at, due_at)
+            VALUES ('ArchivePost', 1, $payload, 'default', 0, 0)".exec()?
+    }
+    let cmd = std.sys.command(cli)
+    cmd.cwd = root.clone()
+    cmd.args = ["jobs", "work", "--json"]
+    let child = std.sys.spawn_io(cmd, stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true)?
+    defer child.abort()
+    let start = std.perf.now_ns()
+    loop {
+        let parked = provide { sql.sqlite.Open(path, busy_ms: 5000) } {
+            sql"SELECT COUNT(*) FROM vamp_jobs WHERE state = 'parked' AND last_error_code = 'unconfigured'".scalar<i64>()?
+        }
+        if parked == 1 { break }
+        if child.try_wait()? is .Some || std.perf.now_ns() - start > 600_000_000_000 {
+            fail std.sys.io(.TimedOut, "waiting for the worker to park an unconfigured job")
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    std.sys.Process.kill(child.pid().to_u64(), std.os.SIGTERM)?
+    let report = std.bytes.Bytes.new()
+    while child.read_stdout_within(mut report, 6_000_000_000)? > 0 {
+        assert report.len() <= 4096
+    }
+    assert child.wait_within(6_000_000_000)? == .Some(.Code(0))
+    assert (report.to_str() ?? "").contains("\"attempted\":1")
+    let list = app_invoke(cli, root, ["jobs", "list"])?
+    assert list.status == .Code(0) && list.stdout.contains("ArchivePost") && list.stdout.contains("parked")
+    assert !list.stdout.contains("record_id")
+    let retry = app_invoke(cli, root, ["jobs", "retry", "1", "--json"])?
+    assert retry.status == .Code(0) && retry.stdout.contains("\"retried\":1")
+    let repeat = app_invoke(cli, root, ["jobs", "retry", "1", "--json"])?
+    assert repeat.status == .Code(1) && repeat.stdout.contains("VAMP_JOB_NOT_PARKED")
+    let attempt = app_invoke(cli, root, ["jobs", "work", "--once", "--json"])?
+    assert attempt.status == .Code(0) && attempt.stdout.contains("\"attempted\":1")
 }

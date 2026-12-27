@@ -104,6 +104,10 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] A02 · Generated session routes, provider-backed sign-in and per-operation authorization with a disabled live adapter.
 - [x] T04 · Offline agent exercise with pinned replay, reviewed evidence and two live readers.
 - [x] B01 · Transactional typed jobs with an idempotent shared queue migration.
+- [x] B02 · A bounded worker leases, retries and parks jobs with explicit replay.
+- [x] B03 · External ticks enqueue the latest due UTC slot and coalesce missed intervals.
+- [x] B04 · Resumable work commits a batch and its versioned checkpoint together.
+- [x] B05 · Generated mailers render both bodies and record eligible immediate and queued deliveries.
 - [x] P04 · A verified local Linux x64 archive can create and package an app after relocation.
 - [x] P06 · Isolated images drain in-flight work, reject a failed candidate and restore a verified backup.
 - [x] P08 · App-owned list headings with typed placeholders, recorded origins and safe replay.
