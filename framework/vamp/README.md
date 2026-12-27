@@ -433,3 +433,8 @@ Run `vamp generate schedule PublishPost` for a registered job, then
 run `vamp jobs tick --json` once per external timer invocation. See
 [UTC schedule semantics](../web/JOBS.md#schedule-recurring-work) before
 starting the separate `scheduled` queue.
+
+For multi-step local work, run `vamp generate workflow PublishPost`,
+then `vamp db migrate`. The generated
+[workflow](../web/JOBS.md#resume-a-job-in-bounded-batches) shares the
+original handler and resumes from the last committed cursor.

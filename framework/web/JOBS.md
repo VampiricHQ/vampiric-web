@@ -143,3 +143,44 @@ slots coalesced by the tick, including missed intervals since the configured
 start on the first run. No backlog is replayed. A daily interval always
 means 86,400 seconds. Local calendar rules and daylight saving adjustments
 are outside this scheduler.
+
+## Resume a job in bounded batches
+
+A workflow extends an existing job. Install it before enabling the worker.
+
+```text
+vamp generate workflow PublishPost --dry-run --json
+vamp generate workflow PublishPost
+vamp db migrate
+vamp test test/publish_post_workflow_tests.blood
+vamp jobs work --once
+```
+
+Edit `app/jobs/publish_post_workflow.blood`. The generated one-step
+workflow calls the original handler once. Replace that call with your
+local batch. Each named step has its own limit from 1 to 1,000.
+Read from `batch.cursor`, process at most `batch.limit` entries in
+a deterministic order, and return `BatchProgress` with the number
+processed and whether this step has ended. For the final partial batch,
+set `end_of_step` even when no records remain. An unfinished batch must
+advance by at least one record. A completed step starts the next step
+at zero. A completed workflow remains recorded until its job is removed.
+
+Use the provided transaction for every local write. The framework checks
+the lease before the first read and again when persisting the cursor.
+A failure or an expired lease rolls back both the writes and the cursor.
+An intermediate commit makes the row ready with a fresh retry budget.
+Each `--once` invocation handles at most one batch. A crash between the
+last commit and acknowledgement resumes at the completed checkpoint.
+
+Keep step names stable. Increase the workflow version whenever the step
+order or cursor meaning changes. A saved version, step name or position
+that no longer matches parks the job with `workflow_changed`. Restore a
+compatible definition or migrate the saved cursor deliberately before
+running `vamp jobs retry ID`.
+
+When an effect must cross a process boundary, record a delivery request
+in the batch transaction and send it separately. Use `batch.key(job_id)`
+as the provider idempotency key. It includes the workflow version, step
+and starting cursor and stays constant on replay. Keep external calls
+outside the write transaction.

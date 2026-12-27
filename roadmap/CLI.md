@@ -62,6 +62,7 @@ Every item below starts with `vamp`. Commands are grouped here for lookup. The i
 | `behavior TitleFeedback --resource Post` | Local Blood behavior, typed bindings, view guidance and lifecycle tests | [H10](11-interactivity.md#h10-generate-a-behavior-and-expose-its-wiring-to-agents) |
 | `job PublishPost`, `mailer Digest`, `mailbox Replies` | Typed handler, registration, related views and tests | B01, B05, B07 |
 | `schedule PublishPost` | Extend an existing job with a UTC schedule and a transactional cursor | B03 |
+| `workflow PublishPost` | Extend a job with versioned steps and a shared checkpoint migration | B04 |
 | `storage`, `rich_text Post body` | Optional feature setup and migrations | B06, B09 |
 | `plugin Reports`, `reports/report Sales`, `engine Reports` | Extension, namespaced generator or isolated mount | P03, P07 |
 
