@@ -1,10 +1,15 @@
 namespace journal
 
-priv fn framed_page(title: str, target: vamp_web.Frame, hint: Option<str>, content: html.Html, status: u16) -> http.Response needs { vamp_web.AssetUrls } {
+priv fn framed_page(title: str, target: vamp_web.Frame, hint: Option<str>, content: html.Html, status: u16, locale: Option<vamp_web.Locale> = .None) -> http.Response needs { vamp_web.AssetUrls } {
     let fragment = html"""
         <section id="${target.id()}" data-vamp-frame>$content</section>
         """
-    let body = if target.matches(hint) { move fragment } else { journal_page(title, fragment) }
+    let body = if target.matches(hint) { move fragment } else { journal_page(title, fragment, locale ?? .En) }
+    if locale is .Some(selected) {
+        return http.Response.html(status, move body)
+            .with_header("Vary", "Vamp-Frame, Accept-Language, Vamp-Locale")
+            .with_header("Content-Language", selected.tag())
+    }
     http.Response.html(status, move body).with_header("Vary", "Vamp-Frame")
 }
 
@@ -51,17 +56,21 @@ priv struct TextForm {
     back_label: str,
     transition: Option<(str, str)>,
     target: Option<vamp_web.Frame> = .None,
+    messages: Option<vamp_web.LocaleCatalog> = .None,
+    today: str = "",
 }
 
 priv fn text_form(form: TextForm, title: str, body: str, token: str, invalid: bool, hint: Option<str> = .None) -> http.Response needs { vamp_web.AssetUrls } {
+    let messages = form.messages ?? english_posts()
+    let title_label = label(messages, "form.title")
     let token_input = html"""
         <input type="hidden" name="token" value="$token">
         """
     let summary = if invalid {
-        vamp_web.error_summary("title", "Title") ?? return http.Response.status(500)
+        vamp_web.error_summary("title", title_label, label(messages, "form.check")) ?? return http.Response.status(500)
     } else { html.Html.empty() }
     let title_input = if invalid {
-        let error = vamp_web.field_error("title", "Enter a title.") ?? return http.Response.status(500)
+        let error = vamp_web.field_error("title", label(messages, "form.blank")) ?? return http.Response.status(500)
         html"""
             <input id="title" name="title" class="input input-error w-full" value="$title"
               aria-invalid="true" aria-describedby="title-error" autofocus>
@@ -91,9 +100,9 @@ priv fn text_form(form: TextForm, title: str, body: str, token: str, invalid: bo
           $summary
           <fieldset class="fieldset">
             <legend class="fieldset-legend">${form.legend}</legend>
-            <label for="title" class="text-sm font-semibold">Title</label>
+            <label for="title" class="text-sm font-semibold">$title_label</label>
             $title_input
-            <label for="body" class="mt-4 text-sm font-semibold">Body</label>
+            <label for="body" class="mt-4 text-sm font-semibold">${label(messages, "form.body")}</label>
             <textarea id="body" name="body" class="textarea min-h-48 w-full">$body</textarea>
           </fieldset>
           <div class="mt-6 flex flex-wrap gap-3 sm:gap-4">
@@ -107,12 +116,13 @@ priv fn text_form(form: TextForm, title: str, body: str, token: str, invalid: bo
     if form.target is .Some(target) {
         let editor = html"""
             $heading
+            <p class="mb-6 text-sm text-base-content/70">${form.today}</p>
             <details open>
-              <summary class="link underline-offset-4">Show or hide editor</summary>
+              <summary class="link underline-offset-4">${label(messages, "form.toggle")}</summary>
               $fields
             </details>
             """
-        return framed_page(form.heading, target, hint, editor, status)
+        return framed_page(form.heading, target, hint, editor, status, .Some(messages.locale))
     }
     http.Response.html(status, journal_page(form.heading, html"$heading$fields"))
 }

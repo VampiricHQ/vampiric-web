@@ -115,18 +115,25 @@ priv layer Journal(config: AppConfig): http.App needs { sql.Db, std.sys.Clock, v
     }
 }
 
-priv fn journal_action(req: http.Request, config: AppConfig, request_id: u64 = 0) -> http.Response needs { Store } {
+priv fn journal_action(req: http.Request, config: AppConfig, request_id: u64 = 0) -> http.Response needs { Store, std.sys.Clock } {
     let id = if request_id == 0 { std.perf.now_ns() } else { request_id }
     let state = vamp_web.enter(vamp_web.middleware(), id, req.body_bytes().len())
     if state.rejected is .Some(code) {
         return vamp_server.finish_request(state, .Ok(http.Response.status(code)))
     }
-    provide { vamp_web.AssetUrls.From(config.assets.manifest) } {
+    let localized = req.route_id == POSTS_INDEX || req.route_id == POSTS_SHOW ||
+        req.route_id == POSTS_EDIT || req.route_id == POSTS_NEW ||
+        req.route_id == POSTS_UPDATE || req.route_id == POSTS_CREATE
+    let locale = if localized {
+        vamp_web.request_locale(req.header("Vamp-Locale"), req.header("Accept-Language"))
+            ?? return vamp_server.finish_request(state, .Ok(http.Response.status(400).with_header("Cache-Control", "no-store")))
+    } else { vamp_web.Locale.En }
+    provide { vamp_web.AssetUrls.From(config.assets.manifest), vamp_web.CurrentLocale.From(locale) } {
         vamp_server.finish_request(state, .Ok(dispatch_action(req, config)))
     }
 }
 
-priv fn dispatch_action(req: http.Request, config: AppConfig) -> http.Response needs { Store, vamp_web.AssetUrls } {
+priv fn dispatch_action(req: http.Request, config: AppConfig) -> http.Response needs { Store, vamp_web.AssetUrls, vamp_web.CurrentLocale, std.sys.Clock } {
     if req.route_id == POSTS_API || req.route_id == POSTS_API + 1 { return posts_api(req) }
     if req.route_id == POSTS_INDEX { return posts_index(req.header("Vamp-Frame")) }
     if req.route_id == POSTS_SHOW {
