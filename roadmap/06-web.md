@@ -4,6 +4,8 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 ## W01 Compose typed layouts, partials and forms
 
+- [x] Verified [controls](../framework/web/form_control_tests.blood), keyboard input and native [two-resource forms](../framework/test/scaffold_smoke_tests.blood). Renaming title in the generated model identified both stale view expressions.
+
 **Requires** G06
 
 **Files** `framework/web/{view,forms,view_tests}.blood`, `framework/vamp/templates/components/`, `framework/journal/app/views/{layout,posts,pages}.blood`, `framework/journal/test/posts_tests.blood`.

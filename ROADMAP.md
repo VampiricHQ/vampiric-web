@@ -73,6 +73,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] D02 · Authorized parent links, joins and fixed query budgets
 - [x] C07 · Offline recipe search and a fresh-agent repair trial
 - [x] P01 · Request tracing and readiness across storage loss and recovery
+- [x] W01 · Typed HTML layouts and accessible scaffold forms
 
 ## What to ship first
 

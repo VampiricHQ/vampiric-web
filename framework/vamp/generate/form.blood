@@ -1,92 +1,47 @@
 namespace vamp
 
-/// All user values remain runtime HTML interpolations, including rejected number and flag strings.
+/// Let the shared HTML helper typecheck each generated field and keep request
+/// values in escaped holes. Never derive writable fields from stored rows.
 priv fn form_source(app: str, spec: ResourceSpec) -> str {
     let controls = ""
     let index = 0u64
     for field in spec.fields {
-        if field.initial is .Some(_) { continue }
-        let key = form_key(field)
-        let kind = model_type(field.kind)
-        controls.push("        ${spec.names.singular}_control(\"$key\", \"$kind\", values[$index], invalid == \"${field.name}\"),\n")
+        if field.initial is .Some(_) || field.reference is .Some { continue }
+        let kind = match field.kind {
+            .Text => "Text",
+            .Integer => "Integer",
+            .Boolean => "Checkbox",
+        }
+        controls.push("        vamp_web.form_control(\"${field.name}\", .$kind, values[$index], invalid == \"${field.name}\") ?? return http.Response.status(500),\n")
         index += 1
     }
-    let helper = r#"
-priv fn __NAME___control(name: str, kind: str, value: str, invalid: bool) -> html.Html {
-    let label = name.replace("_", " ")
-    let state = if invalid { "true" } else { "false" }
-    let note = match kind {
-        "i64" => "Enter a whole number.",
-        "bool" => "Choose true or false.",
-        _ => "Enter a value.",
-    }
-    let input = if kind == "bool" {
-        let choices = if value == "true" {
-            html"<option selected>true</option><option>false</option>"
-        } else if value == "false" {
-            html"<option>true</option><option selected>false</option>"
-        } else {
-            html"<option selected disabled>$value</option><option>true</option><option>false</option>"
-        }
-        html"""
-            <select id="$name" name="$name" class="select w-full" aria-invalid="$state" aria-describedby="$name-hint">$choices</select>
-            """
-    } else if kind == "i64" {
-        html"""
-            <input id="$name" name="$name" value="$value" class="input w-full" type="text" inputmode="numeric"
-              aria-invalid="$state" aria-describedby="$name-hint" required>
-            """
-    } else {
-        html"""
-            <textarea id="$name" name="$name" class="textarea w-full" rows="3"
-              aria-invalid="$state" aria-describedby="$name-hint" required>$value</textarea>
-            """
-    }
-    let error = if invalid { html"<span class=\"text-error\" role=\"alert\">$note</span>" } else { html.Html.empty() }
-    html"""
-        <label class="label" for="$name">$label</label>
-        $input
-        <p id="$name-hint">$error</p>
-        """
-}
-"#
-    let form = r#"
+    let source = r#"
 priv fn __PLURAL___form(id: Option<i64>, values: [str], token: str, invalid: str) -> http.Response {
     let action = match id { .None => "/editor/__PLURAL__", .Some(key) => "/editor/__PLURAL__/$key" }
     let heading = if id is .Some(_) { "Edit __RECORD__" } else { "New __RECORD__" }
     let fields: Vec<html.Html> = [
 __CONTROLS__    ]
-    let page = html"""
-        <!doctype html>
-        <html lang="en">
-        <head>
-          <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width, initial-scale=1">
-          <title>$heading · __APP__</title>
-          <link rel="stylesheet" href="/assets/vamp.css">
-        </head>
-        <body>
-          <main class="mx-auto max-w-2xl px-5 py-10">
-            <h1 class="mb-6 font-serif text-4xl tracking-tight">$heading</h1>
-            <form method="post" action="$action">
-              <input type="hidden" name="token" value="$token">
-              <fieldset class="fieldset">
-                <legend class="fieldset-legend">__RECORD__ details</legend>
-                ${html.Html.concat(fields)}
-              </fieldset>
-              <div class="mt-6 flex items-center gap-4">
-                <button class="btn btn-primary" type="submit">Save __RECORD__</button>
-                <a class="link" href="/__PLURAL__">Back to __PLURAL__</a>
-              </div>
-            </form>
-          </main>
-        </body>
-        </html>
+    let summary = if invalid.is_empty() { html.Html.empty() } else {
+        vamp_web.error_summary(invalid, invalid.replace("_", " ")) ?? return http.Response.status(500)
+    }
+    let form = html"""
+        <h1 class="mb-6 font-serif text-4xl tracking-tight">$heading</h1>
+        <form method="post" action="$action">
+          <input type="hidden" name="token" value="$token">
+          $summary
+          <fieldset class="fieldset">
+            <legend class="fieldset-legend">__RECORD__ details</legend>
+            ${html.Html.concat(fields)}
+          </fieldset>
+          <div class="mt-6 flex flex-wrap gap-3 sm:gap-4">
+            <button class="btn" type="submit">Save __RECORD__</button>
+            <a class="link" href="/__PLURAL__">Back to __PLURAL__</a>
+          </div>
+        </form>
         """
+    let page = vamp_web.page_layout(heading, "__APP__", form) ?? return http.Response.status(500)
     http.Response.html(if invalid.is_empty() { 200 } else { 422 }, move page)
 }
 "#
-    let source = if controls.is_empty() { form.clone() } else { "$helper$form" }
-    source.replace("__NAME__", spec.names.singular).replace("__PLURAL__", spec.names.plural)
-        .replace("__RECORD__", spec.names.record).replace("__APP__", app).replace("__CONTROLS__", controls)
+    render_component(source.replace("__CONTROLS__", controls), .{ app: app.clone() }, spec)
 }
