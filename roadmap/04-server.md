@@ -72,6 +72,8 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 
 ## S05 Signal committed public changes
 
+- [x] Verified [commit timing and dropped notifications](../framework/journal/test/events_tests.blood) with both direct and queued writes. Delivery is best effort.
+
 **Requires** S03 J04
 
 **Files** `framework/web/events.blood`, `framework/journal/app/models/post.blood`, `framework/journal/test/events_tests.blood`

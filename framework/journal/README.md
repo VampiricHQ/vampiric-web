@@ -52,3 +52,9 @@ The journal server starts one HTTP worker and allows up to four requests in flig
 One scoped task owns SQLite. [Typed queries](config/store.blood) use a two-slot queue and an individual reply channel per call. SQLite reads and writes run serially. Rendering happens after a query returns. The database busy timeout is 500 ms. A full queue or a busy database returns 503 with `Retry-After`. The worker stops waiting for a reply after three seconds. A timeout or disconnect cannot undo a committed write. Check the stored result before retrying a change.
 
 From `framework/`, run `blood test --engine native journal/test/http_worker_tests.blood` to compare inline and two-worker responses and test contention with a held SQLite writer. Run `blood test --engine native test/journal_smoke_tests.blood` for a restart with the default server.
+
+## Public refresh notifications
+
+The [store](config/store.blood) compares the affected post through `visible_posts` before and after the write, inside the same transaction. A public change sends a single `refresh` hint after commit. Raw model helpers never publish during a transaction. A draft-only edit, a rejected write or a rollback sends nothing.
+
+Delivery is local and best effort. A failed notification increments the miss count and leaves a successful write intact. A crash between commit and notification can lose the hint. Readers can recover by fetching the public URL again. Run `blood test --engine native journal/test/events_tests.blood` from `framework/` to check the commit boundary.

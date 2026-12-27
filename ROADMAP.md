@@ -57,6 +57,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] H02 · Portable title validation verified in Wasmtime against native results
 - [x] G04 · Independent apps from vamp new with local packages and a default skill
 - [x] S04 · Verified multicore HTTP execution, admission and overload
+- [x] S05 · Public invalidations after the outer transaction commits
 
 ## What to ship first
 
