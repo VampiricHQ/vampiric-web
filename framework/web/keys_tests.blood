@@ -1,0 +1,35 @@
+namespace vamp_web
+
+test "a composite identity has a canonical ordered path and exactly the declared number of parts" {
+    let key = key_parts(["12", "34"], 2)?
+    assert key == [12, 34]
+    assert key != key_parts(["34", "12"], 2)?
+    assert key_path(key)? == "12/34"
+    assert key_path([2, 3, 4, 5])? == "2/3/4/5"
+    let invalid: Vec<Vec<str>> = [
+        ["2"], ["1", "2", "3"], ["1", ""], ["+1", "2"], ["1", "02"], ["1", "2/3"],
+        ["-1", "2"], ["2", "0"], ["9223372036854775808", "1"],
+    ]
+    for args in invalid { assert (try key_parts(args, 2)) is .Err(_) }
+    assert (try key_parts(["1"], 1)) is .Err(_)
+    assert (try key_path([1, -1])) is .Err(_)
+    assert (try key_path([1, 2, 3, 4, 5])) is .Err(_)
+}
+
+test "joining and changing rows use the entire identity across tenants sharing a user" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        sql.exec_script("CREATE TABLE memberships(tenant_id INTEGER NOT NULL, user_id INTEGER NOT NULL, title TEXT NOT NULL, PRIMARY KEY(tenant_id,user_id));
+                         CREATE TABLE grants(tenant_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+                         FOREIGN KEY(tenant_id,user_id) REFERENCES memberships(tenant_id,user_id));
+                         INSERT INTO memberships VALUES (1,7,'one'),(2,7,'two');
+                         INSERT INTO grants VALUES (2,7)")?
+        let key = key_parts(["2", "7"], 2)?
+        let _ = sql"UPDATE memberships SET title = 'changed' WHERE tenant_id = ${key[0]} AND user_id = ${key[1]}".exec()?
+        assert sql"SELECT m.title FROM memberships m JOIN grants g ON m.tenant_id = g.tenant_id AND m.user_id = g.user_id".scalar<str>()? == "changed"
+        assert (try sql"INSERT INTO grants VALUES (7,2)".exec()) is .Err(.ForeignKeyViolation)
+        assert sql"SELECT title FROM memberships WHERE tenant_id = 1 AND user_id = 7".scalar<str>()? == "one"
+        let _ = sql"DELETE FROM memberships WHERE tenant_id = 1 AND user_id = 7".exec()?
+        assert sql"SELECT COUNT(*) FROM memberships".scalar<i64>()? == 1
+        assert sql"SELECT title FROM memberships".scalar<str>()? == "changed"
+    }
+}
