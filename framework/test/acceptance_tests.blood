@@ -1,0 +1,135 @@
+namespace vamp_test
+
+test "the external oracle detects a draft leak and a lost edit independently" {
+    let draft = ReaderSample { list: "<h1>Posts</h1>", detail: "", status: 404 }
+    assert correct_visibility(draft, false)
+    draft.status = 200
+    draft.detail = "First snow, By morning"
+    assert !correct_visibility(draft, false)
+    assert !preserved_body("<form>New Post</form>")
+    assert preserved_body("<input value=\"By morning &lt;dawn&gt;\">")
+    assert !preserved_body("<input value=\"By morning <dawn>\">")
+}
+
+priv struct ReaderSample { list: str, detail: str, status: u16 }
+
+priv fn correct_visibility(reading: ReaderSample, published: bool) -> bool {
+    if reading.status != if published { 200 } else { 404 } { return false }
+    reading.list.contains("First snow") == published &&
+        reading.list.contains("href=\"/posts/1\"") == published &&
+        reading.detail.contains("First snow") == published &&
+        reading.detail.contains("By morning") == published &&
+        !reading.list.contains("<dawn>") && !reading.detail.contains("<dawn>")
+}
+
+priv fn preserved_body(text: str) -> bool {
+    text.count("By morning &lt;dawn&gt;") == 1 && !text.contains("<dawn>")
+}
+
+priv fn real_readers(port: u16) -> ReaderSample needs { http.Client } fails { http.ClientError } {
+    let origin = "http://127.0.0.1:$port"
+    let list = http.Client.execute(http.ClientRequest.get("$origin/posts").with_timeout(.{ total_ms: 3000 }))?
+    let detail = http.Client.execute(http.ClientRequest.get("$origin/posts/1").with_timeout(.{ total_ms: 3000 }))?
+    ReaderSample { list: list.text()?, detail: detail.text()?, status: if list.status == 200 { detail.status } else { 0 } }
+}
+
+priv fn launch_generated(root: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("$root/tmp/bin/tiny_journal")
+    cmd.cwd = root.clone()
+    cmd.args = ["server", "--database", "$root/tmp/test.sqlite3", "--port", "0", "--editor"]
+    cmd.timeout_ns = 60_000_000_000
+    std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+}
+
+priv fn submit_invalid(port: u16, key: str) -> str
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, http.InvalidHeader } {
+    let origin = "http://127.0.0.1:$port"
+    let request = http.ClientRequest.post("$origin/editor/posts").with_timeout(.{ total_ms: 3000 })
+        .with_text_body("token=$key&title=+++&body=By+morning+%3Cdawn%3E")
+        .with_header("Origin", origin)?
+        .with_header("Content-Type", "application/x-www-form-urlencoded")?
+    let response = http.Client.execute(request)?
+    std.r#test.assert_eq("invalid title", response.status, 422)
+    response.text()?
+}
+
+priv fn prepare_reference(bin: str, work: str, web: str)
+    needs { std.sys.Process, std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let root = "$work/tiny_journal"
+    let _ = scaffold_ok(bin, work, ["new", "tiny_journal", "--local", web.clone()])?
+    let generate: Vec<str> = ["generate", "scaffold", "Post", "title:str", "body:str", "published:bool=false", "--json"]
+    let dry = generate.clone()
+    dry.push("--dry-run")
+    let plan = scaffold_ok(bin, root, dry)?
+    assert plan.contains("test/posts_tests.blood") && !std.sys.Fs.exists("$root/app/models/post.blood")?
+    let applied = scaffold_ok(bin, root, generate)?
+    assert plan == applied
+    let _ = scaffold_ok(bin, root, ["generate", "scaffold", "Page", "heading:str", "rank:i64", "active:bool"])?
+    let _ = scaffold_ok(bin, root, ["db", "prepare", "--environment", "test"])?
+    let _ = scaffold_ok(bin, root, ["test"])?
+    opt_in_policy(root)?
+    let _ = scaffold_ok(bin, root, ["build"])?
+    assert std.sys.Fs.exists("$root/tmp/test.sqlite3")? && !std.sys.Fs.exists("$root/tmp/development.sqlite3")?
+}
+
+@timeout(ms: 1_800_000)
+test "an installed CLI produces an independently verified journal across a real restart" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "acceptance-web")?
+        let root = temp.join("tiny_journal")?
+        let web = std.sys.Fs.resolve("web")?
+        prepare_reference(bin, temp.path(), web)?
+        let writer = launch_generated(root)?
+        defer writer.abort()
+        let first = ready_port(mut writer)?
+        let key = token(fetch(first, "/editor/posts/new", 200)?)?
+        let invalid = submit_invalid(first, key)?
+        let edit = submit(first, "/editor/posts", "token=$key&title=First+snow&body=By+morning+%3Cdawn%3E")?
+        let draft = real_readers(first)?
+        stop(mut writer)?
+        assert edit == "/editor/posts/1/edit"
+        assert preserved_body(invalid) && invalid.contains("role=\"alert\"")
+        assert correct_visibility(draft, false)
+        let restarted = launch_generated(root)?
+        defer restarted.abort()
+        let second = ready_port(mut restarted)?
+        let saved = fetch(second, edit, 200)?
+        readers(second, "1", false)?
+        let next = token(saved)?
+        let publish = submit(second, "/editor/posts/1/publish", "token=$next")?
+        let published = real_readers(second)?
+        readers(second, "1", true)?
+        let withdrawn = submit(second, "/editor/posts/1/withdraw", "token=$next")?
+        let hidden = real_readers(second)?
+        readers(second, "1", false)?
+        stop(mut restarted)?
+        assert next != key && saved.contains("First snow") && preserved_body(saved)
+        assert publish == edit && withdrawn == edit
+        assert correct_visibility(published, true) && preserved_body(published.detail)
+        assert correct_visibility(hidden, false)
+        let path = "$root/app/controllers/posts.blood"
+        let controller = std.sys.Fs.read_text(path)?
+        let leak = controller.replace("let rows = visible_posts(.Some(id))?", "let rows = [post_for_editor(id)?]")
+        let omission = leak.replace("row.body.clone()", "\"\"")
+        assert leak != controller && omission != leak
+        std.sys.write_text(path, omission)?
+        let _ = scaffold_ok(bin, root, ["build"])?
+        let broken = launch_generated(root)?
+        defer broken.abort()
+        let third = ready_port(mut broken)?
+        let missing = fetch(third, edit, 200)?
+        let leaked = real_readers(third)?
+        stop(mut broken)?
+        assert !correct_visibility(leaked, false) && !preserved_body(missing)
+        std.sys.write_text(path, controller)?
+        let _ = scaffold_ok(bin, root, ["test"])?
+    }
+}
