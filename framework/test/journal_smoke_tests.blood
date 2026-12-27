@@ -19,6 +19,8 @@ priv fn check_commands(bin: str, path: str)
         ["server", "--port", "65536", "--database", path.clone()],
         ["server", "--port", "12x", "--database", path.clone()],
         ["server", "--port", "0", "--database", path.clone(), "--other"],
+        ["server", "--workers", "0", "--database", path.clone()],
+        ["server", "--realtime", "unknown", "--database", path.clone()],
     ]
     for args in invalid {
         let rejected = std.sys.Process.run_status(journal_command(bin, args))?
@@ -45,6 +47,10 @@ priv fn check_commands(bin: str, path: str)
 priv struct Ready {
     event: str,
     port: u16,
+    workers: Option<u64> = .None,
+    max_in_flight: Option<u64> = .None,
+    drain_ms: Option<u64> = .None,
+    realtime: Option<str> = .None,
 }
 
 priv fn launch(bin: str, path: str, editor: bool) -> std.sys.IoChild
@@ -59,6 +65,11 @@ priv fn launch(bin: str, path: str, editor: bool) -> std.sys.IoChild
 
 priv fn ready_port(mut child: std.sys.IoChild, timeout_ns: u64 = 5_000_000_000) -> u16
     needs { std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    ready_settings(mut child, timeout_ns)?.port
+}
+
+priv fn ready_settings(mut child: std.sys.IoChild, timeout_ns: u64 = 5_000_000_000) -> Ready
+    needs { std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad } {
     let bytes = std.bytes.Bytes.new()
     while bytes.len() < 256 {
         if child.read_stdout_within(mut bytes, timeout_ns)? == 0 { break }
@@ -68,7 +79,7 @@ priv fn ready_port(mut child: std.sys.IoChild, timeout_ns: u64 = 5_000_000_000) 
     assert bytes.view_of()[bytes.len() - 1] == 10
     let ready = std.json.decode_bytes<Ready>(bytes.view_of())?
     assert ready.event == "ready" && ready.port > 0
-    ready.port
+    ready
 }
 
 priv fn stop(mut child: std.sys.IoChild)
@@ -129,7 +140,11 @@ test "journal survives a graceful restart and keeps draft visibility consistent 
 
         let disabled = launch(bin, path, false)?
         defer disabled.abort()
-        let port = ready_port(mut disabled)?
+        let defaults = ready_settings(mut disabled)?
+        assert defaults.workers == .Some(1) && defaults.max_in_flight == .Some(4)
+        assert defaults.drain_ms == .Some(5_000) && defaults.realtime == .Some("off")
+        let port = defaults.port
+        let _ = fetch(port, "/posts/events", 404)?
         let _ = fetch(port, "/editor/posts/new", 404)?
         assert fetch(port, "/assets/vamp.css", 200)?.contains(".list-row")
         let collision = journal_command(bin, ["server", "--port", "$port", "--database", path.clone()])

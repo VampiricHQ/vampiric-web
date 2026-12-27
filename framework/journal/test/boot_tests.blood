@@ -22,3 +22,29 @@ test "server command accepts an OS assigned port and requires one database path"
     assert (try boot_options(["server", "--database", "a", "--port", "0", "--port", "1"])) is .Err
     assert (try boot_options(["server", "--database", "a", "--editor", "--editor"])) is .Err
 }
+
+test "server limits are explicit, validated and unavailable to database commands" {
+    let defaults = boot_options(["server", "--database", "a"])?
+    assert defaults.limits.workers == 1
+    assert defaults.limits.max_in_flight == 4
+    assert defaults.limits.drain_ms == 5_000
+    assert !defaults.limits.sse
+    let args = ["server", "--database", "a", "--workers", "2", "--max-in-flight", "8", "--drain-ms", "10000", "--realtime", "sse"]
+    let options = boot_options(args)?
+    assert options.limits.workers == 2
+    assert options.limits.max_in_flight == 8
+    assert options.limits.drain_ms == 10_000
+    assert options.limits.sse
+    assert (try boot_options(["server", "--database", "a", "--workers", "-1"])) is .Err
+    assert (try boot_options(["server", "--database", "a", "--workers", "0"])) is .Err
+    assert (try boot_options(["server", "--database", "a", "--workers", "2", "--max-in-flight", "1"])) is .Err
+    assert (try boot_options(["server", "--database", "a", "--max-in-flight", "257"])) is .Err
+    assert (try boot_options(["server", "--database", "a", "--drain-ms", "0"])) is .Err
+    assert (try boot_options(["server", "--database", "a", "--drain-ms", "60001"])) is .Err
+    assert (try boot_options(["server", "--database", "a", "--realtime", "ws"])) is .Err
+    for flag in ["--workers", "--max-in-flight", "--drain-ms", "--realtime"] {
+        let value = if flag == "--realtime" { "off" } else { "1" }
+        assert (try boot_options(["server", "--database", "a", flag.clone(), value.clone(), flag.clone(), value.clone()])) is .Err
+        assert (try boot_options(["db", "prepare", "--database", "a", flag.clone(), value])) is .Err
+    }
+}

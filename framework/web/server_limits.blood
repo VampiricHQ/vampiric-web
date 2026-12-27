@@ -1,0 +1,58 @@
+namespace vamp_web
+
+/// These limits can be checked before compilation. The app also checks its scheduler before binding.
+pub const SERVER_CONNECTIONS: u64 = 256
+
+@derive(Copy, Eq)
+pub struct ServerLimits {
+    pub workers: u64 = 1,
+    pub max_in_flight: u64 = 4,
+    pub drain_ms: u64 = 5_000,
+    pub sse: bool = false,
+}
+
+pub struct BadLimits { pub reason: str }
+
+pub fn server_limits(workers: Option<u64>, max_in_flight: Option<u64>, drain_ms: Option<u64>, realtime: Option<str>)
+    -> ServerLimits fails { BadLimits } {
+    let limits = ServerLimits {}
+    if workers is .Some(value) { limits.workers = value }
+    if max_in_flight is .Some(value) { limits.max_in_flight = value }
+    if drain_ms is .Some(value) { limits.drain_ms = value }
+    if limits.max_in_flight == 0 || limits.max_in_flight > SERVER_CONNECTIONS {
+        fail BadLimits { reason: "Use --max-in-flight from 1 through $SERVER_CONNECTIONS." }
+    }
+    if limits.workers == 0 || limits.workers > limits.max_in_flight {
+        fail BadLimits { reason: "Use at least one worker and no more workers than --max-in-flight." }
+    }
+    if limits.drain_ms == 0 || limits.drain_ms > 60_000 {
+        fail BadLimits { reason: "Use --drain-ms from 1 through 60000." }
+    }
+    if realtime is .Some(mode) {
+        if mode != "off" && mode != "sse" { fail BadLimits { reason: "Use --realtime off or --realtime sse." } }
+        limits.sse = mode == "sse"
+    }
+    limits
+}
+
+/// Apps without worker controls still announce the port and event alone.
+@derive(std.Json, Eq)
+pub struct ServerReady {
+    pub event: str,
+    pub port: u16,
+    @std.Json(omit_empty) pub workers: Option<u64> = .None,
+    @std.Json(omit_empty) pub max_in_flight: Option<u64> = .None,
+    @std.Json(omit_empty) pub drain_ms: Option<u64> = .None,
+    @std.Json(omit_empty) pub realtime: Option<str> = .None,
+}
+
+pub fn server_ready(port: u16, limits: Option<ServerLimits>) -> ServerReady {
+    let ready = ServerReady { event: "ready", port }
+    if limits is .Some(settings) {
+        ready.workers = .Some(settings.workers)
+        ready.max_in_flight = .Some(settings.max_in_flight)
+        ready.drain_ms = .Some(settings.drain_ms)
+        ready.realtime = .Some(if settings.sse { "sse" } else { "off" })
+    }
+    ready
+}
