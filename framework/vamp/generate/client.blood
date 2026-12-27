@@ -65,10 +65,26 @@ priv fn validate_client_workspace(state: Snapshot) fails { Diagnostic } {
     }
 }
 
+priv fn uses_display_rule(ctx: RenderContext, spec: ResourceSpec) -> bool {
+    if !ctx.display_rule || ctx.api_only || !spec.key.is_empty() { return false }
+    let title = false
+    let body = false
+    for field in spec.fields {
+        if field.kind != .Text || field.initial is .Some || field.reference is .Some { continue }
+        if field.name == "title" { title = true }
+        if field.name == "body" { body = true }
+    }
+    title && body
+}
+
 priv fn desktop_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
     let files = bundled_client(ctx.app)
     for i in 0..files.len() {
         files[i].content = render_component(files[i].content, ctx, spec)
+    }
+    if ctx.display_rule {
+        files.push(Proposal { path: "shared/public.blood", registration: .Some("reader ${spec.names.record}"),
+            content: "    selected = \"${spec.names.plural}\"" })
     }
     files
 }

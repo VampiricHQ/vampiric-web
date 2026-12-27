@@ -35,7 +35,14 @@ test "a generated Blood UI reader and HTML agree before, during and after public
         assert plan.contains("GET /api/v1/posts") && plan.contains("clients/desktop/view.blood")
         assert plan.contains("shared/reader_tests.blood")
         assert plan == scaffold_ok(bin, root, ["generate", "client", "desktop", "--json"])?
+        // Change one display rule. The same public row must be rejected by each reader.
+        let rules = "$root/shared/public.blood"
+        let original = std.sys.Fs.read_text(rules)?
+        let edited = original.replace("id > 0", "title != \"Muted\" && id > 0")
+        assert edited != original
+        std.sys.write_text(rules, edited)?
         assert scaffold_ok(bin, root, ["generate", "client", "desktop", "--json"])?.contains("unchanged")
+        assert std.sys.Fs.read_text(rules)? == edited
         let _ = scaffold_ok("blood", root, ["pkg", "lock"])?
         let _ = scaffold_ok("blood", root, ["check"])?
         let _ = scaffold_ok("blood", root, ["lint"])?
@@ -91,6 +98,15 @@ test "a generated Blood UI reader and HTML agree before, during and after public
             assert client.wait_within(12_000_000_000)? == .Some(.Code(0))
         } else { assert submit(port, "/editor/posts/1", draft)? == edit }
         desktop_result(desktop, root, port, false, window)?
+        let rejected = "token=$key&title=Muted&body=Do+not+render&published=true"
+        assert submit(port, "/editor/posts/1", rejected)? == edit
+        for path in ["/posts", "/posts/1", "/api/v1/posts", "/api/v1/posts/1"] {
+            let body = fetch(port, path, 500)?
+            assert !body.contains("Muted") && !body.contains("Do not render")
+        }
+        assert fetch(port, "/api/v1/posts?limit=1&offset=1", 200)? == "[]"
+        let denied_page = app_invoke(desktop, root, ["--check", "$port"])?
+        assert denied_page.status == .Code(3)
         stop(mut live)?
     }
 }
