@@ -39,7 +39,8 @@ the invalid field, described its error and preserved the body. Pressing
 Enter saved the correction as a draft. Publish exposed it, Back returned
 to the list and the reopened editor withdrew it. The database recorded
 three updates and one final private row. Both readers matched fresh
-GETs. The [reconnect](../../framework/test/browser/interactive_recovery_tests.blood)
+GETs. The [reordered visit](../../framework/test/browser/interactive_order_tests.blood),
+[reconnect](../../framework/test/browser/interactive_recovery_tests.blood)
 and [asset failure](../../framework/test/browser/interactive_fallback_tests.blood)
 checks use separate databases outside the measurements.
 

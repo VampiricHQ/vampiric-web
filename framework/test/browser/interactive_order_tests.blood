@@ -1,0 +1,40 @@
+namespace vamp_test
+
+// Keep the application unchanged. Capture its public pages and stylesheet
+// over HTTP before passing them to the two-worker ordering fixture.
+priv fn interactive_order(app: InteractiveApp, browser: DemoHost)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock,
+            std.tasks.Tasks, std.r#test.Asserts, http.Client }
+    fails { std.sys.IoError, std.json.Bad, std.os.Errno, std.NotFound, std.Malformed, http.ClientError,
+            http.InvalidHeader, vamp_browser.BrowserError, http.WorkerLimitExceeded, http.RouteConflict } {
+    let home = std.r#test.TempDir.new_in("/tmp", "vamp-order-journal")?
+    defer home.close_quiet()
+    let journal = InteractiveApp { root: app.root.clone(), executable: app.executable.clone(),
+                                   module: app.module.clone(), database: home.join("posts.db")? }
+    let server = interactive_server(journal, "visits")?
+    defer server.abort()
+    let port = ready_port(mut server)?
+    let key = token(fetch(port, "/editor/posts/new", 200)?)?
+    for (id, title) in [("1", "First"), ("2", "Second")] {
+        let edit = "/editor/posts/$id/edit"
+        assert submit(port, "/editor/posts", "token=$key&title=$title&body=$title+story")? == edit
+        assert submit(port, "/editor/posts/$id/publish", "token=$key")? == edit
+    }
+    let manifest = std.json.decode<PublishedAssets>(std.sys.Fs.read_text("${app.root}/public/assets/manifest.json")?)?
+    assert manifest.entries.len() == 2 && manifest.entries[0].logical == "vamp.css"
+    let stylesheet = "/assets/${manifest.entries[0].file}"
+    let pages = OrderDocuments {
+        list: fetch(port, "/posts", 200)?, first: fetch(port, "/posts/1", 200)?, second: fetch(port, "/posts/2", 200)?,
+        style: fetch(port, stylesheet, 200)?, stylesheet,
+    }
+    stop(mut server)?
+    for page in [pages.list.clone(), pages.first.clone(), pages.second.clone()] {
+        assert !page.contains(key) && !page.contains("name=\"token\"")
+    }
+    assert pages.first.contains("First story") && pages.second.contains("Second story")
+
+    let (driver, endpoint) = start_webkit_driver(browser.driver, home.path(), browser.directory)?
+    defer driver.abort()
+    let session = webkit_session(mut driver, endpoint, browser.host)?
+    overlapping_visits(session, .Some(move pages))?
+}

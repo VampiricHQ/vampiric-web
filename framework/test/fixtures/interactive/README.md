@@ -57,6 +57,17 @@ uses a separate database for each mode and the same generated executable.
 Only the live trial enables `--realtime sse`. The WebKit probe requires
 its native adapter. The Chromium system check exercises ordinary HTML.
 
+## Reordered visits
+
+The [replay](../../browser/interactive_order_tests.blood) creates and
+publishes two stories over HTTP. It retrieves the list, both details and
+the fingerprinted stylesheet from the generated app and checks that the
+pages omit the editor token. The test then stops the server and serves
+those same bodies through the [two-worker fixture](../../browser/visit_order_tests.blood).
+It holds the first reply until the second story is visible. Releasing
+the older reply must preserve the second title, URL and focus. A single
+Back returns to the list. Forward must request only the winning story.
+
 ## Asset failures
 
 The [WebKit fallback test](../../browser/interactive_fallback_tests.blood)
