@@ -1,0 +1,82 @@
+namespace vamp_web
+
+pub const MAX_API_BYTES: u64 = 65_536
+
+@derive(Copy, Eq)
+pub enum ApiError { Input, Denied, Missing, Size, Media, Fields, Internal }
+
+@derive(std.Json, Eq)
+pub struct ApiProblem { pub error: str }
+
+pub fn ApiError.status(reason: ApiError) -> u16 {
+    match reason {
+        .Input => 400, .Denied => 403, .Missing => 404, .Size => 413,
+        .Media => 415, .Fields => 422, .Internal => 500,
+    }
+}
+
+pub fn ApiError.problem(reason: ApiError) -> ApiProblem {
+    let code = match reason {
+        .Input => "invalid_input", .Denied => "forbidden", .Missing => "not_found",
+        .Size => "too_large", .Media => "unsupported_media_type", .Fields => "invalid_fields",
+        .Internal => "internal_error",
+    }
+    ApiProblem { error: code }
+}
+
+pub fn api_page(pairs: [(str, str)]) -> ReaderWindow fails { ApiError } {
+    let window = ReaderWindow { limit: 20 }
+    let seen: Vec<str> = []
+    for pair in pairs {
+        if pair.0 != "limit" && pair.0 != "offset" { fail .Fields }
+        if seen.contains(pair.0) { fail .Input }
+        seen.push(pair.0.clone())
+        let n = pair.1.parse_i64() ?? fail ApiError.Input
+        if pair.1 != "$n" { fail .Input }
+        if pair.0 == "limit" { window.limit = n } else { window.offset = n }
+    }
+    if !window.valid() || window.offset > 100_000 { fail .Input }
+    window
+}
+
+/// Validate the wire object before decoding a separate, typed input. Read routes never write.
+pub fn api_object(media: str, body: [u8], writable: Vec<str>) -> std.json.Value fails { ApiError } {
+    if body.len() > MAX_API_BYTES { fail .Size }
+    if !media.eq_ignore_ascii_case("application/json") && !media.eq_ignore_ascii_case("application/json; charset=utf-8") {
+        fail .Media
+    }
+    let text = std.bytes.to_str(body) ?? fail ApiError.Input
+    let value = std.json.decode<std.json.Value>(text) ?? fail ApiError.Input
+    let .Object { keys, .. } = value else { fail .Input }
+    let seen: Vec<str> = []
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if !writable.contains(key) { fail .Fields }
+        if seen.contains(key) { fail .Input }
+        seen.push(key.clone())
+    }
+    value
+}
+
+@derive(std.Json, Eq)
+pub struct ApiField { pub name: str, pub kind: str }
+
+@derive(std.Json, Eq)
+pub struct ApiParam { pub name: str, pub source: str, pub kind: str, pub required: bool }
+
+@derive(std.Json, Eq)
+pub struct ApiEndpoint {
+    pub method: str
+    pub path: str
+    pub operation: str
+    pub params: Vec<ApiParam>
+    pub status: u16
+    pub response: str
+    pub fields: Vec<ApiField>
+}
+
+@derive(std.Json, Eq)
+pub struct ApiSchema { pub version: u8 = 1, pub endpoints: Vec<ApiEndpoint> = [] }
+
+@derive(Copy)
+pub struct UnsupportedApi {}

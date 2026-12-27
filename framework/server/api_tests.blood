@@ -1,0 +1,59 @@
+namespace vamp_server
+
+@derive(std.Json, std.JsonSchema)
+priv struct PublicItem { id: i64, name: str }
+
+@derive(http.Api)
+priv service ItemApi {
+    @http.get(path: "/api/v1/items")
+    fn list(limit: Option<i64>, offset: Option<i64>) -> Vec<PublicItem>
+    @http.get(path: "/api/v1/items/{id}")
+    fn detail(id: i64) -> PublicItem fails { std.NotFound }
+}
+
+test "API contract uses derived response properties, paths and query fields" {
+    let contract = ItemApi.Http.contract()
+    let spec = api_schema<PublicItem>(contract, "PublicItem")?
+    assert spec.endpoints.len() == 2
+    assert spec.endpoints[0].path == "/api/v1/items" && spec.endpoints[1].path == "/api/v1/items/{id}"
+    assert spec.endpoints[0].params[0].name == "limit" && spec.endpoints[0].params[1].name == "offset"
+    assert spec.endpoints[1].params[0].source == "path" && spec.endpoints[1].params[0].required
+    assert spec.endpoints[1].fields[0].name == "id" && spec.endpoints[1].fields[0].kind == "integer"
+    assert spec.endpoints[1].fields[1].name == "name" && spec.endpoints[1].fields[1].kind == "string"
+    contract.endpoints[1].operation = "list"
+    assert (try api_schema<PublicItem>(contract, "PublicItem")) is .Err(_)
+    contract.endpoints[1].operation = "detail"
+    contract.endpoints[1].response_type = "Internal"
+    assert (try api_schema<PublicItem>(contract, "PublicItem")) is .Err(_)
+}
+
+test "unsupported outputs fail explicitly" {
+    assert (try api_schema<str>(ItemApi.Http.contract(), "str")) is .Err(_)
+}
+
+priv layer ReadBoundary: http.App {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Get, "/items", 1)?
+        router.add(.Get, "/items/{id}", 2)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(response) { return response }
+        if api_guard(req, req.route_id == 1) is .Some(error) { return error }
+        http.Response.json(200, true)
+    }
+}
+
+test "readers refuse foreign origins, writes, duplicate keys and conflicts before dispatch" {
+    provide { ReadBoundary } {
+        assert http.call(.Get, "/items?limit=1").status == 200
+        assert http.call(.Get, "/items?limit=1&limit=2").status == 400
+        assert http.call(.Get, "/items/9?id=8").status == 400
+        assert http.call(.Get, "/items?admin=true").status == 422
+        assert http.call(.Get, "/items", "Host: local\r\nOrigin: http://local\r\n").status == 200
+        assert http.call(.Get, "/items", "Host: local\r\nOrigin: https://example.org\r\n").status == 403
+        assert http.call(.Get, "/items", "Content-Type: text/plain\r\n", "no").status == 415
+        assert http.call(.Get, "/items", "Content-Type: application/json\r\n", "{}").status == 400
+        assert http.call(.Post, "/items").status == 405
+    }
+}

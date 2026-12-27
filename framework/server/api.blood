@@ -1,0 +1,71 @@
+namespace vamp_server
+
+/// Project the public JSON type and the same contract that produced the client.
+/// Refuse an unrecognized shape instead of publishing a plausible approximation.
+pub fn api_schema<T: std.JsonSchema>(contract: http.ApiContract, record: str) -> vamp_web.ApiSchema
+    fails { vamp_web.UnsupportedApi } {
+    let bad = vamp_web.UnsupportedApi {}
+    let schema = std.JsonSchema.json_schema<T>()
+    let properties = schema.get("properties") ?? fail bad
+    let .Object { keys, values } = properties else { fail bad }
+    let fields: Vec<vamp_web.ApiField> = []
+    for i in 0..keys.len() {
+        let kind = (values[i].get("type") ?? fail bad).as_str() ?? fail bad
+        if kind != "integer" && kind != "boolean" && kind != "string" { fail bad }
+        fields.push(.{ name: keys[i].clone(), kind })
+    }
+    if fields.is_empty() || contract.endpoints.len() != 2 { fail bad }
+    let result = vamp_web.ApiSchema {}
+    let many = "Vec<$record>"
+    if contract.endpoints[0].operation != "list" || contract.endpoints[1].operation != "detail" { fail bad }
+    for route in contract.endpoints {
+        let list = route.operation == "list"
+        if (list && route.response_type != many) || (!list && route.response_type != record) { fail bad }
+        if route.method != .Get || !route.path.starts_with("/api/v1/") { fail bad }
+        let params: Vec<vamp_web.ApiParam> = []
+        for param in route.params {
+            let source = match param.location { .Path => "path", .Query => "query", _ => fail bad }
+            params.push(.{ name: param.wire_name.clone(), source, kind: param.type_name.clone(), required: param.required })
+        }
+        result.endpoints.push(.{ method: route.method.name(), path: route.path.clone(), operation: route.operation.clone(),
+            params, status: route.status, response: route.response_type.clone(), fields: fields.clone() })
+    }
+    result
+}
+
+pub fn api_error(reason: vamp_web.ApiError) -> http.Response {
+    http.Response.json(reason.status(), reason.problem())
+}
+
+pub fn api_reject(reason: vamp_web.ApiError) -> http.Answered {
+    http.Answered { answer: api_error(reason) }
+}
+
+/// The local listener serves plain HTTP. Require exact same-origin requests
+/// when an Origin is present. Do not advertise any cross-origin permission.
+priv fn validate_read(req: http.Request, collection: bool) fails { vamp_web.ApiError } {
+    if req.header("Origin") is .Some(origin) {
+        let host = req.header("Host") ?? fail vamp_web.ApiError.Denied
+        if host.is_empty() || origin != "http://$host" { fail .Denied }
+    }
+    let body = req.body_bytes()
+    if !body.is_empty() {
+        let _ = vamp_web.api_object(req.header("Content-Type") ?? "", body, [])?
+        fail .Input
+    }
+    if req.query().len() > 1024 { fail .Size }
+    let query = std.bytes.to_str(req.query()) ?? fail vamp_web.ApiError.Input
+    if !collection {
+        if !query.is_empty() || vamp_web.positive_id(req.param(0) ?? "") is .None { fail .Input }
+        return
+    }
+    let pairs = http.parse_query_pairs(query) ?? fail vamp_web.ApiError.Input
+    let _ = vamp_web.api_page(pairs)?
+}
+
+pub fn api_guard(req: http.Request, collection: bool) -> Option<http.Response> {
+    match (try validate_read(req, collection)) {
+        .Err(reason) => .Some(api_error(reason)),
+        .Ok(_) => .None,
+    }
+}

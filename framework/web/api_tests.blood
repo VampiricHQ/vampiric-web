@@ -1,0 +1,31 @@
+namespace vamp_web
+
+test "a reader page permits only bounded and unambiguous input" {
+    assert api_page([])? == ReaderWindow { limit: 20 }
+    assert api_page([("limit", "17"), ("offset", "41")])? == ReaderWindow { limit: 17, offset: 41 }
+    for bad in ["0", "-1", "101", "1x", "9999999999999999999999999999999"] {
+        assert (try api_page([("limit", bad.clone())])) is .Err(.Input)
+    }
+    assert (try api_page([("offset", "100001")])) is .Err(.Input)
+    assert (try api_page([("limit", "1"), ("limit", "2")])) is .Err(.Input)
+    assert (try api_page([("id", "7")])) is .Err(.Fields)
+    assert (try api_page([("private", "true")])) is .Err(.Fields)
+}
+
+test "JSON input is bounded and compared with explicitly declared writable keys" {
+    let accepted = api_object("application/json", "{\"title\":\"new\"}", ["title"])?
+    assert accepted.get("title")? == .Str("new")
+    assert (try api_object("text/plain", "{}", [])) is .Err(.Media)
+    assert (try api_object("application/json", "[1]", [])) is .Err(.Input)
+    assert (try api_object("application/json", "{\"admin\":true}", ["title"])) is .Err(.Fields)
+    assert (try api_object("application/json", "{\"title\":1,\"title\":2}", ["title"])) is .Err(.Input)
+    assert (try api_object("application/json", std.text.repeat("a", MAX_API_BYTES + 1), [])) is .Err(.Size)
+}
+
+test "errors expose only a public code" {
+    assert ApiError.Input.status() == 400 && ApiError.Denied.status() == 403
+    assert ApiError.Missing.status() == 404 && ApiError.Size.status() == 413
+    assert ApiError.Media.status() == 415 && ApiError.Fields.status() == 422
+    assert ApiError.Internal.status() == 500
+    assert std.json.encode(ApiError.Missing.problem()) == "{\"error\":\"not_found\"}"
+}
