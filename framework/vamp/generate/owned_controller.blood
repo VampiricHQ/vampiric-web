@@ -1,0 +1,141 @@
+namespace vamp
+
+priv const OWNED_CONTROLLER: str = r#"
+// Connect the same reviewed providers and trusted authority as sessions_handle.
+// An empty authority and disabled providers deny both transports by default.
+priv fn __PLURAL___private(req: http.Request, api: bool) -> http.Response
+    needs { sql.Db, vamp_web.AssetUrls, vamp_web.Events } {
+    provide { vamp_web.Sessions.Disabled, vamp_web.Identities.Disabled, PrivateAccess } {
+        __PLURAL___write(req, api, "", true)
+    }
+}
+
+priv fn __PLURAL___policy(handle: str, verb: vamp_web.WriteVerb) -> Option<i64>
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy } {
+    match verb {
+        .Create => private_owner(handle, .Write),
+        .Update => private_owner(handle, .Write),
+        .Destroy => private_owner(handle, .Write),
+    }
+}
+
+priv fn __PLURAL___error(api: bool, reason: vamp_web.ApiError) -> http.Response {
+    if api { vamp_server.api_error(reason) } else { http.Response.status(reason.status()) }
+}
+
+priv fn __PLURAL___write(req: http.Request, api: bool, host: str, secure: bool) -> http.Response
+    needs { sql.Db, vamp_web.AssetUrls, vamp_web.Events, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy } {
+    __PLURAL___action(req, api, host, secure).with_header("Cache-Control", "no-store")
+}
+
+priv fn __PLURAL___action(req: http.Request, api: bool, host: str, secure: bool) -> http.Response
+    needs { sql.Db, vamp_web.AssetUrls, vamp_web.Events, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy } {
+    if !req.query().is_empty() { return __PLURAL___error(api, .Input) }
+    let member = req.param(0) is .Some
+    let id = if member {
+        vamp_web.positive_id(req.param(0) ?? "") ?? return __PLURAL___error(api, .Missing)
+    } else { 0 }
+    if !api && (req.method() == .Get || req.method() == .Head) {
+        let input = vamp_server.session_input(req, host, secure) ?? return http.Response.status(403)
+        let handle = vamp_web.session_handle(input.cookie) ?? return http.Response.status(403)
+        let visit = vamp_web.Sessions.visit(handle ?? return http.Response.status(403), .None) ?? return http.Response.status(403)
+        let verb: vamp_web.WriteVerb = if member { .Update } else { .Create }
+        let owner = __PLURAL___policy(visit.handle, verb) ?? return http.Response.status(403)
+        if !member { return __PLURAL___form(0, ["", ""], visit.form_token, 0, "", false) }
+        let row = owned___NAME__(owner, id) ?? return http.Response.status(404)
+        return __PLURAL___form(id, [row.title, row.body], visit.form_token, row.lock_version, "", false)
+    }
+    let format: vamp_server.MutationFormat = if api { .Json } else { .Form }
+    let input = vamp_server.mutation_input(req, host, secure, format) ?? return __PLURAL___error(api, .Denied)
+    let grant = vamp_web.mutation_session(input, member) ?? return __PLURAL___error(api, .Denied)
+    let owner = __PLURAL___policy(grant.visit.handle, grant.verb) ?? return __PLURAL___error(api, .Denied)
+    let keys: Vec<str> = ["title", "body"]
+    let media = req.header("Content-Type") ?? ""
+    let data = if api {
+        try { vamp_web.mutation_json(media, req.body_bytes(), grant.verb, keys)? }
+        catch { reason => return __PLURAL___error(true, reason) }
+    } else {
+        let text = vamp_web.form_text(media, req.body_bytes()) ?? return http.Response.status(400)
+        let pairs = http.parse_query_pairs(text) ?? return http.Response.status(400)
+        vamp_web.mutation_form(pairs, grant.verb, keys) ?? return http.Response.status(400)
+    }
+    let token = grant.visit.form_token
+    for i in 0..data.values.len() {
+        if data.values[i].trim().is_empty() {
+            if api { return vamp_server.api_error(.Fields) }
+            return __PLURAL___form(id, data.values, token, data.version, keys[i], false)
+        }
+    }
+    let result = try {
+        change___NAME__(owner, id, grant.verb, data)?
+    } catch {
+        reason => return __PLURAL___error(api, if reason is .NotFound { .Missing } else { .Internal }),
+    }
+    let .Saved(row) = result else {
+        if api { return vamp_server.api_error(.Conflict) }
+        if grant.verb == .Destroy { return http.Response.text(409, "This record changed. Reload before deleting.") }
+        return __PLURAL___form(id, data.values, token, data.version, "", true)
+    }
+    if api {
+        if grant.verb == .Destroy { return http.Response.empty(204) }
+        return http.Response.json(if grant.verb == .Create { 201 } else { 200 }, row)
+    }
+    let url = if grant.verb == .Destroy { "/__PLURAL__" } else { "/__PLURAL__/${row.id}/edit" }
+    http.Response.status(303).with_header("Location", url)
+}
+"#
+
+priv const OWNED_VIEW: str = r#"
+priv fn __PLURAL___form(id: i64, values: [str], token: str, version: i64, invalid: str, conflict: bool) -> http.Response
+    needs { vamp_web.AssetUrls } {
+    let heading = if id == 0 { "New __RECORD__" } else { "Edit __RECORD__" }
+    let action = if id == 0 { "/__PLURAL__" } else { "/__PLURAL__/$id" }
+    let title = vamp_web.form_control("title", .Text, values[0], invalid == "title") ?? return http.Response.status(500)
+    let body = vamp_web.form_control("body", .Text, values[1], invalid == "body") ?? return http.Response.status(500)
+    let summary = if conflict {
+        html"""
+            <p role="alert">This record changed. Copy your edits before reloading.</p>
+            """
+    } else if !invalid.is_empty() {
+        vamp_web.error_summary(invalid, invalid) ?? return http.Response.status(500)
+    } else { html.Html.empty() }
+    let method = if id == 0 { html.Html.empty() } else {
+        html"""
+            <input type="hidden" name="_method" value="PATCH">
+            <input type="hidden" name="lock_version" value="$version">
+            """
+    }
+    let remove = if id == 0 || conflict { html.Html.empty() } else {
+        html"""
+            <details class="mt-8">
+              <summary class="link text-error">Delete __RECORD__</summary>
+              <form method="post" action="$action" class="mt-3">
+                <input type="hidden" name="token" value="$token">
+                <input type="hidden" name="_method" value="DELETE">
+                <input type="hidden" name="lock_version" value="$version">
+                <button class="btn btn-error" type="submit">Confirm deletion</button>
+              </form>
+            </details>
+            """
+    }
+    let form = html"""
+        <h1 class="mb-6 font-serif text-4xl tracking-tight">$heading</h1>
+        <form method="post" action="$action">
+          <input type="hidden" name="token" value="$token">
+          $method
+          $summary
+          <fieldset class="fieldset">
+            <legend class="fieldset-legend">__RECORD__ details</legend>
+            $title
+            $body
+          </fieldset>
+          <button class="btn btn-primary mt-6" type="submit">Save __RECORD__</button>
+        </form>
+        $remove
+        <a class="link mt-6" href="/__PLURAL__">Back to __PLURAL__</a>
+        """
+    let page = vamp_web.page_layout(heading, "__APP__", form, vamp_web.stylesheet_url()) ?? return http.Response.status(500)
+    let status: u16 = if conflict { 409 } else if !invalid.is_empty() { 422 } else { 200 }
+    http.Response.html(status, move page)
+}
+"#

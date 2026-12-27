@@ -63,6 +63,7 @@ priv fn normalized_fields(resource: ResourceSpec) -> Vec<str> {
         }
         fields.push("${field.name}:$kind$default_text")
     }
+    if resource.owned { fields.push("--owned") }
     if !resource.key.is_empty() {
         fields.push("--key")
         fields.push(std.text.join(resource.key, ","))
@@ -154,6 +155,10 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
     if batch.name.contains("/") { observed.push(PLUGIN_REGISTRY.clone()) }
     if batch.name == "generate field" { observed.push(batch.resource.names.model.clone()) }
     if batch.name == "generate authentication" { observed.push("config/api_only.blood") }
+    if batch.resource.owned {
+        for path in owned_dependencies() { observed.push(path.clone()) }
+        if batch.name == "generate scaffold" { observed.push("config/api_only.blood") }
+    }
     if batch.name == "generate stream" {
         let names = batch.resource.names
         observed.push(receipt_path("generate scaffold", batch.resource)?)
@@ -189,6 +194,13 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
     }
     if batch.reader_template is .Some(selected) && template_use(original(state, READER_OVERRIDE)?)? != selected {
         fail plan_problem(READER_OVERRIDE, "Reader template changed during preview. Retry the preview")
+    }
+    if batch.resource.owned {
+        for path in owned_dependencies() {
+            if original(state, path)? is .None {
+                fail plan_problem(path, "Run vamp generate authentication before an owned scaffold")
+            }
+        }
     }
     if job_migration(batch.name) is .Some(migration) && migration != QUEUE_MIGRATION {
         let path = "app/jobs/${batch.resource.names.singular}.blood"

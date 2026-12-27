@@ -115,7 +115,18 @@ __EDITOR_DISPATCH__    http.Response.status(404)
 }
 "#
     let migration = if ctx.number.is_empty() { "" } else { "migration_path(create___PLURAL___${ctx.number}())" }
-    let extra = if editor {
+    let extra = if spec.owned {
+        source = source.replace("            reader_endpoint(readers[1]),\n", "")
+        r#"            Endpoint { method: .Get, pattern: "/__PLURAL__/new", name: "__PLURAL___new", handler: "__PLURAL___write" },
+            reader_endpoint(readers[1]),
+            Endpoint { method: .Get, pattern: "/__PLURAL__/{id}/edit", name: "__PLURAL___edit", handler: "__PLURAL___write" },
+            Endpoint { method: .Post, pattern: "/__PLURAL__", name: "__PLURAL___create", handler: "__PLURAL___write" },
+            Endpoint { method: .Post, pattern: "/__PLURAL__/{id}", name: "__PLURAL___override", handler: "__PLURAL___write" },
+            Endpoint { method: .Patch, pattern: "/__PLURAL__/{id}", name: "__PLURAL___update", handler: "__PLURAL___write" },
+            Endpoint { method: .Put, pattern: "/__PLURAL__/{id}", name: "__PLURAL___replace", handler: "__PLURAL___write" },
+            Endpoint { method: .Delete, pattern: "/__PLURAL__/{id}", name: "__PLURAL___destroy", handler: "__PLURAL___write" },
+"#
+    } else if editor {
         r#"            Endpoint { method: .Get, pattern: "/editor/__PLURAL__/new", name: "__PLURAL___new", handler: "__PLURAL___editor", editor: true },
             Endpoint { method: .Get, pattern: "/editor/__PLURAL__/{id}/edit", name: "__PLURAL___edit", handler: "__PLURAL___editor", editor: true },
             Endpoint { method: .Post, pattern: "/editor/__PLURAL__", name: "__PLURAL___create", handler: "__PLURAL___editor", editor: true },
@@ -123,6 +134,10 @@ __EDITOR_DISPATCH__    http.Response.status(404)
 "#
     } else { "" }
     let serve = if editor { "    if config.editor is .Some(_) { return __PLURAL___editor(req, action, config) }\n" } else { "" }
+    if spec.owned {
+        source = source.replace("config: AppConfig", "_config: AppConfig")
+            .replace("__EDITOR_DISPATCH__    http.Response.status(404)", "    __PLURAL___private(req, false)")
+    }
     render_component(source.replace("__MIGRATION__", migration).replace("__EDITOR_ROUTES__", extra)
         .replace("__EDITOR_DISPATCH__", serve), ctx, spec)
 }

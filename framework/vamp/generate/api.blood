@@ -3,7 +3,7 @@ namespace vamp
 priv fn api_generator() -> Generator {
     Generator { info: CommandInfo {
         path: "generate api", usage: "vamp generate api MODEL [--plural NAME] [--dry-run]",
-        description: "Derive a read-only v1 JSON service and typed client for an existing model.",
+        description: "Derive v1 JSON readers and typed client. Owned scaffolds also share authorized writes.",
         requires_app: true, mutating: true, arguments: ["MODEL", "[--plural NAME]", "[--dry-run]"],
         examples: ["vamp generate api Post --dry-run --json"],
     }, plan: api_files }
@@ -30,6 +30,7 @@ priv fn public_spec(root: str, spec: ResourceSpec) -> ResourceSpec needs { std.s
            prior.plural != names.plural { fail error }
         found = true
         let declared = existing_spec(prior, path)?
+        result.owned = kind == "scaffold" && declared.owned
         for field in declared.fields {
             if field.kind != .Text || field.initial is .Some || field.reference is .Some { continue }
             if field.name != "title" && field.name != "body" { continue }
@@ -124,6 +125,10 @@ priv fn __PLURAL___api_handle(req: http.Request, action: str) -> http.Response n
 }
 "#
     let migration = if ctx.number.is_empty() { "" } else { "migration_path(create___PLURAL___${ctx.number}())" }
+    if spec.owned {
+        source = source.replace("    ResourceRoutes {\n", OWNED_API_ROUTES)
+            .replace("needs { sql.Db } {\n    let collection", OWNED_API_DISPATCH)
+    }
     render_component(source.replace("__FIELDS__", fields).replace("__PROJECTION__", projection)
         .replace("__RESOURCE__", resource).replace("__API__", api_service(spec.names.plural))
         .replace("__MIGRATION__", migration), ctx, spec)
@@ -161,6 +166,10 @@ __LIVE__    }
 "#
     }
     let fields: Vec<str> = ["id"]
+    if spec.owned {
+        source = source.replace("assert http.call(.Post, url).status == 405", "assert http.call(.Post, url).status == 403")
+        source.push(OWNED_API_TESTS)
+    }
     for field in spec.fields { fields.push(field.name.clone()) }
     render_component(source.replace("__PUBLIC__", std.json.encode(fields)).replace("__LIVE__", live)
         .replace("__API__", api_service(spec.names.plural)), ctx, spec)

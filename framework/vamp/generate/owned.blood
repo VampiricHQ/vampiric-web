@@ -1,0 +1,80 @@
+namespace vamp
+
+priv fn owned_dependencies() -> Vec<str> {
+    [".vamp/generators/authentication-identity.json", "app/models/identity.blood", "app/policies/private.blood",
+     "test/sessions_tests.blood", "config/routes/sessions.blood"]
+}
+
+priv fn owned_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
+    let files = migration_files(spec, ctx)
+    let table = storage_identifier(spec.names.plural)
+    let model = "namespace ${ctx.app}\n\n"
+    model.push(model_record(spec, false))
+    model.push(model_readers(ctx, spec, table, "id, title, body", "title"))
+    model.push(render_component(OWNED_MODEL, ctx, spec))
+    let controller = controller_source(ctx, spec)
+    controller.push(render_component(OWNED_CONTROLLER, ctx, spec))
+    let view = reader_source(ctx, spec)
+    view.push(render_component(OWNED_VIEW, ctx, spec))
+    files.push(Proposal { path: spec.names.model.clone(), content: model })
+    files.push(Proposal { path: spec.names.controller.clone(), content: controller })
+    files.push(Proposal { path: spec.names.view.clone(), content: view })
+    files.push(Proposal { path: spec.names.request_test.clone(), content: render_component(OWNED_TESTS, ctx, spec) })
+    for item in resource_registration(spec) { files.push(item.clone()) }
+    files.push(Proposal { path: "config/routes/${spec.names.plural}.blood", content: routing_source(ctx, spec, false) })
+    files
+}
+
+priv const OWNED_MODEL: str = r#"@derive(sql.Row, std.Json)
+priv struct __RECORD__Version {
+    id: i64,
+    title: str,
+    body: str,
+    lock_version: i64,
+}
+
+priv fn owned___NAME__(owner: i64, id: i64) -> __RECORD__Version needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, title, body, lock_version FROM \"__PLURAL__\"
+        WHERE id = $id AND owner_id = $owner".query_one<__RECORD__Version>()?
+}
+
+priv enum __RECORD__Result { Saved(__RECORD__Version), Conflict }
+
+/// The owner comes exclusively from the verified session. Publication is a separate operation.
+priv fn change___NAME__(owner: i64, id: i64, verb: vamp_web.WriteVerb, data: vamp_web.MutationFields)
+    -> __RECORD__Result needs { sql.Db, vamp_web.Events } fails { sql.Error } {
+    let (result, pending) = sql.tx_write(|mut tx: sql.Tx| -> (__RECORD__Result, vamp_web.PendingChanges) {
+        provide { sql.InTx(tx.id()) } {
+            let changes = vamp_web.PendingChanges {}
+            let version = data.version
+            if verb == .Create {
+                let title = data.values[0]
+                let body = data.values[1]
+                let created = sql"INSERT INTO \"__PLURAL__\" (owner_id, title, body)
+                    SELECT $owner, $title, $body FROM identities WHERE id = $owner AND active = TRUE
+                    RETURNING id, title, body, lock_version".returning_one<__RECORD__Version>()?
+                return (__RECORD__Result.Saved(created), changes)
+            }
+            let old = owned___NAME__(owner, id)?
+            if old.lock_version != version { return (__RECORD__Result.Conflict, changes) }
+            let before = visible___PLURAL__(.Some(id))?
+            let row = if verb == .Destroy {
+                sql"DELETE FROM \"__PLURAL__\" WHERE id = $id AND owner_id = $owner AND lock_version = $version
+                    AND EXISTS (SELECT 1 FROM identities WHERE id = $owner AND active = TRUE)
+                    RETURNING id, title, body, lock_version".returning_one<__RECORD__Version>()?
+            } else {
+                let title = data.values[0]
+                let body = data.values[1]
+                sql"UPDATE \"__PLURAL__\" SET title = $title, body = $body, lock_version = lock_version + 1
+                    WHERE id = $id AND owner_id = $owner AND lock_version = $version
+                    AND EXISTS (SELECT 1 FROM identities WHERE id = $owner AND active = TRUE)
+                    RETURNING id, title, body, lock_version".returning_one<__RECORD__Version>()?
+            }
+            if before != visible___PLURAL__(.Some(id))? { changes.record("__PLURAL__") }
+            (__RECORD__Result.Saved(row), changes)
+        }
+    })?
+    pending.dispatch()
+    result
+}
+"#
