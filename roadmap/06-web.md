@@ -88,6 +88,8 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 ## W06 Localize a form and format time
 
+- [x] [Journal locale checks](../framework/journal/README.md#localized-posts) passed in parallel, on HTTP workers and with a deliberately mismatched French placeholder. The CLI checked 19 keys.
+
 **Requires** W01
 
 **Files** `framework/web/{locale,locale_tests}.blood`, `framework/journal/config/locales/`, `framework/journal/app/views/posts.blood`, `framework/vamp/commands.blood`.
