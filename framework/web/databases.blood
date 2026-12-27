@@ -1,0 +1,110 @@
+namespace vamp_web
+
+/// Public routing metadata names a pool. Connection strings and credentials stay in the app.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct DatabaseEndpoint {
+    pub name: str,
+    pub connections: u64,
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct DatabaseGroup {
+    pub name: str,
+    pub writer: DatabaseEndpoint,
+    pub replicas: Vec<DatabaseEndpoint> = [],
+    pub shard: Option<str> = .None,
+    pub registry: str,
+    pub snapshot: str,
+}
+
+@derive(Copy, Eq)
+pub enum DatabaseSelectionError {
+    InvalidGroup, UnknownDatabase, UnknownShard, UnknownReplica, MultipleDatabases,
+}
+
+pub enum DatabaseUse { Read, Authorize, Write, Transaction, Schema, StaleRead(str) }
+
+/// Construct the conventional migration and dump paths. Selection validates every declaration.
+pub fn database_group(name: str, connections: u64) -> DatabaseGroup {
+    let prefix = if name == "primary" { "" } else { "${name}_" }
+    DatabaseGroup {
+        name: name.clone(), writer: DatabaseEndpoint { name: name.clone(), connections },
+        registry: "db/${prefix}migrations.blood", snapshot: "db/${prefix}schema.json",
+    }
+}
+
+pub fn database_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 { return false }
+    for word in name.split("_") {
+        if word.is_empty() { return false }
+        for i in 0..word.len() { if !std.text.is_ascii_lower(word.byte(i)) { return false } }
+    }
+    true
+}
+
+priv fn validate_database_groups(groups: [DatabaseGroup]) fails { DatabaseSelectionError } {
+    let names: Vec<str> = []
+    let primary = false
+    for group in groups {
+        let name = group.name
+        let layout = database_group(name, group.writer.connections)
+        if !database_name(name) || names.contains(name) || layout.writer != group.writer ||
+           group.registry != layout.registry || group.snapshot != layout.snapshot { fail .InvalidGroup }
+        if group.shard is .Some(shard) && !database_name(shard) { fail .InvalidGroup }
+        if name == "primary" { primary = true }
+        names.push(name.clone())
+        let total = group.writer.connections
+        if total == 0 || total > 12 { fail .InvalidGroup }
+        for replica in group.replicas {
+            if !database_name(replica.name) || names.contains(replica.name) ||
+               replica.connections == 0 || replica.connections > 12 - total { fail .InvalidGroup }
+            names.push(replica.name.clone())
+            total += replica.connections
+        }
+    }
+    if !primary { fail .InvalidGroup }
+}
+
+/// Allocate one selection per request or job. Never share write history across operations.
+pub struct DatabaseSelection {
+    priv selected: DatabaseGroup,
+    priv writer_only: bool = false,
+}
+
+pub fn select_database(groups: [DatabaseGroup], name: str, shard: Option<str> = .None)
+    -> DatabaseSelection fails { DatabaseSelectionError } {
+    validate_database_groups(groups)?
+    for group in groups {
+        if group.name == name {
+            if shard != group.shard { fail .UnknownShard }
+            return DatabaseSelection { selected: group.clone() }
+        }
+    }
+    fail .UnknownDatabase
+}
+
+pub fn DatabaseSelection.group(selection: DatabaseSelection) -> DatabaseGroup { selection.selected.clone() }
+
+/// A replica must also use a role with database-enforced read-only privileges.
+pub fn DatabaseSelection.endpoint(mut selection: DatabaseSelection, intent: DatabaseUse)
+    -> DatabaseEndpoint fails { DatabaseSelectionError } {
+    if intent is .Write || intent is .Transaction { selection.writer_only = true }
+    if intent is .StaleRead(name) {
+        for replica in selection.selected.replicas {
+            if replica.name == name {
+                if selection.writer_only { return selection.selected.writer.clone() }
+                return replica.clone()
+            }
+        }
+        fail .UnknownReplica
+    }
+    selection.selected.writer.clone()
+}
+
+/// Check the proposed second selection before a combined query or transaction.
+pub fn DatabaseSelection.require_same(selection: DatabaseSelection, other: DatabaseSelection)
+    fails { DatabaseSelectionError } {
+    if selection.selected != other.selected { fail .MultipleDatabases }
+}
