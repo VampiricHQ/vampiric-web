@@ -54,21 +54,21 @@ priv fn api_service(plural: str) -> str {
     "${name}Api"
 }
 
-priv fn api_source(spec: ResourceSpec, ctx: RenderContext, resource: str) -> str {
+priv fn api_record(spec: ResourceSpec) -> str {
     let fields = "    pub id: i64,\n"
+    for field in spec.fields { fields.push("    pub ${field.name}: str,\n") }
+    "@derive(std.Json, std.JsonSchema, Eq)\npub struct Public${spec.names.record} {\n$fields}\n"
+}
+
+priv fn api_source(spec: ResourceSpec, ctx: RenderContext, resource: str) -> str {
     let projection = "id: row.id"
     for field in spec.fields {
-        fields.push("    pub ${field.name}: str,\n")
         projection.push(", ${field.name}: row.${field.name}.clone()")
     }
     let source = r#"namespace __APP__
 
 /// Review this allowlist and its explicit mapper independently of the database record.
-@derive(std.Json, std.JsonSchema, Eq)
-pub struct Public__RECORD__ {
-__FIELDS__}
-
-priv fn public___NAME__(row: __RECORD__) -> Public__RECORD__ {
+__PUBLIC_TYPE__priv fn public___NAME__(row: __RECORD__) -> Public__RECORD__ {
     Public__RECORD__ { __PROJECTION__ }
 }
 
@@ -104,7 +104,7 @@ priv fn __PLURAL___api_routes() -> ResourceRoutes {
         endpoints.push(Endpoint { method: endpoint.method, pattern: endpoint.path.clone(),
             name: "api_v1___PLURAL___${endpoint.operation}", handler: "__PLURAL___api_handle" })
     }
-    let schema: std.Result<vamp_web.ApiSchema, vamp_web.UnsupportedApi> = try vamp_server.api_schema<Public__RECORD__>(contract, "Public__RECORD__")
+    let schema: std.Result<vamp_web.ApiSchema, vamp_web.UnsupportedApi> = try vamp_server.api_schema<Public__RECORD__>(contract, "__WIRE_NAME__")
     ResourceRoutes {
         resource: vamp_web.ResourceInfo {
             name: "__RESOURCE__", record: "__RECORD__", reader: "visible___PLURAL__", model: "app/models/__NAME__.blood",
@@ -129,7 +129,10 @@ priv fn __PLURAL___api_handle(req: http.Request, action: str) -> http.Response n
         source = source.replace("    ResourceRoutes {\n", OWNED_API_ROUTES)
             .replace("needs { sql.Db } {\n    let collection", OWNED_API_DISPATCH)
     }
-    render_component(source.replace("__FIELDS__", fields).replace("__PROJECTION__", projection)
+    if ctx.shared { source = source.replace("Public__RECORD__", "vamp_public.Public__RECORD__") }
+    let declaration = if ctx.shared { "" } else { "${api_record(spec)}\n" }
+    // Blood 0.0.24 reports unqualified names in the HTTP wire contract.
+    render_component(source.replace("__WIRE_NAME__", "Public__RECORD__").replace("__PUBLIC_TYPE__", declaration).replace("__PROJECTION__", projection)
         .replace("__RESOURCE__", resource).replace("__API__", api_service(spec.names.plural))
         .replace("__MIGRATION__", migration), ctx, spec)
 }
@@ -138,7 +141,7 @@ priv fn api_test_source(spec: ResourceSpec, ctx: RenderContext) -> str {
     let source = r#"namespace __APP__
 
 test "__API__ exposes only the versioned public projection and bounded reads" {
-    let contract = vamp_server.api_schema<Public__RECORD__>(__API__.Http.contract(), "Public__RECORD__")?
+    let contract = vamp_server.api_schema<Public__RECORD__>(__API__.Http.contract(), "__WIRE_NAME__")?
     assert contract.endpoints[0].path == "/api/v1/__PLURAL__"
     assert contract.endpoints[1].path == "/api/v1/__PLURAL__/{id}"
     let public: Vec<str> = []
@@ -170,15 +173,16 @@ __LIVE__    }
         source = source.replace("assert http.call(.Post, url).status == 405", "assert http.call(.Post, url).status == 403")
         source.push(OWNED_API_TESTS)
     }
+    if ctx.shared { source = source.replace("Public__RECORD__", "vamp_public.Public__RECORD__") }
     for field in spec.fields { fields.push(field.name.clone()) }
-    render_component(source.replace("__PUBLIC__", std.json.encode(fields)).replace("__LIVE__", live)
+    render_component(source.replace("__WIRE_NAME__", "Public__RECORD__").replace("__PUBLIC__", std.json.encode(fields)).replace("__LIVE__", live)
         .replace("__API__", api_service(spec.names.plural)), ctx, spec)
 }
 
 priv fn api_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
     let plural = spec.names.plural
     let resource = if ctx.api_only { spec.names.record.clone() } else { "${spec.names.record}Api" }
-    [
+    let files: Vec<Proposal> = [
         Proposal { path: "app/api/$plural.blood", content: api_source(spec, ctx, resource) },
         Proposal { path: "test/${plural}_api_tests.blood", content: api_test_source(spec, ctx) },
         Proposal { path: "config/routes.blood", registration: .Some("GET /api/v1/$plural"),
@@ -186,4 +190,8 @@ priv fn api_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
         Proposal { path: "config/routes.blood", registration: .Some("handler $resource"),
                    content: "        if resource == \"$resource\" { return ${plural}_api_handle(req, action) }" },
     ]
+    if ctx.shared {
+        files.push(Proposal { path: "shared/$plural.blood", content: "namespace vamp_public\n\n${api_record(spec)}" })
+    }
+    files
 }

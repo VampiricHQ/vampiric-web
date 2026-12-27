@@ -27,6 +27,8 @@ test "only build accepts packaging and discovers it in its help" {
 test "release source is private and contains no development inputs" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/app/config")?
+        std.sys.Fs.make_dir_all("/app/shared")?
+        std.sys.Fs.make_dir_all("/app/clients/desktop")?
         std.sys.Fs.make_dir_all("/app/tmp")?
         std.sys.Fs.make_dir_all("/stage")?
         let dev = "namespace garden\npriv const RELEASE_BUILD: bool = false\n    if RELEASE_BUILD && options.editor { return report(2, \"local editing is disabled in releases\")? }\n"
@@ -35,12 +37,18 @@ test "release source is private and contains no development inputs" {
         std.sys.write_text("/app/tmp/other.blood", "ignore")?
         std.sys.write_text("/app/config/settings.blood", "namespace garden")?
         std.sys.write_text("/app/config/private.json", "SECRET")?
+        std.sys.write_text("/app/shared/public.blood", "namespace vamp_public")?
+        std.sys.write_text("/app/clients/desktop/package.blood", "Package {}")?
+        std.sys.write_text("/app/clients/desktop/icon.png", "development-only")?
         std.sys.write_text("/app/.env", "SECRET")?
         stage_sources("/app", "/stage", "", false)?
         assert std.sys.Fs.read_text("/stage/main.blood")?.contains("bool = true")
         assert std.sys.Fs.read_text("/app/main.blood")? == dev
         assert std.sys.Fs.exists("/stage/config/settings.blood")?
         assert std.sys.Fs.exists("/stage/package.lock")?
+        assert std.sys.Fs.exists("/stage/shared/public.blood")?
+        assert std.sys.Fs.exists("/stage/clients/desktop/package.blood")?
+        assert !std.sys.Fs.exists("/stage/clients/desktop/icon.png")?
         for path in ["tmp", "config/private.json", ".env"] { assert !std.sys.Fs.exists("/stage/$path")? }
     }
 }

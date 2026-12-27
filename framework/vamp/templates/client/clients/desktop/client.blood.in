@@ -1,0 +1,35 @@
+namespace vamp_desktop
+
+priv struct ResultPage { status: u16 = 0, rows: Vec<vamp_public.Public__RECORD__> = [] }
+
+/// No credentials, redirects or configurable hosts. Only talk to the local v1 reader.
+priv fn read_page(port: u16, id: Option<i64>) -> ResultPage needs { http.Client } {
+    let suffix = match id { .Some(key) => "/$key", .None => "?limit=50" }
+    let url = "http://127.0.0.1:$port/api/v1/__PLURAL__$suffix"
+    let req = http.ClientRequest.get(url).with_timeout(.{ total_ms: 2500, headers_ms: 1500, idle_ms: 1500 })
+    req.max_response_bytes = 1_048_576
+    let response = http.Client.execute(req) ?? return ResultPage {}
+    if response.status != 200 { return ResultPage { status: response.status } }
+    let text = std.bytes.to_str(response.body) ?? return ResultPage {}
+    if id is .Some {
+        let record = std.json.decode<vamp_public.Public__RECORD__>(text) ?? return ResultPage {}
+        return ResultPage { status: 200, rows: [record] }
+    }
+    let rows = std.json.decode<Vec<vamp_public.Public__RECORD__>>(text) ?? return ResultPage {}
+    ResultPage { status: 200, rows }
+}
+
+priv fn verify_reader(port: u16) -> u8 needs { http.Client, std.sys.Stdio } {
+    let state = vamp_public.Reader.new()
+    for id in [Option<i64>.None, .Some(1)] {
+        let ticket = state.load(id)
+        let result = read_page(port, id)
+        state.complete(ticket, result.status, result.rows)
+        if state.phase == .Retry { return 3 }
+        let count = state.rows.len()
+        let status = result.status
+        std.sys.Stdio.write_out("HTTP $status rows $count\n") ?? return 4
+    }
+    state.close()
+    0
+}

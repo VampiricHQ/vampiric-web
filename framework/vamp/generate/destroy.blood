@@ -41,6 +41,9 @@ priv fn reject_overlap(state: Snapshot, receipt: str, expected: Receipt) fails {
         if installs_queue(expected) && (job_migration(other.generator) is .Some || other.generator == "generate storage") {
             fail plan_problem(file.path, "Remove queue dependents before the shared queue")
         }
+        if expected.generator == "generate api" && other.generator == "generate client" && other.model == expected.model {
+            fail plan_problem(file.path, "Remove the generated client before removing its public API")
+        }
         if job_migration(expected.generator) is .Some && job_migration(other.generator) is .Some {
             if expected.migration is .Some && job_migration(expected.generator) == job_migration(other.generator) {
                 fail plan_problem(file.path, "Remove dependent generators before removing a shared migration")
@@ -140,6 +143,7 @@ priv fn destroy_command() -> Command {
 priv fn destroy_resource(name: str, record: str) -> ResourceSpec fails { SpecError } {
     if name == "generate variants" && record == "BlobVariant" { return component_resource(name, [])? }
     if name == "generate storage" && record == "Blob" { return component_resource(name, [])? }
+    if name == "generate client" { return parse_resource([record.clone()])? }
     if name == "generate authentication" && record == "Identity" { return component_resource(name, [])? }
     component_resource(name, [record.clone()])?
 }
@@ -219,7 +223,7 @@ priv fn registered_batch(root: str, app: str, req: DestroyRequest) -> Batch need
             for number in numbers {
                 for api_only in modes {
                     candidates.push(RenderContext { api_only, app: ctx.app.clone(), number: number.clone(),
-                        install_queue: generator == "generate storage" && installs_queue(prior), reader_heading: ctx.reader_heading.clone() })
+                        install_queue: generator == "generate storage" && installs_queue(prior), shared: ctx.shared, reader_heading: ctx.reader_heading.clone() })
                 }
             }
             for candidate in candidates {

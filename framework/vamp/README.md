@@ -409,6 +409,14 @@ version 1 wire contract. The latter exports only declared API endpoints.
 Use `vamp api schema --json` to read the same object under `data.api`
 in a CLI envelope. Neither command needs a running app or a database.
 
+## Generate a desktop reader
+
+In a full-stack application with a `Post` scaffold that declares `title:str` and
+`body:str`, run `vamp generate api Post`, then `vamp generate client desktop --dry-run --json`.
+Review the proposal, apply without `--dry-run` and run `blood pkg lock`.
+The [native reader guide](NATIVE.md) covers platform libraries, local testing,
+public fields, keyboard navigation and cancellation.
+
 ## Package a native release
 
 From a generated Linux x64 application run `vamp doctor` and `vamp build --release --json`.

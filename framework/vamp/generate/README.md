@@ -269,6 +269,14 @@ handler and test. The resource is `Post` in API-only applications and
 `PostApi` in a full-stack application so the existing HTML reader can coexist.
 Use `vamp destroy api Post --dry-run` to inspect removal of the API alone.
 
+Current full-stack apps place the public record in `shared/posts.blood`.
+The capability-free `vamp_public` package lets a [desktop reader](../NATIVE.md)
+decode the same type without importing the server. For a public Post with
+title and body, preview `vamp generate client desktop Post --dry-run --json`.
+After applying, refresh `blood pkg lock`. The receipt names the HTTP route,
+editable view and a focused state test. Remove the generated client before
+removing its API. API-only apps keep their public record in the service file.
+
 ## Add one column without replacing app code
 
 Start with a registered Post model and a migration. Use an explicit storage

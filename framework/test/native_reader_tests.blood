@@ -1,0 +1,96 @@
+namespace vamp_test
+
+priv fn desktop_result(exe: str, root: str, port: u16, visible: bool, window: bool)
+    needs { std.sys.Process, std.sys.Stdio, std.r#test.Asserts, http.Client }
+    fails { std.sys.IoError, http.ClientError } {
+    readers(port, "1", visible)?
+    let observed = scaffold_ok(exe, root, ["--check", "$port"])?
+    let expected = if visible { "HTTP 200 rows 1\nHTTP 200 rows 1\n" } else { "HTTP 200 rows 0\nHTTP 404 rows 0\n" }
+    std.r#test.assert_eq("reader list and detail responses", observed, expected)
+    if window && !visible {
+        let rendered = scaffold_ok(exe, root, ["--window-test", "$port"])?
+        assert rendered.starts_with("Visible in ") && rendered.ends_with(" ns\n")
+        std.sys.Stdio.eprintln("public=$visible ${rendered.trim()}")
+    }
+}
+
+@timeout(ms: 2_400_000)
+test "a generated Blood UI reader and HTML agree before, during and after publication" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Dns.Live,
+              std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        let desktop = temp.join("reader")?
+        let _ = scaffold_ok("blood", std.sys.Fs.resolve(".")?, ["build", "--dev", "--slot", "native-reader-cli",
+            "vamp.main", "-o", bin.clone()])?
+        let web = std.sys.Fs.resolve("web")?
+        let root = temp.join("relay")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "relay", "--local", web])?
+        let _ = scaffold_ok(bin, root, ["generate", "scaffold", "Post", "title:str", "body:str", "published:bool"])?
+        let _ = scaffold_ok(bin, root, ["generate", "api", "Post"])?
+        let plan = scaffold_ok(bin, root, ["generate", "client", "desktop", "--dry-run", "--json"])?
+        assert plan.contains("GET /api/v1/posts") && plan.contains("clients/desktop/view.blood")
+        assert plan.contains("shared/reader_tests.blood")
+        assert plan == scaffold_ok(bin, root, ["generate", "client", "desktop", "--json"])?
+        assert scaffold_ok(bin, root, ["generate", "client", "desktop", "--json"])?.contains("unchanged")
+        let _ = scaffold_ok("blood", root, ["pkg", "lock"])?
+        let _ = scaffold_ok("blood", root, ["check"])?
+        let _ = scaffold_ok("blood", root, ["lint"])?
+        let hints = scaffold_ok(bin, root, ["context", "Post", "--json"])?
+        assert hints.contains("clients/desktop/view.blood") && hints.contains("shared/public.blood")
+        assert hints.contains("shared/posts.blood") && hints.len() <= 2048
+        let _ = scaffold_ok("blood", root, ["test", "--engine", "native", "shared/reader_tests.blood",
+            "test/posts_api_tests.blood", "clients/desktop/view_tests.blood"])?
+        let forbidden = "clients/desktop/forbidden.blood"
+        std.sys.write_text("$root/$forbidden", "namespace vamp_desktop\npriv fn forbidden(row: relay.Post) -> i64 { row.id }\n")?
+        let denied = app_invoke("blood", root, ["check", forbidden.clone()])?
+        assert denied.status != .Code(0) && (denied.stdout.contains("relay") || denied.stderr.contains("relay"))
+        std.sys.Fs.remove("$root/$forbidden")?
+        let _ = scaffold_ok("blood", root, ["build", "--dev", "--frozen", "vamp_desktop.main", "-o", desktop.clone()])?
+        let bytes = std.sys.Fs.stat(desktop)?.len
+        std.sys.Stdio.eprintln("vamp_desktop bytes=$bytes")
+        // Only this fixture opts in to exposing published rows. The scaffold denies every row by default.
+        let model = "$root/app/models/post.blood"
+        let source = std.sys.Fs.read_text(model)?
+        assert source.contains("sql\"1 = 0\"")
+        std.sys.write_text(model, source.replace("sql\"1 = 0\"", "sql\"published = 1\""))?
+        let _ = scaffold_ok(bin, root, ["db", "prepare"])?
+        let _ = scaffold_ok(bin, root, ["assets", "build"])?
+        let live = stream_server(bin, root, "off")?
+        defer live.abort()
+        let ready = ready_settings(mut live, 450_000_000_000)?
+        let port = ready.port
+        let window = std.sys.Env.var("VAMP_NATIVE_WINDOW") == .Some("1")
+        let key = token(fetch(port, "/editor/posts/new", 200)?)?
+        let draft = "token=$key&title=First+snow&body=By+morning"
+        let edit = submit(port, "/editor/posts", draft)?
+        assert edit == "/editor/posts/1/edit"
+        desktop_result(desktop, root, port, false, window)?
+        assert submit(port, "/editor/posts/1", "$draft&published=true")? == edit
+        desktop_result(desktop, root, port, true, window)?
+        if window {
+            let command = std.sys.command(desktop)
+            command.args = ["--follow-test", "$port"]
+            command.cwd = root.clone()
+            command.timeout_ns = 30_000_000_000
+            let client = std.sys.spawn_io(command, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit,
+                own_group: true, reset_sigpipe: true })?
+            defer client.abort()
+            let output = std.bytes.Bytes.new()
+            while output.len() < 64 {
+                if client.read_stdout_within(mut output, 15_000_000_000)? == 0 { break }
+                if output.view_of()[output.len() - 1] == 10 { break }
+            }
+            let signal = std.bytes.to_str(output.view_of())?
+            std.r#test.assert_eq(signal, signal.starts_with("Visible in ") && signal.ends_with(" ns\n"), true)
+            std.sys.Stdio.eprintln("public=true ${signal.trim()}")
+            assert submit(port, "/editor/posts/1", draft)? == edit
+            assert client.wait_within(12_000_000_000)? == .Some(.Code(0))
+        } else { assert submit(port, "/editor/posts/1", draft)? == edit }
+        desktop_result(desktop, root, port, false, window)?
+        stop(mut live)?
+    }
+}

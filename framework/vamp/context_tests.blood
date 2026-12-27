@@ -55,6 +55,32 @@ test "source facts locate the policy, callers and typed fields without leaking s
     }
 }
 
+test "public reader context is scoped to the generated record and cursor expiry includes the view" {
+    provide { std.sys.MemFs } {
+        context_example()?
+        std.sys.Fs.make_dir_all("/app/shared")?
+        std.sys.Fs.make_dir_all("/app/clients/desktop")?
+        std.sys.write_text("/app/shared/public.blood", "namespace vamp_public\npub fn displayable() -> bool { true }\n")?
+        std.sys.write_text("/app/shared/posts.blood", "namespace vamp_public\npub struct PublicPost {}\n")?
+        std.sys.write_text("/app/shared/reader.blood", "namespace vamp_public\npub struct Reader { pub rows: Vec<PublicPage> = [] }\n")?
+        let view = "/app/clients/desktop/view.blood"
+        std.sys.write_text(view, "namespace vamp_desktop\npriv fn draw(state: vamp_public.Reader) {}\n")?
+        let req = InspectRequest { name: "context", resource: .Some("Post"), limit: 1 }
+        let unrelated = detailed_context(context_app(), req, sample_index(), verified_post())?
+        assert !render(unrelated).contains("clients/")
+        std.sys.write_text("/app/shared/reader.blood", "namespace vamp_public\npub struct Reader { pub rows: Vec<PublicPost> = [] }\n")?
+        let page = detailed_context(context_app(), req, sample_index(), verified_post())?
+        let json = std.json.encode(page.body)
+        assert json.contains("clients/desktop/view.blood") && json.contains("shared/public.blood")
+        assert json.contains("shared/posts.blood") && json.len() < 2048 && render(page).lines().len() <= 12
+        let focus = page.body.data.focus ?? fail std.NotFound {}
+        req.cursor = focus.cursor.clone()
+        assert req.cursor is .Some
+        std.sys.write_text(view, "namespace vamp_desktop\n// layout changed\n")?
+        assert (try detailed_context(context_app(), req, sample_index(), verified_post())) is .Err
+    }
+}
+
 test "the cursor expires when the file, route metadata or requested field changes" {
     provide { std.sys.MemFs } {
         context_example()?

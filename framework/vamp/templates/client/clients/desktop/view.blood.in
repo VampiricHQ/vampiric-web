@@ -1,0 +1,53 @@
+namespace vamp_desktop
+
+@derive(Copy, Eq)
+priv enum Action { Refresh, Detail(i64), Index, Close }
+
+priv fn draw(state: vamp_public.Reader, mut view: ui.View<Action>) {
+    let theme = ui.Theme.dark()
+    let page = view.style(ui.Style { bg: .Some(theme.bg), pad: ui.Insets.all(24.0) })
+    let title = view.style(ui.Style { color: .Some(theme.text), font: ui.Font.sized(23.0, ui.FACE_SEMIBOLD) })
+    let quiet = view.style(ui.Style { color: .Some(theme.muted) })
+    let row = view.style(ui.Style { bg: .Some(theme.surface), hover_bg: .Some(theme.border),
+        radius: 8.0, pad: ui.Insets.xy(14.0, 10.0) })
+    view.col("main", ui.Box { h: .Fill, gap: 18.0, style: page }) { mut view =>
+        view.row("bar", ui.Box { gap: 10.0, align: .Center }) { mut view =>
+            view.text("app", "__APP__", title)
+            view.space()
+            if state.target is .Some { view.button("back", "All __PLURAL__", .Index) }
+            view.button("refresh", if state.phase == .Retry { "Retry" } else { "Refresh" }, .Refresh)
+        }
+        view.scroll("public", ui.Box { h: .Fill, gap: 12.0 }) { mut view =>
+            match state.phase {
+                .Loading => view.text("pending", "Loading…", quiet),
+                .Empty => view.text("empty", "No public __PLURAL__ yet.", quiet),
+                .Missing => view.text("missing", "No such __NAME__.", quiet),
+                .Withdrawn => view.text("withdrawn", "This __NAME__ is no longer available.", quiet),
+                .Retry => view.text("offline", "The reader is unavailable. Retry when the server is ready.", quiet),
+                .List => {
+                    for item in state.rows {
+                        view.button_box("item_${item.id}", item.title, .Fill, .Fixed(46.0), row, .Detail(item.id))
+                    }
+                },
+                .Detail => {
+                    let item = state.rows[0]
+                    view.text("heading", item.title, title)
+                    view.text("body", item.body, ui.StyleId.none())
+                },
+                .Closed => (),
+            }
+        }
+        view.text("keys", "Tab to move · Enter to open · Escape to close", quiet)
+        view.key(ui.KeyIn.Escape, ui.Mods {}, .Close)
+    }
+}
+
+priv fn on(mut state: vamp_public.Reader, move action: Action, move commands: ui.Cmds<Action>) -> ui.Cmds<Action> {
+    match action {
+        .Refresh => { let id = state.target; let _ = state.load(id) },
+        .Detail(id) => { let _ = state.load(.Some(id)) },
+        .Index => { let _ = state.load(.None) },
+        .Close => { state.close(); commands.quit() },
+    }
+    move commands
+}

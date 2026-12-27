@@ -48,6 +48,7 @@ priv fn component_generators() -> Vec<Generator> {
         }, plan: field_files },
         Generator { info: component_info("model", "Generate a typed model with a private reader query."), plan: model_files },
         api_generator(),
+        client_generator(),
         stream_generator(),
         authentication_generator(),
         storage_generator(),
@@ -86,7 +87,15 @@ priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
     needs { std.sys.Fs } fails { Diagnostic } {
     let project = locate_project(root)?
     let ctx = RenderContext { app: project.name.clone() }
-    if name != "generate resource" && name != "generate scaffold" && name != "generate task" && name != "generate engine" && job_migration(name) is .None {
+    if name == "generate api" || name == "generate client" {
+        let state = snapshot(root, ["shared/package.blood", "package.blood"])?
+        ctx.shared = (original(state, "shared/package.blood")? ?? "").contains("name: \"vamp_public\"") &&
+            (original(state, "package.blood")? ?? "").contains("Dep { name: \"vamp_public\", caps: [] }")
+        if name == "generate client" && !ctx.shared {
+            fail plan_problem("shared/package.blood", "Use a full-stack app with the shared public types package")
+        }
+    }
+    if name != "generate resource" && name != "generate scaffold" && name != "generate task" && name != "generate engine" && name != "generate client" && job_migration(name) is .None {
         let path = spec.names.model
         let existing = snapshot(root, [path.clone()])?
         if (original(existing, path)? ?? "").contains("struct ${spec.names.record}Key {") {
@@ -203,6 +212,7 @@ priv fn existing_spec(record: Receipt, path: str) -> ResourceSpec fails { Diagno
 priv fn linked_spec(root: str, name: str, input: ResourceSpec) -> ResourceSpec
     needs { std.sys.Fs } fails { Diagnostic } {
     if name == "generate api" { return public_spec(root, input)? }
+    if name == "generate client" { return desktop_resource(root, input)? }
     if name == "generate stream" { return stream_spec(root, input)? }
     if name == "generate field" { return field_target(root, input)? }
     if name == "generate rich_text" { return field_target(root, input, true)? }

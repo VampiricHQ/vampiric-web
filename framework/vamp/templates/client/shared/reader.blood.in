@@ -1,0 +1,52 @@
+namespace vamp_public
+
+@derive(Copy, Eq)
+pub enum Phase { Loading, Empty, List, Detail, Missing, Withdrawn, Retry, Closed }
+
+/// Rows live only as long as the request that disclosed them.
+pub struct Reader {
+    pub phase: Phase = .Empty
+    pub rows: Vec<Public__RECORD__> = []
+    pub target: Option<i64> = .None
+    pub generation: u64 = 0
+    priv visible: Option<i64> = .None
+}
+
+pub fn Reader.new() -> Reader { Reader {} }
+
+pub fn Reader.load(mut state: Reader, id: Option<i64>) -> u64 {
+    state.generation += 1
+    state.rows.clear()
+    if state.phase == .Closed { return state.generation }
+    if id != state.target { state.visible = .None }
+    state.target = id
+    state.phase = .Loading
+    state.generation
+}
+
+pub fn Reader.close(mut state: Reader) {
+    state.rows.clear()
+    state.phase = .Closed
+    state.visible = .None
+    state.target = .None
+    state.generation += 1
+}
+
+pub fn Reader.complete(mut state: Reader, ticket: u64, status: u16, rows: [Public__RECORD__]) {
+    if ticket != state.generation || state.phase != .Loading { return }
+    if status == 404 || status == 403 {
+        state.phase = if state.visible is .Some { .Withdrawn } else { .Missing }
+        return
+    }
+    state.phase = .Retry
+    if status != 200 || rows.len() > 100 { return }
+    if state.target is .Some(id) && (rows.len() != 1 || rows[0].id != id) { return }
+    let ids: Vec<i64> = []
+    for row in rows {
+        if ids.contains(row.id) || !displayable(row.id, row.title, row.body) { return }
+        ids.push(row.id)
+    }
+    state.visible = state.target
+    state.rows = rows.to_vec()
+    state.phase = if state.target is .Some { .Detail } else if rows.is_empty() { .Empty } else { .List }
+}
