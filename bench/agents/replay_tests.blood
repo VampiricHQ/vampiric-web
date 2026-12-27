@@ -72,3 +72,18 @@ test "the batch command reads only the requested bounded regular file" {
         assert (try execute(["--record", "/conditions.json"])) is .Err(_)
     }
 }
+
+test "the documentation study holds the starter fixed and separates prompt and retrieval accounting" {
+    let summary = study("draft")?
+    assert summary.runs.len() == 8 && summary.groups.len() == 4
+    assert summary.runs[0].job.integration == "none" && summary.runs[7].job.integration == "none"
+    assert summary.runs[1].job.integration == "skill" && summary.runs[6].job.integration == "skill"
+    assert summary.runs[2].job.integration == "mcp" && summary.runs[5].job.integration == "mcp"
+    assert summary.runs[3].job.integration == "both" && summary.runs[4].job.integration == "both"
+    assert summary.runs[3].retrieval_calls == 2 && summary.runs[3].skill_tokens == .Some(40)
+    assert summary.runs[3].retrieval_tokens == .Some(60) && summary.runs[3].cost == .Some(300)
+    assert (try study("resource")) is .Err(_)
+    let invalid = sample("form", "focused")
+    invalid.integration = "hosted"
+    assert (try offline(invalid)) is .Err(_)
+}

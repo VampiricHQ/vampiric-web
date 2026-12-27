@@ -11,12 +11,18 @@ priv service TrialRunner {
 /// The only bundled runner. Both conditions intentionally use identical data.
 priv layer Replay: TrialRunner {
     fn run(job: Job) -> Vec<Attempt> fails { Unmatched } {
-        if job != sample(job.task, job.policy) || !allowed(job) { fail Unmatched {} }
+        let expected = sample(job.task, job.policy)
+        expected.integration = job.integration.clone()
+        if job != expected || !allowed(job) { fail Unmatched {} }
+        let skill = job.integration == "skill" || job.integration == "both"
+        let mcp = job.integration == "mcp" || job.integration == "both"
         let attempts: Vec<Attempt> = []
         for success in [false, true] {
             attempts.push(Attempt {
                 checks: Checks { generated: true, independent: success, private: true, rename: true },
-                usage: .Some(Tokens { input: 120, output: 30, cached: 40 }), reads: 3, calls: 5, bytes: 1024, elapsed_ms: 5000,
+                usage: .Some(Tokens { input: 120, output: 30, cached: 40, skill: .Some(if skill { 20 } else { 0 }),
+                    retrieval: .Some(if mcp { 30 } else { 0 }) }), reads: 3, calls: 5, bytes: 1024, elapsed_ms: 5000,
+                retrieval_calls: if mcp { 1 } else { 0 }, retrieval_ms: if mcp { 5 } else { 0 },
             })
         }
         attempts
@@ -33,6 +39,10 @@ priv fn label(s: str) -> bool {
 }
 
 priv fn allowed(job: Job) -> bool {
+    if job.integration != "none" {
+        if job.policy != "focused" || job.task == "resource" { return false }
+        if job.integration != "skill" && job.integration != "mcp" && job.integration != "both" { return false }
+    }
     if job.starter != STARTER || !label(job.machine) || !label(job.model) || !label(job.effort) { return false }
     if job.timeout_ms < 1 || job.timeout_ms > 86_400_000 || job.budget < 1 || job.budget > 1_000_000_000 { return false }
     if job.task == "resource" { return job.policy == "manual" || job.policy == "scaffold" }
@@ -83,4 +93,16 @@ priv fn recorded_batch(text: str) -> Summary fails { Unmatched } {
         groups.push(aggregate(second)?)
     }
     Summary { kind: "local-unverified-records", task: job.task.clone(), brief: "tasks/${job.task}.md", runs: rows, groups }
+}
+
+priv fn study(task: str) -> Summary fails { Unmatched } {
+    let rows: Vec<ResultRow> = []
+    let groups: Vec<Totals> = []
+    for condition in ["none", "skill", "mcp", "both", "both", "mcp", "skill", "none"] {
+        let job = sample(task, "focused")
+        job.integration = condition.clone()
+        rows.push(offline(job)?)
+    }
+    for i in 0..4u64 { groups.push(aggregate([rows[i].clone(), rows[7-i].clone()])?) }
+    Summary { kind: "synthetic-docs-study", task: task.clone(), brief: "tasks/$task.md", runs: rows, groups }
 }

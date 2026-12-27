@@ -12,6 +12,7 @@ priv struct Job {
     budget: u64
     timeout_ms: u64
     synthetic: bool
+    integration: str = "none"
 }
 
 @derive(std.Json, Eq, Copy)
@@ -21,6 +22,8 @@ priv struct Tokens {
     output: u64
     cached: u64
     cached_in_input: bool = true
+    skill: Option<u64> = .None
+    retrieval: Option<u64> = .None
 }
 
 @derive(std.Json, Eq, Copy)
@@ -42,6 +45,8 @@ priv struct Attempt {
     calls: u64
     bytes: u64
     elapsed_ms: u64
+    retrieval_calls: u64 = 0
+    retrieval_ms: u64 = 0
 }
 
 @derive(std.Json)
@@ -52,6 +57,10 @@ priv struct ResultRow {
     calls: u64 = 0
     bytes: u64 = 0
     elapsed_ms: u64 = 0
+    retrieval_calls: u64 = 0
+    retrieval_ms: u64 = 0
+    skill_tokens: Option<u64> = .Some(0)
+    retrieval_tokens: Option<u64> = .Some(0)
     first_pass: bool = false
     accepted: bool = false
     status: str = "failed"
@@ -78,7 +87,8 @@ priv struct Unmatched {}
 
 priv fn matched(a: Job, b: Job) -> bool {
     a.task == b.task && a.starter == b.starter && a.model == b.model && a.effort == b.effort &&
-        a.machine == b.machine && a.budget == b.budget && a.timeout_ms == b.timeout_ms && a.synthetic == b.synthetic
+        a.machine == b.machine && a.budget == b.budget && a.timeout_ms == b.timeout_ms && a.synthetic == b.synthetic &&
+        a.integration == b.integration
 }
 
 /// Preserve provider categories and normalize the total only. Unknown usage
@@ -92,7 +102,8 @@ priv fn score(job: Job, attempts: Vec<Attempt>) -> ResultRow {
     let known = 0u64
     for step in attempts {
         if row.accepted || row.status != "failed" || step.bytes > 100_000_000_000 || step.reads > 1_000_000 ||
-           step.calls > 1_000_000 || step.elapsed_ms > 86_400_000 {
+           step.calls > 1_000_000 || step.elapsed_ms > 86_400_000 ||
+           step.retrieval_calls > step.calls || step.retrieval_ms > step.elapsed_ms {
             row.status = "invalid"
             row.accepted = false
             row.first_pass = false
@@ -102,16 +113,26 @@ priv fn score(job: Job, attempts: Vec<Attempt>) -> ResultRow {
         row.calls += step.calls
         row.bytes += step.bytes
         row.elapsed_ms += step.elapsed_ms
+        row.retrieval_calls += step.retrieval_calls
+        row.retrieval_ms += step.retrieval_ms
         row.attempts += 1
         if step.usage is .Some(tokens) {
             if tokens.input > 1_000_000_000 || tokens.output > 1_000_000_000 || tokens.cached > 1_000_000_000 ||
-               (tokens.cached_in_input && tokens.cached > tokens.input) {
+               (tokens.cached_in_input && tokens.cached > tokens.input) ||
+               (tokens.skill ?? 0) > 1_000_000_000 || (tokens.retrieval ?? 0) > 1_000_000_000 ||
+               (tokens.skill ?? 0) + (tokens.retrieval ?? 0) > tokens.input + (if tokens.cached_in_input { 0 } else { tokens.cached }) {
                 row.status = "invalid"
                 row.cost = .None
                 return row
             }
             known += tokens.input + tokens.output
             if !tokens.cached_in_input { known += tokens.cached }
+            if tokens.skill is .Some(value) && row.skill_tokens is .Some(total) {
+                row.skill_tokens = .Some(value + total)
+            } else { row.skill_tokens = .None }
+            if tokens.retrieval is .Some(value) && row.retrieval_tokens is .Some(total) {
+                row.retrieval_tokens = .Some(value + total)
+            } else { row.retrieval_tokens = .None }
             if row.cost is .Some {
                 row.input = .Some((row.input ?? 0) + tokens.input)
                 row.cached = .Some((row.cached ?? 0) + tokens.cached)
@@ -122,6 +143,8 @@ priv fn score(job: Job, attempts: Vec<Attempt>) -> ResultRow {
             row.cost = .None
             row.input = .None
             row.output = .None
+            row.skill_tokens = .None
+            row.retrieval_tokens = .None
             row.cached = .None
         }
         let checks = step.checks
