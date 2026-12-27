@@ -2,6 +2,13 @@ namespace vamp
 
 /// Keep record spelling canonical in the receipt even for Rails-style CreatePosts.
 priv fn component_resource(name: str, args: Vec<str>) -> ResourceSpec fails { SpecError } {
+    if name == "generate field" {
+        let hint = bad_field(std.text.join(args, " "), "Use Post summary:str=Pending. Existing rows need a safe default or an explicit staged migration")
+        if args.len() != 2 { fail hint }
+        let spec = parse_resource(args)?
+        if spec.fields.len() != 1 || spec.fields[0].initial is .None || spec.fields[0].reference is .Some(_) { fail hint }
+        return spec
+    }
     if name == "generate task" && args.len() != 1 {
         fail bad_field(std.text.join(args, " "), "Supply one task name such as CountPosts")
     }

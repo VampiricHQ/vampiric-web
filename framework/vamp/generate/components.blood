@@ -28,6 +28,12 @@ priv fn model_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
 priv fn component_generators() -> Vec<Generator> {
     [
         Generator { info: component_info("migration", "Add a pending create-table migration."), plan: migration_files },
+        Generator { info: CommandInfo {
+            path: "generate field", usage: "vamp generate field MODEL FIELD:TYPE=DEFAULT [--dry-run]",
+            description: "Add one defaulted column and list the app edits to review.", requires_app: true, mutating: true,
+            arguments: ["MODEL", "FIELD:TYPE=DEFAULT", "[--dry-run]"],
+            examples: ["vamp generate field Post summary:str=Pending --dry-run --json"],
+        }, plan: field_files },
         Generator { info: component_info("model", "Generate a typed model with a private reader query."), plan: model_files },
         Generator { info: component_info("controller", "Add typed reader operations."), plan: controller_files },
         Generator { info: component_info("view", "Render the list and detail with escaped Blood HTML."), plan: view_files },
@@ -47,7 +53,7 @@ priv fn component_generators() -> Vec<Generator> {
 }
 
 priv fn needs_migration(name: str) -> bool {
-    name == "generate migration" || name == "generate resource" || name == "generate scaffold"
+    name == "generate migration" || name == "generate resource" || name == "generate scaffold" || name == "generate field"
 }
 
 priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
@@ -141,6 +147,7 @@ priv fn existing_spec(record: Receipt, path: str) -> ResourceSpec fails { Diagno
 /// Reuse recorded fields when an agent requests one more file for the same resource.
 priv fn linked_spec(root: str, name: str, input: ResourceSpec) -> ResourceSpec
     needs { std.sys.Fs } fails { Diagnostic } {
+    if name == "generate field" { return field_target(root, input)? }
     let names = input.names
     let linked: Vec<str> = ["generate model", "generate controller", "generate view", "generate route", "generate fixture", "generate policy", "generate test"]
     if !linked.contains(name) { return input.clone() }
