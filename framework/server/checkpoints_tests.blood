@@ -115,3 +115,16 @@ test "renaming the saved step parks the row without running application code" {
         assert list_jobs("default")?[0].state == "parked"
     }
 }
+
+test "a declined checkpoint write rolls back its local batch" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+        install_export()?
+        let _ = enqueue(test_job_kinds(), test_job())?
+        let lease = claim_job("default", 100)? ?? fail sql.Error.NotFound
+        let _ = sql"CREATE TRIGGER ignore_save BEFORE INSERT ON vamp_checkpoints BEGIN SELECT RAISE(IGNORE); END".exec()?
+        assert (try export_batch(lease, 101, false)) is .Err(.Transaction)
+        assert sql"SELECT COUNT(*) FROM exported".scalar<i64>()? == 0
+        let _ = sql"DROP TRIGGER ignore_save".exec()?
+        assert export_batch(lease, 102, false)?
+    }
+}
