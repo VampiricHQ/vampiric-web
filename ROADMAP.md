@@ -49,13 +49,13 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] J05 · Independent Page reader, editor and archive policy
 - [x] C03 · CLI server and development restart on changes
 - [x] S02 · Bounded listener, truthful readiness and graceful drain
-- [x] H01 · Shared title validation for native and portable Blood targets
+- [x] [H01 · Shared title validation for native and portable Blood targets](roadmap/11-interactivity.md#h01-share-one-validation-rule-between-the-server-and-client)
 - [x] C04 · App-owned schema status, prepare, migrate and seed
 - [x] G03 · Exclusive generation, rollback and versioned receipts
-- [x] H04 · Server-rendered frames with full-page and keyboard fallbacks
+- [x] [H04 · Server-rendered frames with full-page and keyboard fallbacks](roadmap/11-interactivity.md#h04-give-a-full-page-and-a-frame-one-renderer)
 - [x] S03 · HTTP workers with a bounded SQLite owner and retryable overload
 - [x] C05 · Focused resource and route context, stats and about
-- [x] H02 · Portable title validation verified in Wasmtime against native results
+- [x] [H02 · Portable title validation verified in Wasmtime against native results](roadmap/11-interactivity.md#h02-compile-the-rule-to-wasm-and-compare-actual-results)
 - [x] G04 · Independent apps from vamp new with local packages and a default skill
 - [x] S04 · Verified multicore HTTP execution, admission and overload
 - [x] S05 · Public invalidations after the outer transaction commits
@@ -124,6 +124,7 @@ The table prioritizes outcomes. Use the task's **Requires** line for exact depen
 | [S01–S12](roadmap/04-server.md) | Web server, live HTML, Action Cable workflows | Bounded native workers, scoped lifetimes, after-commit SSE, multi-process refresh and authorized channels |
 | [D01–D09](roadmap/05-data.md) | Active Record queries, associations, callbacks, migrations, fixtures, multiple DBs, composite keys and encryption | Typed SQL, explicit transactions, SQLite then PostgreSQL, forward migrations and provider tests |
 | [W01–W06 · A01–A03](roadmap/06-web.md) | Action View, controllers, routing, middleware, assets, API-only, I18n, authentication and credentials | Typed views, native client derivation, local effects and explicit policy checks |
+| [H01–H11](roadmap/11-interactivity.md) | Hotwire Drive, Frames, Streams and Stimulus workflows | Ordinary HTML first; typed Blood enhancements only where the browser target proves the needed DOM operations |
 | [B01–B11](roadmap/07-services.md) | Active Job, Mailer, Mailbox, Storage, Text, fragments and HTTP caching | Test providers, durable work, private file access and visibility-aware invalidation |
 | [P01–P08](roadmap/08-delivery.md) | Instrumentation, deployment packaging, plugins, engines, upgrades and templates | A native release bundle, source-linked diagnostics and rehearsed recovery |
 | [N01–N04](roadmap/12-native.md) | One project across deployment targets | Target checks, per-platform server bundles and typed desktop and mobile readers |

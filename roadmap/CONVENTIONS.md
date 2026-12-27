@@ -13,6 +13,7 @@ A maintainer sees `GET /posts/42` in a bug report. Before opening an editor they
 | Who may perform a protected operation | `app/policies/post.blood` | Add only for actor-specific permissions. Delegate from one place |
 | How a request becomes a response | `app/controllers/posts.blood` → `show` | Plural controller, named action, typed input |
 | What the reader sees | `app/views/posts.blood` → `show` | Typed HTML, no query or policy decision |
+| What happens while typing | `app/behaviors/title_feedback.blood` | Local interaction bound to a form. The server checks the same rule on save |
 | A column on an existing table | `db/migrate/002_add_summary_to_posts.blood` | Next unused ID in this example. Register in `db/migrations.blood` |
 | What must remain true | `test/posts_tests.blood` | One discoverable resource suite first. Separate a worker or transport suite when needed |
 | A background action | `app/jobs/publish_post.blood` | Named verb, typed payload and explicit effects |
@@ -26,7 +27,7 @@ Use `BlogPost → blog_post → blog_posts → /blog_posts`. Plural overrides ar
 - **Blood** checks types, effects, derives and declared failures. A derive can describe fields or a protocol. The application still decides what a reader is allowed to see.
 - **The framework** owns boot, adapter boundaries, default rendering, error mapping and tested helpers. Dependency flow is app → web library → Blood packages. The web library never imports the CLI or journal.
 - **The CLI** plans changes, checks collisions, records ownership and invokes the toolchain. Its help, JSON discovery and offline docs use the same registry. A receipt records what was written. App behavior never depends on a receipt.
-- **The browser** receives working HTML first. A live notification tells a Blood client to fetch the authorized representation again. It carries no post body. Browser subscriptions require the Blood-only target check in S07.
+- **The browser** receives working HTML first. The [Hotwire-style interactivity plan](11-interactivity.md) keeps Tailwind and daisyUI on ordinary HTML elements. A live notification tells a Blood client to fetch the authorized representation again. It carries no post body. Enable browser subscriptions only after H03 and S07 prove the required capabilities.
 
 Avoid a second editable resource specification or an agent-only application DSL. Compute metadata from declarations. Keep disposable indexes under `tmp/`. Deleting them must change neither behavior nor the ability to build.
 
