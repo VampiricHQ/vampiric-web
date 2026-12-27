@@ -1,0 +1,54 @@
+namespace vamp_test
+
+test "the rehearsal recipe pins a local runtime and copies only the immutable release" {
+    let plan = RehearsalPlan { base: LOCAL_BASE, uid: 65532, writable: "/data", workdir: "/app", entry: "/app/bin/garden",
+        libraries: ["libc.so.6", "libm.so.6", "ld-linux-x86-64.so.2"],
+        serve: ["server", "--port", "3000", "--database", "/data/production.sqlite3"],
+        migrate: ["db", "migrate", "--database", "/data/production.sqlite3"] }
+    let recipe = image_recipe(plan)?
+    assert recipe.contains("USER 65532:65532") && recipe.contains("COPY --chown=65532:65532 bin/ /app/bin/")
+    assert recipe.contains("ENTRYPOINT [\"/app/bin/garden\"]") && !recipe.contains("RUN ")
+    plan.base = "ubuntu:latest"
+    assert (try image_recipe(plan)) is .Err(_)
+    plan.base = LOCAL_BASE
+    plan.entry = "/bin/sh"
+    assert (try image_recipe(plan)) is .Err(_)
+    plan.entry = "/app/bin/garden"
+    plan.libraries = ["unknown.so"]
+    assert (try image_recipe(plan)) is .Err(_)
+    plan.libraries = ["libc.so.6", "libm.so.6", "ld-linux-x86-64.so.2"]
+    plan.uid = 0
+    assert (try image_recipe(plan)) is .Err(_)
+}
+
+priv const LOCAL_BASE: str = "docker.io/library/ubuntu:26.04@sha256:59ece4bf6b7ecc5850550e13c2703fd252715fa4b0108bddb402651f68274c4c"
+priv const STORE: str = "/data/production.sqlite3"
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RehearsalPlan {
+    base: str, uid: u64, writable: str, workdir: str, entry: str, serve: Vec<str>, migrate: Vec<str>,
+    libraries: Vec<str>,
+}
+
+@derive(Show, Copy)
+priv struct InvalidImage {}
+
+priv fn image_recipe(plan: RehearsalPlan) -> str fails { InvalidImage } {
+    if plan.base != LOCAL_BASE || plan.uid != 65532 || plan.workdir != "/app" ||
+        plan.libraries != ["libc.so.6", "libm.so.6", "ld-linux-x86-64.so.2"] ||
+        plan.entry != "/app/bin/garden" || plan.writable != "/data" ||
+        plan.serve != ["server", "--port", "3000", "--database", STORE] ||
+        plan.migrate != ["db", "migrate", "--database", STORE] { fail InvalidImage {} }
+    """
+    FROM ${plan.base}
+    WORKDIR ${plan.workdir}
+    COPY --chown=65532:65532 bin/ /app/bin/
+    COPY --chown=65532:65532 public/ /app/public/
+    COPY --chown=65532:65532 release.json /app/release.json
+    USER ${plan.uid}:${plan.uid}
+    ENTRYPOINT ${std.json.encode([plan.entry.clone()].to_vec())}
+    CMD ${std.json.encode(plan.serve)}
+
+    """
+}
