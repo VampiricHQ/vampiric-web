@@ -1,0 +1,76 @@
+namespace vamp
+
+priv fn form_key(field: FieldSpec) -> str {
+    if field.name == "token" { "field[token]" } else { field.name.clone() }
+}
+
+priv fn editor_source(app: str, spec: ResourceSpec) -> str {
+    let blank: Vec<str> = []
+    let edited: Vec<str> = []
+    let keys: Vec<str> = ["token"]
+    let bindings = ""
+    let plural = spec.names.plural
+    for field in spec.fields {
+        if field.initial is .Some(_) { continue }
+        let index = blank.len()
+        let name = field.name
+        keys.push(form_key(field))
+        blank.push(if field.kind == .Boolean { "false" } else { "" })
+        edited.push(if field.kind == .Text { "row.$name.clone()" } else { "\"$${row.$name}\"" })
+        let invalid = "return ${plural}_form(id, values, local.token, \"$name\")"
+        let value = match field.kind {
+            .Text => "values[$index].clone()",
+            .Integer => "values[$index].parse_i64() ?? $invalid",
+            .Boolean => "match values[$index] { \"true\" => true, \"false\" => false, _ => $invalid }",
+        }
+        bindings.push("        $name: $value,\n")
+    }
+    let source = r#"
+priv fn __PLURAL___editor_error(reason: sql.Error) -> http.Response {
+    if reason is .NotFound { http.Response.status(404) } else { http.Response.status(500) }
+}
+
+priv fn __PLURAL___editor(req: http.Request, action: str, config: AppConfig) -> http.Response needs { sql.Db } {
+    let .Some(local) = config.editor else { return http.Response.status(404) }
+    if action == "__PLURAL___new" {
+        let values: Vec<str> = __BLANK__
+        return __PLURAL___form(.None, values, local.token, "")
+    }
+    let id: Option<i64> = if action == "__PLURAL___create" {
+        .None
+    } else {
+        .Some(vamp_web.positive_id(req.param(0) ?? "") ?? return http.Response.status(404))
+    }
+    if action == "__PLURAL___edit" {
+        let __ROW__ = try {
+            __NAME___for_editor(id ?? return http.Response.status(404))?
+        } catch {
+            reason => return __PLURAL___editor_error(reason),
+        }
+        let values: Vec<str> = [__EDITED__]
+        return __PLURAL___form(id, values, local.token, "")
+    }
+    if action != "__PLURAL___create" && action != "__PLURAL___update" { return http.Response.status(404) }
+    let text = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? return http.Response.status(400)
+    let pairs = http.parse_query_pairs(text) ?? return http.Response.status(400)
+    let fields = vamp_web.checked_fields(pairs, __KEYS__) ?? return http.Response.status(400)
+    if fields[0] != local.token { return http.Response.status(403) }
+    let values = fields.slice(1, fields.len())
+    let input = __RECORD__Input {
+__BINDINGS__    }
+    let saved = try {
+        save___NAME__(id, input)?
+    } catch {
+        __RECORD__Error.Blank(field) => return __PLURAL___form(id, values, local.token, field),
+        __RECORD__Error.InvalidId => return http.Response.status(404),
+        reason => return __PLURAL___editor_error(reason),
+    }
+    http.Response.status(303).with_header("Location", "/editor/__PLURAL__/${saved.id}/edit")
+}
+"#
+    source.replace("__PLURAL__", plural).replace("__NAME__", spec.names.singular)
+        .replace("__RECORD__", spec.names.record).replace("__BLANK__", std.json.encode(blank).replace(",", ", "))
+        .replace("__EDITED__", std.text.join(edited, ", ")).replace("__KEYS__", std.json.encode(keys).replace(",", ", "))
+        .replace("__BINDINGS__", bindings)
+        .replace("__ROW__", if edited.is_empty() { "_row" } else { "row" })
+}
