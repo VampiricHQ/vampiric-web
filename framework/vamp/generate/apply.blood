@@ -11,6 +11,12 @@ priv fn exclusive(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoE
     std.sys.Fs.write_all(fd, text)?
 }
 
+/// Publish a complete staged inode only if the destination is still free.
+/// Both names are on the app filesystem. Removing the stage drops its link.
+priv fn publish_new(staged: str, destination: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.link_os(std.path.OsPath.from_str(staged), std.path.OsPath.from_str(destination))?
+}
+
 priv fn ensure_parents(root: str, path: str, mut created: Vec<str>)
     needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
     let parts = path.split("/")
@@ -55,8 +61,8 @@ priv fn restore_one(root: str, stage: str, edit: Edit, index: u64) -> bool needs
     let path = std.path.join(root, edit.change.path)
     let backup = "$stage/original-$index"
     if edit.after is .None {
-        let previous = edit.before ?? return false
-        exclusive(path, previous) ?? return false
+        if edit.before is .None { return false }
+        publish_new(backup, path) ?? return false
         return true
     }
     if !(inspect_path(root, edit.change.path, false) ?? false) || !matches_bytes(path, edit.after) { return false }
@@ -99,13 +105,11 @@ priv fn locked_apply(root: str, work: Prepared, before: u64 -> Option<Diagnostic
             check_original(root, edit)?
             ensure_parents(root, edit.change.path, mut created)?
             if edit.before is .None {
-                // Publish the fully staged bytes with one rename, so a failed
-                // write can never leave an empty or partial new file behind.
                 let staged_file = "$stage/next-$i"
                 if edit.after is .None {
                     fail plan_problem(edit.change.path, "Missing new content")
                 }
-                std.sys.Fs.rename(staged_file, path)?
+                publish_new(staged_file, path)?
                 if !matches_bytes(path, edit.after) { fail recovery_error() }
                 completed.push(i)
             } else {
