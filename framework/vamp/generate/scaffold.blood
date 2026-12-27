@@ -1,0 +1,73 @@
+namespace vamp
+
+priv fn scaffold_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
+    let files = resource_files(spec, ctx)
+    for i in 0..files.len() {
+        if files[i].path == spec.names.controller {
+            files[i].content.push(editor_source(ctx.app, spec))
+        } else if files[i].path == spec.names.request_test {
+            files[i].content.push(scaffold_request_source(ctx, spec))
+        }
+    }
+    let view = reader_source(ctx, spec)
+    view.push(form_source(ctx.app, spec))
+    files.push(Proposal { path: spec.names.view.clone(), content: view })
+    for item in resource_registration(spec) { files.push(item.clone()) }
+    files.push(Proposal { path: "config/routes/${spec.names.plural}.blood", content: routing_source(ctx, spec, true) })
+    files
+}
+
+priv fn scaffold_request_source(ctx: RenderContext, spec: ResourceSpec) -> str {
+    let valid = "token=local-test"
+    let invalid = "token=local-test"
+    let rejected = false
+    for field in spec.fields {
+        if field.initial is .Some(_) { continue }
+        let key = form_key(field)
+        let value = match field.kind { .Text => "%3Cprivate%3E", .Integer => "12", .Boolean => "true" }
+        valid.push("&$key=$value")
+        if !rejected {
+            invalid.push("&$key=")
+            rejected = true
+        } else { invalid.push("&$key=$value") }
+    }
+    let source = r#"
+test "__RECORD__ editor saves locally and both reader routes remain private" {
+    let host = "Host: 127.0.0.1:3000\r\n"
+    let headers = "${host}Origin: http://127.0.0.1:3000\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+    let config = AppConfig { editor: .Some(LocalEditor { host: "127.0.0.1:3000", token: "local-test" }) }
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        provide { Application(.{}, app_routes(false)) } {
+            assert http.call(.Get, "/editor/__PLURAL__/new", host).status == 404
+        }
+        provide { Application(config, app_routes(true)) } {
+            assert http.call(.Get, "/editor/__PLURAL__/new", host).status == 200
+            assert http.call(.Post, "/editor/__PLURAL__", headers, "token=bad").status == 403
+            assert http.call(.Post, "/editor/__PLURAL__", headers, "__VALID__&id=99").status == 400
+__INVALID__            let saved = http.call(.Post, "/editor/__PLURAL__", headers, "__VALID__")
+            assert saved.status == 303
+            assert saved.headers.contains("Location: /editor/__PLURAL__/1/edit")
+            let edit = http.call(.Get, "/editor/__PLURAL__/1/edit", host)
+            assert edit.status == 200 && edit.headers.contains("Cache-Control: no-store")
+            assert http.call(.Post, "/editor/__PLURAL__/1", headers, "__VALID__").status == 303
+            let list = http.call(.Get, "/__PLURAL__")
+            assert list.status == 200
+            let page = match move list.body {
+                .Text(html) => html,
+                _ => { std.r#test.fail_msg("expected list HTML")
+                    ""
+                },
+            }
+            assert !page.contains("&lt;private&gt;") && !page.contains("href=\"/__PLURAL__/1\"")
+            assert http.call(.Get, "/__PLURAL__/1").status == 404
+            assert http.call(.Get, "/__PLURAL__/99").status == 404
+        }
+    }
+}
+"#
+    let check = if rejected {
+        "            assert http.call(.Post, \"/editor/__PLURAL__\", headers, \"$invalid\").status == 422\n"
+    } else { "" }
+    render_component(source.replace("__VALID__", valid).replace("__INVALID__", check), ctx, spec)
+}

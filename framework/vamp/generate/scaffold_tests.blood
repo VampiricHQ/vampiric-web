@@ -1,0 +1,40 @@
+namespace vamp
+
+test "a scaffold composes its editor, reader and tests before planning one write" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        let preview = generate_component("scaffold", "Post", true)
+        std.r#test.assert_eq(render(preview), preview.body.ok, true)
+        assert preview.body.data.changes.len() == 10
+        assert !std.sys.Fs.exists("/project/app")?
+        let result = generate_component("scaffold", "Post", false)
+        assert result.body.data == preview.body.data
+        let form = std.sys.Fs.read_text("/project/app/views/posts.blood")?
+        assert form.contains("posts_form") && form.contains("post_control(\"title\"")
+        assert !form.contains("post_control(\"published\"") && !form.contains("post_control(\"id\"")
+        let endpoints = std.sys.Fs.read_text("/project/config/routes/posts.blood")?
+        assert endpoints.count("editor: true") == 4
+        assert endpoints.contains("migration_path(create_posts_001())")
+        assert std.sys.Fs.list("/project/.vamp/generators")?.len() == 1
+        let tests = std.sys.Fs.read_text("/project/test/posts_tests.blood")?
+        assert tests.count("namespace blog") == 1 && tests.contains("http.call") && tests.contains("visible_posts")
+        assert generate_component("scaffold", "Post", false).body.ok
+        assert generate_component("scaffold", "Page", false).body.ok
+        assert std.sys.Fs.read_text("/project/config/routes.blood")?.count("posts_routes()") == 1
+        assert std.sys.Fs.read_text("/project/config/routes.blood")?.count("pages_routes()") == 1
+    }
+}
+
+test "a missing handler registration block refuses the entire scaffold" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        let route = "/project/config/routes.blood"
+        let bad = std.sys.Fs.read_text(route)?.replace("// vamp:begin handlers", "// removed")
+        std.sys.write_text(route, bad)?
+        let result = generate_component("scaffold", "Post", false)
+        assert exit_code(result.status) == 3
+        assert std.sys.Fs.read_text(route)? == bad
+        assert !std.sys.Fs.exists("/project/db/migrate")?
+        assert !std.sys.Fs.exists("/project/app")?
+    }
+}

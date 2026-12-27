@@ -1,0 +1,33 @@
+namespace vamp
+
+test "editor only accepts writable fields and binds typed values in declaration order" {
+    let spec = parse_resource(["BlogPost", "headline:str", "rank:i64", "shown:bool", "internal:bool=false"])?
+    let source = editor_source("garden", spec)
+    assert !source.contains("namespace ")
+    assert source.contains("fn blog_posts_editor(")
+    assert source.contains(r#"["token", "headline", "rank", "shown"]"#)
+    assert source.contains("values[1].parse_i64()")
+    assert source.contains("match values[2]")
+    assert source.contains("save_blog_post(id, input)")
+    assert source.contains("/editor/blog_posts/")
+    assert !source.contains("internal") && !source.contains("input.id")
+    let form = form_source("garden", spec)
+    assert !form.contains("namespace ") && !form.contains("internal")
+    assert form.contains("fn blog_posts_form(")
+    assert form.contains("aria-invalid") && form.contains("aria-describedby")
+    assert form.contains("type=\"hidden\" name=\"token\"")
+}
+
+test "editor preserves the anti forgery input when a model also declares token" {
+    let spec = parse_resource(["Key", "token:str", "owner:str"])?
+    assert editor_source("garden", spec).contains(r#"["token", "field[token]", "owner"]"#)
+    assert form_source("garden", spec).contains("field[token]")
+}
+
+test "default-only resources submit an empty input without exposing defaulted assignments" {
+    let spec = parse_resource(["Person", "--plural", "people", "active:bool=true"])?
+    assert !editor_source("garden", spec).contains("active")
+    assert !form_source("garden", spec).contains("active")
+    assert editor_source("garden", spec).contains("PersonInput {")
+    assert form_source("garden", spec).contains("/editor/people")
+}
