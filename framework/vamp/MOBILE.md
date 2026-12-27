@@ -25,6 +25,18 @@ Refresh the pinned workspace with `blood pkg lock`. Use `vamp context Post`
 to find the shared rule and per-platform views. Run the host checks with
 `blood test --engine native shared/mobile_tests.blood clients/ios/view_tests.blood clients/android/view_tests.blood`.
 
+The host-side tests lay out both surfaces with Blood's headless text renderer,
+tap the rendered controls and inject Escape. Escape returns a detail to the
+public list, including while a refresh is pending. Android NativeActivity sends
+Back as Escape and needs the `Screen.requests()` flags immediately after
+`Screen.input`. At the list root Android handles Back. iOS leaves the Android
+reply bit clear. These checks use simulated events and responses. Real gestures,
+transport, packaging and launch still require the platform walkthroughs below.
+
+Mobile template 2 includes the Back binding and immediate reply. A project
+with a template 1 receipt keeps its existing files. Compare the generated
+views in a fresh app before adapting hand-edited controls.
+
 The public transport contract exposes a ticket and a relative path. The host
 owns server selection and cancellation. Never persist a response, hand the
 client editor permission or let it read the server database. Before suspending
