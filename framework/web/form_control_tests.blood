@@ -1,5 +1,21 @@
 namespace vamp_web
 
+test "server validated controls preserve escaped values and accessible rejection without native blocking" {
+    let title = form_control("title", .Text, "A \"link\" & <snow>", true, "title", .ServerLine("Enter a title."))?
+    let body = form_control("body", .Text, "\nIce & rain", false, "title", .ServerArea("Enter the body."))?
+    let line = title.as_str()
+    assert line.contains("<input id=\"title\" name=\"title\" class=\"input w-full\" type=\"text\"")
+    assert line.contains("value=\"A &quot;link&quot; &amp; &lt;snow&gt;\"")
+    assert line.contains("aria-describedby=\"title-error\"") && line.contains("id=\"title-error\">Enter a title.")
+    assert line.contains("for=\"title\"") && line.contains("data-vamp-local=\"title\"") && !line.contains("required")
+    let area = body.as_str()
+    assert area.contains("<textarea id=\"body\"") && area.contains(">\n\nIce &amp; rain</textarea>")
+    assert !area.contains("data-vamp-local") && !area.contains("required") && !area.contains("rows=")
+    assert !area.contains("Enter the body.")
+    let stock = form_control("title", .Text, "", false)?
+    assert stock.as_str().contains("<textarea") && stock.as_str().contains("rows=\"3\" required")
+}
+
 test "a scaffold marks only the text field owned by its local behavior" {
     let title = form_control("title", .Text, "", true, "title")?
     assert title.as_str().count("data-vamp-local=\"title\"") == 1

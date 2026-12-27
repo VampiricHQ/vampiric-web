@@ -62,6 +62,21 @@ priv fn read_behavior(root: str, name: str) -> BehaviorInfo needs { std.sys.Fs }
 
 priv struct BehaviorField { source: str, output: str }
 
+// Recognize only the two server-validation variants with a literal message.
+// This inspection does not evaluate arbitrary view expressions.
+priv fn behavior_local_control(line: str) -> bool {
+    if line.contains(", local)") { return true }
+    let call = line.split_once(" ?? ") ?? return false
+    let display = call.before.split_once(", local, ") ?? return false
+    let argument = display.after.strip_suffix("))") ?? return false
+    for kind in [".ServerLine(", ".ServerArea("] {
+        if (try argument.strip_prefix(kind)) is .Ok(message) {
+            return (try std.json.decode<str>(message)) is .Ok(_)
+        }
+    }
+    false
+}
+
 // Generation must give manual wiring instructions whenever the same view
 // would fail a later check. Keep the two paths on this single predicate.
 priv fn complete_binding(view_text: str, resource: str, field: BehaviorField) -> bool {
@@ -74,7 +89,7 @@ priv fn complete_binding(view_text: str, resource: str, field: BehaviorField) ->
         let line = raw.trim()
         if line == "let binding = editor_behavior(\"$resource\")" { owners += 1 }
         if line.starts_with("vamp_web.form_control(\"$source\", .Text,") {
-            if !line.contains(", local)") { return false }
+            if !behavior_local_control(line) { return false }
             inputs += 1
         }
         if line.starts_with("<output ") && line.contains("aria-live=\"polite\"") &&
