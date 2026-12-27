@@ -120,6 +120,39 @@ two-worker process used more memory with the additional readers.
 See the [baseline](bench/http/held-writer-before.txt) and
 [reader results](bench/http/held-writer-after.txt) for all measurements.
 
+## Browser page observations
+
+Run [the generated Post journey](framework/test/browser/README.md#generated-app-system-checks)
+with `vamp test system --json` in the application. After form validation,
+restart and the publish and withdraw checks pass, the driver opens a fresh
+Chromium profile at 1280 by 800 with scale factor 1 on loopback and
+navigates to the published detail twice. The first
+navigation is cold and the second reuses the same profile.
+
+Read `data.system.pages` for each observation. `visible_ns` is monotonic
+time from navigation through WebDriver reading the expected visible title
+and body. It includes the local driver round trips. `html_bytes` counts the
+decoded UTF-8 body of a separate validated GET. `transfer_bytes` records
+Chrome's encoded length for the matching document request alone. A missing
+network event yields `null`. CSS and other subresources are excluded.
+The [negative test](framework/browser/measurement_tests.blood) deliberately
+supplies a wrong post body. A failed assertion publishes no timing report.
+
+On December 27, 2026, Chromium and ChromeDriver 159.0.8154.112 read the
+visible title and body of two independently generated apps. The first
+used the default Post routes. The second used `--plural articles` for both
+the scaffold and the stream. Each row records one session. Both visits
+transferred the same number of document bytes within that session.
+
+| Generated route | Cold | Warm | HTML bytes | Transfer bytes |
+| --- | ---: | ---: | ---: | ---: |
+| [`/posts/1`](bench/http/browser-sample.json) | 482.7 ms | 252.5 ms | 854 | 1,088 |
+| [`/articles/1`](bench/http/browser-articles.json) | 380.9 ms | 83.6 ms | 863 | 1,097 |
+
+Other builds ran on the host. These individual observations establish
+neither a cache speedup nor a performance difference between route names.
+Keep them separate from throughput, browser paint and model token counts.
+
 ## AI efficiency and accuracy
 
 The [evaluation and showcase plan](roadmap/10-proof.md) specifies the fixtures, failure cases, scoring checks and a public walkthrough. Compare ordinary repository search with [focused app context](roadmap/09-agents.md) on the same task and starter. Publish a trace only after review. Keep illustrative transcripts separate from recorded results.

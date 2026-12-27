@@ -1,0 +1,178 @@
+namespace vamp_browser
+
+priv const TITLE: str = "First snow"
+priv const BODY: str = "By morning <dawn> & snow"
+
+// The model remains Post, including its stable post_1 DOM id. The generator
+// derives every public and editor URL and the SSE event name from the plural.
+priv struct PostRoutes { list: str, detail: str, new_form: str, edit: str, events: str, changed: str }
+
+priv fn post_routes(topic: str) -> PostRoutes {
+    PostRoutes { list: "/$topic", detail: "/$topic/1", new_form: "/editor/$topic/new",
+        edit: "/editor/$topic/1/edit", events: "/$topic/events", changed: "${topic}_changed" }
+}
+
+priv fn drive(method: str, url: str, data: str = "{}") -> std.json.Value needs { http.Client } fails { Rejected } {
+    webdriver(method, url, data) ?? fail Rejected {}
+}
+
+priv fn visit(session: str, url: str) needs { http.Client } fails { Rejected } {
+    let _ = drive("POST", "$session/url", "{\"url\":${std.json.encode(url)}}")?
+    if drive("GET", "$session/url")? != .Str(url.clone()) { fail Rejected {} }
+}
+
+priv fn control(session: str, selector: str) -> str needs { http.Client } fails { Rejected } {
+    let id = element(session, selector) ?? fail Rejected {}
+    "$session/element/$id"
+}
+
+priv fn click(session: str, selector: str) needs { http.Client } fails { Rejected } {
+    let button = control(session, selector)?
+    let _ = drive("POST", "$button/click")?
+}
+
+priv fn follow(session: str, button: str) needs { http.Client, std.sys.Clock } fails { Rejected } {
+    navigate(session, "$button/click") ?? fail Rejected {}
+}
+
+priv fn enter(session: str, selector: str, text: str) needs { http.Client } fails { Rejected } {
+    let field = control(session, selector)?
+    let _ = drive("POST", "$field/clear")?
+    let _ = drive("POST", "$field/value", "{\"text\":${std.json.encode(text)}}")?
+}
+
+priv fn saved_body(session: str) needs { http.Client } fails { Rejected } {
+    let field = control(session, "textarea#body")?
+    if drive("GET", "$field/property/value")? != .Str(BODY) { fail Rejected {} }
+}
+
+priv fn save(session: str, origin: str, routes: PostRoutes, mut log: Trace) needs { http.Client, std.sys.Clock } fails { Rejected } {
+    follow(session, control(session, "form button[type=submit]")?)?
+    stage(mut log, "validate form submission")
+    if drive("GET", "$session/url")? != .Str("$origin${routes.edit}") { fail Rejected {} }
+    stage(mut log, "check saved body")
+    saved_body(session)?
+}
+
+priv fn create_draft(session: str, origin: str, routes: PostRoutes, mut log: Trace) needs { http.Client, std.sys.Clock } fails { Rejected } {
+    stage(mut log, "reject blank title")
+    visit(session, "$origin${routes.new_form}")?
+    // Whitespace satisfies the browser's required attribute but must fail on the server.
+    enter(session, "textarea#title", " ")?
+    enter(session, "textarea#body", BODY)?
+    follow(session, control(session, "form button[type=submit]")?)?
+    stage(mut log, "validate form submission")
+    let _ = control(session, "textarea#title[aria-invalid=true]")?
+    stage(mut log, "preserve rejected body")
+    saved_body(session)?
+    stage(mut log, "create private draft")
+    enter(session, "textarea#title", TITLE)?
+    save(session, origin, routes, mut log)?
+    let _ = page(origin, routes.detail, 404)?
+}
+
+priv fn subscribe(origin: str, routes: PostRoutes) -> http.HttpStream
+    needs { http.HostLookup, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Rejected } {
+    let request = http.ClientRequest.get("$origin${routes.events}")
+        .with_timeout(.{ headers_ms: 4_000, total_ms: 90_000, idle_ms: 5_000 })
+    let stream = http.HttpStream.open(request, .{ allow_http: true, allow_private_ips: true }) ?? fail Rejected {}
+    if stream.status() != 200 {
+        stream.close()
+        fail Rejected {}
+    }
+    stream
+}
+
+priv fn signal(mut stream: http.HttpStream, mut parser: http.SseParser, routes: PostRoutes)
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Rejected } {
+    let next = stream.next_sse(mut parser) ?? fail Rejected {}
+    let frame = next ?? fail Rejected {}
+    if frame.event != routes.changed || frame.data != "refresh" { fail Rejected {} }
+}
+
+priv fn switch_tab(session: str, handle: str) needs { http.Client } fails { Rejected } {
+    let _ = drive("POST", "$session/window", "{\"handle\":${std.json.encode(handle)}}")?
+}
+
+priv fn refresh(session: str, path: str) needs { http.Client, std.sys.Clock } fails { Rejected } {
+    let link = control(session, "a[href='$path']")?
+    if drive("GET", "$link/text")? != .Str("Refresh") { fail Rejected {} }
+    follow(session, link)?
+}
+
+priv fn check_detail(session: str) needs { http.Client } fails { Rejected } {
+    let heading = control(session, "article#post_1 h1")?
+    let body = control(session, "article#post_1 p")?
+    if drive("GET", "$heading/text")? != .Str(TITLE) || drive("GET", "$body/text")? != .Str("body · $BODY") {
+        fail Rejected {}
+    }
+}
+
+priv fn verify_posts(session: str, origin: str, routes: PostRoutes, mut log: Trace)
+    needs { http.Client, std.sys.Clock, std.sys.Net, std.sys.Poll, http.HostLookup, http.Tls } fails { Rejected } {
+    stage(mut log, "persist draft across restart")
+    visit(session, "$origin${routes.edit}")?
+    saved_body(session)?
+    let _ = page(origin, routes.detail, 404)?
+    let editor = drive("GET", "$session/window")?.as_str() ?? fail Rejected {}
+    let tab = drive("POST", "$session/window/new", r#"{"type":"tab"}"#)?
+    let id = tab.get("handle") ?? fail Rejected {}
+    let reader = id.as_str() ?? fail Rejected {}
+    switch_tab(session, reader)?
+    visit(session, "$origin${routes.list}")?
+    let list = control(session, "main")?
+    let draft_text = drive("GET", "$list/text")?.as_str() ?? fail Rejected {}
+    if draft_text.contains(TITLE) { fail Rejected {} }
+    stage(mut log, "reconnect two Blood subscribers")
+    let first = subscribe(origin, routes)?
+    defer first.close()
+    let parser = http.SseParser.new()
+    let slow = subscribe(origin, routes)?
+    defer slow.close()
+    {
+        let second = subscribe(origin, routes)?
+        defer second.close()
+        let other = http.SseParser.new()
+        stage(mut log, "publish from editor")
+        switch_tab(session, editor)?
+        stage(mut log, "check the publish checkbox")
+        click(session, "#published")?
+        stage(mut log, "save publication")
+        save(session, origin, routes, mut log)?
+        stage(mut log, "publication on both subscribers")
+        signal(mut first, mut parser, routes)?
+        signal(mut second, mut other, routes)?
+        // The third connection has pending data and never reads its stream.
+        stage(mut log, "normal request with unread subscriber")
+        if !page(origin, routes.detail, 200)?.contains(TITLE) { fail Rejected {} }
+        stage(mut log, "refresh list and open article")
+        switch_tab(session, reader)?
+        refresh(session, routes.list)?
+        follow(session, control(session, "a[href='${routes.detail}']")?)?
+        check_detail(session)?
+    }
+    stage(mut log, "withdraw while one subscriber is offline")
+    switch_tab(session, editor)?
+    click(session, "#published")?
+    save(session, origin, routes, mut log)?
+    signal(mut first, mut parser, routes)?
+    stage(mut log, "reconcile missed event from current reader routes")
+    let resumed = subscribe(origin, routes)?
+    defer resumed.close()
+    if page(origin, routes.list, 200)?.contains(TITLE) { fail Rejected {} }
+    let _ = page(origin, routes.detail, 404)?
+    switch_tab(session, reader)?
+    stage(mut log, "refresh withdrawn detail")
+    refresh(session, routes.detail)?
+    let old = drive("POST", "$session/elements", r#"{"using":"css selector","value":"article#post_1"}"#)?
+    if std.json.encode(old) != "[]" { fail Rejected {} }
+    stage(mut log, "republish and confirm both subscribers recovered")
+    switch_tab(session, editor)?
+    click(session, "#published")?
+    save(session, origin, routes, mut log)?
+    let again = http.SseParser.new()
+    signal(mut first, mut parser, routes)?
+    signal(mut resumed, mut again, routes)?
+    visit(session, "$origin${routes.detail}")?
+    check_detail(session)?
+}

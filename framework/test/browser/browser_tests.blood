@@ -1,0 +1,68 @@
+namespace vamp_test
+
+@timeout(ms: 3_600_000)
+test "a generated Post stream with an explicit articles plural runs on two boots" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio } {
+        if std.sys.Env.var("VAMP_TEST_SYSTEM") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_SYSTEM=1 with matching Chromium and ChromeDriver on PATH")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "t05-system", 900_000_000_000)?
+        let root = temp.join("orchard")?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "orchard", "--local", web])?
+        let _ = scaffold_ok(bin, root, ["generate", "scaffold", "Post", "title:str", "body:str", "published:bool", "--plural", "articles"])?
+        let _ = scaffold_ok(bin, root, ["generate", "stream", "Post", "--plural", "articles"])?
+        let post = "$root/app/models/post.blood"
+        let rule = std.sys.Fs.read_text(post)?.replace("sql\"1 = 0\"", "sql\"published = 1\"")
+        assert rule.contains("sql\"published = 1\"")
+        std.sys.write_text(post, rule)?
+        // The original closed policy used published rows as its hidden examples.
+        // Exercise the exact same privacy assertions with actual drafts now
+        // that this fixture has opted published posts into the public scope.
+        let path = "$root/test/articles_tests.blood"
+        let privacy = std.sys.Fs.read_text(path)?
+        assert privacy.contains("published: true,") && privacy.contains("&published=true")
+        let drafts = privacy.replace("published: true,", "published: false,").replace("&published=true", "")
+        std.sys.write_text(path, drafts)?
+        let lock = std.sys.Fs.read_text("$root/package.lock")?
+        let request = std.sys.command(bin)
+        request.cwd = root.clone()
+        request.args = ["test", "system", "--json"]
+        request.timeout_ns = 900_000_000_000
+        request.env = .Some(["PATH=/absent", "VAMP_DATABASE=never-expose"])
+        let missing = std.sys.Process.run_status(request)?
+        assert missing.status != .Code(0)
+        assert missing.stdout.contains("VAMP_SYSTEM_DRIVER") && missing.stdout.contains("chromedriver")
+        assert !missing.stdout.contains("never-expose") && !missing.stdout.contains(root)
+        request.env = .None
+        let live = std.sys.Process.run_status(request)?
+        std.r#test.assert_eq(live.stdout, live.status, .Code(0))
+        let output = std.json.decode<SystemOutput>(live.stdout)?
+        assert output.ok && output.command == "test system"
+        assert output.data.system.scenario == "post" && output.data.system.restarts == 1
+        assert output.data.system.subscribers == 2 && output.data.system.slow_reader
+        assert output.data.system.refresh == "html" && output.data.system.automatic_updates == "unavailable"
+        assert output.data.system.pages.len() == 2
+        assert output.data.system.pages[0].cache == "cold" && output.data.system.pages[1].cache == "warm"
+        for sample in output.data.system.pages {
+            assert sample.visible_ns > 0 && sample.html_bytes > 0
+        }
+        assert !live.stdout.contains(root) && !live.stdout.contains("By morning")
+        if std.sys.Env.var("VAMP_TEST_SYSTEM_CI") == .Some("1") {
+            request.args = ["ci", "--system", "--json"]
+            request.timeout_ns = 1_500_000_000_000
+            let ci = std.sys.Process.run_status(request)?
+            std.r#test.assert_eq(ci.stdout, ci.status, .Code(0))
+            let profile = std.json.decode<SystemOutput>(ci.stdout)?
+            assert profile.ok && profile.command == "ci" && profile.data.system.scenario == "post"
+            assert profile.data.ci is .Some(details) && details.steps == ["doctor", "check", "lint", "test", "build", "test system"]
+        }
+        assert std.sys.Fs.read_text(post)? == rule && std.sys.Fs.read_text(path)? == drafts
+        assert std.sys.Fs.read_text("$root/package.lock")? == lock
+        assert !std.sys.Fs.exists("$root/tmp/development.sqlite3")? && !std.sys.Fs.exists("$root/tmp/test.sqlite3")?
+        std.sys.Stdio.eprintln(std.json.encode(output.data.system.pages))
+    }
+}

@@ -1,0 +1,108 @@
+namespace vamp
+
+test "system is a separate native suite and never a test path or a silent skip" {
+    let selected = dispatch(["test", "system", "--json"])
+    assert selected.json && selected.action is .Tool(command) && command.name == "test system"
+    let help = immediate(["help", "test", "system"])
+    assert help.body.ok && help.body.data.commands[0].requires_app
+    assert help.body.data.commands[0].description.contains("ChromeDriver")
+    let invalid: Vec<Vec<str>> = [["test", "system", "--list"], ["test", "system", "--failed"],
+        ["test", "system", "something"], ["test", "system", "--changed"], ["ci", "--system", "--list"]]
+    for args in invalid { assert immediate(args).status is .Usage }
+    let ordinary = dispatch(["test", "test/system_tests.blood"])
+    assert ordinary.action is .Tool(testing) && testing.name == "test"
+}
+
+test "system is opt in for continuous integration" {
+    assert dispatch(["ci", "--system", "--parallel", "2"]).action is .Tool(_)
+    assert immediate(["help", "ci"]).body.data.commands[0].usage.contains("--system")
+}
+
+test "system builds an isolated frozen executable and never forwards an application connection" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("VAMP_DATABASE", "private-database")
+        std.sys.Env.Test.set("DATABASE_URL", "private-credential")
+        let command = system_build(context_app(), "/tmp/disposable")
+        assert command.args.contains("--frozen") && command.args.contains("vamp-system")
+        assert command.args.contains("/tmp/disposable") && command.timeout_ns == 600_000_000_000
+        assert !std.json.encode(command.env).contains("private-")
+    }
+    let problem = system_driver_error()
+    assert problem.code == "VAMP_SYSTEM_DRIVER" && problem.message.contains("chromedriver")
+    let issue = system_issue(vamp_browser.Trace { phase: "edit", completed: ["boot", "open"] })
+    assert issue.code == "VAMP_SYSTEM" && issue.evidence.contains("boot > open")
+    assert (system_issue(vamp_browser.Trace {}, .Some("articles")).hint ?? "").contains("visible_articles")
+}
+
+priv fn system_stream_fixture(plural: Option<str>)
+    needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed, Diagnostic } {
+    component_root()?
+    let registry = "/project/config/routes.blood"
+    let source = std.sys.Fs.read_text(registry)?
+    std.sys.write_text(registry, "$source\n    // vamp:begin streams\n    // vamp:end streams\n")?
+    assert system_post_topic("/project")? is .None
+    for name in ["generate scaffold", "generate stream"] {
+        let args: Vec<str> = ["Post"]
+        if name == "generate scaffold" {
+            args.push("title:str")
+            args.push("body:str")
+            args.push("published:bool")
+        }
+        if plural is .Some(word) {
+            args.push("--plural")
+            args.push(word.clone())
+        }
+        let result = execute_generation("/project", generators(), GenerationRequest { name: name.clone(), args, dry_run: false })
+        std.r#test.assert_eq(render(result), result.body.ok, true)
+    }
+}
+
+test "system resolves the registered Post plural for both conventions and explicit overrides" {
+    let choices: Vec<Option<str>> = [.None, .Some("articles")]
+    for plural in move choices {
+        provide { std.sys.MemFs } {
+            system_stream_fixture(plural)?
+            assert system_post_topic("/project")? == .Some(plural ?? "posts")
+        }
+    }
+}
+
+test "missing, duplicated or inconsistent stream ownership cannot quietly downgrade to a health check" {
+    provide { std.sys.MemFs } {
+        system_stream_fixture(.Some("articles"))?
+        let path = "/project/config/routes.blood"
+        let file = "/project/.vamp/generators/stream-post.json"
+        let before = std.sys.Fs.read_text(path)?
+        let receipt = std.sys.Fs.read_text(file)?
+        for change in [before.replace("topic: \"articles\"", "topic: \"posts\""), "$before\n    // vamp:key stream Post\n",
+                       before.replace("// vamp:key stream Post", "// other")] {
+            std.sys.write_text(path, change)?
+            assert (try system_post_topic("/project")) is .Err(_)
+        }
+        std.sys.write_text(path, before)?
+        for bad in ["../secret", "posts"] {
+            std.sys.write_text(file, receipt.replace("articles", bad))?
+            assert (try system_post_topic("/project")) is .Err(_)
+        }
+        std.sys.write_text(file, receipt.replace("stream Post", "stream Page"))?
+        assert (try system_post_topic("/project")) is .Err(_)
+        std.sys.Fs.remove(file)?
+        assert (try system_post_topic("/project")) is .Err(_)
+    }
+}
+
+test "only absent routes can fall back to health when the registry is unreadable" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project")?
+        assert system_post_topic("/project")? is .None
+        std.sys.Fs.make_dir_all("/project/config")?
+        let registry = "/project/config/routes.blood"
+        std.sys.Fs.symlink("missing.blood", registry)?
+        let outcome = try system_post_topic("/project")
+        assert outcome is .Err(issue) && issue.code == "VAMP_SYSTEM_STREAM"
+        std.sys.Fs.remove(registry)?
+        std.sys.write_text("/project/config/source.blood", "// vamp:key stream Post\n")?
+        std.sys.Fs.symlink("source.blood", registry)?
+        assert (try system_post_topic("/project")) is .Err(_)
+    }
+}

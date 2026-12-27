@@ -1,0 +1,137 @@
+namespace vamp_browser
+
+pub enum BrowserError { Startup, Request(str), Unexpected(str) }
+
+@derive(Copy, Eq)
+priv enum Banner { Pending, Invalid, Busy, Ready(u16) }
+
+priv fn driver_banner(output: str) -> Banner {
+    if output.contains("IPv4 port not available. Exiting...") { return .Busy }
+    let ready = output.split_once("started successfully on port ") ?? return .Pending
+    let number = ready.after.split_once(".") ?? return .Pending
+    let port = std.num.parse_u16(number.before) ?? return .Invalid
+    if port == 0 { .Invalid } else { .Ready(port) }
+}
+
+priv fn driver_origin(mut driver: std.sys.IoChild) -> Option<str> fails { std.sys.IoError, BrowserError } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 4_096 {
+        if driver.read_stdout_within(mut bytes, 5_000_000_000)? == 0 { break }
+        let output = std.bytes.to_str(bytes.view_of()) ?? fail BrowserError.Startup
+        match driver_banner(output) {
+            .Ready(port) => return .Some("http://127.0.0.1:$port"),
+            .Busy => return .None,
+            .Invalid => fail BrowserError.Startup,
+            .Pending => {},
+        }
+    }
+    fail BrowserError.Startup
+}
+
+pub fn webdriver(method: str, url: str, data: str = "{}") -> std.json.Value
+    needs { http.Client } fails { http.ClientError, BrowserError } {
+    let request = match method {
+        "GET" => http.ClientRequest.get(url),
+        "POST" => http.ClientRequest.post(url).with_json_body(data),
+        "DELETE" => http.ClientRequest.delete(url),
+        _ => fail BrowserError.Request(method.clone()),
+    }
+    let response = http.Client.execute(request.with_timeout(.{ total_ms: 15_000 }))?
+    let payload = std.json.decode<std.json.Value>(response.text()?) ?? fail BrowserError.Request(url.clone())
+    let value = payload.get("value") ?? fail BrowserError.Request(url.clone())
+    if response.status != 200 {
+        let reason = value.get("message") ?? fail BrowserError.Request(url.clone())
+        fail BrowserError.Request(reason.as_str() ?? "WebDriver request failed")
+    }
+    value
+}
+
+priv const ELEMENT_KEY: str = "element-6066-11e4-a52e-4f735466cecf"
+
+pub fn element_id(value: std.json.Value) -> str fails { BrowserError } {
+    let id = value.get(ELEMENT_KEY) ?? fail BrowserError.Unexpected("expected a WebDriver element")
+    id.as_str() ?? fail BrowserError.Unexpected("missing element id")
+}
+
+pub fn element(session: str, selector: str) -> str needs { http.Client } fails { http.ClientError, BrowserError } {
+    let query = "{\"using\":\"css selector\",\"value\":${std.json.encode(selector)}}"
+    element_id(webdriver("POST", "$session/element", query)?)?
+}
+
+/// Submit a navigation command exactly once. Chromium can acknowledge a
+/// click before the new document replaces the old one, even at the same URL.
+pub fn navigate(session: str, command: str, data: str = "{}")
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, BrowserError } {
+    let old = element(session, "html")?
+    let _ = webdriver("POST", command, data)?
+    let started = std.sys.Clock.now()
+    while std.sys.Clock.now() - started < 5_000_000_000 {
+        let current: Option<str> = try element(session, "html")
+        if current is .Some(root) && root != old { return }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    fail BrowserError.Unexpected("navigation did not replace the document")
+}
+
+priv fn spawn_driver(driver_path: str, home: str) -> std.sys.IoChild
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command(driver_path)
+    command.args = ["--port=0"]
+    if !home.is_empty() {
+        command.cwd = home.clone()
+        command.env = .Some(["HOME=$home", "TMPDIR=/tmp", "PATH=/usr/local/bin:/usr/bin:/bin"])
+    }
+    command.timeout_ns = 120_000_000_000
+    std.sys.spawn_io(command, .{
+        stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
+    })?
+}
+
+// ChromeDriver can lose its IPv4 bind even with port zero. Retry only that
+// explicit banner, before creating the session or issuing any form requests.
+pub fn start_driver(driver_path: str, home: str = "") -> (std.sys.IoChild, str)
+    needs { std.sys.Process } fails { std.sys.IoError, BrowserError } {
+    for _ in 0..4 {
+        let child = spawn_driver(driver_path, home)?
+        let origin = try { driver_origin(mut child)? } catch {
+            _ => {
+                child.abort()
+                fail BrowserError.Startup
+            },
+        }
+        if origin is .Some(url) { return (child, url) }
+        child.abort()
+    }
+    fail BrowserError.Startup
+}
+
+@derive(Copy, Eq)
+pub enum SessionMode { Html, Scripts, Measure }
+
+pub fn open_session(origin: str, browser: str, profile: str, mode: SessionMode) -> str
+    needs { http.Client, std.sys.Clock } fails { BrowserError, http.ClientError } {
+    let start = std.sys.Clock.now()
+    loop {
+        let status: Option<std.json.Value> = try webdriver("GET", "$origin/status")
+        if status is .Some(value) && (try value.get("ready")) is .Ok(ready) && ready.as_bool() == .Some(true) { break }
+        if std.sys.Clock.now() - start > 5_000_000_000 { fail BrowserError.Startup }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    let directory = std.json.encode("--user-data-dir=$profile")
+    let performance = mode == .Measure
+    let setting: u8 = if mode == .Scripts { 1 } else { 2 }
+    let logs = if performance { r#""goog:loggingPrefs":{"performance":"ALL"},"# } else { "" }
+    let viewport = if performance { r#""--window-size=1280,800","--force-device-scale-factor=1","# } else { "" }
+    let payload = """
+        {"capabilities":{"alwaysMatch":{${logs}"browserName":"chrome","goog:chromeOptions":{
+          "binary":${std.json.encode(browser)},
+          "args":["--headless","--disable-background-networking","--disable-dev-shm-usage",$viewport$directory],
+          "prefs":{"profile.managed_default_content_settings.javascript":$setting}
+        }}}}
+        """
+    let created = webdriver("POST", "$origin/session", payload)?
+    let id = created.get("sessionId") ?? fail BrowserError.Startup
+    let session = "$origin/session/${id.as_str() ?? fail BrowserError.Startup}"
+    let _ = webdriver("POST", "$session/timeouts", "{\"implicit\":2000}")?
+    session
+}

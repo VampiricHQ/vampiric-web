@@ -53,20 +53,20 @@ priv layer WasmFixture(module: Vec<u8>, css: str): http.Exchange {
 }
 
 priv fn try_form(session: str, port: u16) -> bool
-    needs { http.Client, std.sys.Clock } fails { http.ClientError, BrowserError } {
-    let _ = webdriver("POST", "$session/url", "{\"url\":\"http://127.0.0.1:$port/\"}")?
-    let field = element(session, "#title")?
-    let output = element(session, "#feedback")?
-    let _ = webdriver("POST", "$session/element/$field/value", "{\"text\":\" \"}")?
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"http://127.0.0.1:$port/\"}")?
+    let field = vamp_browser.element(session, "#title")?
+    let output = vamp_browser.element(session, "#feedback")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$field/value", "{\"text\":\" \"}")?
     std.sys.Clock.sleep(std.time.millis(300))
-    let feedback = webdriver("GET", "$session/element/$output/text")?
-    let _ = webdriver("POST", "$session/element/$field/value", "{\"text\":\"Night\"}")?
-    let button = element(session, "button.btn")?
-    let _ = webdriver("POST", "$session/element/$button/click")?
-    let body = element(session, "#accepted")?
-    let result = webdriver("GET", "$session/element/$body/text")?
+    let feedback = vamp_browser.webdriver("GET", "$session/element/$output/text")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$field/value", "{\"text\":\"Night\"}")?
+    let button = vamp_browser.element(session, "button.btn")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$button/click")?
+    let body = vamp_browser.element(session, "#accepted")?
+    let result = vamp_browser.webdriver("GET", "$session/element/$body/text")?
     if result.as_str() != .Some("Title accepted.") {
-        fail BrowserError.Unexpected("plain form did not submit")
+        fail vamp_browser.BrowserError.Unexpected("plain form did not submit")
     }
     feedback.as_str() == .Some("Enter a title.")
 }
@@ -74,16 +74,16 @@ priv fn try_form(session: str, port: u16) -> bool
 priv enum HostResult { Observed, Blocked, Failed(str) }
 
 priv fn host_probe(session: str, port: u16) -> HostResult
-    needs { http.Client, std.sys.Clock } fails { http.ClientError, BrowserError } {
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
     let changed = try_form(session, port)?
-    let log = std.json.encode(webdriver("POST", "$session/se/log", "{\"type\":\"browser\"}")?)
-    let _ = webdriver("POST", "$session/goog/cdp/execute", "{\"cmd\":\"Network.enable\",\"params\":{}}")?
+    let log = std.json.encode(vamp_browser.webdriver("POST", "$session/se/log", "{\"type\":\"browser\"}")?)
+    let _ = vamp_browser.webdriver("POST", "$session/goog/cdp/execute", "{\"cmd\":\"Network.enable\",\"params\":{}}")?
     let block = """
         {"cmd":"Network.setBlockedURLs","params":{"urls":["*/journal.wasm"]}}
         """
-    let _ = webdriver("POST", "$session/goog/cdp/execute", block)?
+    let _ = vamp_browser.webdriver("POST", "$session/goog/cdp/execute", block)?
     let blocked = try_form(session, port)?
-    if blocked { fail BrowserError.Unexpected("feedback changed when module was blocked") }
+    if blocked { fail vamp_browser.BrowserError.Unexpected("feedback changed when module was blocked") }
     if changed { return .Observed }
     if log.contains("/journal.wasm") && log.contains("Failed to load module script") && log.contains("application/wasm") {
         return .Blocked
@@ -119,9 +119,11 @@ test "a browser without a script bridge updates the title before submitting" {
             let module = std.sys.Fs.read(path)?
             assert module.len() > 8 && module[0] == 0 && module[1] == 97 && module[2] == 115 && module[3] == 109
             let css = std.sys.Fs.read_text("journal/public/assets/vamp.css")?
-            let driver = start_driver(driver_path)?
+            let home = std.r#test.TempDir.new_in("/tmp", "vamp-browser")?
+            defer home.close_quiet()
+            let (driver, endpoint) = vamp_browser.start_driver(driver_path, home.path())?
             defer driver.abort()
-            let session = open_session(mut driver, browser, temp.join("profile")?, true)?
+            let session = vamp_browser.open_session(endpoint, browser, home.join("profile")?, .Scripts)?
             let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
             defer handle.release()
             let port = handle.port()
@@ -132,9 +134,9 @@ test "a browser without a script bridge updates the title before submitting" {
                         try {
                             host_probe(session, port)?
                         } catch {
-                            BrowserError.Startup => HostResult.Failed("Failed to start the browser"),
-                            BrowserError.Unexpected(reason) => HostResult.Failed(reason),
-                            BrowserError.Request(reason) => HostResult.Failed(reason),
+                            vamp_browser.BrowserError.Startup => HostResult.Failed("Failed to start the browser"),
+                            vamp_browser.BrowserError.Unexpected(reason) => HostResult.Failed(reason),
+                            vamp_browser.BrowserError.Request(reason) => HostResult.Failed(reason),
                             err => HostResult.Failed("Failed HTTP exchange $err"),
                         }
                     }
@@ -147,7 +149,7 @@ test "a browser without a script bridge updates the title before submitting" {
                     std.tasks.Task.join_ok(move client)
                 }
             }
-            let _ = webdriver("DELETE", session)?
+            let _ = vamp_browser.webdriver("DELETE", session)?
             observed
         }
         match observed {
