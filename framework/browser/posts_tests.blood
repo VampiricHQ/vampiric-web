@@ -1,0 +1,54 @@
+namespace vamp_browser
+
+priv const SESSION_PATH: str = "http://127.0.0.1:4321/session"
+priv const BUTTON_JSON: str = r#"{"value":{"element-6066-11e4-a52e-4f735466cecf":"control"}}"#
+
+test "the selected editor action uses the registered Post path and never clicks a checkbox" {
+    provide { http.Client.Stub(.{}) } {
+        http.ClientStubCtrl.on(.Post, .Target { target: "/session/elements" }, 200, r#"{"value":[{}]}"#)
+        http.ClientStubCtrl.on(.Post, .Target { target: "/session/element" }, 200, BUTTON_JSON)
+        for op in [Publication.Publish, Publication.Withdraw] {
+            let label = if op == .Publish { "publish" } else { "withdraw" }
+            let selected = publication_button(SESSION_PATH, post_routes("articles"), op)?
+            assert selected == "$SESSION_PATH/element/control"
+            let calls = http.ClientStubCtrl.requests()
+            assert calls.len() == 2
+            let .Json { data } = calls[1].body else { assert false; return }
+            assert data.contains("form[data-vamp-action=$label]")
+            assert data.contains("[action='/editor/articles/1/$label']")
+            assert data.contains("button[type=submit]")
+            http.ClientStubCtrl.clear_requests()
+        }
+    }
+}
+
+test "an ordinary generated Post editor toggles once and saves through the existing form" {
+    provide { http.Client.Stub(.{}) } {
+        http.ClientStubCtrl.on(.Post, .Target { target: "/session/elements" }, 200, r#"{"value":[]}"#)
+        http.ClientStubCtrl.on(.Post, .Target { target: "/session/element" }, 200, BUTTON_JSON)
+        http.ClientStubCtrl.on(.Post, .Target { target: "/session/element/control/click" }, 200, r#"{"value":null}"#)
+        let selected = publication_button(SESSION_PATH, post_routes("posts"), .Publish)?
+        assert selected == "$SESSION_PATH/element/control"
+        let calls = http.ClientStubCtrl.requests()
+        assert calls.len() == 4
+        let .Json { data: checkbox } = calls[1].body else { assert false; return }
+        assert checkbox.contains("input#published[type=checkbox]")
+        assert calls[2].url == "$SESSION_PATH/element/control/click"
+        let .Json { data: submit } = calls[3].body else { assert false; return }
+        assert submit.contains("[action='/editor/posts/1']") && submit.contains("button[type=submit]")
+    }
+}
+
+test "a broken explicit action or driver failure cannot fall through to an ordinary save" {
+    provide { http.Client.Stub(.{}) } {
+        http.ClientStubCtrl.on(.Post, .Target { target: "/session/elements" }, 200, r#"{"value":[{}]}"#)
+        http.ClientStubCtrl.on(.Post, .Target { target: "/session/element" }, 404, r#"{"value":{"message":"missing"}}"#)
+        assert (try publication_button(SESSION_PATH, post_routes("posts"), .Withdraw)) is .Err(_)
+        assert http.ClientStubCtrl.request_count() == 2
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.clear_requests()
+        http.ClientStubCtrl.on(.Post, .Target { target: "/session/elements" }, 200, r#"{"value":null}"#)
+        assert (try publication_button(SESSION_PATH, post_routes("posts"), .Publish)) is .Err(_)
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
