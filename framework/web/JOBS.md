@@ -107,3 +107,39 @@ PublishPost test demonstrates replay across an expired lease.
 For external delivery, pass the same idempotency key on each attempt
 if the provider supports one. Network delivery can still occur twice.
 Avoid holding a local write transaction during any external operation.
+
+## Schedule recurring work
+
+Start in a newly generated app. Review the schedule before running a tick.
+
+```text
+vamp generate job PublishPost
+vamp generate schedule PublishPost --dry-run --json
+vamp generate schedule PublishPost
+vamp db migrate
+vamp jobs tick --json
+vamp jobs tick --json
+vamp jobs list --queue scheduled --json
+```
+
+The example in `app/jobs/publish_post_schedule.blood` queues record 1
+daily at 00:00 UTC. Set your real start and ID before use. The start is a
+nonnegative Unix timestamp in seconds. The interval is a positive number of
+seconds. Use a unique ASCII name for each rule in `config/schedules.blood`.
+Keep a rule's name stable while it owns a cursor. Changing the name starts
+a new schedule. A job on the separate `scheduled` queue only runs when
+you start `vamp jobs work --queue scheduled`.
+
+An external timer calls `vamp jobs tick` periodically. Each invocation
+validates the complete schedule before writing. It locks each due cursor,
+queues at most the latest due slot, and advances its cursor in the same
+transaction. The key format `schedule:NAME:SLOT` is reserved for ticks.
+A failed transaction rolls back every cursor and job in that pass.
+Two invocations in the same slot report one enqueue followed by zero.
+A backward clock jump leaves committed cursors unchanged.
+
+`enqueued` counts dispatched slots, and `skipped` counts earlier due
+slots coalesced by the tick, including missed intervals since the configured
+start on the first run. No backlog is replayed. A daily interval always
+means 86,400 seconds. Local calendar rules and daylight saving adjustments
+are outside this scheduler.

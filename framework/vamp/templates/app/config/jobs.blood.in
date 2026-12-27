@@ -75,7 +75,12 @@ priv fn dispatch_jobs(args: [str]) -> u8
         provide { sql.sqlite.Open(path, busy_ms: 5000) } {
             if !schema_ready()? { return task_error(1, "prepare")? }
             let result = vamp_web.JobReport {}
-            if operation == "list" {
+            if operation == "tick" {
+                provide { vamp_web.Events.Disabled } {
+                    result = vamp_server.tick_jobs(app_jobs(), app_schedules(), job_now())
+                        ?? return task_error(1, "schedule")?
+                }
+            } else if operation == "list" {
                 if !app_jobs().is_empty() { result.jobs = vamp_server.list_jobs(queue)? }
             } else if operation == "retry" {
                 let id = args[4].parse_i64() ?? return task_error(2, "usage")?

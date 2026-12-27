@@ -411,3 +411,9 @@ using `vamp jobs list --json`. Select a non-default queue with
 parked job to the queue with `vamp jobs retry ID`. See
 [leases and replay](../web/JOBS.md#run-work-separately-from-http)
 for the transaction boundary and duplicate delivery precautions.
+
+Run `vamp generate schedule PublishPost` for a registered job, then
+`vamp db migrate`. Review `app/jobs/publish_post_schedule.blood` and
+run `vamp jobs tick --json` once per external timer invocation. See
+[UTC schedule semantics](../web/JOBS.md#schedule-recurring-work) before
+starting the separate `scheduled` queue.

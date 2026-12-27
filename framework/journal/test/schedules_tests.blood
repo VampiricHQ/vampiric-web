@@ -1,0 +1,16 @@
+namespace journal
+
+test "an external tick queues a publication review without changing journal data" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+        let _ = sql.migrate([
+            sql.Migration { version: 1, name: "queue", up: vamp_web.job_schema(false) },
+            sql.Migration { version: 2, name: "schedules", up: vamp_web.schedule_schema() },
+        ])?
+        let rules = [publication_schedule(42, 100)]
+        let kinds = [vamp_web.JobKind { name: "PublishPost" }]
+        let before = vamp_server.tick_jobs(kinds, rules, 100)?
+        let again = vamp_server.tick_jobs(kinds, rules, 100)?
+        assert before.enqueued == 1 && again.enqueued == 0
+        assert vamp_server.list_jobs("scheduled")?.len() == 1 && vamp_server.list_jobs("default")?.is_empty()
+    }
+}

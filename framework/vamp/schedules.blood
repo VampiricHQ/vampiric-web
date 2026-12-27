@@ -1,0 +1,35 @@
+namespace vamp
+
+priv const SCHEDULE_MIGRATION: str = "create_vamp_schedules"
+
+priv fn schedule_generator() -> Generator {
+    Generator { info: CommandInfo {
+        path: "generate schedule", usage: "vamp generate schedule JOB [--dry-run]",
+        description: "Schedule a registered job daily on the separate scheduled queue.",
+        arguments: ["JOB", "[--dry-run]"], requires_app: true, mutating: true,
+        examples: ["vamp generate schedule PublishPost --dry-run --json"],
+    }, plan: schedule_files }
+}
+
+priv fn schedule_source(spec: ResourceSpec, ctx: RenderContext) -> str {
+    let template = r#"namespace __APP__
+
+/// Select the record and UTC interval before running a worker for the scheduled queue.
+priv fn schedule___NAME__() -> vamp_web.Schedule {
+    vamp_web.Schedule {
+        name: "__RECORD__", start: 0, interval: 86_400,
+        job: vamp_web.record_job("__RECORD__", 1, queue: "scheduled"),
+    }
+}
+"#
+    render_component(template, ctx, spec)
+}
+
+priv fn schedule_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
+    let name = spec.names.singular
+    let files = queue_installer(ctx.app, ctx.number, SCHEDULE_MIGRATION)
+    files.push(Proposal { path: "app/jobs/${name}_schedule.blood", content: schedule_source(spec, ctx) })
+    files.push(Proposal { path: "config/schedules.blood", registration: .Some("schedule ${spec.names.record}"),
+        content: "        schedule_${name}()," })
+    files
+}
