@@ -21,6 +21,8 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 ## W02 Fingerprint assets and enhance HTML navigation
 
+- [x] Verified [manifest handling](../framework/vamp/assets_tests.blood), [browser navigation](../framework/test/browser/keyboard_tests.blood) and 11 generated app tests. Live manifests resolved for both resource readers and editors. Browser partial updates remain unavailable under H03.
+
 **Requires** W01 S07
 
 **Files** `framework/vamp/{commands,assets,assets_tests}.blood`, `framework/web/assets.blood`, `framework/journal/app/assets/`, `framework/journal/app/views/layout.blood`, `framework/journal/test/navigation_tests.blood`.

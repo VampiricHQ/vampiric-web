@@ -29,20 +29,22 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
         try {
             provide { sql.sqlite.Open(options.database, .{}) } {
                 if !schema_ready()? { return report(1, pending)? }
-                let css = std.sys.Fs.read_text("public/assets/vamp.css") ?? return report(1, "missing public/assets/vamp.css in __APP__ directory")?
+                let assets = vamp_server.load_assets(".", std.sys.Env.var("VAMP_ASSET_SOURCE") == .Some("1"))
+                    ?? return report(1, "invalid static assets. Check public/assets or run vamp assets build")?
                 provide { std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.Random.Live } {
                     let signals = std.sys.Signals.open([.Int, .Term])?
                     defer { let _ = try signals.close() }
                     let (server, handle) = vamp_server.bind(.{ port: options.port }) ?? return report(1, "cannot bind __APP__ loopback port")?
                     defer handle.release()
                     let config = try {
-                        local_config(handle.port(), options.editor, css)?
+                        local_config(handle.port(), options.editor, assets.stylesheet)?
                     } catch {
                         std.os.Errno { .. } => {
                             server.close()
                             return report(1, "cannot initialize editor")?
                         },
                     }
+                    config.assets = assets
                     provide { Application(config, app_routes(options.editor)), std.tasks.PoolTasks, http.Exchange.FromApp, http.Ticker.None,
                               http.WorkerLane.None, http.SseHub.None, http.PipeLane.None } {
                         vamp_server.serve(move server, signals)?

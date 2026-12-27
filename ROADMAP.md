@@ -79,6 +79,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] D03 · Journal and model contracts on SQLite and local PostgreSQL
 - [x] L04 · Changed and route test selection with explicit full-suite fallbacks
 - [x] T01 · Independent HTTP acceptance and frozen app CI with bounded workers
+- [x] W02 · Fingerprinting and scriptless HTML navigation with browser history
 
 ## What to ship first
 

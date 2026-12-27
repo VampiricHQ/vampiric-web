@@ -1,0 +1,19 @@
+namespace vamp
+
+test "generated app and both reader and editor use typed asset URLs" {
+    let ctx = RenderContext { app: "garden" }
+    let spec = parse_resource(["Post", "title:str"])?
+    assert reader_source(ctx, spec).contains("vamp_web.stylesheet_url()")
+    assert form_source("garden", spec).contains("vamp_web.stylesheet_url()")
+    let files = bundled_app("garden")
+    let paths: Vec<str> = []
+    for file in files {
+        paths.push(file.path.clone())
+        if file.path == "config/routes.blood" {
+            assert file.content.contains("vamp_server.asset_response(")
+            assert file.content.contains("vamp_web.AssetUrls.From(")
+        }
+        if file.path == "main.blood" { assert file.content.contains("vamp_server.load_assets(") }
+    }
+    assert paths.contains("app/assets/manifest.json")
+}
