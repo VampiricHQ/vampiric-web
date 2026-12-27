@@ -38,3 +38,18 @@ test "the head gate rejects bad hosts before admission and applies a bounded lis
         assert http.call(.Post, "/record", ok, "ok").status == 429
     }
 }
+
+test "the default profile rejects transfer coding when the final size is unknown" {
+    let profile = vamp_web.configure_profile("release", true, [], [])?
+    provide { SampleExchange, Guarded(profile), RequestProbe } {
+        let raw = "POST /record HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n"
+        let rx = std.bytes.Bytes.from_vec(std.bytes.of_str(raw))
+        let head = http.parse_head(rx.view_of(), rx.len())?
+        assert head.chunked
+        let req = http.Request { head, rx, body_span: .{ off: 0, len: 0 } }
+        let meta = http.RequestMeta { route_id: 2, conn_id: .{ slot: 1, gen: 1 } }
+        let verdict = http.Exchange.check_head(meta, req)
+        assert verdict is .Reply(response) && response.status == 413
+        assert http.call(.Post, "/record", "Host: localhost\r\n", "bounded").status == 200
+    }
+}

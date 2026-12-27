@@ -18,8 +18,8 @@ pub layer Guarded(settings: vamp_web.Profile): http.Exchange needs { http.Exchan
             let expected = length.parse_u64() ?? return .Reply(http.Response.status(400))
             size = std.num.max<u64>(size, expected)
         }
-        // Unbounded chunked input cannot prove that a lower custom budget will be met.
-        if req.header("Transfer-Encoding") is .Some && settings.max_bytes < vamp_web.MAX_FORM_BYTES {
+        // The head gate cannot bound the final length of a chunked body.
+        if req.head.chunked || req.header("Transfer-Encoding") is .Some {
             return .Reply(http.Response.status(413))
         }
         let denied = std.sync.Mutex.with<vamp_web.TrafficWindow, Option<u16>>(traffic,
