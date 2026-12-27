@@ -36,6 +36,12 @@ From `framework/journal/`, run the binary built above. These commands also work 
 
 Use a Blood 0.0.24 app with one quoted `name` and an `entry` of `NAME.main`, each on its own line in `package.blood`. Keep the quoted `toolchain` pin there for standalone apps or in the enclosing `workspace.blood` with an explicit one-line `members` list. The CLI accepts this limited layout and asks Blood to resolve dependencies. Each tool invocation has a two-minute deadline and a 4 MiB output limit.
 
+## Focus on a failure
+
+`vamp test`, `check`, `lint` and `build` show the first distinct failure by default. Use `--verbose` for up to 20 issues and compiler stage details, or `--limit N` for 1 through 100. In JSON, `data.failed` counts failures, `distinct` counts unique ones and `truncated` counts additional unique issues when the list is shortened. Start with the focused replay in `next`.
+
+A stale field reports `VAMP_STALE_FIELD` with the field name and compiler code. For original source excerpts and full compiler messages, run `blood check PATH` locally from the app root with the reported file path. Review that output before sharing it. Even verbose CLI reports omit raw compiler messages and request bodies.
+
 ## Check a build target
 
 Run these commands inside an app. `vamp targets` lists the [known targets](targets.blood) and checks for local tools without compiling or installing anything. An `unchecked` row needs the second command.

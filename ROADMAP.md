@@ -61,6 +61,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] N01 · Target discovery, isolated builds and host execution checks
 - [x] S06 · Bounded live post stream with two real subscribers
 - [x] G05 · Nine standalone generators with checked registration and field reuse
+- [x] L03 · Bounded, redacted failures with focused reruns
 
 ## What to ship first
 

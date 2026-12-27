@@ -37,6 +37,8 @@ These work items make [the conventions](CONVENTIONS.md) executable. Treat the tw
 
 ## L03 Explain one failure with one reproducible command
 
+- [x] Verified [diagnostic tests](../framework/vamp/diagnostics_tests.blood) and a real broken then repaired detail request. The CLI reports expected 404 and observed 200, preserves stale-field names and suggests a validated local command.
+
 **Requires** C02 J03 L01
 
 **Files** `framework/web/request_test.blood`, `framework/vamp/{output,diagnostics,diagnostics_tests}.blood`, `framework/test/fixtures/diagnostics/`.

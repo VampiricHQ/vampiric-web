@@ -22,6 +22,8 @@ priv struct Diagnostic {
     @std.Json(omit_empty) hint: Option<str> = .None
     @std.Json(omit_empty) test_name: str = ""
     @std.Json(omit_empty) compiler_code: str = ""
+    @std.Json(omit_empty) field: str = ""
+    @std.Json(omit_empty) evidence: str = ""
     @std.Json(omit_empty) request: Option<vamp_web.RequestStatus> = .None
 }
 
@@ -33,6 +35,8 @@ priv struct Data {
     @std.Json(omit_empty) summary: str = ""
     @std.Json(omit_empty) child_status: Option<u8> = .None
     @std.Json(omit_empty) count: Option<u64> = .None
+    @std.Json(omit_empty) failed: Option<u64> = .None
+    @std.Json(omit_empty) distinct: Option<u64> = .None
     @std.Json(omit_empty) tests: Vec<str> = []
     @std.Json(omit_empty) binary: str = ""
     @std.Json(omit_empty) doctor: Option<Doctor> = .None
@@ -84,11 +88,15 @@ priv fn render(reply: Reply) -> str {
     let text = ""
     for error in body.errors {
         text.push("${error.code}  ${error.message}\n")
-        if error.path is .Some(path) && error.line is .Some(line) {
-            text.push("$path:$line  ${error.test_name}\n")
+        if error.path is .Some(path) && error.line is .Some(line) && error.code != "VAMP_LINT" {
+            text.push("$path:$line")
+            if error.column is .Some(column) { text.push(":$column") }
+            if !error.test_name.is_empty() { text.push("  ${error.test_name}") }
+            text.push("\n")
         } else if error.request is .Some {
             text.push("${error.test_name}\n")
         }
+        if !error.evidence.is_empty() { text.push("${error.evidence}\n") }
         if error.hint is .Some(hint) { text.push("$hint\n") }
     }
     if !body.data.version.is_empty() { text.push("vamp ${body.data.version}\n") }
@@ -105,7 +113,15 @@ priv fn render(reply: Reply) -> str {
     for route in body.data.routes {
         text.push("${route.method}  ${route.pattern}  ${route.name}  ${route.handler}  ${route.origin}\n")
     }
-    if body.data.truncated is .Some(count) { text.push("$count additional routes omitted.\n") }
+    if body.data.failed is .Some(total) && total > 1 {
+        text.push("$total failures, ${body.data.distinct ?? total} distinct.\n")
+    }
+    if body.data.truncated is .Some(count) {
+        if body.data.failed is .Some {
+            let label = if count == 1 { "failure" } else { "failures" }
+            text.push("$count additional $label omitted. Use --limit N or --verbose.\n")
+        } else { text.push("$count additional routes omitted.\n") }
+    }
     for change in body.data.changes {
         text.push("${change.operation}  ${change.path}  ${change.reason}\n")
     }

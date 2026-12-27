@@ -63,17 +63,25 @@ priv fn compiler_tag(text: str) -> str {
     if safe_token(tag.before) { tag.before.clone() } else { "" }
 }
 
-priv fn compiler_issue(app: Project, message: str) -> Diagnostic {
-    let line = one_line(message)
+priv fn compiler_issue(app: Project, message: str, verbose: bool = false) -> Diagnostic {
+    let line = terminal_line(message)
     let tag = compiler_tag(line)
     let code = match tag {
         "service_wiring" | "missing_provider" => "VAMP_MISSING_PROVIDER",
-        "unbound_field" | "unknown_field" => "VAMP_STALE_FIELD",
+        "extra_struct_field" | "unbound_field" | "unknown_field" => "VAMP_STALE_FIELD",
         "duplicate_name" | "duplicate_route" => "VAMP_REGISTRATION_CONFLICT",
         _ => "VAMP_COMPILER",
     }
     let summary = if tag.is_empty() { "Blood rejected the input." } else { "Blood rejected $tag." }
-    let issue = Diagnostic { code, message: summary, compiler_code: tag }
+    let field = stale_field(tag, line)
+    let label = if field.is_empty() { summary } else { "Blood rejected field $field." }
+    let issue = Diagnostic { code, message: label, compiler_code: tag, field }
+    if verbose && !issue.compiler_code.is_empty() {
+        let stage = line.split(" ")[0]
+        if stage == "[load]" || stage == "[check]" || stage == "[access]" {
+            issue.evidence = "$stage rejected ${issue.compiler_code}"
+        }
+    }
     let .Ok(position) = try line.rsplit_once(" at ") else { return issue }
     let .Ok(col) = try position.after.rsplit_once(":") else { return issue }
     let .Ok(row) = try col.before.rsplit_once(":") else { return issue }
@@ -104,4 +112,75 @@ priv fn attach_test_locations(app: Project, file: str, source: str, mut reply: R
             }
         }
     }
+}
+
+priv struct FailureList {
+    limit: u64
+    total: u64 = 0
+    seen: std.Set<str> = std.Set.new()
+    shown: Vec<Diagnostic> = []
+}
+
+/// Evidence distinguishes two different compiler errors on the same line before redaction.
+/// The deduplication key is internal and never crosses the CLI output boundary.
+priv fn add_issue(mut failures: FailureList, move issue: Diagnostic, evidence: str) {
+    failures.total += 1
+    let key = "${std.json.encode(issue)}\n$evidence"
+    if failures.seen.insert(move key) && failures.shown.len() < failures.limit {
+        failures.shown.push(issue)
+    }
+}
+
+priv fn terminal_line(value: str) -> str {
+    let bytes: Vec<u8> = []
+    let limit = std.bytes.utf8_safe_prefix_len(value, 512)
+    let i = 0u64
+    while i < limit {
+        let b = value.byte(i)
+        i += 1
+        if b == 10 || b == 13 { break }
+        if b == 27 {
+            if i >= limit || value.byte(i) != '[' { break }
+            i += 1
+            while i < limit {
+                let command = value.byte(i)
+                i += 1
+                if command >= 64 && command <= 126 { break }
+            }
+        } else if b >= 32 && b != 127 {
+            bytes.push(b)
+        }
+    }
+    std.text.from_utf8_lossy(bytes)
+}
+
+priv fn one_line(value: str) -> str {
+    let line = terminal_line(value)
+    let folded = line.lower()
+    for marker in ["password=", "token=", "secret=", "authorization:", "bearer ", "cookie:"] {
+        if folded.contains(marker) { return "[redacted]" }
+    }
+    line
+}
+
+priv fn stale_field(tag: str, line: str) -> str {
+    let field = if tag == "unknown_field" {
+        let start = line.split_once("unknown_field: no `") ?? return ""
+        (start.after.split_once("` field on ") ?? return "").before.clone()
+    } else if tag == "extra_struct_field" || tag == "unbound_field" {
+        let start = line.split_once("$tag: ") ?? return ""
+        start.after.split(" ")[0].clone()
+    } else { return "" }
+    if !safe_token(field) || field.contains(".") || field.contains("-") { return "" }
+    field.clone()
+}
+
+priv fn compiler_command(issue: Diagnostic) -> str {
+    if issue.path is .Some(path) && !path.starts_with("-") {
+        for part in path.split("/") {
+            if !safe_token(part) || part == ".." { return "blood check" }
+        }
+        return "blood check $path"
+    }
+    "blood check"
 }
