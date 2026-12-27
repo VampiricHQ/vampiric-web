@@ -45,6 +45,12 @@ The editor form remains usable with browser scripting disabled.
 Run `blood test web/frame_tests.blood journal/test/posts_tests.blood` to verify
 full and targeted responses and escaped validation failures.
 
+On a local editable Post, `#post_editor` starts as an empty sibling of
+the reader section. The Edit link targets it and declares the same GET
+as `data-vamp-read`. Only the authorized editor response contains fields
+and a token. Existing forms mark save, publish or withdraw explicitly,
+keeping their ordinary POST action. Creation uses the full document.
+
 ## Reader navigation
 
 The Posts list and detail Back link opt into [H06 visits](../../tools/webkit/README.md#test-reader-visits)

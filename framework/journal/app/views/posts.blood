@@ -2,6 +2,7 @@ namespace journal
 
 priv fn post_frame(id: i64) -> vamp_web.Frame { .Record("post", id) }
 priv fn post_editor_frame() -> vamp_web.Frame { .Named("post_editor") }
+priv fn post_edit_path(id: i64) -> str { "/editor/posts/$id/edit" }
 
 priv fn render_posts(posts: [Post], hint: Option<str>, offset: i64) -> http.Response needs { vamp_web.AssetUrls, vamp_web.CurrentLocale } {
     let messages = post_catalog()
@@ -23,7 +24,7 @@ priv fn render_posts(posts: [Post], hint: Option<str>, offset: i64) -> http.Resp
         $next
         <a class="link underline-offset-4" href="/posts">${label(messages, "posts.refresh")}</a>
         """
-    framed_page(title, .Named("posts"), hint, content, 200, .Some(messages.locale), true)
+    framed_page(title, .Named("posts"), hint, content, 200, .Some(messages.locale), .Reader)
 }
 
 priv fn render_post(post: Post, hint: Option<str>, can_edit: bool) -> http.Response needs { vamp_web.AssetUrls, vamp_web.CurrentLocale } {
@@ -34,12 +35,18 @@ priv fn render_post(post: Post, hint: Option<str>, can_edit: bool) -> http.Respo
         <a class="link underline-offset-4" href="/posts/${post.id}">${label(messages, "posts.refresh")}</a>
         """
     let target = post_frame(post.id)
-    if !can_edit { return framed_page(post.title, target, hint, article, 200, .Some(messages.locale), true) }
+    if !can_edit { return framed_page(post.title, target, hint, article, 200, .Some(messages.locale), .Reader) }
+    let read = post_edit_path(post.id)
+    let editor = post_editor_frame().id()
     let local = html"""
         $article
-        <a class="link underline-offset-4" href="/editor/posts/${post.id}/edit" data-vamp-target="${post_editor_frame().id()}">${label(messages, "posts.edit")}</a>
+        <a class="link underline-offset-4" href="$read" data-vamp-target="$editor">${label(messages, "posts.edit")}</a>
         """
-    framed_page(post.title, target, hint, local, 200, .Some(messages.locale), true).with_header("Cache-Control", "no-store")
+    let mount = html"""
+        <div id="$editor" data-vamp-editor data-vamp-read="$read"></div>
+        """
+    framed_page(post.title, target, hint, local, 200, .Some(messages.locale), .ReaderWithEditor(move mount))
+        .with_header("Cache-Control", "no-store")
 }
 
 priv fn draft_form(id: Option<i64>, draft: Draft, token: str, published: bool, invalid: bool, hint: Option<str>) -> http.Response
@@ -49,7 +56,8 @@ priv fn draft_form(id: Option<i64>, draft: Draft, token: str, published: bool, i
         .None => "/editor/posts",
         .Some(key) => "/editor/posts/$key",
     }
-    let change = if published { "$action/withdraw" } else { "$action/publish" }
+    let verb = if published { "withdraw" } else { "publish" }
+    let change = "$action/$verb"
     let change_label = label(messages, if published { "editor.withdraw" } else { "editor.publish" })
     let form = TextForm {
         heading: label(messages, if id is .Some { "editor.edit" } else { "editor.new" }),
@@ -59,6 +67,7 @@ priv fn draft_form(id: Option<i64>, draft: Draft, token: str, published: bool, i
         back: "/posts",
         back_label: label(messages, "posts.back"),
         target: .Some(post_editor_frame()),
+        editor: if id is .Some(key) { .Some(EditorActions { read: post_edit_path(key), change: verb }) } else { .None },
         feedback: title_feedback(messages),
         transition: if id is .Some { .Some((change, change_label)) } else { .None },
         today: messages.translate("editor.today", .Date(std.time.utc(std.sys.Clock.wall()))) ?? return http.Response.status(500),

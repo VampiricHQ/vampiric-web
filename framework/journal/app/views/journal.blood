@@ -1,11 +1,20 @@
 namespace journal
 
+priv enum FrameLayout { Native, Reader, ReaderWithEditor(html.Html), Editor(str) }
+
 priv fn framed_page(title: str, target: vamp_web.Frame, hint: Option<str>, content: html.Html, status: u16,
-                    locale: Option<vamp_web.Locale> = .None, visit: bool = false) -> http.Response needs { vamp_web.AssetUrls } {
-    let fragment = html"""
-        <section id="${target.id()}" data-vamp-frame>$content</section>
-        """
-    let body = if target.matches(hint) { move fragment } else { journal_page(title, fragment, locale ?? .En, visit) }
+                    locale: Option<vamp_web.Locale> = .None, layout: FrameLayout = .Native) -> http.Response needs { vamp_web.AssetUrls } {
+    let attrs = html.Attrs.new().set("id", target.id()).flag("data-vamp-frame")
+    if layout is .Editor(path) { attrs = attrs.data("vamp-read", path) }
+    let fragment = html"<section $attrs>$content</section>"
+    let body = if target.matches(hint) {
+        move fragment
+    } else if layout is .ReaderWithEditor(mount) {
+        // Refreshing the reader must never replace unsaved input.
+        journal_page(title, html"$fragment$mount", locale ?? .En, true)
+    } else {
+        journal_page(title, fragment, locale ?? .En, layout is .Reader)
+    }
     if locale is .Some(selected) {
         return http.Response.html(status, move body)
             .with_header("Vary", "Vamp-Frame, Accept-Language, Vamp-Locale")
@@ -53,6 +62,8 @@ priv fn error_page(status: u16) -> http.Response needs { vamp_web.AssetUrls } {
     http.Response.html(status, move page)
 }
 
+priv struct EditorActions { read: str, change: str }
+
 priv struct TextForm {
     heading: str,
     legend: str,
@@ -62,6 +73,7 @@ priv struct TextForm {
     back_label: str,
     transition: Option<(str, str)>,
     target: Option<vamp_web.Frame> = .None,
+    editor: Option<EditorActions> = .None,
     feedback: Option<TitleFeedback> = .None,
     messages: Option<vamp_web.LocaleCatalog> = .None,
     today: str = "",
@@ -90,8 +102,11 @@ priv fn text_form(form: TextForm, title: str, body: str, token: str, invalid: bo
             """
     }
     let controls = if !invalid && form.transition is .Some(change) {
+        let path = html.Url.parse_local(change.0) ?? return http.Response.status(500)
+        let action = html.Attrs.new().url("action", path)
+        if form.editor is .Some(edit) { action = action.data("vamp-action", edit.change) }
         html"""
-            <form method="post" action="${change.0}" class="mt-4">
+            <form method="post" $action class="mt-4">
               $token_input
               <button class="btn" type="submit">${change.1}</button>
             </form>
@@ -120,20 +135,14 @@ priv fn text_form(form: TextForm, title: str, body: str, token: str, invalid: bo
             <a class="btn btn-ghost" href="${form.back}">${form.back_label}</a>
           </div>
         """
-    // Inert metadata. A compatible host can add hints without changing the POST.
-    let fields = if form.feedback is .Some(binding) {
-        html"""
-            <form method="post" action="${form.action}" ${binding.root}>
-              $inputs
-            </form>
-            $controls
-            """
-    } else {
-        html"""
-            <form method="post" action="${form.action}">$inputs</form>
-            $controls
-            """
-    }
+    let path = html.Url.parse_local(form.action) ?? return http.Response.status(500)
+    let save = html.Attrs.new().url("action", path)
+    if form.editor is .Some { save = save.data("vamp-action", "save") }
+    if form.feedback is .Some(binding) { save = save.merge(binding.root) }
+    let fields = html"""
+        <form method="post" $save>$inputs</form>
+        $controls
+        """
     let status: u16 = if invalid { 422 } else { 200 }
     if form.target is .Some(target) {
         let editor = html"""
@@ -144,7 +153,8 @@ priv fn text_form(form: TextForm, title: str, body: str, token: str, invalid: bo
               $fields
             </details>
             """
-        return framed_page(form.heading, target, hint, editor, status, .Some(messages.locale))
+        let layout: FrameLayout = if form.editor is .Some(edit) { .Editor(edit.read.clone()) } else { .Native }
+        return framed_page(form.heading, target, hint, editor, status, .Some(messages.locale), layout)
     }
     http.Response.html(status, journal_page(form.heading, html"$heading$fields"))
 }
