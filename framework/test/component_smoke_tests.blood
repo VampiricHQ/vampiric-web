@@ -1,0 +1,40 @@
+namespace vamp_test
+
+@timeout(ms: 900000)
+test "individual generators cooperate in an independent app and preserve hand edits" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "components-smoke")?
+        let root = temp.join("bookcase")?
+        let web = std.sys.Fs.resolve("web")?
+        let created = app_invoke(bin, temp.path(), ["new", "bookcase", "--local", web.clone()])?
+        std.r#test.assert_eq(created.stdout, created.status, .Code(0))
+        let migration = app_invoke(bin, root, ["generate", "migration", "CreatePosts", "title:str", "rank:i64=0", "published:bool=false"])?
+        std.r#test.assert_eq(migration.stdout, migration.status, .Code(0))
+        let status = app_invoke(bin, root, ["db", "status", "--json"])?
+        std.r#test.assert_eq(status.stdout, status.status, .Code(0))
+        assert status.stdout.count("\"pending\"") == 1
+        for kind in ["model", "controller", "view", "route", "helper", "fixture", "test", "policy"] {
+            let command = ["generate", kind.clone(), "Post", "--json"]
+            let result = app_invoke(bin, root, command)?
+            std.r#test.assert_eq(result.stdout, result.status, .Code(0))
+            let repeat = app_invoke(bin, root, command)?
+            assert repeat.status == .Code(0) && repeat.stdout.contains("\"unchanged\"")
+        }
+        for action in ["check", "lint", "test"] {
+            let output = app_invoke(bin, root, [action.clone()])?
+            std.r#test.assert_eq("${output.stdout} ${output.stderr}", output.status, .Code(0))
+        }
+        let context = app_invoke(bin, root, ["context", "Post", "--json"])?
+        std.r#test.assert_eq(context.stdout, context.status, .Code(0))
+        assert context.stdout.contains("db/migrate/001_create_posts.blood")
+        let view = "$root/app/views/posts.blood"
+        let edited = std.sys.Fs.read_text(view)?
+        edited.push("// application copy\n")
+        std.sys.write_text(view, edited)?
+        assert app_invoke(bin, root, ["generate", "view", "Post"])?.status == .Code(3)
+        assert std.sys.Fs.read_text(view)? == edited
+    }
+}
