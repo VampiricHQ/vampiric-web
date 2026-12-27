@@ -1,0 +1,33 @@
+namespace vamp_test
+
+@timeout(ms: 1_500_000)
+test "an owned scaffold exercises HTML and JSON writes in a fresh authenticated application" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "crud-smoke", 600_000_000_000)?
+        let root = temp.join("bureau")?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "bureau", "--local", web])?
+        let _ = scaffold_ok(bin, root, ["generate", "authentication"])?
+        let args: Vec<str> = ["generate", "scaffold", "Note", "title:str", "body:str", "--owned", "--json"]
+        let preview = args.clone()
+        preview.push("--dry-run")
+        let plan = scaffold_ok(bin, root, preview)?
+        assert !std.sys.Fs.exists("$root/app/models/note.blood")?
+        assert plan == scaffold_ok(bin, root, args)?
+        assert scaffold_ok(bin, root, args)?.contains("unchanged")
+        let _ = scaffold_ok(bin, root, ["generate", "api", "Note"])?
+        let _ = scaffold_ok(bin, root, ["db", "prepare"])?
+        let _ = scaffold_ok(bin, root, ["check"])?
+        assert scaffold_ok(bin, root, ["lint", "--json"])?.contains("\"count\":0")
+        let _ = scaffold_ok(bin, root, ["test"])?
+        let routes = scaffold_ok(bin, root, ["routes", "--json"])?
+        assert routes.contains("/notes/new") && routes.contains("/notes/{id}/edit")
+        let context = scaffold_ok(bin, root, ["context", "--route", "PATCH /notes/1", "--json"])?
+        assert context.contains("\"valid\":true") && context.contains("\"symbol\":\"notes_write\"")
+        let schema = scaffold_ok(bin, root, ["api", "schema", "--json"])?
+        assert schema.contains("lock_version") && schema.contains("DELETE") && !schema.contains("owner_id")
+    }
+}
