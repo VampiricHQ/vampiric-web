@@ -190,3 +190,27 @@ Next, a delayed 422 arrives after the reader and editor have been
 replaced at the same URL. The fresh draft must remain untouched.
 A final 403 must clear the protected controls and prevent reopening
 the dismissed editor on that mount.
+
+## Test live reader updates
+
+From `framework/` with the host prerequisites, run
+
+```sh
+VAMP_TEST_WEBKIT=1 xvfb-run -a dbus-run-session -- blood test --engine native test/browser/live_posts_tests.blood
+```
+
+Each marked Journal reader opens one EventSource on `/posts/events`.
+Only a fixed `posts_changed` signal with data `refresh` triggers a
+same-origin read. The host revalidates on connection and every 30
+seconds. It retries from 500 ms up to eight seconds. A region has at
+most one pending GET plus one queued refresh. Closing a stream retires
+its callbacks before a new connection can start.
+
+The [test](../../framework/test/browser/live_posts_tests.blood) keeps
+two WebKit sessions open. It compares the list and detail to fresh GETs
+after save, publish and withdraw. The active draft stays outside the
+public region. When the server restarts without editing access, the
+republished story loses the old form and token. A soft visit replaces
+one subscription. Two departures reduce the count to zero while both
+WebDriver sessions are still open. This test needs the dedicated Linux
+host. Ordinary web pages retain their Refresh links.

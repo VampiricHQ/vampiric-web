@@ -64,7 +64,7 @@ priv fn reader_history(event: u64, tag: u64) needs { Dom, WasmApi, Reader, Netwo
     defer wasm_unref(location)
     if item == 0 { return }
     let origin = string_prop(location, c"origin")
-    let path = string_prop(location, c"pathname")
+    let path = displayed_path(location)
     let point = scroll_point(item, c"x", c"y")
     let state = reader_state(window)
     provide { BrowserVisits(window, 0) } {
@@ -91,7 +91,7 @@ priv fn reader_listener(node: u64, event: std.ffi.CStr, handler: std.ffi.CFn<u64
     listen(node, event, cb, true)
 }
 
-priv fn bind_reader(ctx: u64) needs { Dom, WasmApi, Reader, Network } {
+priv fn bind_reader(ctx: u64) needs { Dom, WasmApi, Reader, Network, Page } {
     let window = Dom.global(ctx, c"window")
     let doc = Dom.global(ctx, c"document")
     let history = wasm_object(window, c"history")
@@ -107,6 +107,7 @@ priv fn bind_reader(ctx: u64) needs { Dom, WasmApi, Reader, Network } {
        !reader_listener(window, c"pagehide", Reader.exit_cb()) ||
        !reader_listener(doc, c"scroll", Reader.scroll_cb()) { return }
     let _ = reader_listener(doc, c"click", Reader.click_cb())
+    start_live(window)
 }
 
 priv fn reader_roots() needs { Dom, WasmApi, Reader, Network, Page } {

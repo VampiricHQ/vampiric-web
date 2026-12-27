@@ -1,6 +1,12 @@
 namespace vamp_host_extension
 
 priv extern service Reader {
+    @c_symbol("vamp_live_retry") fn retry_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_live_event") fn stream_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_live_poll") fn poll_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_live_response") fn live_response_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_live_body") fn live_body_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_live_failure") fn live_failure_cb() -> std.ffi.CFn<u64>
     fn bytes(@ptr source: [u8], size: u64) -> u64 = "g_bytes_new"
     fn release(value: u64) = "g_bytes_unref"
     fn string(ctx: u64, bytes: u64) -> u64 = "jsc_value_new_string_from_bytes"
@@ -121,6 +127,8 @@ priv fn reader_element(node: u64, path: str) -> bool needs { Dom, WasmApi } {
         match take_string(WasmApi.element(attrs, i)) {
             "id" | "class" | "data-vamp-visit" | "data-vamp-frame" | "data-vamp-target" | "tabindex" => {},
             "data-vamp-read" | "data-vamp-editor" => if tag != "div" { return false },
+            "data-vamp-stream" => if tag != "section" ||
+                take_string(read_attr(node, c"data-vamp-stream")) != "/posts/events" { return false },
             "href" => {
                 if tag != "a" || !reader_href(take_string(read_attr(node, c"href")), path) { return false }
             },

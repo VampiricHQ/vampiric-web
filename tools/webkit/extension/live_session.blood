@@ -1,0 +1,77 @@
+namespace vamp_host_extension
+
+// A mount carries no document, row data, credentials, input or application
+// state. The isolated window owns the stream, requests and timers.
+@derive(std.Json)
+priv struct LiveSession {
+    id: u64
+    visit: u64
+    origin: str
+    path: str
+    revision: str
+    sequence: u64 = 0
+    active: bool = false
+    queued: u8 = 2
+    hidden: bool = false
+    delay: u64 = 0
+    connected: bool = false
+}
+
+priv fn displayed_path(location: u64) -> str needs { Dom, WasmApi } {
+    let path = string_prop(location, c"pathname")
+    path.push(string_prop(location, c"search"))
+    path
+}
+
+priv fn live_target(path: str) -> Option<ReaderTarget> {
+    if path == "/posts" || (path.starts_with("/posts?offset=") && reader_href(path, "/posts")) {
+        return .Some(.Posts)
+    }
+    if !reader_path(path) { return .None }
+    .Some(.Post((path.strip_prefix("/posts/") ?? return .None).parse_i64() ?? return .None))
+}
+
+priv fn live_delay(previous: u64) -> u64 {
+    if previous == 0 { 500 } else if previous >= 4000 { 8000 } else { previous * 2 }
+}
+
+priv fn live_reads(session: LiveSession) -> Option<RegionReads> {
+    let target = live_target(session.path) ?? return .None
+    let owner = RegionMount { visit: session.visit, mount: session.id, target }
+    let reads = RegionReads { owner, revision: session.sequence, hidden: session.hidden }
+    reads.queued = match session.queued { 0 => .None, 1 => .Poll, _ => .Changed }
+    if session.active { reads.active = .Some(RegionRead { owner, revision: session.sequence }) }
+    .Some(reads)
+}
+
+priv fn save_reads(mut session: LiveSession, reads: RegionReads) {
+    session.sequence = reads.revision
+    session.active = reads.active is .Some
+    session.queued = match reads.queued { .None => 0, .Poll => 1, .Changed => 2 }
+    session.hidden = reads.hidden
+}
+
+priv fn live_session(window: u64) -> Option<LiveSession> needs { Dom, WasmApi } {
+    .Some(std.json.decode<LiveSession>(string_prop(window, c"vampLive")) ?? return .None)
+}
+
+priv fn save_live(window: u64, session: LiveSession) needs { Dom, WasmApi, Reader } {
+    set_string(window, c"vampLive", std.json.encode(session))
+}
+
+priv fn live_section(main: u64) -> u64 needs { Dom, WasmApi } {
+    unique(main, c":scope > section[data-vamp-frame][data-vamp-stream='/posts/events']")
+}
+
+priv fn live_label(window: u64, session: LiveSession) needs { Dom, WasmApi } {
+    let doc = wasm_object(window, c"document")
+    let main = reader_main(doc)
+    defer wasm_unref(doc)
+    defer wasm_unref(main)
+    let marker = if session.delay > 0 { c"retrying" }
+        else if session.hidden { c"missing" }
+        else if session.connected { c"connected" } else { c"connecting" }
+    let value = Dom.string(WasmApi.context(window), marker)
+    defer wasm_unref(value)
+    attribute(main, c"data-vamp-live", value)
+}

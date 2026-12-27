@@ -1,0 +1,163 @@
+namespace vamp_host_extension
+
+// A selector is built only from a validated numeric key, never from an event.
+priv fn live_key(id: str, href: str) -> Option<i64> {
+    let suffix = id.strip_prefix("post_") ?? return .None
+    let key = suffix.parse_i64() ?? return .None
+    if key <= 0 || suffix != "$key" || href != "/posts/$key" { return .None }
+    .Some(key)
+}
+
+priv fn live_row(section: u64, key: i64) -> u64 needs { Dom, WasmApi, Reader } {
+    if section == 0 || key <= 0 { return 0 }
+    let selector = js_string(WasmApi.context(section), ":scope > ul > li#post_$key")
+    defer wasm_unref(selector)
+    let row = method(section, c"querySelector", [selector])
+    if row != 0 && WasmApi.is_object(row) == 0 { WasmApi.unref(row); return 0 }
+    row
+}
+
+priv fn equal_live_node(a: u64, b: u64) -> bool needs { Dom, WasmApi } {
+    take_flag(method(a, c"isEqualNode", [b]))
+}
+
+// Compare the authorized, inert DOM synchronously. Revision numbers describe
+// only this pair of snapshots and do not survive the callback.
+priv fn live_image(section: u64, target: ReaderTarget, prior: u64) -> Option<ReaderImage>
+    needs { Dom, WasmApi, Reader } {
+    if section == 0 { return .None }
+    let id = string_prop(section, c"id")
+    let image = ReaderImage { target, rows: [], permission: 1, chrome: 1 }
+    if target is .Post(key) {
+        if key <= 0 || id != "post_$key" { return .None }
+        let article = unique(section, c":scope > article")
+        let editor = unique(section, c":scope > a[data-vamp-target=post_editor]")
+        defer wasm_unref(article)
+        defer wasm_unref(editor)
+        if article == 0 { return .None }
+        if editor != 0 { image.permission = 2 }
+        let changed = prior != 0 && !equal_live_node(section, prior)
+        image.rows.push(.{ key, revision: if changed { 2 } else { 1 } })
+        return .Some(move image)
+    }
+    if id != "posts" { return .None }
+    let heading = unique(section, c":scope > h1")
+    let lists = behavior_nodes(section, c"ul")
+    let entries = behavior_nodes(section, c"li")
+    defer wasm_unref(heading)
+    defer wasm_unref(lists)
+    defer wasm_unref(entries)
+    if heading == 0 || lists == 0 || entries == 0 { return .None }
+    let count = wasm_scalar(WasmApi.property(entries, c"length")) ?? return .None
+    let tables = wasm_scalar(WasmApi.property(lists, c"length")) ?? return .None
+    if count == 0 {
+        let empty = unique(section, c":scope > h1 + p + p")
+        defer wasm_unref(empty)
+        if tables != 0 || empty == 0 { return .None }
+        image.chrome = if prior == 0 || equal_live_node(section, prior) { 0 } else { 2 }
+        return .Some(move image)
+    }
+    let list = unique(section, c":scope > h1 + ul")
+    defer wasm_unref(list)
+    if count > 100 || tables != 1 || list == 0 ||
+       wasm_scalar(WasmApi.property(list, c"childElementCount")) != .Some(count) { return .None }
+    for i in 0u32..count {
+        let node = WasmApi.element(entries, i)
+        let link = unique(node, c":scope > a[data-vamp-visit]")
+        let parent = wasm_object(node, c"parentNode")
+        defer wasm_unref(node)
+        defer wasm_unref(link)
+        defer wasm_unref(parent)
+        if link == 0 || !behavior_same(parent, list) { return .None }
+        let key = live_key(string_prop(node, c"id"), take_string(read_attr(link, c"href"))) ?? return .None
+        let old = live_row(prior, key)
+        defer wasm_unref(old)
+        let changed = old != 0 && !equal_live_node(node, old)
+        image.rows.push(.{ key, revision: if changed { 2 } else { 1 } })
+    }
+    if reader_keys(image) is .None { return .None }
+    if prior != 0 {
+        let old = unique(prior, c":scope > h1")
+        defer wasm_unref(old)
+        if !equal_live_node(old, heading) { image.chrome = 2 }
+    }
+    .Some(move image)
+}
+
+priv fn live_mutate(node: u64, op: std.ffi.CStr, args: [u64]) -> bool needs { Dom, WasmApi } {
+    let result = method(node, op, args)
+    defer wasm_unref(result)
+    result != 0
+}
+
+priv fn release_live_nodes(nodes: [u64]) needs { WasmApi } {
+    for node in nodes { wasm_unref(node) }
+}
+
+// Capture siblings before moving any. This includes whitespace, the localized
+// count, optional pagination and the ordinary Refresh link, never the editor.
+priv fn live_siblings(start: u64, mut nodes: Vec<u64>) -> bool needs { WasmApi } {
+    let node = start
+    while node != 0 {
+        nodes.push(node)
+        if nodes.len() > 32 { return false }
+        node = wasm_object(node, c"nextSibling")
+    }
+    true
+}
+
+priv fn live_contents(current: u64, fresh: u64) -> bool needs { Dom, WasmApi } {
+    let children: Vec<u64> = []
+    defer release_live_nodes(children)
+    live_siblings(wasm_object(fresh, c"firstChild"), mut children) && !children.is_empty() &&
+        live_mutate(current, c"replaceChildren", children)
+}
+
+priv fn apply_live_rows(current: u64, fresh: u64, decision: RegionResult) -> bool
+    needs { Dom, WasmApi, Reader } {
+    if current == 0 || fresh == 0 || string_prop(current, c"id") != string_prop(fresh, c"id") { return false }
+    if decision is .Keep { return true }
+    if decision is .Refresh { return live_contents(current, fresh) }
+    let .Patch(ops) = decision else { return false }
+    let target = string_prop(current, c"id")
+    if target != "posts" {
+        if ops.len() != 1 || !(ops[0] is .Replace(key)) || target != "post_$key" { return false }
+        return live_contents(current, fresh)
+    }
+    let list = unique(current, c":scope > ul")
+    let incoming = unique(fresh, c":scope > ul")
+    defer wasm_unref(list)
+    defer wasm_unref(incoming)
+    if list == 0 || incoming == 0 { return false }
+    let old: Vec<u64> = []
+    let next: Vec<u64> = []
+    defer release_live_nodes(old)
+    defer release_live_nodes(next)
+    if !live_siblings(wasm_object(list, c"nextSibling"), mut old) ||
+       !live_siblings(wasm_object(incoming, c"nextSibling"), mut next) { return false }
+    for op in ops {
+        let key = match op { .Remove(k) | .Replace(k) | .Prepend(k) | .Append(k) => k }
+        let before = live_row(current, key)
+        let after = live_row(fresh, key)
+        defer wasm_unref(before)
+        defer wasm_unref(after)
+        let ok = match op {
+            .Remove(_) => after == 0 && live_mutate(before, c"remove", []),
+            .Replace(_) => live_mutate(before, c"replaceWith", [after]),
+            .Prepend(_) => before == 0 && live_mutate(list, c"prepend", [after]),
+            .Append(_) => before == 0 && live_mutate(list, c"append", [after]),
+        }
+        if !ok { return false }
+    }
+    for i in 0..old.len() {
+        if i >= next.len() {
+            if !live_mutate(old[i], c"remove", []) { return false }
+        } else if !equal_live_node(old[i], next[i]) && !live_mutate(old[i], c"replaceWith", [next[i]]) {
+            return false
+        }
+    }
+    for i in old.len()..next.len() {
+        if !live_mutate(current, c"append", [next[i]]) { return false }
+    }
+    true
+}

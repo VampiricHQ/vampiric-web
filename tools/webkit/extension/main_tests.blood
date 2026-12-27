@@ -6,6 +6,33 @@ test "native form line endings preserve adjacent blank lines and literal percent
     assert native_lines("body=%0A%0A%250A%250D%00") == "body=%0D%0A%0D%0A%250A%250D%00"
 }
 
+test "live reads retain the current page and coalesce notifications across native callbacks" {
+    assert live_target("/posts?offset=100") == .Some(.Posts)
+    assert live_target("/posts/12") == .Some(.Post(12))
+    for path in ["/posts?offset=-1", "/posts?offset=00", "/posts/1?offset=100", "/editor/posts/1", "/posts/events"] {
+        assert live_target(path) is .None
+    }
+    let session = LiveSession { id: 7, visit: 2, origin: "http://127.0.0.1:3000", revision: "journal-v1", path: "/posts" }
+    let reads = live_reads(session) ?? fail std.NotFound {}
+    let first = begin_region(mut reads) ?? fail std.NotFound {}
+    for i in 0..50 { let _ = signal_region(mut reads, .Changed) }
+    save_reads(mut session, reads)
+    let resume = live_reads(std.json.decode<LiveSession>(std.json.encode(session))?) ?? fail std.NotFound {}
+    assert resume.active == .Some(first)
+    assert resume.queued == .Changed && begin_region(mut resume) is .None
+    let empty = ReaderImage { target: .Posts, rows: [], permission: 1, chrome: 1 }
+    assert finish_region(mut resume, first, empty, 200, .Some(empty.clone())) == .Discard
+    assert begin_region(mut resume) is .Some(next) && next.revision == 2
+}
+
+test "retry delays cap at eight seconds and start at half a second" {
+    let delay = 0u64
+    for expected in [500u64, 1000, 2000, 4000, 8000, 8000, 8000] {
+        delay = live_delay(delay)
+        assert delay == expected
+    }
+}
+
 test "the native extension is inert outside the loopback fixtures" {
     assert fixture_path("http://127.0.0.1:3012/vamp-host") == .Some("/journal.wasm")
     assert fixture_path("http://127.0.0.1:65535/vamp-unavailable") == .Some("/blocked.wasm")
