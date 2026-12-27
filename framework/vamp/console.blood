@@ -1,0 +1,84 @@
+namespace vamp
+
+priv enum ConsoleInput { Exit, Help, List, Routes, Invoke(InvocationTask), Invalid }
+
+priv fn console_input(input: Option<str>) -> ConsoleInput {
+    let .Some(line) = input else { return .Exit }
+    let text = line.trim()
+    match text {
+        "exit" => return .Exit,
+        "help" | "" => return .Help,
+        "tasks" => return .List,
+        "routes" => return .Routes,
+        _ => (),
+    }
+    let split = text.split_once(" ") ?? return .Invalid
+    if split.before != "run" && split.before != "write" { return .Invalid }
+    let rest = split.after.trim()
+    let payload = "{}"
+    let name = rest.clone()
+    if (try rest.split_once(" ")) is .Ok(parts) {
+        name = parts.before.clone()
+        payload = parts.after.trim()
+    }
+    let call = task_call(name, payload, split.before == "write") ?? return .Invalid
+    .Invoke(call)
+}
+
+/// Read one bounded command. Discard a partial line at EOF without invoking it.
+priv fn read_console() -> ConsoleInput needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() <= 4200 {
+        if std.sys.Stdio.read_in_max(mut bytes, 1)? == 0 { return console_input(.None) }
+        if bytes.view_of()[bytes.len() - 1] == '\n' {
+            let line = bytes.to_str() ?? return .Invalid
+            return console_input(.Some(line))
+        }
+    }
+    fail std.sys.io(.Invalid, "<stdin>")
+}
+
+priv fn task_console(app: TaskApp) -> Reply
+    needs { std.sys.Env, std.sys.Stdio, ToolRunner } fails { std.sys.IoError, Diagnostic } {
+    let help = "help | tasks | routes | run NAME [JSON] | write NAME [JSON] | exit\n"
+    std.sys.Stdio.write_out_no_sigpipe("${app.environment}  ${app.path}\n$help")?
+    loop {
+        std.sys.Stdio.write_out_no_sigpipe("vamp> ")?
+        let action = read_console()?
+        let output = match action {
+            .Exit => return success("console", Data {}),
+            .Help => {
+                std.sys.Stdio.write_out_no_sigpipe(help)?
+                continue
+            },
+            .Invalid => "Invalid command. $help",
+            .List => render(run_named(app, .None)?),
+            .Invoke(task) => render(run_named(app, .Some(task))?),
+            .Routes => {
+                let child = ToolRunner.run(tool_command(app.root, app.binary, ["metadata"]))?
+                let routes = std.json.decode<vamp_web.Metadata>(child.stdout) ?? fail Diagnostic {
+                    code: "VAMP_METADATA", message: "Could not read route declarations.",
+                }
+                render(inspect_reply(InspectRequest { name: "routes" }, routes))
+            },
+        }
+        std.sys.Stdio.write_out_no_sigpipe(output)?
+    }
+}
+
+priv fn sqlite_command(root: str, path: str) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = tool_command(root, "sqlite3", ["-noinit", "-safe", "-readonly", "-nofollow", "--", path.clone()])
+    cmd.timeout_ns = 0
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    cmd
+}
+
+priv fn run_sqlite(cmd: std.sys.Command) -> Reply needs { std.sys.Process } {
+    let error = Diagnostic { code: "VAMP_DATABASE_CLIENT", message: "Check that sqlite3 is installed and supports -noinit and -safe." }
+    let client = std.sys.spawn_io(cmd, stdin: .Inherit, stdout: .Inherit, stderr: .Inherit,
+                                  own_group: false, reset_sigpipe: true) ?? return failure("dbconsole", error)
+    let status = client.wait() ?? return failure("dbconsole", error)
+    if status != .Code(0) { return failure("dbconsole", error) }
+    success("dbconsole", Data {})
+}

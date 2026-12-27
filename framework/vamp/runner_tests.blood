@@ -1,0 +1,85 @@
+namespace vamp
+
+test "task commands expose their profile and reject malformed arguments before a build" {
+    for name in ["tasks", "runner", "console", "dbconsole"] {
+        let help = immediate(["help", name.clone()])
+        assert help.body.ok && help.body.data.commands[0].requires_app
+    }
+    let valid = dispatch(["runner", "CountPosts", r#"{"id":1}"#, "--environment", "test", "--json"])
+    assert valid.json && valid.action is .Runner(_)
+    let invalid: Vec<Vec<str>> = [
+        ["runner"], ["runner", "count_posts"], ["runner", "CountPosts", "bad"],
+        ["runner", "CountPosts", "[]"], ["runner", "CountPosts", "{}", "{}"],
+        ["runner", "CountPosts", "--environment", "production"], ["tasks", "--write"],
+        ["console", "--write"], ["dbconsole", "--environment", "test"], ["dbconsole", "--database", "db://private"],
+    ]
+    for args in invalid { assert exit_code(immediate(args).status) == 2 }
+}
+
+test "task output distinguishes usage from failed runs and hides raw child output" {
+    let list = task_reply("tasks", "development", ChildReport {
+        status: 0, stdout: r#"[{"name":"CountPosts","signature":"{id?: i64}","writes":false}]"#,
+    })
+    assert render(list).contains("CountPosts  {id?: i64}") && list.body.data.tasks.len() == 1
+    let count = task_reply("runner", "test", ChildReport { status: 0, stdout: r#"{"count":0}"# })
+    assert count.body.data.count == .Some(0) && count.body.data.environment == "test"
+    for code in ["unknown_task", "arguments", "write_required"] {
+        let rejected = task_reply("runner", "test", ChildReport { status: 2, stdout: std.json.encode(code) })
+        assert exit_code(rejected.status) == 2 && rejected.body.next == ["vamp tasks"]
+    }
+    for status in [0u8, 1u8, 2u8] {
+        let output = task_reply("runner", "test", ChildReport { status, stdout: "private output" })
+        assert !output.body.ok && !render(output).contains("private output")
+    }
+}
+
+test "console handles EOF and requires explicit verbs for task writes" {
+    assert console_input(.None) is .Exit
+    assert console_input(.Some("exit")) is .Exit
+    assert console_input(.Some("tasks")) is .List
+    assert console_input(.Some("routes")) is .Routes
+    assert console_input(.Some("CountPosts")) is .Invalid
+    assert console_input(.Some("eval expression")) is .Invalid
+    assert console_input(.Some("run CountPosts {bad}")) is .Invalid
+    if console_input(.Some("run CountPosts")) is .Invoke(task) {
+        assert !task.write && task.payload == "{}"
+    } else { assert false }
+    if console_input(.Some("write PublishPost {\"id\": 8}")) is .Invoke(task) {
+        assert task.write && task.payload == "{\"id\": 8}"
+    } else { assert false }
+}
+
+test "the local database client inherits the terminal but no credentials or startup files" {
+    provide { std.sys.Env.Test, std.sys.SystemProcess } {
+        std.sys.Env.Test.set("DATABASE_URL", "private")
+        let cmd = sqlite_command("/app", "/app/tmp/data base.sqlite3")
+        assert cmd.args == ["-noinit", "-safe", "-readonly", "-nofollow", "--", "/app/tmp/data base.sqlite3"]
+        assert cmd.stdout == .Inherit && cmd.stderr == .Inherit
+        assert !std.json.encode(cmd.env).contains("private")
+        cmd.program = "/not-installed/vamp-sqlite-client"
+        let missing = run_sqlite(cmd)
+        assert !missing.body.ok && missing.body.errors[0].code == "VAMP_DATABASE_CLIENT"
+    }
+}
+
+priv layer ToolRunner.NoTaskBuild: ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        fail Diagnostic { code: "MISSING", message: "compiler unavailable" }
+    }
+}
+
+test "a failed runner build cleans up staging and never invokes a previous executable" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.NoTaskBuild } {
+        component_root()?
+        std.sys.Fs.make_dir_all("/project/tmp/bin")?
+        std.sys.write_text("/project/tmp/bin/blog", "previous build")?
+        let app = locate_project("/project")?
+        let result = try { build_app(app)? } catch {
+            Diagnostic { code, .. } => failure("runner", Diagnostic { code, message: "offline" }),
+            _ => ?,
+        }
+        assert result.body.errors[0].code == "MISSING"
+        assert std.sys.Fs.list("/project/tmp/bin")?.len() == 1
+        assert std.sys.Fs.read_text("/project/tmp/bin/blog")? == "previous build"
+    }
+}

@@ -1,0 +1,55 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct CountResponse { count: u64, environment: str }
+
+priv fn assert_visible_count(bin: str, root: str, expected: u64)
+    needs { std.sys.Process, std.r#test.Asserts }
+    fails { std.sys.IoError, std.json.Bad } {
+    let text = scaffold_ok(bin, root, ["runner", "CountPosts", "--environment", "test", "--json"])?
+    let response = std.json.decode<CliResponse>(text)?
+    let data = std.json.decode<CountResponse>(std.json.encode(response.data))?
+    assert response.ok && response.command == "runner"
+    assert data.environment == "test" && data.count == expected
+}
+
+@timeout(ms: 1_500_000)
+test "CountPosts follows the reader policy and task discovery never opens a database" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "runner-smoke")?
+        let web = std.sys.Fs.resolve("web")?
+        let root = temp.join("task_blog")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "task_blog", "--local", web.clone()])?
+        let _ = scaffold_ok(bin, root, ["generate", "scaffold", "Post", "title:str", "body:str", "published:bool=false"])?
+        let _ = scaffold_ok(bin, root, ["generate", "task", "CountPosts"])?
+        let list = scaffold_ok(bin, root, ["tasks", "--json"])?
+        assert list.contains("CountPosts") && list.contains("{id?: i64}")
+        assert !std.sys.Fs.exists("$root/tmp/development.sqlite3")? && !std.sys.Fs.exists("$root/tmp/test.sqlite3")?
+        let _ = scaffold_ok(bin, root, ["test", "test/tasks/count_posts_tests.blood"])?
+        let seed = r#"namespace task_blog
+
+priv fn seed_app() -> Vec<sql.Query> {
+    [sql"INSERT INTO posts(title, body, published) VALUES ('A','draft',0),('B','draft',0),('C','visible',1)"]
+}
+"#
+        std.sys.write_text("$root/db/seeds.blood", seed)?
+        for action in ["prepare", "seed"] {
+            let _ = scaffold_ok(bin, root, ["db", action.clone(), "--environment", "test"])?
+        }
+        assert_visible_count(bin, root, 0)?
+        let model = "$root/app/models/post.blood"
+        let source = std.sys.Fs.read_text(model)?
+        std.sys.write_text(model, source.replace("sql\"1 = 0\"", "sql\"published = 1\""))?
+        assert_visible_count(bin, root, 1)?
+        let extra = app_invoke(bin, root, ["runner", "CountPosts", r#"{"unexpected":true}"#, "--environment", "test", "--json"])?
+        assert extra.status == .Code(2) && extra.stdout.contains("VAMP_TASK_ARGUMENTS")
+        let missing = app_invoke(bin, root, ["runner", "NoSuchTask", "--environment", "test", "--json"])?
+        assert missing.status == .Code(2) && missing.stdout.contains("VAMP_UNKNOWN_TASK")
+        let refused = app_invoke(bin, root, ["console", "--json"])?
+        assert refused.status == .Code(2) && refused.stdout.contains("VAMP_TERMINAL_REQUIRED")
+        assert !std.sys.Fs.exists("$root/tmp/development.sqlite3")?
+    }
+}
