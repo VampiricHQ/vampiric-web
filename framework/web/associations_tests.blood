@@ -1,0 +1,62 @@
+namespace vamp_web
+
+@derive(sql.Row, Copy)
+priv struct ParentKey { id: i64 }
+
+@derive(sql.Row, Copy)
+priv struct ChildKey { id: i64, parent_id: i64 }
+
+priv fn load_groups(limit: i64) -> Vec<Vec<i64>> needs { sql.Db } fails { sql.Error } {
+    let parents = sql"SELECT id FROM parents WHERE visible = 1 ORDER BY id DESC LIMIT $limit".query_as<ParentKey>()?
+    let keys: Vec<i64> = []
+    for parent in parents { keys.push(parent.id) }
+    let page = association_page(keys) ?? fail sql.Error.Usage
+    let groups: Vec<Vec<i64>> = []
+    for _id in page.ids { groups.push([]) }
+    for chunk in page.chunks {
+        let membership = sql.in_list(sql.ident("parent_id"), chunk)
+        let rows = sql"SELECT id, parent_id FROM children WHERE $membership ORDER BY parent_id, id".query_as<ChildKey>()?
+        for row in rows {
+            let index = page.position(row.parent_id) ?? fail sql.Error.Decode
+            groups[index].push(row.id)
+        }
+    }
+    groups
+}
+
+test "one query for an empty page and two for twenty parents including empty groups" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let _ = sql"CREATE TABLE parents(id INTEGER PRIMARY KEY, visible INTEGER NOT NULL)".exec()?
+        let _ = sql"CREATE TABLE children(id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL REFERENCES parents(id) ON DELETE RESTRICT)".exec()?
+        provide { sql.QueryBudget(1) } {
+            assert load_groups(20)?.is_empty()
+            assert sql.QueryBudgetCtrl.used() == 1
+        }
+        for index in 1i64..67 {
+            let _ = sql"INSERT INTO parents VALUES ($index, 1)".exec()?
+        }
+        let _ = sql"INSERT INTO children VALUES (7, 66), (3, 66), (1, 47), (4, 1)".exec()?
+        provide { sql.QueryBudget(2) } {
+            let groups = load_groups(20)?
+            assert sql.QueryBudgetCtrl.used() == 2
+            assert groups.len() == 20 && groups[0] == [3, 7] && groups[1].is_empty() && groups[19] == [1]
+            assert sql.QueryBudgetCtrl.used() == 2
+            assert (try sql"SELECT COUNT(*) FROM parents".scalar<i64>()) is .Err(.Usage)
+        }
+        provide { sql.QueryBudget(3) } {
+            let all = load_groups(66)?
+            assert all.len() == 66 && all[65] == [4]
+            assert sql.QueryBudgetCtrl.used() == 3
+        }
+    }
+}
+
+test "duplicate parent IDs share a group and an excessive page is rejected" {
+    let page = association_page([9, 2, 9, 7])?
+    assert page.ids == [9, 2, 7]
+    assert page.position(9)? == 0 && page.position(2)? == 1
+    assert (try page.position(6)) is .Err(_)
+    let keys: Vec<i64> = []
+    for key in 0i64..101 { keys.push(key) }
+    assert (try association_page(keys)) is .Err(_)
+}

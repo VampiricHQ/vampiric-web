@@ -1,0 +1,26 @@
+namespace vamp_web
+
+/// Distinct keys preserve the parent query order. Each chunk becomes one bound IN list.
+pub struct AssociationPage {
+    pub ids: Vec<i64>
+    pub chunks: Vec<Vec<i64>>
+    positions: Map<i64, u64>
+}
+
+pub fn AssociationPage.position(page: AssociationPage, id: i64) -> u64 fails { std.NotFound } {
+    page.positions.get(id)?
+}
+
+pub fn association_page(keys: [i64]) -> AssociationPage fails { InvalidWindow } {
+    if keys.len() > 100 { fail .Size }
+    let page = AssociationPage { ids: [], chunks: [], positions: Map.new<i64, u64>() }
+    for id in keys {
+        if (try page.position(id)) is .Ok(_) { continue }
+        page.positions.insert(id, page.ids.len())
+        page.ids.push(id)
+        if page.chunks.is_empty() || page.chunks[page.chunks.len() - 1].len() == 64 { page.chunks.push([]) }
+        let last = page.chunks.len() - 1
+        page.chunks[last].push(id)
+    }
+    page
+}
