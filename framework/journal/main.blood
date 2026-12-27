@@ -18,26 +18,35 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
         Usage {} => return report(2, "usage: journal db create|status|migrate|prepare|seed --database PATH | server --database PATH [--port N] [--editor] [--workers N] [--max-in-flight N] [--drain-ms N] [--realtime off|sse]")?,
     }
     provide { std.sys.SystemFs, std.sys.Clock.Live } {
-        if options.action != .Serve { return dispatch_database(options)? }
+        if !options.database.ends_with(".pg.json") && options.action != .Serve { return dispatch_database(options)? }
+    }
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Signals.Live,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live,
+              std.tasks.PoolTasks, vamp_server.StreamStats.Memory } {
+        if options.database.ends_with(".pg.json") { return open_postgres(options)? }
         let pending = "database missing or stale, run journal db migrate --database PATH"
         if !std.sys.Fs.exists(options.database)? {
             return report(1, pending)?
         }
         try {
             provide { sql.sqlite.Open(options.database, .{ busy_ms: JOURNAL_BUSY_MS }) } {
-                if !schema_ready()? { return report(1, pending)? }
-                let css = std.sys.Fs.read_text("public/assets/vamp.css") ?? return report(1, "missing public/assets/vamp.css in journal directory")?
-                provide { std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Live,
-                          std.sys.Random.Live, std.tasks.PoolTasks, vamp_server.StreamStats.Memory } {
-                    if options.limits.sse {
-                        provide { http.SseHub.Memory(POSTS_HUB), PostRefresh } { start_journal(options, css)? }
-                    } else {
-                        provide { http.SseHub.None, vamp_web.Events.Disabled } { start_journal(options, css)? }
-                    }
-                }
+                serve_database(options)?
             }
         } catch {
             _ => report(1, "journal operation failed")?,
         }
+    }
+}
+
+priv fn serve_database(options: BootOptions) -> u8
+    needs { sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Net, std.sys.Poll,
+            std.sys.Random, std.tasks.Tasks, vamp_server.StreamStats }
+    fails { sql.Error, std.sys.IoError, http.RouteConflict } {
+    if !schema_ready()? { return report(1, "database missing or stale, run journal db migrate --database PATH")? }
+    let css = std.sys.Fs.read_text("public/assets/vamp.css") ?? return report(1, "missing public/assets/vamp.css in journal directory")?
+    if options.limits.sse {
+        provide { http.SseHub.Memory(POSTS_HUB), PostRefresh } { start_journal(options, css)? }
+    } else {
+        provide { http.SseHub.None, vamp_web.Events.Disabled } { start_journal(options, css)? }
     }
 }

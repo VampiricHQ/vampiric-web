@@ -36,7 +36,12 @@ priv fn migration_status(expected: [sql.Migration], applied: [AppliedMigration])
 
 /// Validate the full applied prefix, including registrations missing from this build.
 priv fn migration_history(expected: [sql.Migration]) -> Vec<vamp_web.MigrationInfo> needs { sql.Db } fails { sql.Error } {
-    if sql"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'".scalar<i64>()? == 0 {
+    let exists = if sql.Db.dialect() == .Postgres {
+        sql"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'schema_migrations'".scalar<i64>()?
+    } else {
+        sql"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'".scalar<i64>()?
+    }
+    if exists == 0 {
         return migration_status(expected, [])?
     }
     let applied = sql"SELECT version, name, checksum FROM schema_migrations ORDER BY version".query_as<AppliedMigration>()?
@@ -44,7 +49,7 @@ priv fn migration_history(expected: [sql.Migration]) -> Vec<vamp_web.MigrationIn
 }
 
 priv fn schema_ready() -> bool needs { sql.Db } fails { sql.Error } {
-    let history = try { migration_history(migrations())? } catch {
+    let history = try { migration_history(migrations_for(sql.Db.dialect()))? } catch {
         sql.Error.MigrationMismatch { .. } => return false,
         _ => ?,
     }
@@ -71,16 +76,7 @@ priv fn database_action(action: Action, path: str) -> vamp_web.DatabaseReport
     let .Some(guard) = lock else { fail .Busy }
     defer guard.release()
     provide { sql.sqlite.Open(path, .{}) } {
-        let rows = migration_history(entries)?
-        let applied = 0u64
-        if action == .Migrate || action == .Prepare { applied = sql.migrate(entries)? }
-        if action == .Seed {
-            for row in rows {
-                if row.state != "applied" { fail .Usage }
-            }
-            seed_journal()?
-        }
-        vamp_web.DatabaseReport { applied, migrations: migration_history(entries)? }
+        database_commands(action, entries)?
     }
 }
 
@@ -94,6 +90,11 @@ priv fn dispatch_database(options: BootOptions) -> u8
         sql.Error.Usage => vamp_web.DatabaseReport { error: "Check the migration order and prepare the database before seeding." },
         reason => vamp_web.DatabaseReport { error: "Database operation failed ($reason)." },
     }
+    print_database_report(options, report)?
+}
+
+priv fn print_database_report(options: BootOptions, report: vamp_web.DatabaseReport) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
     // Keep the original journal db migrate output for direct callers.
     if report.error.is_empty() && options.action == .Migrate {
         std.sys.Stdio.write_out_no_sigpipe("{\"applied\":${report.applied}}\n")?
@@ -107,4 +108,20 @@ priv fn migration_path(entry: sql.Migration) -> str {
     let number = "${entry.version}"
     while number.len() < 3 { number = "0$number" }
     "db/migrate/${number}_${entry.name}.blood"
+}
+
+priv fn migrations_for(dialect: sql.Dialect) -> Vec<sql.Migration> {
+    if dialect == .Postgres { [create_pg_posts_001(), create_pg_pages_002()] } else { migrations() }
+}
+
+priv fn database_commands(action: Action, entries: [sql.Migration]) -> vamp_web.DatabaseReport
+    needs { sql.Db } fails { sql.Error } {
+    let rows = migration_history(entries)?
+    let applied = 0u64
+    if action == .Migrate || action == .Prepare { applied = sql.migrate(entries)? }
+    if action == .Seed {
+        for row in rows { if row.state != "applied" { fail .Usage } }
+        seed_journal()?
+    }
+    vamp_web.DatabaseReport { applied, migrations: migration_history(entries)? }
 }

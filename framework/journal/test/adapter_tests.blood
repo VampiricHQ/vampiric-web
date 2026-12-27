@@ -1,0 +1,56 @@
+namespace journal
+
+priv fn exercise_journal() needs { sql.Db, std.sys.Clock, std.r#test.Asserts } fails { sql.Error, DraftError, PageError } {
+    let schema = migrations_for(sql.Db.dialect())
+    assert !schema_ready()?
+    assert sql.migrate(schema)? == 2
+    assert sql.migrate(schema)? == 0
+    assert schema_ready()?
+    assert can_read_storage()
+    let page = save_page(.None, PageInput { title: "Journal", body: "Read me" })?
+    assert page.id == 1 && page.archived_at is .None
+    assert visible_pages(.None)? == [page.clone()]
+    let archived = archive_page(page.id)?
+    assert archived.archived_at is .Some(_) && count_visible_pages()? == 0
+    let draft = Draft { title: "Winter's end", body: "Bound $$1 price" }
+    let first = save_draft(.None, draft)?
+    assert first.id == 1 && !first.published && visible_posts(.None)?.is_empty()
+    let _ = sql"INSERT INTO posts(id, title, body) VALUES (42, 'First snow', 'Read me')".exec()?
+    provide { Recorder(true) } {
+        assert (try nested_edits([.Publish(42)], true)) is .Err(.Transaction)
+        assert Observed.sent() == 0 && count_visible_posts()? == 0
+        nested_edits([.Publish(42), .Publish(first.id)], false)?
+        assert Observed.sent() == 1 && Observed.visible() && Observed.valid()
+        assert count_visible_posts()? == 2 && visible_posts(.None)?[0].id == first.id
+        let _ = write_post(.SavePost { id: .Some(first.id), draft: draft.clone() })?
+        assert Observed.sent() == 2 && count_visible_posts()? == 1
+        assert !post_for_editor(first.id)?.published
+    }
+}
+
+test "Journal models and commit visibility agree on memory and file databases" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemEnv } {
+        provide { sql.sqlite.Memory } { exercise_journal()? }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        provide { sql.sqlite.Open(temp.join("journal.sqlite3")?, .{}) } { exercise_journal()? }
+    }
+}
+
+@timeout(ms: 150_000)
+test "Journal mirrors its migration, models and after-commit contract on loopback PostgreSQL" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live } {
+        if std.sys.Env.var("VAMP_TEST_PG") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_PG=1 with initdb, pg_ctl and createdb on PATH")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let fixture = vamp_test.start_pg(temp.join("pg")?)?
+        defer fixture.stop_quiet()
+        let pool = journal_pool(fixture.config_path)?
+        assert pool.max_size == 4 && pool.acquire_timeout_ms == 500
+        provide { sql.pg.Open(pool) } { exercise_journal()? }
+        fixture.stop()?
+    }
+}
