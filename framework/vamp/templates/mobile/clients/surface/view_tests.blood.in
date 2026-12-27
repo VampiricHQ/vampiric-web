@@ -1,5 +1,99 @@
 namespace vamp___SYSTEM__
 
+priv fn viewport(mut screen: Screen, at: u64) {
+    screen.surface.__SCENE__.prefer(.Instant)
+    let _ = screen.input(.{ kind: ui.engine.EV_RESIZE, mods: 0, a: 390 * 16, b: 800 * 16, t_ns: at })
+}
+
+priv fn layout(mut screen: Screen) {
+    let _ = screen.surface.__SCENE__.step_with(screen.client, mut screen.surface.__SHELL__, ui.OutlineText {}, vamp_mobile.draw)
+}
+
+/// Use the actual button bounds and the host's sixteenths-of-a-point coordinates.
+priv fn tap(mut screen: Screen, id: ui.Id, at: u64) -> Option<vamp_public.MobileLoad> {
+    layout(mut screen)
+    let box = screen.surface.__SCENE__.rect_of(id) ?? return .None
+    let a = ((box.x + box.w * 0.5) * 16.0).to_i32()
+    let b = ((box.y + box.h * 0.5) * 16.0).to_i32()
+    let _ = screen.input(.{ kind: ui.engine.EV_DOWN, mods: 0, a, b, t_ns: at })
+    screen.input(.{ kind: ui.engine.EV_UP, mods: 0, a, b, t_ns: at + 1 })
+}
+
+priv fn back(mut screen: Screen, at: u64) -> Option<vamp_public.MobileLoad> {
+    layout(mut screen)
+    screen.input(.{ kind: ui.engine.EV_KEY, mods: 0, a: ui.engine.HOST_KEY_ESCAPE, b: 0, t_ns: at })
+}
+
+test "__SYSTEM__ routes touch to detail and consumes Back only while a detail can close" {
+    let screen = Screen.new()
+    let list = screen.resume() ?? fail std.NotFound {}
+    viewport(mut screen, 10)
+    let item = "{\"id\":7,\"title\":\"Seventh\",\"body\":\"Visible\"}"
+    screen.accept(list.ticket, 200, "[$item]")
+    let records = ui.key("screen").child("records")
+    let detail = tap(mut screen, records.child("record_7"), 20) ?? fail std.NotFound {}
+    assert detail.path == "/api/v1/__PLURAL__/7" && screen.client.reader.rows.is_empty()
+    screen.accept(detail.ticket, 200, item)
+    layout(mut screen)
+    assert screen.surface.__SCENE__.rect_of(records.child("body")) is .Some
+    let refresh = tap(mut screen, ui.key("screen").child("toolbar").child("refresh"), 25) ?? fail std.NotFound {}
+    assert refresh.path == detail.path && screen.client.reader.phase == .Loading
+    let returning = back(mut screen, 30)
+    assert returning is .Some && screen.surface.__SCENE__.key_handled
+    // The iOS ABI reserves bit 3. NativeActivity reads it synchronously on EV_KEY.
+    assert (screen.requests() & 8u32) == __BACK_REPLY__
+    let fresh = returning ?? fail std.NotFound {}
+    assert fresh.path == list.path && fresh.ticket != list.ticket && screen.client.reader.rows.is_empty()
+    screen.accept(refresh.ticket, 200, item)
+    assert screen.client.reader.phase == .Loading && screen.client.reader.rows.is_empty()
+    screen.accept(fresh.ticket, 200, "[]")
+    assert back(mut screen, 40) is .None && !screen.surface.__SCENE__.key_handled
+    assert (screen.requests() & 8u32) == 0 && screen.client.reader.phase == .Empty
+}
+
+test "__SYSTEM__ clears the layout on background and refetches before showing a record" {
+    let screen = Screen.new()
+    let list = screen.resume() ?? fail std.NotFound {}
+    viewport(mut screen, 10)
+    let item = "{\"id\":1,\"title\":\"First\",\"body\":\"Visible\"}"
+    screen.accept(list.ticket, 200, "[$item]")
+    let records = ui.key("screen").child("records")
+    let toolbar = ui.key("screen").child("toolbar")
+    let detail = tap(mut screen, records.child("record_1"), 20) ?? fail std.NotFound {}
+    screen.accept(detail.ticket, 200, item)
+    let refresh = tap(mut screen, toolbar.child("refresh"), 30) ?? fail std.NotFound {}
+    assert refresh.path == detail.path && refresh.ticket != detail.ticket
+    screen.background()
+    assert screen.requests() == 0
+    screen.accept(refresh.ticket, 200, item)
+    assert screen.client.reader.rows.is_empty() && screen.client.pending is .None
+    assert screen.surface.__SCENE__.rect_of(records.child("body")) is .None
+    let resume = screen.resume() ?? fail std.NotFound {}
+    viewport(mut screen, 40)
+    layout(mut screen)
+    assert resume.ticket != refresh.ticket && resume.path == detail.path
+    assert screen.surface.__SCENE__.rect_of(records.child("pending")) is .Some
+    assert screen.surface.__SCENE__.rect_of(records.child("body")) is .None
+    screen.accept(resume.ticket, 404, "")
+    layout(mut screen)
+    assert screen.surface.__SCENE__.rect_of(records.child("withdrawn")) is .Some
+    let retry = tap(mut screen, toolbar.child("refresh"), 50) ?? fail std.NotFound {}
+    screen.accept(retry.ticket, 0, "")
+    layout(mut screen)
+    assert screen.surface.__SCENE__.rect_of(records.child("offline")) is .Some
+    let again = tap(mut screen, toolbar.child("refresh"), 60) ?? fail std.NotFound {}
+    assert again.path == detail.path && again.ticket != retry.ticket
+    screen.accept(again.ticket, 403, item)
+    assert screen.client.reader.phase == .Withdrawn && screen.client.reader.rows.is_empty()
+    let all = tap(mut screen, toolbar.child("all"), 70) ?? fail std.NotFound {}
+    assert all.path == list.path
+    screen.sign_out()
+    assert screen.requests() == 0
+    screen.accept(all.ticket, 200, "[$item]")
+    assert screen.resume() is .None && screen.client.reader.rows.is_empty()
+    assert screen.surface.__SCENE__.rect_of(toolbar.child("all")) is .None
+}
+
 test "__SYSTEM__ surface hands network work to the host and ignores replies after suspension" {
     let screen = Screen.new()
     let first = screen.resume() ?? fail std.NotFound {}
