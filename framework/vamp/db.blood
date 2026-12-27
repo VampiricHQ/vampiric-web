@@ -11,18 +11,21 @@ priv struct DatabaseRequest { name: str, options: DatabaseOptions }
 
 priv fn database_commands() -> Vec<Command> {
     let entries: Vec<Command> = []
-    for verb in ["create", "status", "migrate", "prepare", "seed"] {
+    for verb in ["create", "status", "migrate", "prepare", "seed", "verify", "schema dump", "schema load"] {
         let description = match verb {
             "create" => "Create a database if absent.",
             "status" => "List applied and pending migrations.",
             "migrate" => "Apply pending migrations.",
             "prepare" => "Create the database and apply pending migrations.",
+            "verify" => "Compare migration history and the live SQLite schema against a fresh replay.",
+            "schema dump" => "Verify and atomically write db/schema.json.",
+            "schema load" => "Rebuild an absent SQLite database from verified migrations.",
             _ => "Insert fictional sample data.",
         }
         let info = CommandInfo {
             path: "db $verb", usage: "vamp db $verb [--environment NAME] [--database PATH]",
             description, arguments: ["[--environment development|test]", "[--database PATH]"],
-            requires_app: true, mutating: verb != "status", examples: ["vamp db $verb --environment test"],
+            requires_app: true, mutating: verb != "status" && verb != "verify", examples: ["vamp db $verb --environment test"],
         }
         entries.push(Command { info, handler: .Database })
     }
@@ -60,7 +63,7 @@ priv fn database_reply(name: str, environment: str, path: str, child: ChildRepor
     })
 }
 
-priv fn execute_database(request: DatabaseRequest) -> Reply needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, ToolRunner } {
+priv fn execute_database(request: DatabaseRequest) -> Reply needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, ToolRunner } {
     let name = request.name
     try {
         let app = locate_project(std.sys.Fs.resolve(".")?)?
@@ -74,6 +77,9 @@ priv fn execute_database(request: DatabaseRequest) -> Reply needs { std.sys.Env,
             return build
         }
         let environment = request.options.environment
+        if name == "db verify" || name.starts_with("db schema ") {
+            return run_schema(app, build.body.data.binary, path, request)?
+        }
         if name != "db status" {
             std.sys.Stdio.write_err_bytes_no_sigpipe("$name  $environment  $path\n")?
         }
