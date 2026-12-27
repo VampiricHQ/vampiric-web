@@ -135,18 +135,52 @@ priv fn model_test_source(ctx: RenderContext, spec: ResourceSpec) -> str {
     let source = r#"namespace __APP__
 
 test "__RECORD__ reader scope denies an existing record on both paths" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    let input = __RECORD__Input {
+__INPUT__    }
+    assert (try validate___NAME__(.Some(0), input)) is .Err(.InvalidId)
+__BLANK__    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
-        let row = save___NAME__(.None, __RECORD__Input {
-__INPUT__        })?
+        let row = save___NAME__(.None, input)?
+        assert count_visible___PLURAL__()? == 0
         assert visible___PLURAL__(.None)?.is_empty()
         assert visible___PLURAL__(.Some(row.id))?.is_empty()
+        assert (try page_visible___PLURAL__(.None, .{ limit: 101 })) is .Err(.Usage)
+    }
+}
+
+priv layer Failed__RECORD__Commit: sql.Db needs { sql.Db } {
+    fn commit(_tx_id: u64) fails { sql.Error } { fail sql.Error.Transaction }
+    ..
+}
+
+test "__RECORD__ commit failure rolls back its insert" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let input = __RECORD__Input {
+__NESTED__        }
+        provide { Failed__RECORD__Commit } {
+            let failed = try {
+                let _ = save___NAME__(.None, input)?
+                false
+            } catch { sql.Error.Transaction => true, _ => ? }
+            assert failed
+        }
+        assert (try __NAME___for_editor(1)) is .Err(.NotFound)
     }
 }
 "#
     let fields = ""
+    let nested = ""
+    let blank = ""
     for field in spec.fields {
-        if field.initial is .None { fields.push("            ${field.name}: ${example_literal(field)},\n") }
+        if field.initial is .Some(_) { continue }
+        let entry = "        ${field.name}: ${example_literal(field)},\n"
+        fields.push(entry)
+        nested.push("    $entry")
+        if field.kind == .Text && blank.is_empty() {
+            blank.push("    let empty = input.clone()\n    empty.${field.name} = \" \"\n")
+            blank.push("    assert (try validate___NAME__(.None, empty)) is .Err(.Blank(_))\n")
+        }
     }
-    render_component(source.replace("__INPUT__", fields), ctx, spec)
+    render_component(source.replace("__INPUT__", fields).replace("__NESTED__", nested).replace("__BLANK__", blank), ctx, spec)
 }

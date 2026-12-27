@@ -47,18 +47,16 @@ priv fn model_source(app: str, spec: ResourceSpec) -> str {
     source.push(model_record(spec, false))
     source.push(model_record(spec, true))
     source.push("@derive(Eq, Show)\npriv enum ${record}Error { Blank(str), InvalidId }\n\n")
-    source.push("/// Edit the first predicate to allow reader access on both list and detail requests.\n")
-    source.push("priv fn visible_$plural(id: Option<i64>) -> Vec<$record> needs { sql.Db } fails { sql.Error } {\n")
-    source.push("    let scope = sql.where_all([\n        sql\"1 = 0\",\n")
-    source.push("        sql.opt(id, |key| sql.eq(sql.ident(\"id\"), key)),\n    ])\n")
-    let list = std.json.encode("SELECT $fields FROM $table $$scope ORDER BY id")
-    source.push("    sql$list.query_as<$record>()?\n}\n\n")
-    source.push("priv fn ${name}_for_editor(id: i64) -> $record needs { sql.Db } fails { sql.Error } {\n")
-    let editor = std.json.encode("SELECT $fields FROM $table WHERE id = $$id")
-    source.push("    sql$editor.query_one<$record>()?\n}\n\n")
-    source.push("priv fn save_$name(id: Option<i64>, input: ${record}Input) -> $record\n")
-    source.push("    needs { sql.Db } fails { ${record}Error, sql.Error } {\n$validation")
-    source.push("    if id is .Some(key) {\n        if key <= 0 { fail ${record}Error.InvalidId }\n")
+    let label = ""
+    for field in spec.fields {
+        if field.kind == .Text { label = storage_identifier(field.name); break }
+    }
+    let ctx = RenderContext { app: app.clone() }
+    source.push(model_readers(ctx, spec, table, fields, label))
+    source.push("priv fn validate_$name(id: Option<i64>, input: ${record}Input) fails { ${record}Error } {\n$validation")
+    source.push("    if id is .Some(key) && key <= 0 { fail ${record}Error.InvalidId }\n}\n\n")
+    source.push("priv fn persist_$name(id: Option<i64>, input: ${record}Input) -> $record needs { sql.Db } fails { sql.Error } {\n")
+    source.push("    if id is .Some(key) {\n")
     let insert = "INSERT INTO $table"
     if writable.is_empty() {
         source.push("        return ${name}_for_editor(key)?\n")
@@ -69,5 +67,78 @@ priv fn model_source(app: str, spec: ResourceSpec) -> str {
         insert.push(" (${std.text.join(writable, ", ")}) VALUES (${std.text.join(values, ", ")})")
     }
     source.push("    }\n    sql${std.json.encode("$insert RETURNING $fields")}.returning_one<$record>()?\n}\n")
+    source.push(model_writer(ctx, spec))
     source
+}
+
+priv fn model_readers(ctx: RenderContext, spec: ResourceSpec, table: str, fields: str, label: str) -> str {
+    let source = r#"/// Edit the first predicate to allow reader access on list, count and detail requests.
+priv fn visible___PLURAL___scope(id: Option<i64>) -> sql.Query {
+    sql.where_all([
+        sql"1 = 0",
+        sql.opt(id, |key| sql.eq(sql.ident("id"), key)),
+    ])
+}
+
+priv fn count_visible___PLURAL__() -> i64 needs { sql.Db } fails { sql.Error } {
+    let scope = visible___PLURAL___scope(.None)
+    sql__COUNT__.scalar<i64>()?
+}
+
+priv fn page_visible___PLURAL__(id: Option<i64>, window: vamp_web.ReaderWindow) -> Vec<__RECORD__>
+    needs { sql.Db } fails { sql.Error } {
+    if !window.valid() { fail .Usage }
+    let scope = visible___PLURAL___scope(id)
+    let order = match window.order {
+        .Id => sql"ORDER BY id",
+        .IdDesc => sql"ORDER BY id DESC",
+        .Label => __ASC__,
+        .LabelDesc => __DESC__,
+    }
+    sql__LIST__.query_as<__RECORD__>()?
+}
+
+priv fn visible___PLURAL__(id: Option<i64>) -> Vec<__RECORD__> needs { sql.Db } fails { sql.Error } {
+    page_visible___PLURAL__(id, .{})?
+}
+
+priv fn __NAME___for_editor(id: i64) -> __RECORD__ needs { sql.Db } fails { sql.Error } {
+    sql__EDITOR__.query_one<__RECORD__>()?
+}
+
+"#
+    let asc = if label.is_empty() { "fail .Usage" } else { "sql${std.json.encode("ORDER BY $label, id")}" }
+    let desc = if label.is_empty() { "fail .Usage" } else { "sql${std.json.encode("ORDER BY $label DESC, id")}" }
+    let count = std.json.encode("SELECT COUNT(*) FROM $table $$scope")
+    let list = std.json.encode("SELECT $fields FROM $table $$scope $$order LIMIT $${window.limit} OFFSET $${window.offset}")
+    let editor = std.json.encode("SELECT $fields FROM $table WHERE id = $$id")
+    render_component(source.replace("__ASC__", asc).replace("__DESC__", desc)
+        .replace("__COUNT__", count).replace("__LIST__", list).replace("__EDITOR__", editor), ctx, spec)
+}
+
+priv fn model_writer(ctx: RenderContext, spec: ResourceSpec) -> str {
+    let source = r#"
+priv fn save___NAME__(id: Option<i64>, input: __RECORD__Input) -> __RECORD__
+    needs { sql.Db } fails { __RECORD__Error, sql.Error } {
+    provide { vamp_web.Events.Disabled } { save___NAME___with_events(id, input)? }
+}
+
+/// Apps with an event service can use this entry point at the same write boundary.
+priv fn save___NAME___with_events(id: Option<i64>, input: __RECORD__Input) -> __RECORD__
+    needs { sql.Db, vamp_web.Events } fails { __RECORD__Error, sql.Error } {
+    validate___NAME__(id, input)?
+    let (row, pending) = sql.tx_write(|mut tx: sql.Tx| -> (__RECORD__, vamp_web.PendingChanges) {
+        provide { sql.InTx(tx.id()) } {
+            let before: Vec<__RECORD__> = if id is .Some { visible___PLURAL__(id)? } else { [] }
+            let row = persist___NAME__(id, input)?
+            let changes = vamp_web.PendingChanges {}
+            if before != visible___PLURAL__(.Some(row.id))? { changes.record("__PLURAL__") }
+            (row, changes)
+        }
+    })?
+    pending.dispatch()
+    row
+}
+"#
+    render_component(source, ctx, spec)
 }

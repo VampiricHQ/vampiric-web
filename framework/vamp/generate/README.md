@@ -157,3 +157,22 @@ for the stored column. Retain the original migration and its checksum.
 The test migrates the existing database, adds a second resource with its own
 visibility rule and compares both apps' plans, paths, context and routes.
 The original scaffold command must refuse to overwrite the revised app.
+
+## Reader scopes and transactional writes
+
+Generated models start with a single closed predicate in `visible_posts_scope`.
+Edit that predicate deliberately. Counts, ordered pages and single-row lookups
+use it. `vamp_web.reader_window("title", "title", 25)` validates the sort
+and caps the size at 100. Use the first text field as the allowed label or
+an empty label for a model without text fields. A leading minus reverses the
+sort. Equal labels use the row ID as a stable tie-breaker.
+
+`validate_post(id, input)` runs without a database. `save_post(id, input)`
+validates first, then writes in one transaction with delivery disabled. To observe
+reader changes, provide a `vamp_web.Events` layer and call
+`save_post_with_events(id, input)`. It sends one refresh after commit if
+the public projection changed. Override `resource_changed` to handle other
+topics. Delivery misses do not roll back committed data.
+
+Check generated cases with `vamp test test/posts_tests.blood` in the app.
+The reader test asserts default denial. Update it when changing that policy.
