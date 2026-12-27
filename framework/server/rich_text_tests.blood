@@ -1,0 +1,63 @@
+namespace vamp_server
+
+priv layer RichAccess: vamp_web.AccessPolicy {
+    fn allows(actor: u64, owner: u64, _operation: vamp_web.Access) -> bool { actor == owner }
+}
+
+test "rich documents enforce owner scope optimistic revisions and attachment revocation" {
+    provide { sql.sqlite.Memory, std.sys.Clock.Fixed, std.sys.Random.Live, BlobStorage.Memory, vamp_web.Events.Disabled,
+            vamp_web.Sessions.Disabled, StorageSessions, vamp_web.Identities.Disabled, StorageIdentities, RichAccess } {
+        install_blob_schema()?
+        let _ = sql"CREATE TABLE posts(id INTEGER PRIMARY KEY)".exec()?
+        let _ = sql"INSERT INTO posts VALUES(42)".exec()?
+        let ddl = vamp_web.rich_text_schema()
+        let _ = sql.migrate([
+            sql.Migration { version: 1, name: "queue", up: vamp_web.job_schema(false) },
+            sql.Migration { version: 2, name: "storage", up: vamp_web.storage_schema(false) },
+            sql.Migration { version: 3, name: "rich", up: ddl },
+        ])?
+        let blob = stage_blob(sample_blob(), 10)?
+        let key = RichKey { owner: 7, model: "Post", record: 42, field: "body" }
+        let doc = vamp_web.RichDocument { paragraphs: [vamp_web.RichParagraph {
+            spans: [vamp_web.RichSpan { kind: "attachment", text: "note", blob: blob.id }] }] }
+        let absent = try {
+            sql.tx_write(|mut tx: sql.Tx| { let _ = save_rich_text(tx, key, "alice", 0, doc)? })?
+            false
+        } catch {
+            vamp_web.RichIssue.Denied => true,
+            _ => ?,
+        }
+        assert absent
+        sql.tx_write(|mut tx: sql.Tx| {
+            attach_blob(tx, blob, 7, "notes", true)?
+            assert save_rich_text(tx, key, "alice", 0, doc)? == 1
+        })?
+        let stale = try {
+            sql.tx_write(|mut tx: sql.Tx| { let _ = save_rich_text(tx, key, "alice", 0, doc)? })?
+            false
+        } catch {
+            vamp_web.RichIssue.Conflict => true,
+            _ => ?,
+        }
+        assert stale
+        let denied = try {
+            sql.tx_write(|mut tx: sql.Tx| { let _ = save_rich_text(tx, key, "bob", 1, doc)? })?
+            false
+        } catch {
+            vamp_web.RichIssue.Denied => true,
+            _ => ?,
+        }
+        assert denied
+        assert read_rich_text(key, "bob")? is .None
+        let current = read_rich_text(key, "alice")? ?? fail sql.Error.NotFound
+        assert current.revision == 1 && current.document == doc
+        assert render_private_rich(key, "alice")?.plain == "note"
+        sql.tx_write(|mut tx: sql.Tx| {
+            assert save_rich_text(tx, key, "alice", 1, doc)? == 2
+            let pending = vamp_web.PendingChanges {}
+            assert detach_blob(tx, 7, "notes", blob.id, mut pending)?
+        })?
+        let redacted = render_private_rich(key, "alice")?
+        assert !redacted.plain.contains("note")
+    }
+}
