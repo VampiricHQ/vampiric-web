@@ -1,0 +1,34 @@
+namespace vamp_web
+
+@derive(std.Json, Eq)
+pub struct RequestStatus {
+    pub method: str
+    pub path: str
+    pub expected: u16
+    pub actual: u16
+}
+
+pub fn RequestStatus.message(report: RequestStatus) -> str {
+    "${report.method} ${report.path} expected ${report.expected}, got ${report.actual}"
+}
+
+priv fn fixture_path(path: str) -> str {
+    let hidden = "/[redacted]"
+    if !path.starts_with("/") { return hidden }
+    for i in 0..path.len() {
+        let byte = path.byte(i)
+        if byte == '?' || byte == '#' { return path[0..i].clone() }
+        if i >= 256 || (byte == '/' && i > 0 && path.byte(i - 1) == '/') { return hidden }
+        if !std.text.is_ascii_alnum(byte) && byte != '/' && byte != '_' && byte != '-' { return hidden }
+    }
+    path.clone()
+}
+
+/// Keep fixture IDs useful without logging a query string, token, response body or header.
+pub fn request_status(method: str, path: str, expected: u16, actual: u16) -> RequestStatus {
+    let verb = match method {
+        "GET" | "POST" | "PATCH" | "PUT" | "DELETE" | "HEAD" | "OPTIONS" => method.clone(),
+        _ => "HTTP",
+    }
+    RequestStatus { method: verb, path: fixture_path(path), expected, actual }
+}

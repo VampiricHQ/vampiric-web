@@ -1,0 +1,10 @@
+namespace vamp_web
+
+test "a failed request carries only its route, method and statuses" {
+    let report = request_status("GET", "/posts/42?token=do-not-log#draft", 404, 200)
+    assert report.message() == "GET /posts/42 expected 404, got 200"
+    assert !request_status("POST", "/editor/posts#private", 422, 303).message().contains("private")
+    for unsafe in ["/users/someone@example.org", "/posts/42\nsecret", "//host/path", "/posts/../secret"] {
+        assert request_status("GET", unsafe, 200, 500).path == "/[redacted]"
+    }
+}
