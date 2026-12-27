@@ -39,6 +39,8 @@ Use [Night Journal](../DESIGN.md) and the [benchmark rules](../BENCHMARKS.md). R
 
 ## T03 Measure how much context a working change costs
 
+- [x] The [local harness](../bench/agents/README.md) passed nine checks with both engines. All four [independent evaluators](../framework/test/agent_cases_tests.blood) rejected broken starters and accepted repairs on the pinned revision. Synthetic replay gives no model rankings or measured token savings.
+
 **Requires** T01 L04 C07
 
 **Files** `bench/agents/tasks/`, `bench/agents/{package,main,score,score_tests}.blood`, `bench/agents/README.md`, [BENCHMARKS.md](../BENCHMARKS.md).
