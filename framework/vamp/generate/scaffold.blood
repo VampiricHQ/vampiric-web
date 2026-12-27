@@ -46,13 +46,13 @@ test "__RECORD__ editor saves locally and both reader routes remain private" {
             assert http.call(.Post, "/editor/__PLURAL__", headers, "token=bad").status == 403
             assert http.call(.Post, "/editor/__PLURAL__", headers, "__VALID__&id=99").status == 400
 __INVALID__            let saved = http.call(.Post, "/editor/__PLURAL__", headers, "__VALID__")
-            assert saved.status == 303
+            vamp_web.assert_status("POST", "/editor/__PLURAL__", 303, saved.status)
             assert saved.headers.contains("Location: /editor/__PLURAL__/1/edit")
             let edit = http.call(.Get, "/editor/__PLURAL__/1/edit", host)
             assert edit.status == 200 && edit.headers.contains("Cache-Control: no-store")
             assert http.call(.Post, "/editor/__PLURAL__/1", headers, "__VALID__").status == 303
             let list = http.call(.Get, "/__PLURAL__")
-            assert list.status == 200
+            vamp_web.assert_status("GET", "/__PLURAL__", 200, list.status)
             let page = match move list.body {
                 .Text(html) => html,
                 _ => { std.r#test.fail_msg("expected list HTML")
@@ -60,8 +60,8 @@ __INVALID__            let saved = http.call(.Post, "/editor/__PLURAL__", header
                 },
             }
             assert !page.contains("&lt;private&gt;") && !page.contains("href=\"/__PLURAL__/1\"")
-            assert http.call(.Get, "/__PLURAL__/1").status == 404
-            assert http.call(.Get, "/__PLURAL__/99").status == 404
+            vamp_web.assert_status("GET", "/__PLURAL__/1", 404, http.call(.Get, "/__PLURAL__/1").status)
+            vamp_web.assert_status("GET", "/__PLURAL__/99", 404, http.call(.Get, "/__PLURAL__/99").status)
         }
     }
 }
