@@ -13,6 +13,19 @@ for admission limits and the [recorded run](../BENCHMARKS.md) for throughput,
 latency and the one p99 result where Express led. This experiment covers
 stateless handlers. It leaves generated database applications on the worker path.
 
+The [same-binary comparison](../BENCHMARKS.md#what-improved-inside-vampiric)
+isolates offload, one listener and six listeners. [PR 241](https://github.com/maplepreneur/vampiric-web/pull/241)
+separately moves the buffered request to the database owner, avoiding a
+second full body copy. Its regression test checks the sender releases the
+allocation on both success and a closed queue.
+
+S10 brings the verified count to **77 of 98**. The
+[two-client socket exercise](../framework/journal/test/channel_tests.blood)
+passed alongside the protocol and SSE tests. The public server still uses
+SSE. The opt-in loopback channel does not enable automatic browser updates.
+The CLI also [resumes source pagination](https://github.com/maplepreneur/vampiric-web/pull/244)
+at the first undisplayed hit after shortening an answer to its byte budget.
+
 ## December 26, 2026 · merged baseline
 
 At [the merge of PR 196](https://github.com/maplepreneur/vampiric-web/pull/196), **65 of 98** tasks had verified entries. The count includes the eleven interactivity tasks in the denominator. A merged implementation can still have an open acceptance test.
