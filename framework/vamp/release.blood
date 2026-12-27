@@ -88,6 +88,12 @@ priv fn stage_sources(root: str, target: str, dir: str, api: bool)
         }
         if !path.ends_with(".blood") && path != "package.lock" { continue }
         if item.kind != .File || !safe_relative(path) { fail release_error("Unsupported release source.") }
+        if path == "main.blood" && api {
+            let entry = manifest_text("$root/main.blood")?
+            if entry.contains("RELEASE_BUILD") || entry.contains("options.editor") || entry.contains("--editor") {
+                fail release_error("The API-only marker conflicts with the HTML entry. Check config/api_only.blood.")
+            }
+        }
         if path == "main.blood" && !api {
             let text = manifest_text("$root/main.blood")?
             if text.count("\n$RELEASE_GUARD\n") != 1 || !text.contains("\n    if RELEASE_BUILD && options.editor { return report(2,") {
