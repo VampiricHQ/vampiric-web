@@ -1,0 +1,103 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct ServerOptions {
+    @cli.Command(default: "3000")
+    port: u16
+    database: Option<str>
+    editor: bool
+}
+
+priv fn database_path(app: Project, overrides: Option<str>, environment: str) -> str fails { Diagnostic } {
+    let path = overrides.clone() ?? "tmp/$environment.sqlite3"
+    if path.trim().is_empty() || path.starts_with("-") {
+        fail Diagnostic { code: "VAMP_DATABASE_PATH", message: "Pass a database file path." }
+    }
+    std.path.normalize(std.path.join(app.root, path))
+}
+
+priv fn server_command(app: Project, options: ServerOptions) -> std.sys.Command
+    needs { std.sys.Fs, std.sys.Env } fails { Diagnostic } {
+    let database = database_path(app, options.database, "development")?
+    let found = try { std.sys.Fs.stat(database)?.kind is .File } catch { std.sys.IoError { .. } => false }
+    if !found {
+        fail Diagnostic { code: "VAMP_DATABASE_MISSING", message: "Missing database $database.", hint: .Some("Run vamp db prepare with the same database path.") }
+    }
+    let args: Vec<str> = ["server", "--port", "${options.port}", "--database", database]
+    if options.editor { args.push("--editor") }
+    let cmd = tool_command(app.root, "${app.root}/tmp/bin/${app.name}", move args)
+    cmd.timeout_ns = 0
+    cmd
+}
+
+@derive(Eq)
+priv struct Source { path: str, size: u64, modified: i64 }
+
+priv fn snapshot_entry(path: str) -> Source needs { std.sys.Fs } fails { std.sys.IoError } {
+    let stat = std.sys.Fs.stat(path)?
+    Source { path: path.clone(), size: stat.len, modified: stat.modified.ns }
+}
+
+priv fn source_snapshot(app: Project) -> Vec<Source> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let result: Vec<Source> = []
+    let dirs: Vec<str> = [app.root.clone()]
+    while !dirs.is_empty() {
+        let dir = dirs.pop() ?? break
+        for item in std.sys.Fs.list(dir)? {
+            let name = item.name
+            if name.starts_with(".") || name == "tmp" || name == "vendor" { continue }
+            let path = std.path.join(dir, name)
+            if item.kind is .Dir {
+                dirs.push(path)
+            } else if item.kind is .File && (name.ends_with(".blood") || name.ends_with(".css") || name.ends_with(".html")) {
+                result.push(snapshot_entry(path)?)
+            }
+        }
+    }
+    if app.workspace != app.root { result.push(snapshot_entry("${app.workspace}/workspace.blood")?) }
+    result.sort_by { a, b => a.path.cmp(b.path) }
+    result
+}
+
+/// A dev rebuild must remain interruptible while the last working child still serves.
+layer ToolRunner.Watched(signals: view std.sys.SignalWatcher): ToolRunner needs { std.sys.Signals, std.sys.Process } {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        try {
+            watched_build(cmd, signals)?
+        } catch {
+            std.sys.IoError { .. } => fail Diagnostic { code: "VAMP_BUILD_IO", message: "Could not run the compiler." },
+            _ => ?,
+        }
+    }
+}
+
+priv fn interrupted(signals: std.sys.SignalWatcher) needs { std.sys.Signals } fails { std.sys.IoError, Diagnostic } {
+    if std.sys.Signals.try_recv(signals)? is .Some(_) {
+        fail Diagnostic { code: "VAMP_CANCELLED", message: "Interrupted." }
+    }
+}
+
+priv fn watched_build(cmd: std.sys.Command, signals: std.sys.SignalWatcher) -> ChildReport
+    needs { std.sys.Signals, std.sys.Process } fails { std.sys.IoError, Diagnostic } {
+    interrupted(signals)?
+    let child = std.sys.spawn_io(cmd, stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true)?
+    defer child.abort()
+    let bytes = std.bytes.Bytes.new()
+    let start = std.perf.now_ns()
+    loop {
+        interrupted(signals)?
+        if std.perf.now_ns() - start > cmd.timeout_ns {
+            fail Diagnostic { code: "VAMP_TIMEOUT", message: "Build timed out." }
+        }
+        let count = try { child.read_stdout_within(mut bytes, 100_000_000)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue,
+            _ => ?,
+        }
+        if bytes.len() > 4_194_304 { fail Diagnostic { code: "VAMP_OUTPUT_LIMIT", message: "Build output exceeded 4 MiB." } }
+        if count == 0 {
+            if child.wait_within(100_000_000)? is .Some(.Code(status)) {
+                return ChildReport { status, stdout: bytes.to_str() ?? "" }
+            }
+        }
+    }
+}
