@@ -1,0 +1,80 @@
+namespace vamp_web
+
+test "explicit language wins, then quality and declaration order, then the app default" {
+    assert request_locale(.Some("en"), .Some("fr-CA"))? == .En
+    assert request_locale(.None, .Some("de-DE, fr-CA;q=0.9, en;q=0.5"))? == .Fr
+    assert request_locale(.None, .Some("EN;q=0.2, fr;q=0.85"))? == .Fr
+    assert request_locale(.None, .Some("fr;q=0.7, en;q=0.7"))? == .Fr
+    assert request_locale(.None, .Some("fr;q=0, en;q=0.2"))? == .En
+    assert request_locale(.None, .Some("fr;q=2, es-MX"))? == .En
+    assert request_locale(.None, .Some("es"), .Fr)? == .Fr
+    assert request_locale(.None, .None)? == .En
+    assert (try request_locale(.Some("de"), .Some("fr"))) is .Err(_)
+}
+
+priv fn bilingual() -> Vec<LocaleCatalog> {
+    [
+        .{ locale: .En, rows: [
+            .{ key: "by", text: "By {name}" },
+            .{ key: "posts.one", text: "{count} post" },
+            .{ key: "posts.other", text: "{count} posts" },
+            .{ key: "day", text: "{year}-{month}-{day}" },
+        ] },
+        .{ locale: .Fr, rows: [
+            .{ key: "by", text: "Par {name}" },
+            .{ key: "posts.one", text: "{count} article" },
+            .{ key: "posts.other", text: "{count} articles" },
+            .{ key: "day", text: "{day}/{month}/{year}" },
+        ] },
+    ]
+}
+
+test "the checker ties missing keys, duplicates and broken substitutions to the source view" {
+    let source = "app/views/posts.blood"
+    let keys: Vec<LocaleUse> = [
+        .{ key: "by", view: source.clone(), tokens: ["name"] },
+        .{ key: "posts.one", view: source.clone(), tokens: ["count"] },
+        .{ key: "posts.other", view: source.clone(), tokens: ["count"] },
+        .{ key: "day", view: source.clone(), tokens: ["year", "month", "day"] },
+    ]
+    let catalogs = bilingual()
+    assert check_locales(keys, catalogs).issues.is_empty()
+    catalogs[1].rows[0].text = "Par {user}"
+    catalogs[1].rows[1].text = "{count"
+    catalogs[1].rows[2].key = "day"
+    let review = check_locales(keys, catalogs)
+    assert review.issues.len() >= 4
+    assert review.issues[0].key == "by" && review.issues[0].view == source
+    assert review.issues[0].locale == "fr"
+    let errors = std.json.encode(review)
+    assert errors.contains("missing") && errors.contains("duplicate") && errors.contains("placeholder")
+    assert (try catalogs[1].translate("absent")) is .Err(.Missing)
+    assert (try catalogs[1].translate("by", .Count(1))) is .Err(.Placeholder)
+}
+
+test "locale and civil date formatting stay inside each provider and substitutions are plain text" {
+    let catalogs = bilingual()
+    let at = std.time.utc(std.time.parse_rfc3339("2024-06-03T01:02:03Z")?)
+    assert catalogs[0].translate("day", .Date(at))? == "2024-06-03"
+    assert catalogs[1].translate("day", .Date(at))? == "03/06/2024"
+    assert catalogs[0].plural("posts", 0)? == "0 posts"
+    assert catalogs[0].plural("posts", 1)? == "1 post"
+    assert catalogs[1].plural("posts", 1)? == "1 article"
+    assert catalogs[1].plural("posts", 12)? == "12 articles"
+    provide { CurrentLocale.From(.Fr) } {
+        assert CurrentLocale.active() == .Fr
+        provide { CurrentLocale.From(.En) } { assert CurrentLocale.active() == .En }
+        assert CurrentLocale.active() == .Fr
+    }
+    let label = catalogs[1].translate("by", .Name("<i>A&B</i>"))?
+    let body = html"<p>$label</p>"
+    assert body.as_str() == "<p>Par &lt;i&gt;A&amp;B&lt;/i&gt;</p>"
+}
+
+test "page identities vary by language and malformed language ranges are skipped" {
+    assert Locale.En.cache_key("post/42") != Locale.Fr.cache_key("post/42")
+    assert Locale.Fr.cache_key("post/42") == "fr:post/42"
+    for input in ["", " , , ", "fr--CA", "fr-!", "fr;q=abc", "fr;q=0.1234", "fr;q=-0.1"] {
+        assert request_locale(.None, .Some(input.clone()))? == .En
+    }
+}
