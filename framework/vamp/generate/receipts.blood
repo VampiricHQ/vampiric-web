@@ -103,7 +103,15 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
     let proposals = batch.proposals.clone()
     proposals.push(Proposal { path: receipt.clone(), content: "${std.json.encode(expected)}\n" })
     let paths = proposal_paths(proposals)
-    let state = snapshot(root, paths)?
+    let observed = paths.clone()
+    for field in batch.resource.fields {
+        if field.reference is .Some(link) && link.parent is .Some(parent) {
+            observed.push(parent.model.clone())
+            observed.push(link.parent_migration.clone())
+            if !link.parent_fixture.is_empty() { observed.push(link.parent_fixture.clone()) }
+        }
+    }
+    let state = snapshot(root, observed)?
     if std.sys.Fs.exists(std.path.join(root, ".vamp-apply")) ?? true { fail recovery_error() }
     if original(state, receipt)? is .Some(saved) {
         let prior = std.json.decode<Receipt>(saved) ?? fail plan_problem(receipt, "Review the invalid generation receipt")

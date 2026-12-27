@@ -70,6 +70,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] C06 · Typed app tasks, strict runner, inspection console and dbconsole
 - [x] S08 · Validated worker and SSE controls on vamp server
 - [x] D01 · Shared validation, bounded queries, savepoints and after-commit changes
+- [x] D02 · Authorized parent links, joins and fixed query budgets
 
 ## What to ship first
 
