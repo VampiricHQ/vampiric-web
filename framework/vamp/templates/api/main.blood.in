@@ -1,0 +1,49 @@
+namespace __APP__
+
+priv fn report(status: u8, message: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_err_bytes_no_sigpipe("$message\n")?
+    status
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.is_empty() {
+        std.sys.Stdio.write_out_no_sigpipe("__APP__ ${vamp_web.version()}\n")?
+        return 0
+    }
+    if args[0] == "metadata" { return dispatch_metadata(args)? }
+    if args == ["api", "schema"] { return dispatch_api()? }
+    if args[0] == "tasks" || args[0] == "runner" {
+        provide { std.sys.SystemFs, std.sys.Clock.Live } { return dispatch_task(args)? }
+    }
+    let options = try {
+        boot_options(args)?
+    } catch {
+        Usage {} => return report(2, "usage: __APP__ db create|status|migrate|prepare|seed --database PATH | server --database PATH [--port N]")?,
+    }
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        if options.action != .Serve { return dispatch_database(options)? }
+        let pending = "database missing or stale, run vamp db prepare with the same database path"
+        if !std.sys.Fs.exists(options.database)? {
+            return report(1, pending)?
+        }
+        try {
+            provide { sql.sqlite.Open(options.database, .{}) } {
+                if !schema_ready()? { return report(1, pending)? }
+                provide { std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.Random.Live } {
+                    let signals = std.sys.Signals.open([.Int, .Term])?
+                    defer { let _ = try signals.close() }
+                    let (server, handle) = vamp_server.bind(.{ port: options.port }) ?? return report(1, "cannot bind __APP__ loopback port")?
+                    defer handle.release()
+                    provide { Application(.{}, app_routes()), std.tasks.PoolTasks, http.Exchange.FromApp, http.Ticker.None,
+                              http.WorkerLane.None, http.SseHub.None, http.PipeLane.None } {
+                        vamp_server.serve(move server, signals)?
+                        0
+                    }
+                }
+            }
+        } catch {
+            _ => report(1, "__APP__ operation failed")?,
+        }
+    }
+}

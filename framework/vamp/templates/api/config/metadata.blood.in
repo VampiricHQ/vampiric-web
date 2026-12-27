@@ -1,0 +1,47 @@
+namespace __APP__
+
+/// The same router handles query stripping, HEAD, parameter matching and malformed targets.
+priv fn match_route(router: http.Router, command: str) -> Option<u64> {
+    let bytes: Vec<u8> = []
+    for i in 0..command.len() { bytes.push(command.byte(i)) }
+    let start = 0u64
+    let method = http.parse_method(bytes, bytes.len(), mut start) ?? return .None
+    let spans = [http.ParamSpan { off: 0, len: 0 }; 16]
+    let outcome = router.match_target_bytes(method, bytes[start..bytes.len()], mut spans)
+    if outcome is .Found { index, .. } { return .Some(index) }
+    .None
+}
+
+priv fn app_metadata(command: Option<str>) -> vamp_web.Metadata fails { http.RouteConflict } {
+    let table = app_routes()
+    let builder = http.RouterBuilder.new()
+    register_routes(mut builder, table)?
+    let router = http.RouterBuilder.compile(move builder)?
+    let rows: Vec<vamp_web.RouteInfo> = []
+    let selected: Option<u64> = if command is .Some(req) { match_route(router, req) } else { .None }
+    for i in 0..table.routes.len() {
+        if command is .None || selected == .Some(i + 1) { rows.push(table.routes[i].info.clone()) }
+    }
+    vamp_web.Metadata {
+        routes: rows,
+        resources: table.resources,
+        middleware: vamp_web.middleware_info(app_middleware(), "config/routes.blood"),
+        initializers: [
+            .{ name: "database", source: "main.blood" },
+            .{ name: "listener", source: "main.blood" },
+        ],
+    }
+}
+
+priv fn dispatch_metadata(args: [str]) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let target: Option<str> = if args.len() == 1 {
+        .None
+    } else if args.len() == 3 && args[1] == "--route" {
+        .Some(args[2].clone())
+    } else {
+        return report(2, "usage: __APP__ metadata [--route 'METHOD /path']")?
+    }
+    let info = app_metadata(target) ?? return report(1, "Invalid route declarations.")?
+    std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(info)}\n")?
+    0
+}
