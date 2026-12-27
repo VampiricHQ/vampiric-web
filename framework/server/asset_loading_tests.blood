@@ -1,5 +1,44 @@
 namespace vamp_server
 
+test "only an intact published module is served and ordinary CSS survives an unavailable module" {
+    provide { std.sys.MemFs } {
+        let directory = "/app/public/assets"
+        std.sys.Fs.make_dir_all(directory)?
+        let bytes: Vec<u8> = [0, 97, 115, 109, 1, 0, 0, 0]
+        let module = vamp_web.fingerprint("vamp.wasm", bytes)?
+        let css = vamp_web.fingerprint("vamp.css", ".compiled{}")?
+        let image = vamp_web.fingerprint("zebra.png", "image")?
+        let manifest = vamp_web.AssetManifest { entries: [css.clone(), module.clone(), image.clone()] }
+        std.sys.write_text("$directory/manifest.json", std.json.encode(manifest))?
+        std.sys.write_text("$directory/${css.file}", ".compiled{}")?
+        std.sys.write_text("$directory/${image.file}", "image")?
+        for state in ["missing", "changed", "digest", "linked", "ok"] {
+            let path = "$directory/${module.file}"
+            if state == "changed" { std.sys.write_text(path, "changed")? }
+            if state == "digest" { std.sys.Fs.write(path, [0, 97, 115, 109, 1, 0, 0, 0, 0])? }
+            if state == "linked" {
+                std.sys.Fs.remove(path)?
+                std.sys.Fs.write("/app/private", bytes)?
+                std.sys.Fs.symlink("/app/private", path)?
+            }
+            if state == "ok" { std.sys.Fs.remove(path)?; std.sys.Fs.write(path, bytes)? }
+            let bundle = load_assets("/app", false)?
+            assert bundle.stylesheet == ".compiled{}" && asset_response(bundle, css.file).status == 200
+            assert asset_response(bundle, image.file).status == 200
+            assert bundle.manifest.url("zebra.png") == .Some("/assets/${image.file}")
+            assert asset_response(bundle, "vamp.wasm").status == 404
+            let reply = asset_response(bundle, module.file)
+            if state == "ok" {
+                assert bundle.manifest.url("vamp.wasm") == .Some("/assets/${module.file}")
+                assert reply.status == 200 && reply.content_type == "application/wasm"
+                assert reply.headers.contains("immutable") && reply.headers.contains("nosniff")
+            } else {
+                assert reply.status == 404 && bundle.manifest.url("vamp.wasm") is .None
+            }
+        }
+    }
+}
+
 test "source loading refuses linked assets and the compiled stylesheet recipe" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/app/public/assets")?

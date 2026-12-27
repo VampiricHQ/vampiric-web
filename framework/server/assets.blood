@@ -55,24 +55,35 @@ pub fn load_assets(root: str, development: bool) -> AssetBundle needs { std.sys.
         names.push("vamp.css")
     }
     let total = 0u64
+    let active: Vec<vamp_web.AssetEntry> = []
+    let published = !development && !bundle.manifest.entries.is_empty()
     for index in 0..names.len() {
         let name = names[index]
-        let published = !development && !bundle.manifest.entries.is_empty()
         let path = if published {
             "public/assets/${bundle.manifest.entries[index].file}"
         } else {
             vamp_web.asset_source(name) ?? fail std.sys.io(.Invalid, name)
         }
-        let bytes = load_bytes(root, path)?
-        total += bytes.len()
-        if total > vamp_web.MAX_BUNDLE_BYTES { fail std.sys.io(.Invalid, path) }
+        // A missing optional client must not take the HTML and CSS offline.
+        // Keep the original indices until we finish verifying every entry.
+        let optional = published && name == vamp_web.CLIENT_ASSET
+        let bytes = if optional { load_bytes(root, path) ?? continue } else { load_bytes(root, path)? }
         if name == "vamp.css" { bundle.stylesheet = bytes.to_str() ?? fail std.sys.io(.Invalid, path) }
         if !published && !development { continue }
-        let actual = vamp_web.fingerprint(name, bytes.view_of()) ?? fail std.sys.io(.Invalid, path)
-        if published && actual != bundle.manifest.entries[index] { fail std.sys.io(.Invalid, path) }
-        if development { bundle.manifest.entries.push(actual.clone()) }
+        let actual = vamp_web.fingerprint(name, bytes.view_of()) ?? {
+            if optional { continue }
+            fail std.sys.io(.Invalid, path)
+        }
+        if published && actual != bundle.manifest.entries[index] {
+            if optional { continue }
+            fail std.sys.io(.Invalid, path)
+        }
+        total += bytes.len()
+        if total > vamp_web.MAX_BUNDLE_BYTES { fail std.sys.io(.Invalid, path) }
+        active.push(actual.clone())
         bundle.files.push(StaticFile { file: actual.file, bytes: bytes.view_of().to_vec() })
     }
+    bundle.manifest.entries = move active
     bundle
 }
 

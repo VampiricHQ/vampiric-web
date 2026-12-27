@@ -1,5 +1,21 @@
 namespace vamp_web
 
+test "only the compiled client can occupy the reserved Wasm name" {
+    let bytes: Vec<u8> = [0, 97, 115, 109, 1, 0, 0, 0]
+    let item = fingerprint("vamp.wasm", bytes)?
+    assert asset_type(item.file) == .Some("application/wasm")
+    assert (try asset_names("[\"vamp.css\",\"vamp.wasm\"]")) is .Err(_)
+    assert (try asset_source("vamp.wasm")) is .Err(_)
+    assert (try asset_source(item.file)) is .Err(_)
+    assert (try fingerprint("other.wasm", bytes)) is .Err(_)
+    assert (try fingerprint("vamp.wasm", "wrong header")) is .Err(_)
+    let initial = AssetManifest { entries: [item.clone()] }
+    assert read_asset_manifest(std.json.encode(initial))? == initial
+    let plain = initial.advance([])?
+    assert plain.expired == [item] && plain.url("vamp.wasm") is .None
+    assert read_asset_manifest(std.json.encode(plain))? == plain
+}
+
 test "only declared local presentation types can produce an asset URL" {
     for path in ["icons/light.png", "display.woff2", "theme.css", "image.webp", "email.jpg", "reader.otf"] {
         let entry = fingerprint(path, "test")?
