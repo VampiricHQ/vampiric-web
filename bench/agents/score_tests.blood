@@ -1,0 +1,68 @@
+namespace agent_bench
+
+priv fn attempt(pass: bool) -> Attempt {
+    Attempt { checks: Checks { generated: true, independent: pass, private: true, rename: true },
+        usage: .Some(Tokens { input: 100, cached: 40, output: 20 }),
+        reads: 3, calls: 5, bytes: 2048, elapsed_ms: 3000 }
+}
+
+test "two attempts include the cost of the failure and avoid double counting cache hits" {
+    let job = sample("draft", "focused")
+    let retry = score(job, [attempt(false), attempt(true)])
+    assert retry.accepted && !retry.first_pass && retry.attempts == 2
+    assert retry.cost == .Some(240) && retry.reads == 6 && retry.calls == 10
+    let other = attempt(true)
+    other.usage = .Some(Tokens { input: 100, cached: 40, output: 20, cached_in_input: false })
+    let extra = score(job, [other])
+    assert extra.cost == .Some(160)
+    let total = aggregate([retry, extra])?
+    assert total.accepted == 2 && total.tokens_per_solution == .Some(200.0)
+}
+
+test "zero acceptance and missing counts do not manufacture a token measurement" {
+    let job = sample("draft", "ordinary")
+    let failure = score(job, [attempt(false)])
+    let none = aggregate([failure.clone()])?
+    assert none.tokens_per_solution is .None && none.accepted == 0
+    let unknown = attempt(true)
+    unknown.usage = .None
+    let success = score(job, [unknown])
+    assert success.accepted && success.cost is .None && success.bytes == 2048
+    assert aggregate([failure, success])?.tokens_per_solution is .None
+}
+
+test "integrity violations, timeouts and a green generated test alone all fail" {
+    let job = sample("rename", "focused")
+    let bad = attempt(true)
+    bad.checks.rename = false
+    assert !score(job, [bad.clone()]).accepted
+    bad = attempt(true)
+    bad.checks.private = false
+    assert !score(job, [bad.clone()]).accepted
+    bad = attempt(true)
+    bad.checks.untouched = false
+    assert score(job, [bad.clone(), attempt(true)]).status == "invalid"
+    bad = attempt(true)
+    bad.elapsed_ms = job.timeout_ms + 1
+    assert score(job, [bad]).status == "timeout"
+    assert !score(job, [attempt(false)]).accepted
+    job.budget = 10
+    assert score(job, [attempt(true)]).status == "budget"
+}
+
+test "different models, starter pins, synthetic traces or policies must stay separate" {
+    let job = sample("draft", "focused")
+    let first = score(job, [attempt(true)])
+    let different = job.clone()
+    different.model = "different-build"
+    assert (try aggregate([first.clone(), score(different, [attempt(true)])])) is .Err(_)
+    different = job.clone()
+    different.starter = "different-starter"
+    assert !matched(job, different)
+    different = job.clone()
+    different.synthetic = false
+    assert !matched(job, different)
+    different = sample("draft", "ordinary")
+    assert matched(job, different)
+    assert (try aggregate([first, score(different, [attempt(true)])])) is .Err(_)
+}

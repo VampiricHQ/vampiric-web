@@ -1,0 +1,59 @@
+namespace agent_bench
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Record { job: Job, attempts: Vec<Attempt> }
+
+priv service TrialRunner {
+    fn run(job: Job) -> Vec<Attempt> fails { Unmatched }
+}
+
+/// The only bundled runner. Both conditions intentionally use identical data.
+priv layer Replay: TrialRunner {
+    fn run(job: Job) -> Vec<Attempt> fails { Unmatched } {
+        if job != sample(job.task, job.policy) || !allowed(job) { fail Unmatched {} }
+        let attempts: Vec<Attempt> = []
+        for success in [false, true] {
+            attempts.push(Attempt {
+                checks: Checks { generated: true, independent: success, private: true, rename: true },
+                usage: .Some(Tokens { input: 120, output: 30, cached: 40 }), reads: 3, calls: 5, bytes: 1024, elapsed_ms: 5000,
+            })
+        }
+        attempts
+    }
+}
+
+priv fn label(s: str) -> bool {
+    if s.is_empty() || s.len() > 80 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' && c != '.' { return false }
+    }
+    true
+}
+
+priv fn allowed(job: Job) -> bool {
+    if job.starter != STARTER || !label(job.machine) || !label(job.model) || !label(job.effort) { return false }
+    if job.timeout_ms < 1 || job.timeout_ms > 86_400_000 || job.budget < 1 || job.budget > 1_000_000_000 { return false }
+    if job.task == "resource" { return job.policy == "manual" || job.policy == "scaffold" }
+    if job.task != "draft" && job.task != "rename" && job.task != "form" { return false }
+    job.policy == "ordinary" || job.policy == "focused"
+}
+
+priv fn read_record(text: str) -> ResultRow fails { Unmatched } {
+    let record = std.json.decode<Record>(text) ?? fail Unmatched {}
+    if !allowed(record.job) || record.job.synthetic || record.job.model == "synthetic-v1" { fail Unmatched {} }
+    score(record.job, record.attempts)
+}
+
+priv fn offline(job: Job) -> ResultRow fails { Unmatched } {
+    provide { Replay } { score(job, TrialRunner.run(job)?) }
+}
+
+priv fn run_pairs(task: str) -> Vec<ResultRow> fails { Unmatched } {
+    let a = if task == "resource" { "manual" } else { "ordinary" }
+    let b = if task == "resource" { "scaffold" } else { "focused" }
+    let rows: Vec<ResultRow> = []
+    for policy in [a.clone(), b.clone(), b, a] { rows.push(offline(sample(task, policy))?) }
+    rows
+}

@@ -1,0 +1,159 @@
+namespace agent_bench
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct Job {
+    task: str
+    policy: str
+    starter: str
+    model: str
+    effort: str
+    machine: str
+    budget: u64
+    timeout_ms: u64
+    synthetic: bool
+}
+
+@derive(std.Json, Eq, Copy)
+@std.Json(deny_unknown_fields)
+priv struct Tokens {
+    input: u64
+    output: u64
+    cached: u64
+    cached_in_input: bool = true
+}
+
+@derive(std.Json, Eq, Copy)
+@std.Json(deny_unknown_fields)
+priv struct Checks {
+    generated: bool
+    independent: bool
+    private: bool
+    rename: bool
+    untouched: bool = true
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct Attempt {
+    checks: Checks
+    usage: Option<Tokens>
+    reads: u64
+    calls: u64
+    bytes: u64
+    elapsed_ms: u64
+}
+
+@derive(std.Json)
+priv struct ResultRow {
+    job: Job
+    attempts: u64 = 0
+    reads: u64 = 0
+    calls: u64 = 0
+    bytes: u64 = 0
+    elapsed_ms: u64 = 0
+    first_pass: bool = false
+    accepted: bool = false
+    status: str = "failed"
+    input: Option<u64> = .Some(0)
+    output: Option<u64> = .Some(0)
+    cached: Option<u64> = .Some(0)
+    cost: Option<u64> = .Some(0)
+    trace: Vec<str> = []
+}
+
+@derive(std.Json, Copy)
+priv struct Totals {
+    runs: u64
+    accepted: u64 = 0
+    first_pass: u64 = 0
+    invalid: u64 = 0
+    timeouts: u64 = 0
+    attempts: u64 = 0
+    tokens_per_solution: Option<f64> = .None
+}
+
+@derive(Show, Copy)
+priv struct Unmatched {}
+
+priv fn matched(a: Job, b: Job) -> bool {
+    a.task == b.task && a.starter == b.starter && a.model == b.model && a.effort == b.effort &&
+        a.machine == b.machine && a.budget == b.budget && a.timeout_ms == b.timeout_ms && a.synthetic == b.synthetic
+}
+
+/// Preserve provider categories and normalize the total only. Unknown usage
+/// anywhere in the run means no accepted-solution token estimate is possible.
+priv fn score(job: Job, attempts: Vec<Attempt>) -> ResultRow {
+    let row = ResultRow { job: job.clone() }
+    if attempts.is_empty() || attempts.len() > 100 || job.timeout_ms == 0 || job.budget == 0 {
+        row.status = "invalid"
+        return row
+    }
+    let known = 0u64
+    for step in attempts {
+        if row.accepted || row.status != "failed" || step.bytes > 100_000_000_000 || step.reads > 1_000_000 ||
+           step.calls > 1_000_000 || step.elapsed_ms > 86_400_000 {
+            row.status = "invalid"
+            row.accepted = false
+            row.first_pass = false
+            return row
+        }
+        row.reads += step.reads
+        row.calls += step.calls
+        row.bytes += step.bytes
+        row.elapsed_ms += step.elapsed_ms
+        row.attempts += 1
+        if step.usage is .Some(tokens) {
+            if tokens.input > 1_000_000_000 || tokens.output > 1_000_000_000 || tokens.cached > 1_000_000_000 ||
+               (tokens.cached_in_input && tokens.cached > tokens.input) {
+                row.status = "invalid"
+                row.cost = .None
+                return row
+            }
+            known += tokens.input + tokens.output
+            if !tokens.cached_in_input { known += tokens.cached }
+            if row.cost is .Some {
+                row.input = .Some((row.input ?? 0) + tokens.input)
+                row.cached = .Some((row.cached ?? 0) + tokens.cached)
+                row.output = .Some((row.output ?? 0) + tokens.output)
+                row.cost = .Some(known)
+            }
+        } else {
+            row.cost = .None
+            row.input = .None
+            row.output = .None
+            row.cached = .None
+        }
+        let checks = step.checks
+        if !checks.untouched { row.status = "invalid" }
+        else if row.elapsed_ms > job.timeout_ms { row.status = "timeout" }
+        else if known > job.budget { row.status = "budget" }
+        else if checks.generated && checks.independent && checks.private && checks.rename {
+            row.status = "accepted"
+            row.accepted = true
+            row.first_pass = row.attempts == 1
+        }
+        row.trace.push(row.status.clone())
+    }
+    row
+}
+
+/// Aggregate within a single controlled condition, including failed attempts.
+priv fn aggregate(rows: Vec<ResultRow>) -> Totals fails { Unmatched } {
+    if rows.is_empty() || rows.len() > 10_000 { fail Unmatched {} }
+    let totals = Totals { runs: rows.len() }
+    let complete = true
+    let cost = 0u64
+    for row in rows {
+        if row.job != rows[0].job { fail Unmatched {} }
+        if row.accepted { totals.accepted += 1 }
+        if row.first_pass { totals.first_pass += 1 }
+        if row.status == "timeout" { totals.timeouts += 1 }
+        if row.status == "invalid" { totals.invalid += 1 }
+        if row.cost is .Some(count) { cost += count } else { complete = false }
+    }
+    if totals.accepted > 0 && complete && totals.invalid == 0 {
+        totals.tokens_per_solution = .Some(cost.to_f64() / totals.accepted.to_f64())
+    }
+    totals
+}
