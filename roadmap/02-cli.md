@@ -97,6 +97,8 @@ The executable is `vamp`. Start command parsing as soon as F01 passes. Add comma
 
 ## C06 Add typed tasks, a runner and an inspection console
 
+- [x] Verified [task invocation](../framework/test/runner_smoke_tests.blood) on a fresh app with strict JSON and independent policies. CountPosts returned zero before publication and one after opt-in. The interactive console and local SQLite shell were exercised in a terminal.
+
 **Requires** G06 C05
 
 **Files** `framework/vamp/{commands,runner,runner_tests}.blood`, `framework/vamp/generate/components.blood`, `framework/vamp/templates/app/`, generated `app/tasks/` and `config/tasks.blood`.

@@ -68,6 +68,24 @@ From the journal app, run `vamp db status --json` for the ordered migration list
 
 The default database is `tmp/development.sqlite3`. Use `--environment test` for `tmp/test.sqlite3`. Each environment reserves its default file. `--database PATH` accepts a custom file relative to the app root or an absolute path. Use separate custom files for each environment. Writes announce the target on stderr before launching the app. If another prepare holds the database lock, retry when it finishes.
 
+## Run a task in a generated app
+
+With a Post model in a new app, register and run a reader count.
+
+```sh
+vamp generate task CountPosts
+vamp tasks --json
+vamp db prepare --environment test
+vamp runner CountPosts --environment test --json
+vamp runner CountPosts '{"id":1}' --environment test --json
+```
+
+`tasks` lists signatures without opening a database. `runner` accepts one JSON object up to 4 KiB and defaults to `{}`. Omit secrets from command arguments and public results. Use the same `--environment` and `--database` options as `db prepare`. An undeclared key, duplicate key, wrong type or invalid ID fails validation. A task declared with `writes: true` in `config/tasks.blood` requires `--write`. Keep the generated test and signature in sync with any changes.
+
+In a terminal, `vamp console` builds the app once. Type `help`, `tasks`, `routes`, `run NAME [JSON]`, `write NAME [JSON]` or `exit`. Enter a JSON object directly without shell quotes. End of input exits. The console accepts only named operations. For automation use `vamp runner`.
+
+`vamp dbconsole [--database PATH]` opens an existing local development database in the installed SQLite client. It requires a terminal and a client supporting `-noinit`, `-safe`, `-readonly` and `-nofollow`. Use `.quit` to exit. From `framework/` run `blood test vamp/runner_tests.blood` and `blood test --engine native test/runner_smoke_tests.blood`.
+
 ## Find the code behind a request
 
 Use `vamp context Post --json` or `vamp context --route 'GET /posts/42' --json` to find the reader rule, view, migrations and one focused test. Follow the suggested test command in `next`. The route selector uses the app router and returns the pattern without concrete parameters. The app reports all declared routes, including optional local editor routes marked with `editor`.

@@ -67,6 +67,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] G07 · Receipt-based removal with migration and dependency checks
 - [x] G08 · Compiler-derived form fields and compact symbol expansion
 - [x] G09 · Compiler-guided field rename and independent app acceptance
+- [x] C06 · Typed app tasks, strict runner, inspection console and dbconsole
 
 ## What to ship first
 

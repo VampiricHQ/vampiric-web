@@ -52,6 +52,7 @@ priv struct Data {
     @std.Json(omit_empty) truncated: Option<u64> = .None
     @std.Json(omit_empty) stats: Option<AppStats> = .None
     @std.Json(omit_empty) expansion: Option<Expansion> = .None
+    @std.Json(omit_empty) tasks: Vec<vamp_web.TaskInfo> = []
 }
 
 @derive(std.Json, Eq)
@@ -123,6 +124,10 @@ priv fn render(reply: Reply) -> str {
             let label = if count == 1 { "failure" } else { "failures" }
             text.push("$count additional $label omitted. Use --limit N or --verbose.\n")
         } else { text.push("$count additional routes omitted.\n") }
+    }
+    for task in body.data.tasks {
+        let permission = if task.writes { "write" } else { "read" }
+        text.push("${task.name}  ${task.signature}  $permission\n")
     }
     if body.data.expansion is .Some(info) {
         let line = if info.line is .Some(n) { ":$n" } else { "" }
