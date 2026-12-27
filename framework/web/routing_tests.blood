@@ -1,0 +1,77 @@
+namespace vamp_web
+
+test "a resource expands explicitly selected read routes with deterministic IDs and path builders" {
+    let spec = Resource { model: "Post", path: "posts", index: .Some(1), show: .Some(2) }
+    let rows = resource_routes(spec)
+    assert rows == resource_routes(spec)
+    assert rows.len() == 2 && rows[0].id == 1 && rows[1].id == 2
+    assert rows[0].info.method == "GET" && rows[0].info.name == "posts_index"
+    assert rows[0].path([])? == "/posts"
+    assert rows[1].info.handler == "posts_show" && rows[1].info.pattern == "/posts/{id}"
+    assert rows[1].path([.Id(42)])? == "/posts/42"
+    assert rows[1].parameters("/posts/42")? == [PathKey.Id(42)]
+    assert (try rows[1].path([])) is .Err
+    assert (try rows[1].path([.Slug("42")])) is .Err
+    assert (try rows[1].path([.Id(-1)])) is .Err
+    assert (try rows[1].parameters("/posts/0")) is .Err
+    assert (try rows[1].parameters("/pages/42")) is .Err
+    assert resource_routes(.{ model: "Post", path: "posts" }).is_empty()
+    let profile = resource_routes(.{ model: "Profile", path: "profile", singular: true, show: .Some(9) })
+    assert profile.len() == 1 && profile[0].path([])? == "/profile"
+    assert (try profile[0].path([.Id(2)])) is .Err
+}
+
+test "nested paths escape each typed segment and reserve collection routes before dynamic IDs" {
+    let rows = resource_routes(.{
+        model: "Post", path: "posts", scope: "admin", show: .Some(8),
+        parent: .Some(.{ path: "teams", key: "team_id", kind: .Slug }),
+        collection: [.{ id: 9, name: "events", handler: "Stream.handle" }],
+        members: [.{ id: 10, name: "history", handler: "posts_history" }],
+    })
+    validate_routes(rows)?
+    assert rows[0].info.name == "admin_teams_posts_events"
+    assert rows[0].path([.Slug("abc")])? == "/admin/teams/abc/posts/events"
+    let keys: Vec<PathKey> = [.Slug("Café +?#"), .Id(7)]
+    assert rows[1].info.name == "admin_teams_posts_show"
+    let url = rows[2].path(keys)?
+    assert url == "/admin/teams/Caf%C3%A9%20%2B%3F%23/posts/7/history"
+    assert rows[2].parameters(url)? == keys
+    for unsafe in ["", ".", "..", "a/b", "a\\b"] {
+        assert (try rows[2].path([.Slug(unsafe.clone()), .Id(1)])) is .Err
+    }
+    assert (try rows[2].parameters("/admin/teams/x%2Fy/posts/7/history")) is .Err
+    assert (try rows[2].parameters("/admin/teams/%zz/posts/7/history")) is .Err
+}
+
+test "boot errors preserve both sources and distinguish identity, overlap, parameter and handler errors" {
+    let rows = resource_routes(.{ model: "Post", path: "posts", index: .Some(1), show: .Some(2) })
+    rows[0].info.origin = "config/a.blood"
+    rows[1].info.origin = "config/b.blood"
+    rows[1].info.name = rows[0].info.name.clone()
+    let conflict = try validate_routes(rows)
+    assert conflict is .Err(RouteIssue { first: "config/a.blood", second: "config/b.blood", reason: "duplicate route name" })
+    rows[1].info.name = "other"
+    rows[1].info.handler = ""
+    assert (try validate_routes(rows)) is .Err(RouteIssue { reason: "missing handler", .. })
+    rows[1].info.handler = "posts_show"
+    rows[1].id = 1
+    assert (try validate_routes(rows)) is .Err(RouteIssue { reason: "duplicate route ID", .. })
+    rows[1].id = 2
+    rows[0].info.pattern = "/posts/{post_id}"
+    rows[0].kinds = [.Id]
+    assert (try validate_routes(rows)) is .Err(RouteIssue { reason: "overlapping routes", .. })
+    rows[0].kinds = [.Slug]
+    assert (try validate_routes(rows)) is .Err(RouteIssue { reason: "incompatible parameter types", .. })
+    rows[1].info.pattern = "/posts/events"
+    rows[1].kinds = []
+    assert (try validate_routes(rows)) is .Err(RouteIssue { reason: "fixed path must precede parameter", .. })
+}
+
+test "manual route declarations distinguish numeric IDs from named file segments" {
+    let route = named_route(20, .{
+        name: "download", handler: "assets", method: "GET", origin: "config/routes.blood",
+        pattern: "/teams/{team_id}/assets/{file}",
+    })
+    assert route.path([.Id(1), .Slug("notes v2.css")])? == "/teams/1/assets/notes%20v2.css"
+    assert (try route.path([.Slug("a"), .Slug("b")])) is .Err
+}
