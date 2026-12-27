@@ -30,6 +30,7 @@ priv struct FieldSpec {
 }
 
 priv struct ResourceSpec {
+    key: Vec<str> = []
     names: ResourceNames
     fields: Vec<FieldSpec>
 }
@@ -100,6 +101,7 @@ priv fn parse_field(token: str) -> FieldSpec fails { SpecError } {
 
 @derive(cli.Command)
 priv struct ResourceArgs {
+    key: Option<str>
     plural: Option<str>
     @cli.Command(positional: true)
     tokens: Vec<str>
@@ -129,7 +131,9 @@ priv fn parse_resource(args: Vec<str>) -> ResourceSpec fails { SpecError } {
         fields.push(field)
     }
     if joins != 0 && joins != 2 { fail bad_field(record, "Declare exactly two :references:join fields for a unique pair") }
-    ResourceSpec { names, fields }
+    let spec = ResourceSpec { names, fields }
+    if parsed.key is .Some(key) { spec.key = validate_key(spec, key)? }
+    spec
 }
 
 priv fn sql_literal(value: FieldDefault) -> str {

@@ -1,0 +1,43 @@
+namespace vamp
+
+test "ordered resource keys are explicit, required positive integers, canonical in receipts and never silently narrowed" {
+    let command: Vec<str> = ["Membership", "tenant_id:i64", "user_id:i64", "--key", "tenant_id,user_id"]
+    let spec = component_resource("generate resource", command)?
+    assert spec.key == ["tenant_id", "user_id"]
+    assert normalized_fields(spec) == ["tenant_id:i64", "user_id:i64", "--key", "tenant_id,user_id"]
+    let invalid: Vec<Vec<str>> = [
+        ["Membership", "a:i64", "--key", "a"],
+        ["Membership", "a:i64", "--key", "a,b"],
+        ["Membership", "a:i64", "--key", "a,a"],
+        ["Membership", "a:i64", "b:str", "--key", "a,b"],
+        ["Membership", "a:i64", "b:i64=2", "--key", "a,b"],
+        ["Membership", "a:i64", "b:i64", "--key", "a,b", "--key", "b,a"],
+        ["Membership", "a:i64", "b:i64", "user:references", "--key", "a,b"],
+        ["Membership", "a:i64", "b:i64", "--parent", "post"],
+    ]
+    for args in invalid { assert (try component_resource("generate resource", args)) is .Err(_) }
+    assert (try component_resource("generate helper", command)) is .Err(_)
+}
+
+test "the composite resource generator preserves both keys in the typed model, fixture, migration and replan" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        let args: Vec<str> = ["Membership", "tenant_id:i64", "user_id:i64", "--key", "tenant_id,user_id"]
+        let preview = association_plan(args, true)
+        std.r#test.assert_eq(render(preview), preview.body.ok, true)
+        assert !std.sys.Fs.exists("/project/app")?
+        assert association_plan(args).body.ok
+        assert association_plan(args).body.ok
+        let ddl = std.sys.Fs.read_text("/project/db/migrate/001_create_memberships.blood")?
+        assert ddl.contains(r#"PRIMARY KEY (\"tenant_id\", \"user_id\")"#) && !ddl.contains("id INTEGER PRIMARY KEY")
+        let model = std.sys.Fs.read_text("/project/app/models/membership.blood")?
+        assert model.contains("struct MembershipKey") && model.contains("Option<MembershipKey>")
+        assert !model.contains("WHERE id =") && !model.contains("input.tenant_id")
+        assert std.sys.Fs.read_text("/project/test/fixtures/memberships_tests.blood")?.contains("key: MembershipKey")
+        let batch = registered_batch("/project", "blog", DestroyRequest { kind: "resource", record: "Membership", dry_run: true })?
+        assert batch.resource.key == ["tenant_id", "user_id"]
+        assert !association_plan(["Membership", "tenant_id:i64", "user_id:i64", "--key", "user_id,tenant_id"]).body.ok
+        assert !association_plan(["CountMemberships"], true, "task").body.ok
+        assert !association_plan(["Membership"], true, "api").body.ok
+    }
+}

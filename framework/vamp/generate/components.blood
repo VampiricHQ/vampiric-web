@@ -4,12 +4,18 @@ priv fn component_info(kind: str, description: str) -> CommandInfo {
     let name = if kind == "migration" { "CreatePosts" } else { "Post" }
     let examples: Vec<str> = ["vamp generate $kind $name title:str --dry-run --json"]
     if kind == "resource" { examples.push("vamp generate resource Comment post:references body:str --dry-run --json") }
-    CommandInfo {
+    let entry = CommandInfo {
         path: "generate $kind", usage: "vamp generate $kind MODEL [FIELD:TYPE ...] [--dry-run]",
         description: description.clone(), requires_app: true, mutating: true,
         arguments: ["MODEL", "[FIELD:TYPE[=DEFAULT] ...]", "[--plural NAME]", "[--dry-run]"],
         examples
     }
+    if kind == "resource" {
+        entry.arguments.push("[--key FIELD,FIELD]")
+        entry.usage.push(" [--key FIELD,FIELD]")
+        entry.examples.push("vamp generate resource Membership tenant_id:i64 user_id:i64 --key tenant_id,user_id")
+    }
+    entry
 }
 
 priv fn migration_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
@@ -61,6 +67,13 @@ priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
     needs { std.sys.Fs } fails { Diagnostic } {
     let project = locate_project(root)?
     let ctx = RenderContext { app: project.name.clone() }
+    if name != "generate resource" && name != "generate scaffold" && name != "generate task" {
+        let path = spec.names.model
+        let existing = snapshot(root, [path.clone()])?
+        if (original(existing, path)? ?? "").contains("struct ${spec.names.record}Key {") {
+            fail plan_problem(path, "This generator needs a single id. Keep the complete composite key in app code")
+        }
+    }
     if name == "generate api" || name == "generate scaffold" || name == "generate route" || name == "generate view" {
         let marker = "config/api_only.blood"
         let state = snapshot(root, [marker.clone()])?
@@ -73,6 +86,7 @@ priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
         let path = model.names.model
         let state = snapshot(root, [path.clone()])?
         let source = original(state, path)? ?? ""
+        if source.contains("struct ${model.names.record}Key {") { fail plan_problem(path, "Counting by one id would discard key parts") }
         if !source.contains("fn visible_${model.names.plural}(") || !source.contains("fn count_visible_${model.names.plural}(") {
             fail plan_problem(path, "Generate the ${model.names.record} model before counting its visible records")
         }
