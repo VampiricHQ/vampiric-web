@@ -31,3 +31,20 @@ test "request middleware and startup order are declared without opening persiste
         assert unknown.headers.contains("X-Request-ID:") && unknown.headers.contains("X-Content-Type-Options: nosniff")
     }
 }
+
+test "the fingerprinted stylesheet is served from a bounded startup snapshot" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, sql.sqlite.Memory } {
+        std.sys.Fs.make_dir_all("/sample/public/assets")?
+        let entry = vamp_web.fingerprint("vamp.css", "body{}")?
+        let manifest = vamp_web.AssetManifest { entries: [entry.clone()] }
+        std.sys.write_text("/sample/public/assets/manifest.json", std.json.encode(manifest))?
+        std.sys.write_text("/sample/public/assets/${entry.file}", "body{}")?
+        let assets = vamp_server.load_assets("/sample", false)?
+        provide { Application(.{ assets }, app_routes(false)) } {
+            let style = http.call(.Get, "/assets/${entry.file}")
+            assert style.status == 200 && style.content_type == "text/css; charset=utf-8"
+            assert style.headers.contains("immutable")
+            assert http.call(.Get, "/assets/manifest.json").status == 404
+        }
+    }
+}

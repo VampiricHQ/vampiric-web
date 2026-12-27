@@ -38,7 +38,7 @@ priv service Handlers {
     fn dispatch(req: http.Request, resource: str, action: str, config: AppConfig) -> http.Response
 }
 
-priv layer Handlers.Local: Handlers needs { sql.Db, std.sys.Clock } {
+priv layer Handlers.Local: Handlers needs { sql.Db, std.sys.Clock, vamp_web.AssetUrls } {
     fn dispatch(req: http.Request, resource: str, action: str, config: AppConfig) -> http.Response {
         // vamp:begin handlers
         // vamp:end handlers
@@ -53,6 +53,11 @@ priv fn app_routes(editor: bool) -> RouteTable {
             method: .Get, info: vamp_web.RouteInfo {
                 method: "GET", pattern: "/assets/vamp.css", name: "stylesheet",
                 handler: "Application.handle", origin: "config/routes.blood",
+            },
+        }, Route {
+            method: .Get, info: vamp_web.RouteInfo {
+                method: "GET", pattern: "/assets/{file}", name: "fingerprint",
+                handler: "vamp_server.asset_response", origin: "config/routes.blood",
             },
         }],
     }
@@ -135,15 +140,16 @@ priv fn app_response(req: http.Request, config: AppConfig, table: RouteTable) ->
     let id = req.route_id.to_u64()
     if id == 0 || id > table.routes.len() { return http.Response.status(404) }
     let info = table.routes[id - 1].info
+    if info.name == "fingerprint" { return vamp_server.asset_response(config.assets, req.param(0) ?? "") }
     if info.name == "stylesheet" {
         return http.Response.text(200, config.css.clone()).with_header("Content-Type", "text/css; charset=utf-8")
     }
     if info.editor {
         let .Some(local) = config.editor else { return http.Response.status(404) }
         if !editor_allowed(req, local) { return http.Response.status(403) }
-        return provide { Handlers.Local } { Handlers.dispatch(req, info.resource, info.name, config) }
+        return provide { vamp_web.AssetUrls.From(config.assets.manifest), Handlers.Local } { Handlers.dispatch(req, info.resource, info.name, config) }
             .with_header("Cache-Control", "no-store")
             .with_header("X-Frame-Options", "DENY")
     }
-    provide { Handlers.Local } { Handlers.dispatch(req, info.resource, info.name, config) }
+    provide { vamp_web.AssetUrls.From(config.assets.manifest), Handlers.Local } { Handlers.dispatch(req, info.resource, info.name, config) }
 }

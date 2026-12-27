@@ -29,12 +29,12 @@ priv fn __PLURAL___show(id: i64) -> __RECORD__ needs { sql.Db } fails { sql.Erro
 priv fn reader_source(ctx: RenderContext, spec: ResourceSpec) -> str {
     let source = r#"namespace __APP__
 
-priv fn __NAME___document(body: html.Html) -> http.Response {
-    let page = vamp_web.page_layout("__RECORD__", "__APP__", body) ?? return http.Response.status(500)
+priv fn __NAME___document(body: html.Html) -> http.Response needs { vamp_web.AssetUrls } {
+    let page = vamp_web.page_layout("__RECORD__", "__APP__", body, vamp_web.stylesheet_url()) ?? return http.Response.status(500)
     http.Response.html(200, move page)
 }
 
-priv fn render___PLURAL__(items: [__RECORD__]) -> http.Response {
+priv fn render___PLURAL__(items: [__RECORD__]) -> http.Response needs { vamp_web.AssetUrls } {
     let rows: Vec<html.Html> = []
     for item in items {
         rows.push(vamp_web.reader_row("/__PLURAL__/${item.id}", "__LABEL__", "__NAME___${item.id}") ?? return http.Response.status(500))
@@ -52,7 +52,7 @@ priv fn render___PLURAL__(items: [__RECORD__]) -> http.Response {
         """)
 }
 
-priv fn render___NAME__(item: __RECORD__) -> http.Response {
+priv fn render___NAME__(item: __RECORD__) -> http.Response needs { vamp_web.AssetUrls } {
     __NAME___document(html"""
         <article id="__NAME___${item.id}">
           <h1 class="mb-6 font-serif text-4xl tracking-tight">__LABEL__</h1>
@@ -94,7 +94,7 @@ __EDITOR_ROUTES__        ],
     }
 }
 
-priv fn __PLURAL___handle(req: http.Request, action: str, config: AppConfig) -> http.Response needs { sql.Db } {
+priv fn __PLURAL___handle(req: http.Request, action: str, config: AppConfig) -> http.Response needs { sql.Db, vamp_web.AssetUrls } {
     if action == "__PLURAL___index" {
         let rows = __PLURAL___index() ?? return http.Response.status(500)
         return render___PLURAL__(rows)
