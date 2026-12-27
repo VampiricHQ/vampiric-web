@@ -1,0 +1,48 @@
+namespace vamp
+
+test "browser preflight is discoverable and exclusive with a named target" {
+    let help = immediate(["help", "doctor"])
+    assert help.body.data.commands[0].usage.contains("--browser")
+    let plan = dispatch(["doctor", "--browser", "--json"])
+    assert plan.json && plan.action is .Tool(_)
+    for args in [["--target", "linux-x64", "--browser"], ["--browser", "--target", "wasm32-unknown"]] {
+        let result = immediate(["doctor", args[0].clone(), args[1].clone(), args[2].clone()])
+        assert exit_code(result.status) == 2 && result.body.errors[0].code == "VAMP_DOCTOR_OPTIONS"
+    }
+    assert exit_code(immediate(["targets", "--browser"]).status) == 2
+}
+
+test "a verified Wasm target never implies a browser or a DOM binding" {
+    let spec = target_fixture("wasm32-unknown")?
+    let available = linux_tools()
+    available.wasm_ld = true
+    let built = browser_reply(target_result(spec, available, .None), true)
+    let data = built.body.data
+    let info = data.browser ?? fail std.NotFound {}
+    assert built.body.ok && exit_code(built.status) == 0
+    assert data.targets[0].target == spec.target && data.targets[0].state == "built"
+    assert info.linker == "found" && info.probe_module == "inspected"
+    assert info.local_browser == "unknown" && !info.enhancement_enabled
+    assert info.reference.browser.contains("159.0.8154.112")
+    assert info.reference.startup == "module_script_rejected" && info.reference.dom == "unknown"
+    assert info.reference.ordinary_form == "passed"
+    assert render(built).contains("Local browser  unknown") && render(built).contains("ordinary HTML")
+    let encoded = std.json.encode(built.body)
+    assert encoded.contains("\"enhancement_enabled\":false") && encoded.len() <= 1024
+}
+
+test "discovery distinguishes an absent linker, a failed link and a rejected architecture" {
+    let spec = target_fixture("wasm32-unknown")?
+    let absent = browser_reply(target_readiness(spec, linux_tools()), false)
+    assert exit_code(absent.status) == 1 && !absent.body.ok
+    let missing = absent.body.data.browser ?? fail std.NotFound {}
+    assert missing.linker == "missing" && missing.probe_module == "not_built"
+    let failed = browser_reply(target_build_failure(spec,
+        r#"{"error":"host_refused","message":"wasm-ld failed in /private/build"}"#), true)
+    let rejected = failed.body.data.browser ?? fail std.NotFound {}
+    assert !failed.body.ok && rejected.linker == "found" && rejected.probe_module == "not_built"
+    assert !std.json.encode(failed.body).contains("/private")
+    let wrong = browser_reply(target_report(spec, "invalid_artifact", "Unexpected architecture."), true)
+    let invalid = wrong.body.data.browser ?? fail std.NotFound {}
+    assert !wrong.body.ok && invalid.linker == "found" && invalid.probe_module == "invalid"
+}

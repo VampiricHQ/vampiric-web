@@ -210,11 +210,16 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
             },
             .Tool => {
                 if name == "doctor" {
-                    let target = cli.parse<DoctorOptions>(args)?.target
+                    let doctor = cli.parse<DoctorOptions>(args)?
+                    if doctor.browser && doctor.target is .Some {
+                        return .Print(usage_error(name, code: "VAMP_DOCTOR_OPTIONS",
+                            message: "Choose either --browser or --target NAME.", next: "vamp help doctor"))
+                    }
+                    let target: Option<str> = if doctor.browser { .Some("wasm32-unknown") } else { doctor.target }
                     if target is .Some(value) && target_named(value) is .None {
                         return .Print(usage_error(name, code: "VAMP_UNKNOWN_TARGET", message: "Unknown target.", next: "vamp targets"))
                     }
-                    return .Tool(ToolRequest { name: name.clone(), options: .{}, target })
+                    return .Tool(ToolRequest { name: name.clone(), options: .{}, target, browser: doctor.browser })
                 }
                 let package_release = false
                 let system = name == "test system"

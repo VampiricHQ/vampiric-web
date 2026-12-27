@@ -80,9 +80,9 @@ priv struct ReportOptions {
 }
 
 @derive(cli.Command)
-priv struct DoctorOptions { target: Option<str> }
+priv struct DoctorOptions { target: Option<str>, browser: bool = false }
 
-priv struct ToolRequest { name: str, options: TestOptions, target: Option<str> = .None, package_release: bool = false, system: bool = false }
+priv struct ToolRequest { name: str, options: TestOptions, target: Option<str> = .None, package_release: bool = false, system: bool = false, browser: bool = false }
 
 priv fn tool_commands() -> Vec<Command> {
     [
@@ -101,8 +101,9 @@ priv fn tool_commands() -> Vec<Command> {
             requires_app: true, examples: ["vamp lint"],
         } },
         Command { handler: .Tool, info: CommandInfo {
-            path: "doctor", usage: "vamp doctor [--target NAME]", description: "Inspect the environment or build an isolated target probe.",
-            arguments: ["[--target NAME]"], requires_app: true, examples: ["vamp doctor --json", "vamp doctor --target linux-arm64"],
+            path: "doctor", usage: "vamp doctor [--target NAME | --browser]", description: "Check the toolchain or build an isolated probe. Browser checks never launch a browser.",
+            arguments: ["[--target NAME | --browser]"], requires_app: true,
+            examples: ["vamp doctor --json", "vamp doctor --target linux-arm64", "vamp doctor --browser --json"],
         } },
         Command { handler: .Tool, info: CommandInfo {
             path: "targets", usage: "vamp targets", description: "List known targets and their local prerequisites.",
@@ -337,7 +338,9 @@ priv fn build_app(app: Project, options: ReportOptions = .{}, frozen: bool = fal
 priv fn execute_tool(tool: ToolRequest) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } {
     try {
         let app = locate_project(std.sys.Fs.resolve(".")?)?
-        if tool.name == "targets" || (tool.name == "doctor" && tool.target is .Some) { return target_doctor(app, tool.target)? }
+        if tool.name == "targets" || (tool.name == "doctor" && tool.target is .Some) {
+            return target_doctor(app, tool.target, tool.browser)?
+        }
         if tool.name == "doctor" { return doctor(app) }
         if tool.name == "ci" { return execute_ci(app, tool.options.parallel ?? 2)? }
         let options = ReportOptions { limit: tool.options.limit, verbose: tool.options.verbose }

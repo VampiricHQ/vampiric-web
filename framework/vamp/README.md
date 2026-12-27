@@ -140,6 +140,29 @@ The target check builds a small Blood program in a disposable package, using sep
 
 An unavailable target exits 1 with a reason and one suggested command. Unknown spellings exit 2. The unqualified `vamp doctor` retains its normal app checks. From `framework/`, run `blood test vamp/targets_tests.blood` and `blood test --engine native test/target_smoke_tests.blood`. The native smoke test skips when `llvm-readobj` is absent.
 
+### Check the browser toolchain
+
+Run `vamp doctor --browser --json` in an app. Use `vamp targets --json`
+for discovery without compilation. The browser check builds an isolated
+`wasm32-unknown` probe with the local tools and inspects its format and
+architecture. It never launches a browser, downloads tools or publishes
+an asset. Use `--browser` and `--target NAME` in separate invocations.
+
+| Field | Meaning |
+| --- | --- |
+| `data.targets[0].state` | Build result or the reason the probe could not run |
+| `data.browser.linker` | Whether the configured `BLOOD_WASM_LD` or default `wasm-ld` was found |
+| `data.browser.probe_module` | `inspected`, `invalid` or `not_built` for the disposable module |
+| `data.browser.local_browser` | `unknown` because this command does no browser testing |
+| `data.browser.reference` | The dated [Chromium observation](../probes/wasm/README.md#chromium-host-probe) on one Linux host |
+
+Exit 0 means the compiler probe passed. Check `enhancement_enabled`
+before planning client work. The browser binding remains disabled. Keep
+ordinary forms and refresh links. To test the actual loader, run the
+separate host probe linked above. From `framework/`, use
+`VAMP_TEST_WASM=1 blood test --engine native vamp/wasm_tests.blood test/target_smoke_tests.blood`
+with [the Wasm tools](../probes/wasm/README.md) active.
+
 ## Run a local app
 
 Use `vamp server --port 0 --database PATH` with a migrated database. The app binds loopback and reports its assigned port. The default port is 3000. Add `--editor` only for the local editing demo.

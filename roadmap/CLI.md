@@ -38,7 +38,8 @@ Every item below starts with `vamp`. Commands are grouped here for lookup. The i
 | `new NAME [--local PATH]`, `generate [GENERATOR]`, `destroy GENERATOR NAME`, `expand SYMBOL` | G01–G08 |
 | `context NAME --field FIELD`, `context --command 'generate scaffold'`, `context NAME --explain`, `check --changed`, `test --changed`, `test --route 'GET /posts/42'` | L02–L04 |
 | `assets build`, `assets clean`, `new NAME --api`, `api schema`, `middleware`, `initializers`, `locales check` | W02–W04, W06 |
-| `doctor --browser --json`, `assets build --wasm`, `docs interactivity` | [H05, H10](11-interactivity.md) |
+| [`doctor --browser --json`](../framework/vamp/README.md#check-the-browser-toolchain) | H05 toolchain check |
+| Planned `assets build --wasm`, `docs interactivity` | [H05, H10](11-interactivity.md) |
 | `credentials check`, `credentials edit` | A03 |
 | `jobs work [--once]`, `jobs list`, `jobs retry ID`, `jobs tick`, `mail preview NAME ACTION`, `cache clear` | B02–B05, B10 |
 | `build --release`, `plugin SLUG COMMAND`, `app update` | P02–P05 |

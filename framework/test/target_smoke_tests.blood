@@ -37,6 +37,19 @@ test "target discovery distinguishes a host execution, a missing linker and unkn
         assert failed.stdout.contains("\"state\":\"missing_linker\"")
         assert failed.stdout.contains("wasm-ld")
         assert !failed.stdout.contains("private-linker")
+        missing.args = ["doctor", "--browser", "--json"]
+        let browser = std.sys.Process.run_status(missing)?
+        assert browser.status == .Code(1) && browser.stdout.contains("\"state\":\"missing_linker\"")
+        assert browser.stdout.contains("\"linker\":\"missing\"") && browser.stdout.contains("\"probe_module\":\"not_built\"")
+        assert browser.stdout.contains("\"local_browser\":\"unknown\"") && !browser.stdout.contains("private-linker")
+        if std.sys.Env.var("VAMP_TEST_WASM") == .Some("1") {
+            let result = std.sys.Process.run_status(target_cli(bin, ["doctor", "--browser", "--json"]))?
+            std.r#test.assert_eq(result.stdout, result.status, .Code(0))
+            assert result.stdout.contains("\"target\":\"wasm32-unknown\"") && result.stdout.contains("\"state\":\"built\"")
+            assert result.stdout.contains("\"probe_module\":\"inspected\"") && result.stdout.contains("\"linker\":\"found\"")
+            assert result.stdout.contains("\"local_browser\":\"unknown\"") && result.stdout.contains("\"enhancement_enabled\":false")
+            assert !result.stdout.contains(temp.path()) && result.stderr.is_empty()
+        }
         if std.os.target() is .Linux && std.os.host_arch() == .Some(.X86_64) {
             let host = std.sys.Process.run_status(target_cli(bin, ["doctor", "--target", "linux-x64", "--json"]))?
             std.r#test.assert_eq(host.stdout, host.status, .Code(0))
