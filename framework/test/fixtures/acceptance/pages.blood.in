@@ -1,0 +1,15 @@
+namespace journal
+
+test "the second resource exposes active pages independently of private posts" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        let _ = sql.migrate(migrations())?
+        let _ = save_page(.None, PageInput { heading: "Index", active: true })?
+        let _ = save_page(.None, PageInput { heading: "Hidden", active: false })?
+        let _ = save_post(.None, PostInput { headline: "Draft", body: "Private content" })?
+        assert http.call(.Get, "/pages/1").status == 200
+        assert http.call(.Get, "/pages/2").status == 404
+        assert http.call(.Get, "/posts/1").status == 404
+        assert visible_pages(.None)?.len() == 1
+        assert visible_posts(.None)?.is_empty()
+    }
+}
