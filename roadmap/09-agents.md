@@ -21,6 +21,8 @@ These work items make [the conventions](CONVENTIONS.md) executable. Treat the tw
 
 ## L02 Return the minimum useful context for a change
 
+- [x] Verified [source locations and expiring cursors](../framework/vamp/context_tests.blood), [100 unrelated routes](../framework/vamp/inspect_tests.blood) and [a split route file](../framework/test/cases/agent/README.md). Route lookup resolves the current handler after a rename.
+
 **Requires** C05 G09 L01
 
 **Files** `framework/vamp/{inspect,context,context_tests}.blood`, `framework/web/metadata.blood`, `framework/test/fixtures/context/`, `framework/journal/test/posts_tests.blood`.

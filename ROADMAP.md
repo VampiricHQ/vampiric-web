@@ -74,6 +74,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] C07 · Offline recipe search and a fresh-agent repair trial
 - [x] P01 · Request tracing and readiness across storage loss and recovery
 - [x] W01 · Typed HTML layouts and accessible scaffold forms
+- [x] L02 · Compact source locations, field context and framework command lookup
 
 ## What to ship first
 

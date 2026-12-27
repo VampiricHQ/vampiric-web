@@ -37,9 +37,10 @@ The trial exposed two gaps.
   structured HTTP assertion. The [regression test](../../scaffold_smoke_tests.blood)
   recreates the mistake and requires a route, expected and actual statuses,
   plus the next command.
-- The original context pointed to the route registry. The handler mapping
-  was in `config/routes/posts.blood`. The L02 context task should verify
-  that location against current source and report it directly.
+- The original context pointed to the route registry. The CLI now checks
+  the declarations in `config/routes/posts.blood` and reports that file.
+  [Context tests](../../../vamp/context_tests.blood) cover a renamed
+  handler and a deleted view. The trial predates that change.
 
 Do not extend these observations to a smaller model, a different task or a
 token savings estimate. Use the matched trials in T03 for those questions.

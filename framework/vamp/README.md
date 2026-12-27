@@ -101,6 +101,20 @@ In a terminal, `vamp console` builds the app once. Type `help`, `tasks`, `routes
 
 Use `vamp context Post --json` or `vamp context --route 'GET /posts/42' --json` to find the reader rule, view, migrations and one focused test. Follow the suggested test command in `next`. The route selector uses the app router and returns the pattern without concrete parameters. The app reports all declared routes, including optional local editor routes marked with `editor`.
 
+Use `vamp context Post --field title --explain --json` before a field edit.
+Read `data.focus` for the test argument vector, action names, effects and
+source positions. A declaration matches a field reported by Blood. A
+`possible` hit is a whole-word match to review. The first page favors one
+location in each file. Repeat the query with `--cursor VALUE` while
+`remaining` is positive. Start again if a source or registration changes.
+
+The default Post answer fits in 12 lines and its JSON fits in 2 KiB on the
+two-resource fixture. Missing files or a failed build mark the map incomplete
+and suggest a full check. The CLI reads files afresh and omits source text.
+From the framework root, use `vamp context --command 'generate scaffold'`
+to locate the command registration, planner, templates and tests without
+starting an app.
+
 Use `vamp routes --resource Page --limit 5` to narrow a list, `vamp stats` for counts and `vamp about` for versions. The default route limit is 25. Choose 1 through 100. `truncated` counts omitted routes. A failed build returns its diagnostic and marks the result incomplete. The CLI includes only conventional paths it can find and skips the old binary.
 
 ## Create an independent app
