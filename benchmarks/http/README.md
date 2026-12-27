@@ -82,6 +82,26 @@ blood run -- --smoke
 blood run -- --report-only
 ```
 
+### Verify saved results
+
+Run these commands in `benchmarks/http/harness` with Blood 0.0.24. They read
+the committed data without starting servers, load generators or language
+runtimes for the other stacks. Each prints one line on success.
+
+```sh
+blood run -- --verify
+blood run -- --dispatch --verify
+```
+
+The verifier requires the full three-round plan. It reconstructs the order
+of frameworks, endpoints and client counts, then checks each recorded path
+and timing against its raw oha file. Every response must be a 200. Counts,
+body byte totals, rates, latency and regenerated CSV medians must agree.
+A smoke run, missing cell or inconsistent measurement results in a nonzero
+exit status. The command leaves the report and observations untouched.
+It checks internal consistency. Reproducing the host conditions and checking
+the contents of response bodies still require running the servers.
+
 ### Isolate the cost of dispatch
 
 Build the Vampiric release binary once. From `benchmarks/http/harness/`,
