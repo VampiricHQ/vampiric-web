@@ -7,7 +7,8 @@ pub struct ActionJob {
 }
 
 pub fn discard_action(move job: ActionJob) {
-    let ActionJob { reply, .. } = move job
+    let ActionJob { request, reply } = move job
+    request.rx.zeroize()
     reply.release()
 }
 
@@ -16,6 +17,7 @@ pub fn handle_actions(queue: std.sync.Channel<ActionJob>) needs { http.App } {
         let job = queue.recv() ?? return
         let ActionJob { request, reply } = move job
         let response = http.App.handle(mut request)
+        request.rx.zeroize()
         let _ = reply.try_send(move response)
         reply.release()
     }
@@ -25,15 +27,15 @@ priv fn unavailable() -> http.Response {
     http.Response.status(503).with_header("Retry-After", "1")
 }
 
-priv fn dispatch_action(queue: std.sync.Channel<ActionJob>, req: http.Request) -> http.Response {
-    let rx = std.bytes.Bytes.new()
-    rx.push_bytes(req.rx.view_of())
-    let copy = http.Request { head: req.head, body_span: req.body_span, trailers: req.trailers,
-                              params: req.params, param_count: req.param_count, route_id: req.route_id,
-                              match_status: req.match_status, allow: req.allow.clone(), pattern: req.pattern.clone(), rx }
+/// WorkerHandler receives a single-use request detached from the connection.
+/// Transfer it whole so route parameters and body spans retain their backing
+/// bytes. The last owner must wipe the buffer, including on rejected sends.
+priv fn dispatch_action(queue: std.sync.Channel<ActionJob>, mut req: http.Request) -> http.Response {
+    let empty = http.Request { head: req.head, body_span: .{ off: 0, len: 0 }, rx: std.bytes.Bytes.new() }
+    let request = std.mem.replace(mut req, move empty)
     let reply = std.sync.Channel.new<http.Response>(1)
     defer reply.release()
-    let job = ActionJob { request: move copy, reply: reply.sink() }
+    let job = ActionJob { request: move request, reply: reply.sink() }
     match queue.try_send(move job) {
         .Ok(_) => (),
         .Err(.Full { item }) => {
@@ -54,6 +56,6 @@ priv fn dispatch_action(queue: std.sync.Channel<ActionJob>, req: http.Request) -
 pub layer ActionWorkers(queue: std.sync.Channel<ActionJob>): http.WorkerHandler {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if meta.cancelled { return .Reply(unavailable()) }
-        .Reply(dispatch_action(queue, req))
+        .Reply(dispatch_action(queue, mut req))
     }
 }
