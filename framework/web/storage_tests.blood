@@ -1,0 +1,21 @@
+namespace vamp_web
+
+test "upload rules bound bytes and validate content before staging under an opaque key" {
+    let input = Upload { filename: "notes.txt", content_type: "text/plain", bytes: [97u8, 98, 99] }
+    validate_upload(input)?
+    assert (try validate_upload(input, 2)) is .Err(.TooLarge)
+    input.content_type = "image/png"
+    assert (try validate_upload(input)) is .Err(.Media)
+    input.content_type = "text/html"
+    assert (try validate_upload(input)) is .Err(.Media)
+    input.content_type = "text/plain"
+    input.bytes = [255]
+    assert (try validate_upload(input)) is .Err(.Media)
+    input.bytes = [97u8, 98, 99]
+    for name in ["", "../report", "\\private", "one\r\ntwo", "."] {
+        input.filename = name.clone()
+        assert (try validate_upload(input)) is .Err(.Name)
+    }
+    for key in ["notes.txt", "../storage", "", "abcdef"] { assert !storage_key(key) }
+    assert storage_key("0123456789abcdef0123456789abcdef0123456789abcdef")
+}

@@ -1,0 +1,115 @@
+namespace vamp_server
+
+/// This capability is returned only after the complete object reaches storage.
+pub struct StagedBlob { pub id: i64, priv storage_key: str }
+
+pub fn stage_blob(file: vamp_web.Upload, now: i64) -> StagedBlob
+    needs { sql.Db, std.sys.Random, BlobStorage } fails { sql.Error, vamp_web.StorageIssue } {
+    vamp_web.validate_upload(file)?
+    if now < 0 { fail sql.Error.Usage }
+    let key = new_blob_key()?
+    let size = file.bytes.len().to_i64()
+    let row = sql"INSERT INTO vamp_blobs(storage_key, filename, content_type, byte_size, created_at, state)
+        VALUES ($key, ${file.filename}, ${file.content_type}, $size, $now, 'writing') RETURNING id".returning_opt<QueueId>()?
+        ?? fail sql.Error.Transaction
+    // Commit the reservation first so crashes leave a sweepable key. Lock that
+    // row before creating bytes. A sweep that wins first prevents the late put.
+    sql.tx_write(|mut tx: sql.Tx| {
+        if tx.exec(sql"UPDATE vamp_blobs SET state = 'writing' WHERE id = ${row.id}
+            AND storage_key = $key AND state = 'writing'")? != 1 { fail vamp_web.StorageIssue.Unavailable }
+        BlobStorage.put(key, file.bytes)?
+        if tx.exec(sql"UPDATE vamp_blobs SET state = 'staged' WHERE id = ${row.id}
+            AND state = 'writing'")? != 1 { fail sql.Error.Transaction }
+    })?
+    StagedBlob { id: row.id, storage_key: key }
+}
+
+pub fn blob_active(tx: sql.Tx, id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    tx.exec(sql"UPDATE vamp_blobs SET state = state WHERE id = $id AND state = 'active'")? == 1
+}
+
+/// The caller supplies a policy-approved owner and an opaque upload capability.
+pub fn attach_blob(tx: sql.Tx, blob: StagedBlob, owner: i64, slot: str, many: bool)
+    needs { sql.Db } fails { sql.Error, vamp_web.StorageIssue } {
+    if owner <= 0 || !vamp_web.job_name(slot) { fail .Slot }
+    if tx.exec(sql"UPDATE vamp_blobs SET state = 'active' WHERE id = ${blob.id}
+        AND storage_key = ${blob.storage_key} AND state IN ('staged','active')")? != 1 { fail .Unavailable }
+    let cardinality = if many { 1i64 } else { 0i64 }
+    let _ = tx.exec(sql"INSERT INTO vamp_attachment_slots(owner_id, slot, allow_many)
+        VALUES ($owner, $slot, $cardinality) ON CONFLICT(owner_id, slot) DO UPDATE SET slot = excluded.slot")?
+    if tx.scalar<i64>(sql"SELECT allow_many FROM vamp_attachment_slots WHERE owner_id = $owner AND slot = $slot")?
+        != cardinality { fail .Slot }
+    if !many && tx.scalar<i64>(sql"SELECT COUNT(*) FROM vamp_attachments
+        WHERE owner_id = $owner AND slot = $slot AND blob_id != ${blob.id}")? != 0 { fail .Slot }
+    let _ = tx.exec(sql"INSERT INTO vamp_attachments(blob_id, owner_id, slot)
+        VALUES (${blob.id}, $owner, $slot) ON CONFLICT(blob_id,owner_id,slot) DO NOTHING")?
+}
+
+@derive(sql.Row)
+priv struct StoredObject { storage_key: str, byte_size: i64 }
+
+/// A denied request never reaches the backing store.
+pub fn download_blob(handle: str, owner: u64, id: i64) -> Option<Vec<u8>>
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy, BlobStorage }
+    fails { sql.Error, vamp_web.StorageIssue } {
+    if !vamp_web.permitted(handle, owner, .Download) { return .None }
+    let owner_id = vamp_web.positive_id("$owner") ?? return .None
+    let row = sql"SELECT b.storage_key, b.byte_size FROM vamp_blobs b
+        WHERE b.id = $id AND b.state = 'active' AND EXISTS (
+            SELECT 1 FROM vamp_attachments a WHERE a.owner_id = $owner_id AND a.blob_id = b.id
+        )".query_opt<StoredObject>()? ?? return .None
+    let bytes = BlobStorage.read(row.storage_key)?
+    if bytes.len().to_i64() != row.byte_size { fail .Unavailable }
+    .Some(bytes)
+}
+
+priv fn queue_purge(tx: sql.Tx, id: i64, mut pending: vamp_web.PendingChanges)
+    needs { sql.Db } fails { sql.Error, vamp_web.JobIssue } {
+    let job = vamp_web.record_job("PurgeBlob", id, key: .Some("purge:$id"))
+    let _ = enqueue_in(tx, [vamp_web.JobKind { name: "PurgeBlob" }], job, mut pending)?
+}
+
+pub fn detach_blob(tx: sql.Tx, owner: i64, slot: str, id: i64, mut pending: vamp_web.PendingChanges)
+    -> bool needs { sql.Db } fails { sql.Error, vamp_web.JobIssue } {
+    if !blob_active(tx, id)? { return false }
+    if tx.exec(sql"DELETE FROM vamp_attachments WHERE owner_id = $owner AND slot = $slot AND blob_id = $id")? != 1 { return false }
+    if tx.exec(sql"UPDATE vamp_blobs SET state = 'deleting' WHERE id = $id AND state = 'active'
+        AND NOT EXISTS (SELECT 1 FROM vamp_attachments WHERE blob_id = $id)")? == 1 {
+        queue_purge(tx, id, mut pending)?
+    }
+    true
+}
+
+/// Limit reclamation work per invocation. The deleting state excludes concurrent new links.
+pub fn reclaim_blobs(now: i64, grace: i64) -> u64 needs { sql.Db, vamp_web.Events } fails { sql.Error, vamp_web.JobIssue } {
+    if grace < 1 || now < 0 { fail sql.Error.Usage }
+    if now < grace { return 0 }
+    let cutoff = now - grace
+    let (count, changes) = sql.tx_write(|mut tx: sql.Tx| -> (u64, vamp_web.PendingChanges) {
+        let rows = tx.query_as<QueueId>(sql"SELECT id FROM vamp_blobs WHERE state IN ('staged','writing')
+            AND created_at <= $cutoff ORDER BY created_at, id LIMIT 50")?
+        let total = 0u64
+        let pending = vamp_web.PendingChanges {}
+        for row in rows {
+            if tx.exec(sql"UPDATE vamp_blobs SET state = 'deleting' WHERE id = ${row.id}
+                AND state IN ('staged','writing') AND created_at <= $cutoff")? == 1 {
+                queue_purge(tx, row.id, mut pending)?
+                total += 1
+            }
+        }
+        (total, pending)
+    })?
+    changes.dispatch()
+    count
+}
+
+/// A failed delete retains its tombstone. A second delivery can finish after a process restart.
+pub fn purge_blob(id: i64) -> bool needs { sql.Db, BlobStorage } fails { sql.Error, vamp_web.StorageIssue } {
+    let key = sql"SELECT storage_key FROM vamp_blobs WHERE id = $id AND state = 'deleting'
+        AND NOT EXISTS (SELECT 1 FROM vamp_attachments WHERE blob_id = $id)".scalar_opt<str>()?
+    if key is .Some(path) {
+        BlobStorage.remove(path)?
+        let _ = sql"DELETE FROM vamp_blobs WHERE id = $id AND state = 'deleting' AND storage_key = $path".exec()?
+    }
+    sql"SELECT COUNT(*) FROM vamp_blobs WHERE id = $id".scalar<i64>()? == 0
+}
