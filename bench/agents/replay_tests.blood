@@ -39,3 +39,36 @@ test "an imported row needs only reviewed counts and fixed controls" {
     log.job.model = "sensitive\\ntext"
     assert (try read_record(std.json.encode(log))) is .Err(_)
 }
+
+test "batch reports include unsuccessful attempts and exclude any mismatched condition" {
+    let job = sample("draft", "ordinary")
+    job.synthetic = false
+    job.model = "local-test-model-v2"
+    let first = Record { job: job.clone(), attempts: [attempt(false)] }
+    let second = Record { job: job.clone(), attempts: [attempt(true)] }
+    let repeated: Vec<Record> = [first.clone(), second.clone()]
+    let summary = recorded_batch(std.json.encode(repeated))?
+    assert summary.groups[0].runs == 2 && summary.groups[0].accepted == 1
+    assert summary.groups[0].tokens_per_solution == .Some(240.0)
+    job.policy = "focused"
+    let third = Record { job: job.clone(), attempts: [attempt(true)] }
+    let fourth = Record { job, attempts: [attempt(true)] }
+    let paired: Vec<Record> = [first.clone(), third.clone(), fourth, second]
+    let pair = recorded_batch(std.json.encode(paired))?
+    assert pair.groups.len() == 2 && pair.groups[0].runs == 2 && pair.groups[1].runs == 2
+    third.job.effort = "changed"
+    let mismatch: Vec<Record> = [first, third]
+    assert (try recorded_batch(std.json.encode(mismatch))) is .Err(_)
+}
+
+test "the batch command reads only the requested bounded regular file" {
+    provide { std.sys.MemFs } {
+        let job = sample("draft", "ordinary")
+        job.synthetic = false
+        job.model = "fixture-local"
+        let records: Vec<Record> = [Record { job, attempts: [attempt(true)] }]
+        std.sys.write_text("/conditions.json", std.json.encode(records))?
+        assert execute(["--records", "/conditions.json"])?.contains("local-unverified-records")
+        assert (try execute(["--record", "/conditions.json"])) is .Err(_)
+    }
+}

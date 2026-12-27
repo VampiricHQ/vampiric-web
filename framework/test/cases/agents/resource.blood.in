@@ -1,0 +1,17 @@
+namespace tiny_journal
+
+test "external activation gates both Page URLs and leaves the first resource intact" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        let _ = sql.migrate(migrations())?
+        let _ = sql"INSERT INTO posts (title, body, published) VALUES ('Hidden', 'Secret', 0)".exec()?
+        let _ = sql"INSERT INTO pages (heading, rank, active) VALUES ('Public heading', 10, 1), ('Internal heading', 3, 0)".exec()?
+        assert http.call(.Get, "/pages/1").status == 200 && http.call(.Get, "/pages/2").status == 404
+        assert http.call(.Get, "/posts/1").status == 404
+        let list = http.call(.Get, "/pages")
+        assert list.status == 200
+        match move list.body {
+            .Text(html) => { assert html.contains("Public heading") && !html.contains("Internal heading") },
+            _ => std.r#test.fail_msg("Expected the independent page list"),
+        }
+    }
+}

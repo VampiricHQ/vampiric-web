@@ -1,0 +1,19 @@
+namespace tiny_journal
+
+test "external a populated table survives the forward rename" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        let history = migrations()
+        assert sql.migrate(history.slice(0, 2))? == 2
+        let _ = sql"INSERT INTO posts (title, body, published) VALUES ('Already live', 'Existing row', 1), ('Secret', 'Draft row', 0)".exec()?
+        assert sql.migrate(history)? == 1
+        assert sql.migrate(history)? == 0
+        assert sql"SELECT headline FROM posts WHERE id = 1".scalar<str>()? == "Already live"
+        assert http.call(.Get, "/posts/2").status == 404
+        let page = http.call(.Get, "/posts/1")
+        assert page.status == 200
+        match move page.body {
+            .Text(html) => { assert html.contains("Already live") && html.contains("Existing row") },
+            _ => std.r#test.fail_msg("Expected existing content"),
+        }
+    }
+}
