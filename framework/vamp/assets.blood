@@ -3,16 +3,22 @@ namespace vamp
 priv const ASSET_MANIFEST: str = "public/assets/manifest.json"
 priv const ASSET_DECLARATION: str = "app/assets/manifest.json"
 
+@derive(cli.Command, Copy)
+priv struct AssetOptions { wasm: bool = false }
+priv struct AssetRequest { name: str, wasm: bool = false }
+
 priv fn asset_commands() -> Vec<Command> {
-    let commands: Vec<Command> = []
-    for verb in ["build", "clean"] {
-        let description = if verb == "build" { "Publish declared assets by content hash." } else { "Remove expired, unchanged fingerprints." }
-        commands.push(Command { handler: .Assets, info: CommandInfo {
-            path: "assets $verb", usage: "vamp assets $verb", description,
-            requires_app: true, mutating: true, examples: ["vamp assets $verb --json"],
-        } })
-    }
-    commands
+    [
+        Command { handler: .Assets, info: CommandInfo {
+            path: "assets build", usage: "vamp assets build [--wasm]", arguments: ["[--wasm]"],
+            description: "Publish declared assets and optionally compile the portable Blood client.",
+            requires_app: true, mutating: true, examples: ["vamp assets build --json", "vamp assets build --wasm --json"],
+        } },
+        Command { handler: .Assets, info: CommandInfo {
+            path: "assets clean", usage: "vamp assets clean", description: "Remove expired, unchanged fingerprints.",
+            requires_app: true, mutating: true, examples: ["vamp assets clean --json"],
+        } },
+    ]
 }
 
 priv fn asset_problem(path: str, message: str) -> Diagnostic {
@@ -35,12 +41,30 @@ priv fn verify_asset_file(root: str, item: vamp_web.AssetEntry) needs { std.sys.
     }
 }
 
-priv fn stage_assets(root: str, stage: str, old: vamp_web.AssetManifest, mut publish: Vec<str>) -> vamp_web.AssetManifest
+priv fn stage_asset(root: str, stage: str, old: vamp_web.AssetManifest, mut publish: Vec<str>,
+                    name: str, bytes: [u8]) -> vamp_web.AssetEntry
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError, vamp_web.AssetError } {
+    let item = vamp_web.fingerprint(name, bytes)?
+    let file = item.file
+    let path = "public/assets/$file"
+    if inspect_path(root, path, false)? {
+        if !old.owns(file) { fail asset_problem(path, "Unowned fingerprint already exists") }
+        verify_asset_file(root, item)?
+    } else if !publish.contains(file) {
+        let fd = std.sys.Fs.open("$stage/$file", .CreateNew)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, bytes)?
+        publish.push(file.clone())
+    }
+    item
+}
+
+priv fn stage_assets(root: str, stage: str, old: vamp_web.AssetManifest, mut publish: Vec<str>, client: [u8]) -> vamp_web.AssetManifest
     needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError, vamp_web.AssetError } {
     let names: Vec<str> = if inspect_path(root, ASSET_DECLARATION, false)? {
         vamp_web.asset_names(asset_text(root, ASSET_DECLARATION)?)?
     } else { ["vamp.css"] }
-    let total = 0u64
+    let total = client.len()
     let entries: Vec<vamp_web.AssetEntry> = []
     for name in names {
         let source = vamp_web.asset_source(name)?
@@ -48,26 +72,18 @@ priv fn stage_assets(root: str, stage: str, old: vamp_web.AssetManifest, mut pub
         let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/$source", vamp_web.MAX_ASSET_BYTES)?
         total += bytes.len()
         if total > vamp_web.MAX_BUNDLE_BYTES { fail vamp_web.AssetError.Limit }
-        let item = vamp_web.fingerprint(name, bytes.view_of())?
-        let file = item.file
-        let path = "public/assets/$file"
-        if inspect_path(root, path, false)? {
-            if !old.owns(file) { fail asset_problem(path, "Unowned fingerprint already exists") }
-            verify_asset_file(root, item)?
-        } else if !publish.contains(file) {
-            let fd = std.sys.Fs.open("$stage/$file", .CreateNew)?
-            defer std.sys.Fs.close_quiet(move fd)
-            std.sys.Fs.write_all(fd, bytes.view_of())?
-            publish.push(file.clone())
-        }
-        entries.push(item)
+        entries.push(stage_asset(root, stage, old, mut publish, name, bytes.view_of())?)
+    }
+    if !client.is_empty() {
+        entries.push(stage_asset(root, stage, old, mut publish, vamp_web.CLIENT_ASSET, client)?)
+        entries.sort_by { a, b => a.logical.cmp(b.logical) }
     }
     old.advance(move entries)?
 }
 
 /// The staging directory is also the build/clean lock. A hard link publishes
 /// a complete file without overwriting a competing file. Switch readers last.
-priv fn update_assets(root: str, clean: bool) -> vamp_web.AssetManifest
+priv fn update_assets(root: str, clean: bool, client: [u8] = []) -> vamp_web.AssetManifest
     needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError, vamp_web.AssetError } {
     if !inspect_path(root, "public/assets", true)? { fail asset_problem("public/assets", "Missing asset directory") }
     let folder = "$root/public/assets"
@@ -84,7 +100,7 @@ priv fn update_assets(root: str, clean: bool) -> vamp_web.AssetManifest
         for item in old.entries { verify_asset_file(root, item)? }
         for item in old.expired { verify_asset_file(root, item)? }
         vamp_web.AssetManifest { entries: old.entries.clone() }
-    } else { stage_assets(root, stage, old, mut publish)? }
+    } else { stage_assets(root, stage, old, mut publish, client)? }
     exclusive("$stage/manifest.json", "${std.json.encode(next)}\n")?
     let linked: Vec<str> = []
     let removed: Vec<str> = []
@@ -106,9 +122,14 @@ priv fn update_assets(root: str, clean: bool) -> vamp_web.AssetManifest
     next
 }
 
-priv fn execute_assets(name: str) -> Reply needs { std.sys.Fs } {
+priv fn execute_assets(request: AssetRequest) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+    let name = request.name
     try {
         let app = locate_project(std.sys.Fs.resolve(".")?)?
+        if request.wasm {
+            let client = compile_client(app)?
+            return execute_assets_at(name, app.root, client.view_of())
+        }
         execute_assets_at(name, app.root)
     } catch {
         std.sys.IoError { path, .. } => failure(name, asset_problem(path, "Cannot read or publish assets")),
@@ -116,9 +137,9 @@ priv fn execute_assets(name: str) -> Reply needs { std.sys.Fs } {
     }
 }
 
-priv fn execute_assets_at(name: str, root: str) -> Reply needs { std.sys.Fs } {
+priv fn execute_assets_at(name: str, root: str, client: [u8] = []) -> Reply needs { std.sys.Fs } {
     try {
-        let manifest = update_assets(root, name == "assets clean")?
+        let manifest = update_assets(root, name == "assets clean", client)?
         let paths: Vec<str> = []
         for entry in manifest.entries { paths.push("public/assets/${entry.file}") }
         success(name, Data { summary: "${paths.len()} active assets, ${manifest.expired.len()} expired.", count: .Some(paths.len()), files: paths })

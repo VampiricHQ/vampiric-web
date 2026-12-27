@@ -23,6 +23,11 @@ blood test --engine native test/client_boundary_tests.blood
 VAMP_TEST_WASM=1 blood test --engine native test/client_boundary_tests.blood
 ```
 
+To publish the client alongside Journal's CSS, see
+[Package the Blood client](../vamp/README.md#package-the-blood-client).
+Keep the package files in sync with the capability-free declarations in
+`vamp/wasm_build.blood`.
+
 The native tests cover the shared examples, UTF-8 errors and byte limits.
 The boundary test copies production Blood sources into a temporary workspace
 containing only `client` and `journal_rules`. Blood 0.0.24 can resolve sibling

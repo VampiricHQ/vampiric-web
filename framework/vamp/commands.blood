@@ -110,7 +110,7 @@ priv struct HelpArgs {
 @derive(cli.Command, Copy)
 priv struct NoArgs {}
 
-priv enum Action { Update(bool), Plugin(PluginRequest), DocsServer, Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), Server(ServerRequest), Database(DatabaseRequest), Inspect(InspectRequest), New(NewRequest), Destroy(DestroyRequest), Expand(ExpandRequest), Runner(RunnerRequest), Jobs(JobRequest), Mail(MailRequest), Assets(str), Credentials(str) }
+priv enum Action { Update(bool), Plugin(PluginRequest), DocsServer, Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), Server(ServerRequest), Database(DatabaseRequest), Inspect(InspectRequest), New(NewRequest), Destroy(DestroyRequest), Expand(ExpandRequest), Runner(RunnerRequest), Jobs(JobRequest), Mail(MailRequest), Assets(AssetRequest), Credentials(str) }
 priv struct Invocation { json: bool, action: Action }
 
 priv fn help_topic(entries: Vec<Command>, topic: Vec<str>) -> Reply {
@@ -162,9 +162,11 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
             } else if name == "db rollback" { rollback_request(cli.parse<RollbackOptions>(args)?) } else {
                 parse_database(name, cli.parse<DatabaseOptions>(args)?)
             },
-            .Assets => {
+            .Assets => if name == "assets build" {
+                .Assets(AssetRequest { name: name.clone(), wasm: cli.parse<AssetOptions>(args)?.wasm })
+            } else {
                 let _ = cli.parse<NoArgs>(args)?
-                .Assets(name.clone())
+                .Assets(AssetRequest { name: name.clone() })
             },
             .Runner => runner_action(name, args),
             .Jobs => jobs_action(name, args),

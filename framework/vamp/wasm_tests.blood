@@ -1,5 +1,48 @@
 namespace vamp
 
+test "Wasm packaging is an explicit option of assets build only" {
+    let help = immediate(["help", "assets", "build"])
+    assert help.body.data.commands[0].usage.contains("[--wasm]")
+    let requested = dispatch(["assets", "build", "--wasm", "--json"])
+    assert requested.json && requested.action is .Assets(_)
+    if requested.action is .Assets(spec) { assert spec.wasm && spec.name == "assets build" }
+    let .Assets(plain) = dispatch(["assets", "build"]).action else { fail std.NotFound {} }
+    assert !plain.wasm
+    for args in [["clean", "--wasm"], ["build", "--wasm=custom.wasm"], ["build", "client/file.blood"]] {
+        assert exit_code(immediate(["assets", args[0].clone(), args[1].clone()]).status) == 2
+    }
+}
+
+test "staging copies only the declared v1 sources and refuses a linked rule" {
+    provide { std.sys.MemFs } {
+        let root = "/project"
+        std.sys.Fs.make_dir_all("$root/client")?
+        std.sys.Fs.make_dir_all("$root/journal_rules")?
+        std.sys.Fs.create_dir("/stage")?
+        std.sys.write_text("$root/client/package.blood", CLIENT_PACKAGE)?
+        std.sys.write_text("$root/client/main.blood", "namespace vamp_client")?
+        std.sys.write_text("$root/client/ignored_tests.blood", "test only")?
+        std.sys.write_text("$root/journal_rules/package.blood", RULES_PACKAGE)?
+        std.sys.write_text("$root/journal_rules/title.blood", "namespace journal_rules")?
+        std.sys.write_text("$root/workspace.blood", "members: [\"client\"]")?
+        let missing: Option<()> = try prepare_client(root, "/stage")
+        assert missing is .None
+        std.sys.Fs.remove_tree("/stage")?
+        std.sys.Fs.create_dir("/stage")?
+        std.sys.write_text("$root/workspace.blood", "members: [\"client\", \"journal_rules\", \"server\"]")?
+        prepare_client(root, "/stage")?
+        assert !std.sys.Fs.read_text("/stage/workspace.blood")?.contains("server")
+        assert !std.sys.Fs.exists("/stage/client/ignored_tests.blood")?
+        assert std.sys.Fs.read_text("/stage/journal_rules/title.blood")? == "namespace journal_rules"
+        std.sys.Fs.remove_tree("/stage")?
+        std.sys.Fs.create_dir("/stage")?
+        std.sys.Fs.remove("$root/journal_rules/title.blood")?
+        std.sys.Fs.symlink("$root/client/main.blood", "$root/journal_rules/title.blood")?
+        let linked: Option<()> = try prepare_client(root, "/stage")
+        assert linked is .None && !std.sys.Fs.exists("/stage/journal_rules/title.blood")?
+    }
+}
+
 test "browser preflight is discoverable and exclusive with a named target" {
     let help = immediate(["help", "doctor"])
     assert help.body.data.commands[0].usage.contains("--browser")

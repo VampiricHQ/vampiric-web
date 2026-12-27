@@ -88,7 +88,9 @@ Blood renders ordinary HTML elements styled by Tailwind and daisyUI. The same UR
 
 **In progress** · [Browser toolchain diagnostics](../framework/vamp/README.md#check-the-browser-toolchain) distinguish a missing linker and a verified probe module from H03's browser results. `vamp doctor --browser --json` leaves local browser capabilities unknown.
 
-On December 27 the [portable client](../framework/client/README.md) shared Journal's title rules with no imports. Wasmtime executed both versioned exports. Blood 0.0.24 can resolve sibling namespaces in a larger workspace, so the [boundary test](../framework/test/client_boundary_tests.blood) builds with just the two permitted members. It then verifies that server, storage, CLI, filesystem and environment references fail. Client packaging, page activation and the successful browser exercise remain open.
+On December 27 the [portable client](../framework/client/README.md) shared Journal's title rules with no imports. Wasmtime executed both versioned exports. Blood 0.0.24 can resolve sibling namespaces in a larger workspace, so the [boundary test](../framework/test/client_boundary_tests.blood) builds with just the two permitted members. It then verifies that server, storage, CLI, filesystem and environment references fail.
+
+[`vamp assets build --wasm`](../framework/vamp/README.md#package-the-blood-client) now stages the two packages privately, validates the module and publishes it with CSS. The [CLI exercise](../framework/test/wasm_assets_tests.blood) verifies a missing linker, repeatability, a changed rule, an invalid function signature, an interrupted build and cleanup. The server drops an unavailable module from its active URLs. No page requests a module by default. Page activation and a successful browser exercise remain open.
 
 **Requires** H03 W02 C02
 
@@ -100,7 +102,7 @@ On December 27 the [portable client](../framework/client/README.md) shared Journ
 4. Load one matching module only on pages with enabled behavior. Keep first paint and ordinary form submission independent of startup. A missing or incompatible asset disables enhancement. Host all assets locally.
 5. Run a plain HTML build without the linker. Then explicitly request Wasm and expect a nonzero diagnostic naming the missing capability. Exercise a successful package on a supported host.
 
-**Verify** Run `blood test vamp/wasm_tests.blood` and `blood test --engine native test/wasm_assets_tests.blood`. Compare two identical builds, a changed client and an interrupted build. Pages without enhancements download zero Wasm bytes.
+**Verify** Run `blood test vamp/wasm_tests.blood vamp/wasm_abi_tests.blood` and `VAMP_TEST_WASM=1 blood test --engine native test/wasm_assets_tests.blood`. Compare two identical builds, a changed client and an interrupted build. Pages without enhancements download zero Wasm bytes.
 
 **Stop** Distinguish buildable artifacts from enabled browser features. Require only the capabilities each feature actually uses.
 
