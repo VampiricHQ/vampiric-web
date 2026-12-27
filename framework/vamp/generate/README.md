@@ -143,3 +143,17 @@ convention applies to regular plurals such as `CountBlogPosts`. Other names
 such as `InspectEnvironment` start with a read-only environment example.
 When changing a task, keep its strict argument type, public signature and
 registration test in sync. Read-only tasks run under `sql.ReadOnly`.
+
+## Change a generated app
+
+Run `blood test --engine native vamp/generate/acceptance_tests.blood` from
+the framework workspace. This builds the CLI once and repeats the change
+in two independent apps. Each run deliberately renames only the model
+field `title` to `headline`, checks that the compiler rejects stale callers
+and then repairs the views, form binding, fixture and tests.
+
+Use a [forward migration](../../test/fixtures/acceptance/rename.blood.in)
+for the stored column. Retain the original migration and its checksum.
+The test migrates the existing database, adds a second resource with its own
+visibility rule and compares both apps' plans, paths, context and routes.
+The original scaffold command must refuse to overwrite the revised app.

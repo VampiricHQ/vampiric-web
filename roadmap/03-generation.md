@@ -155,6 +155,8 @@ These are future checks. Run framework tests from `framework/`. Build the CLI th
 
 ## G09 Prove a generated app can be changed
 
+- [x] Verified [two generated projects](../framework/vamp/generate/acceptance_tests.blood) with matching plans and route discovery. Both rejected the stale title field, migrated forward, passed their repaired tests and preserved edited sources on rerun.
+
 **Requires** G06 G07 G08 C05
 
 **Files** `framework/vamp/generate/acceptance_tests.blood`, `framework/vamp/templates/app/`, `framework/vamp/templates/components/`
