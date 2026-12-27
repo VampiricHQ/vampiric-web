@@ -134,3 +134,29 @@ list and canonical positive Post IDs. It requires the same language, CSS
 path and layout revision. It stages the detached main and admits only
 the reader's element and attribute vocabulary before installing it.
 No client module download is required for this native adapter.
+
+## Exercise two local title behaviors
+
+Run the following from `framework/` with the WebKit prerequisites above.
+
+```sh
+blood test --engine vm client/behavior_tests.blood
+blood test --engine native client/behavior_tests.blood client/behavior_native_tests.blood
+VAMP_TEST_WEBKIT=1 xvfb-run -a dbus-run-session -- blood test --engine native test/browser/behavior_tests.blood
+```
+
+The [two-editor test](../../framework/test/browser/behavior_tests.blood)
+loads one fingerprinted H05 client on a loopback page without scripts.
+The editors have distinct HTML IDs and reuse the local targets `title`
+and `feedback`. A space produces the view's own English or French hint.
+A typed letter clears only that form's output. The shared Blood lifecycle
+cancels superseded timers and runs the Wasm title rule after 80 ms.
+The native extension writes only the local output's text content.
+
+Three times the driver removes one form, types into its surviving input
+and inserts a fresh form from an inert template. The [observer](extension/behavior_mounts.blood)
+releases the old input handler and pending work. The [callback](extension/behavior.blood)
+counts input events before checking ownership, so a leaked listener
+cannot hide behind the stale mount check. The second form stays mounted
+through all three cycles. The server must see only the page and module.
+The separate packaged Journal test checks ordinary form submission.

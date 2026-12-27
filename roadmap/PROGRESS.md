@@ -2,6 +2,16 @@
 
 The [verified checklist](../ROADMAP.md#verified-work) tracks complete tasks. The dated entries here record intermediate work too. To pick up one task, run `blood run tools/roadmap/main.blood -- --next` at the repository root, then replace `--next` with the chosen ID. Run the listed evidence checks from their package directories.
 
+## December 27, 2026 · Local title feedback
+
+H09 raises the verified count to **93 of 98**. A [real WebKit session](../framework/test/browser/behavior_tests.blood)
+loaded a single Wasm module for an English input and a French textarea.
+Typing issued no requests. Three replacements kept the second editor
+mounted and left no callbacks on the first editor's removed fields.
+Removing the listener cleanup made this test fail. The [packaged client
+test](../framework/test/browser/packaged_client_tests.blood) also passed
+with a working, missing and incompatible module.
+
 ## December 27, 2026 · Journal reader visits
 
 H06 raises the verified count to **92 of 98**. The [WebKitGTK runs](../tools/webkit/README.md#test-reader-visits)

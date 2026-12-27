@@ -3,8 +3,8 @@
 [H09](../../roadmap/11-interactivity.md#h09-attach-typed-blood-behaviors-to-existing-markup)
 adds a private [lifecycle](behavior.blood), [portable tests](behavior_tests.blood)
 and [native tests](behavior_native_tests.blood). The v1 Wasm exports are
-unchanged. These helpers require a DOM and clock adapter in the same
-package before a page can mount the behavior.
+unchanged. The [native adapter](../../tools/webkit/extension/behavior.blood)
+provides DOM and timer effects in the dedicated Linux WebKitGTK host.
 
 `title_feedback()` declares an input action on the local `title` field
 and a text output named `feedback`. Its default delay is 80 ms.
@@ -60,5 +60,7 @@ blood test --engine vm client/behavior_tests.blood
 blood test --engine native client/
 ```
 
-The adapters in these tests simulate two independent forms. Browser
-loading and actual event delivery require a separate host exercise.
+The [browser test](../../tools/webkit/README.md#exercise-two-local-title-behaviors)
+uses an input and a textarea in separate forms with the same target names.
+It also exercises observer cleanup when the owner disappears but its
+input stays on the page.
