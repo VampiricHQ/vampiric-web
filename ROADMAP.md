@@ -64,6 +64,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] L03 · Bounded, redacted failures with focused reruns
 - [x] S07 · Live native readers, reconnect recovery and ordinary browser refresh links
 - [x] G06 · Single-plan resources and typed scaffolds with private defaults
+- [x] G07 · Receipt-based removal with migration and dependency checks
 
 ## What to ship first
 

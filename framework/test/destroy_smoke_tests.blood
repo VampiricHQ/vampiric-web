@@ -1,0 +1,59 @@
+namespace vamp_test
+
+@timeout(ms: 1200000)
+test "destroy checks the remaining app and removes only a pending unchanged scaffold" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "destroy-smoke")?
+        let web = std.sys.Fs.resolve("web")?
+        let created = app_invoke(bin, temp.path(), ["new", "garden", "--local", web, "--json"])?
+        std.r#test.assert_eq(created.stdout, created.status, .Code(0))
+        let root = temp.join("garden")?
+        let routes = std.sys.Fs.read_text("$root/config/routes.blood")?
+        let migrations = std.sys.Fs.read_text("$root/db/migrations.blood")?
+        let initial = std.sys.Fs.read_text("$root/.vamp/generators/new.json")?
+        let generate: Vec<str> = ["generate", "scaffold", "Post", "title:str", "body:str", "published:bool=false", "--json"]
+        let remove: Vec<str> = ["destroy", "scaffold", "Post", "--json"]
+        let receipt = "$root/.vamp/generators/scaffold-post.json"
+        let view = "$root/app/views/posts.blood"
+        let made = app_invoke(bin, root, generate)?
+        std.r#test.assert_eq(made.stdout, made.status, .Code(0))
+        let original = std.sys.Fs.read_text(view)?
+        let dry = remove.clone()
+        dry.push("--dry-run")
+        let preview = app_invoke(bin, root, dry)?
+        std.r#test.assert_eq(preview.stdout, preview.status, .Code(0))
+        assert preview.stdout.contains("pending") && std.sys.Fs.exists(receipt)?
+        assert !std.sys.Fs.exists("$root/tmp")?
+        std.sys.write_text(view, "$original\n// Edited after generation\n")?
+        assert app_invoke(bin, root, remove)?.status == .Code(3)
+        assert std.sys.Fs.exists(receipt)? && std.sys.Fs.read_text(view)?.contains("Edited after generation")
+        std.sys.write_text(view, original)?
+        // This compiles with the generated model, but must block deletion of its type.
+        let dependency = "$root/app/models/reader.blood"
+        std.sys.write_text(dependency, "namespace garden\npriv fn reader_id(row: Post) -> i64 { row.id }\n")?
+        let blocked = app_invoke(bin, root, remove)?
+        assert blocked.status == .Code(3) && blocked.stdout.contains("remaining app")
+        assert std.sys.Fs.exists(receipt)? && std.sys.Fs.read_text(view)? == original
+        std.sys.Fs.remove(dependency)?
+        let removed = app_invoke(bin, root, remove)?
+        std.r#test.assert_eq(removed.stdout, removed.status, .Code(0))
+        assert !std.sys.Fs.exists(receipt)? && !std.sys.Fs.exists(view)?
+        assert !std.sys.Fs.exists("$root/app/models/post.blood")?
+        assert !std.sys.Fs.exists("$root/db/migrate/001_create_posts.blood")?
+        assert !std.sys.Fs.exists("$root/tmp/development.sqlite3")?
+        assert std.sys.Fs.read_text("$root/.vamp/generators/new.json")? == initial
+        assert std.sys.Fs.read_text("$root/config/routes.blood")? == routes
+        assert std.sys.Fs.read_text("$root/db/migrations.blood")? == migrations
+        assert app_invoke(bin, root, ["check", "--json"])?.status == .Code(0)
+        assert app_invoke(bin, root, generate)?.status == .Code(0)
+        assert app_invoke(bin, root, ["db", "prepare", "--json"])?.status == .Code(0)
+        let applied = app_invoke(bin, root, remove)?
+        assert applied.status == .Code(3) && applied.stdout.contains("pending")
+        assert std.sys.Fs.exists(receipt)? && std.sys.Fs.read_text(view)? == original
+        assert std.sys.Fs.exists("$root/db/migrate/001_create_posts.blood")?
+        assert std.sys.Fs.exists("$root/tmp/development.sqlite3")?
+    }
+}

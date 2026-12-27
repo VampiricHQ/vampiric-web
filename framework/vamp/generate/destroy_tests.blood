@@ -75,6 +75,27 @@ test "migration removal requires exactly the last pending version with the expec
     assert !pending_migration(applied, 1, "create_posts")
 }
 
+test "destroy selects a registered generator receipt and decodes normalized defaults once" {
+    let bad: Vec<Vec<str>> = [
+        ["destroy"], ["destroy", "app", "Garden"], ["destroy", "model", "../Post"],
+        ["destroy", "model", "Post", "title:str"], ["destroy", "model", "Post", "--force"],
+    ]
+    for args in bad { assert exit_code(immediate(args).status) == 2 }
+    assert dispatch(["destroy", "model", "Post", "--dry-run", "--json"]).action is .Destroy(_)
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/root")?
+        let spec = parse_resource(["Person", "--plural", "people", "title:str", "note:str=O'Brien $$5", "rank:i64=-2"])?
+        let batch = Batch { name: "generate model", resource: spec.clone(), proposals: model_files(spec, RenderContext { app: "garden" }) }
+        apply_plan("/root", prepare("/root", batch)?)?
+        let req = DestroyRequest { kind: "model", record: "Person", dry_run: true }
+        let original_batch = registered_batch("/root", "garden", req)?
+        assert receipt_for(batch) == receipt_for(original_batch)
+        assert inverse_batch("/root", original_batch)?.plan.edits.len() == 2
+        let wrong = DestroyRequest { kind: "model", record: "Post", dry_run: true }
+        assert (try registered_batch("/root", "garden", wrong)) is .Err(_)
+    }
+}
+
 test "another owner or a changed template version blocks the whole inverse" {
     provide { std.sys.MemFs } {
         let batch = reversible_example()?

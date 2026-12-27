@@ -104,3 +104,7 @@ For template maintenance, edit `templates/app/*.in` or its subdirectories and
 run `blood run tools/templates/main.blood` from the repository root. Add
 `-- --check` to detect a stale bundle. The packer takes both stylesheets
 from the journal so generated applications work without an asset build.
+
+## Reverse a generation
+
+Use `vamp destroy scaffold Post --dry-run --json` in an app before applying the same command without `--dry-run`. The CLI reconstructs the original generator output from its receipt, checks ownership and refuses changed files or shared registrations. It checks the remaining app in a temporary workspace before making any deletion. Only the newest migration can be removed and only while pending in the default development database. A preview leaves that database check for apply time. No rollback or SQL deletion occurs.
