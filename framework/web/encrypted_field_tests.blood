@@ -1,0 +1,42 @@
+namespace vamp_web
+
+/// This fake records exact context and never pretends to encrypt or authenticate bytes.
+priv layer FieldProtection.Recording: FieldProtection {
+    fn current_version() -> u64 { 7 }
+    fn seal(version: u64, context: str, value: [u8]) -> Vec<u8> fails { FieldError } {
+        if version != 7 || context != field_context("memberships/1/7", "note", 7)? || value.len() != 5 { fail .Unavailable }
+        [85, 52]
+    }
+    fn open(version: u64, context: str, sealed: [u8]) -> Vec<u8> fails { FieldError } {
+        if version != 7 || context != field_context("memberships/1/7", "note", 7)? || sealed != [85, 52] { fail .Rejected }
+        [100, 114, 97, 102, 116]
+    }
+}
+
+test "field values stay opaque until the caller supplies the same identity and purpose and explicitly reveals them" {
+    provide { FieldProtection.Recording } {
+        let field = encrypt_field("memberships/1/7", "note", "draft")?
+        assert field.version() == 7 && field.stored() == [85, 52]
+        assert field.redacted() == "[FILTERED]"
+        assert !field.redacted().contains("draft")
+        assert field.reveal("memberships/1/7", "note")? == "draft"
+        assert (try field.reveal("memberships/2/7", "note")) is .Err(.Rejected)
+        assert (try field.reveal("memberships/1/7", "other")) is .Err(.Rejected)
+        let changed = EncryptedField.restore(7, [85, 53])?
+        assert (try changed.reveal("memberships/1/7", "note")) is .Err(.Rejected)
+    }
+}
+
+test "no configured provider cannot read or write and invalid context is rejected before the provider" {
+    provide { FieldProtection.Disabled } {
+        assert (try encrypt_field("posts/7", "note", "draft")) is .Err(.Unavailable)
+        let saved = EncryptedField.restore(2, [1, 2])?
+        assert (try saved.reveal("posts/7", "note")) is .Err(.Unavailable)
+    }
+    assert (try EncryptedField.restore(0, [1])) is .Err(.Invalid)
+    assert (try EncryptedField.restore(2, [])) is .Err(.Invalid)
+    assert (try field_context("", "note", 1)) is .Err(.Invalid)
+    assert (try field_context("posts/7", " ", 1)) is .Err(.Invalid)
+    assert field_context("a/b", "c", 1)? != field_context("a", "b/c", 1)?
+    assert field_context("a/b", "c", 1)? != field_context("a/b", "c", 2)?
+}

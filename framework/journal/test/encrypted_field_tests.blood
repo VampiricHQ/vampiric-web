@@ -1,0 +1,84 @@
+namespace journal
+
+// Fixed test vectors for this database fixture only. Production must provide authenticated storage.
+priv layer ArchiveVectors: vamp_web.FieldProtection {
+    fn current_version() -> u64 { 3 }
+    fn seal(_version: u64, _context: str, value: [u8]) -> Vec<u8> fails { vamp_web.FieldError } {
+        if value == [111, 110, 101] { return [21] }
+        if value == [116, 119, 111] { return [22] }
+        fail .Rejected
+    }
+    fn open(version: u64, _context: str, sealed: [u8]) -> Vec<u8> fails { vamp_web.FieldError } {
+        if version != 3 { fail .Unavailable }
+        if sealed == [21] { return [111, 110, 101] }
+        if sealed == [22] { return [116, 119, 111] }
+        fail .Rejected
+    }
+}
+
+@derive(sql.Row)
+priv struct LegacyNote { id: i64, revision: i64, legacy: str }
+
+priv layer NoteArchive(conflict: bool, corrupt: bool): vamp_web.FieldArchive needs { sql.Db, vamp_web.FieldProtection } {
+    fn checkpoint() -> i64 fails { vamp_web.FieldError } {
+        sql"SELECT cursor FROM note_progress".scalar<i64>() ?? fail .Unavailable
+    }
+
+    fn pending(after: i64) -> Option<vamp_web.PendingField> fails { vamp_web.FieldError } {
+        let notes = sql"SELECT id, revision, legacy FROM old_notes WHERE id > $after ORDER BY id LIMIT 1".query_as<LegacyNote>() ?? fail .Unavailable
+        if notes.is_empty() { return .None }
+        let note = notes[0]
+        .Some(vamp_web.PendingField {
+            cursor: note.id, revision: note.revision, value: note.legacy.clone(), identity: "old_notes/${note.id}", purpose: "memo",
+        })
+    }
+
+    fn commit(previous: i64, row: vamp_web.PendingField, field: vamp_web.EncryptedField) fails { vamp_web.FieldError } {
+        if conflict {
+            let _ = sql"UPDATE old_notes SET revision = revision + 1 WHERE id = ${row.cursor}".exec() ?? fail .Unavailable
+        }
+        let encoded = if corrupt { "[21]" } else { std.json.encode(field.stored()) }
+        let version = "${field.version()}"
+        let _ = try { sql.tx_write(|mut tx: sql.Tx| -> i64 {
+            provide { sql.InTx(tx.id()) } {
+                let id = sql"UPDATE old_notes SET encrypted = $encoded, key_version = $version
+                    WHERE id = ${row.cursor} AND revision = ${row.revision} AND legacy = ${row.value}
+                    AND encrypted IS NULL AND key_version IS NULL RETURNING id".scalar<i64>()?
+                let saved = sql"SELECT encrypted FROM old_notes WHERE id = $id".scalar<str>()?
+                let saved_version = sql"SELECT key_version FROM old_notes WHERE id = $id".scalar<str>()?
+                let bytes = std.json.decode<Vec<u8>>(saved) ?? fail sql.Error.Usage
+                let restored = vamp_web.EncryptedField.restore(saved_version.parse_u64() ?? fail sql.Error.Usage, bytes) ?? fail sql.Error.Usage
+                row.verify(restored) ?? fail sql.Error.Usage
+                sql"UPDATE note_progress SET cursor = $id WHERE cursor = $previous RETURNING cursor".scalar<i64>()?
+            }
+        })? } catch { sql.Error.Usage => fail .Rejected, _ => fail .Conflict }
+    }
+}
+
+test "the database backfill verifies storage and advances its cursor only in a successful per-record transaction" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, ArchiveVectors } {
+        sql.exec_script("CREATE TABLE old_notes(id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, legacy TEXT NOT NULL);
+                         INSERT INTO old_notes VALUES (1,1,'one'), (2,1,'two');
+                         ALTER TABLE old_notes ADD COLUMN encrypted TEXT;
+                         ALTER TABLE old_notes ADD COLUMN key_version TEXT;
+                         CREATE TABLE note_progress(cursor INTEGER NOT NULL);
+                         INSERT INTO note_progress VALUES(0)")?
+        provide { NoteArchive(false, false) } {
+            assert vamp_web.protect_batch(1)?.checkpoint == 1
+        }
+        provide { NoteArchive(true, false) } {
+            assert (try vamp_web.protect_batch(2)) is .Err(.Conflict)
+        }
+        provide { NoteArchive(false, true) } {
+            assert (try vamp_web.protect_batch(2)) is .Err(.Rejected)
+        }
+        assert sql"SELECT cursor FROM note_progress".scalar<i64>()? == 1
+        assert sql"SELECT count(*) FROM old_notes WHERE encrypted IS NOT NULL".scalar<i64>()? == 1
+        assert sql"SELECT legacy FROM old_notes WHERE id = 2".scalar<str>()? == "two"
+        provide { NoteArchive(false, false) } {
+            let progress = vamp_web.protect_batch(2)?
+            assert progress.checkpoint == 2 && progress.applied == 1
+            assert vamp_web.protect_batch(2)?.applied == 0
+        }
+    }
+}
