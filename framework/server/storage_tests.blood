@@ -1,0 +1,187 @@
+namespace vamp_server
+
+priv fn install_blob_schema() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([
+        sql.Migration { version: 1, name: "queue", up: vamp_web.job_schema(false) },
+        sql.Migration { version: 2, name: "storage", up: vamp_web.storage_schema(false) },
+    ])?
+}
+
+priv fn sample_blob() -> vamp_web.Upload {
+    vamp_web.Upload { filename: "notes.txt", content_type: "text/plain", bytes: [102u8,105,114,115,116] }
+}
+
+priv layer StorageIdentities: vamp_web.Identities needs { vamp_web.Identities } {
+    fn active(actor: u64) -> bool { actor == 7 || actor == 8 }
+    ..
+}
+
+priv layer StorageSessions: vamp_web.Sessions needs { vamp_web.Sessions } {
+    fn actor(handle: str) -> Option<u64> fails { vamp_web.SessionError } {
+        if handle == "alice" { return .Some(7) }
+        if handle == "bob" { return .Some(8) }
+        .None
+    }
+    ..
+}
+
+priv layer StoragePolicy: vamp_web.AccessPolicy {
+    fn allows(actor: u64, owner: u64, operation: vamp_web.Access) -> bool {
+        actor == owner && operation == .Download
+    }
+}
+
+priv fn check_blob_lifecycle() needs { sql.Db, std.sys.Random, BlobStorage, vamp_web.Events }
+    fails { sql.Error, vamp_web.StorageIssue, vamp_web.JobIssue } {
+    install_blob_schema()?
+    let huge = std.text.repeat("x", vamp_web.MAX_UPLOAD_BYTES + 1)
+    let invalid = sample_blob()
+    invalid.bytes = std.bytes.of_str(huge)
+    let oversized = try {
+        let _ = stage_blob(invalid, 100)?
+        false
+    } catch {
+        vamp_web.StorageIssue.TooLarge => true,
+        _ => ?,
+    }
+    assert oversized && sql"SELECT COUNT(*) FROM vamp_blobs".scalar<i64>()? == 0
+    let first = stage_blob(sample_blob(), 100)?
+    assert (try BlobStorage.put(first.storage_key, huge)) is .Err(.TooLarge)
+    assert (try BlobStorage.put(first.storage_key, "overwritten")) is .Err(_)
+    let next = stage_blob(sample_blob(), 100)?
+    assert first.storage_key != next.storage_key && !first.storage_key.contains("notes")
+    assert BlobStorage.read(first.storage_key)? == [102u8,105,114,115,116]
+    let rejected = try sql.tx_write(|mut tx: sql.Tx| -> bool {
+        attach_blob(tx, first, 7, "avatar", false)?
+        fail sql.Error.Transaction
+    })
+    assert rejected is .Err(sql.Error.Transaction)
+    assert sql"SELECT COUNT(*) FROM vamp_attachments".scalar<i64>()? == 0
+    assert reclaim_blobs(129, 30)? == 0
+    sql.tx_write(|mut tx: sql.Tx| {
+        attach_blob(tx, first, 7, "avatar", false)?
+        attach_blob(tx, first, 8, "photos", true)?
+    })?
+    let conflict = try {
+        sql.tx_write(|mut tx: sql.Tx| { attach_blob(tx, next, 7, "avatar", false)? })?
+        false
+    } catch {
+        vamp_web.StorageIssue.Slot => true,
+        _ => ?,
+    }
+    assert conflict
+    provide { vamp_web.Sessions.Disabled, vamp_web.Identities.Disabled, StorageSessions, StorageIdentities, StoragePolicy } {
+        assert download_blob("", 7, first.id)? is .None
+        assert download_blob("bob", 7, first.id)? is .None
+        assert download_blob("alice", 7, first.id)? == .Some([102u8,105,114,115,116])
+        assert download_blob("bob", 8, first.id)? == .Some([102u8,105,114,115,116])
+        assert download_blob("alice", 7, next.id)? is .None
+    }
+    let _ = sql.tx_write(|mut tx: sql.Tx| -> vamp_web.PendingChanges {
+        let pending = vamp_web.PendingChanges {}
+        assert detach_blob(tx, 7, "avatar", first.id, mut pending)?
+        assert pending.topics.is_empty()
+        pending
+    })?
+    assert !purge_blob(first.id)?
+    let remove = sql.tx_write(|mut tx: sql.Tx| -> vamp_web.PendingChanges {
+        let pending = vamp_web.PendingChanges {}
+        assert detach_blob(tx, 8, "photos", first.id, mut pending)?
+        pending
+    })?
+    assert remove.topics == ["jobs:default"]
+    remove.dispatch()
+    let late = try {
+        sql.tx_write(|mut tx: sql.Tx| { attach_blob(tx, first, 7, "photos", true)? })?
+        false
+    } catch {
+        vamp_web.StorageIssue.Unavailable => true,
+        _ => ?,
+    }
+    assert late
+    assert reclaim_blobs(130, 30)? == 1
+    assert reclaim_blobs(131, 30)? == 0
+    assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE kind = 'PurgeBlob'".scalar<i64>()? == 2
+    assert purge_blob(first.id)? && purge_blob(first.id)?
+    assert (try BlobStorage.read(first.storage_key)) is .Err(_)
+    BlobStorage.remove(next.storage_key)?
+    assert purge_blob(next.id)?
+    assert sql"SELECT COUNT(*) FROM vamp_blobs".scalar<i64>()? == 0
+}
+
+test "private memory storage protects owners and serializes detach before idempotent purge" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled, BlobStorage.Memory } {
+        check_blob_lifecycle()?
+    }
+}
+
+test "private disk storage uses opaque exclusive keys with the same attachment contract" {
+    provide { std.sys.SystemFs, std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "private")?
+        defer temp.close_quiet()
+        provide { BlobStorage.Disk(temp.path()) } {
+            check_blob_lifecycle()?
+            assert (try BlobStorage.put("../untrusted", "x")) is .Err(.Key)
+            assert std.sys.Fs.list(temp.join("storage")?)?.is_empty()
+        }
+    }
+}
+
+priv layer FailedRemoval: BlobStorage needs { BlobStorage } {
+    fn remove(_key: str) fails { vamp_web.StorageIssue } { fail .Provider }
+    ..
+}
+
+test "provider retries preserve the tombstone and a new upload cannot reuse a purged ID" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled, BlobStorage.Memory } {
+        install_blob_schema()?
+        let item = stage_blob(sample_blob(), 1)?
+        assert reclaim_blobs(10, 2)? == 1
+        provide { FailedRemoval } {
+            let failed: Option<bool> = try purge_blob(item.id)
+            assert failed is .None
+        }
+        assert sql"SELECT COUNT(*) FROM vamp_blobs WHERE state = 'deleting'".scalar<i64>()? == 1
+        assert purge_blob(item.id)?
+        let replacement = stage_blob(sample_blob(), 12)?
+        assert replacement.id > item.id
+        assert purge_blob(item.id)?
+        assert BlobStorage.read(replacement.storage_key)?.len() == 5
+    }
+}
+
+/// Simulate an upload that resumes after the grace period. A separate connection
+/// attempts both reclamation and purge just before the provider creates the object.
+priv layer RacingUpload(path: str): BlobStorage needs { BlobStorage, std.sys.Clock, std.sys.Fs } {
+    fn put(key: str, bytes: [u8]) fails { vamp_web.StorageIssue } {
+        try {
+            provide { sql.sqlite.Open(path, busy_ms: 1), vamp_web.Events.Disabled } {
+                let reclaimed: Option<u64> = try reclaim_blobs(100, 10)
+                if reclaimed == .Some(1) {
+                    let id = sql"SELECT id FROM vamp_blobs WHERE state = 'deleting'".scalar<i64>()?
+                    let _ = purge_blob(id)?
+                }
+            }
+        } catch {
+            _ => fail vamp_web.StorageIssue.Provider,
+        }
+        BlobStorage.put(key, bytes)?
+    }
+    ..
+}
+
+test "a stalled writer holds its durable reservation until the provider finishes" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, BlobStorage.Memory, vamp_web.Events.Disabled } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "stalled-upload")?
+        defer temp.close_quiet()
+        let path = temp.join("objects.sqlite3")?
+        provide { sql.sqlite.Open(path, .{}) } {
+            install_blob_schema()?
+            let item = provide { RacingUpload(path), FailedRemoval } { stage_blob(sample_blob(), 1)? }
+            assert sql"SELECT COUNT(*) FROM vamp_blobs WHERE state = 'staged'".scalar<i64>()? == 1
+            assert BlobStorage.read(item.storage_key)?.len() == 5
+            assert reclaim_blobs(110, 10)? == 1 && purge_blob(item.id)?
+            assert (try BlobStorage.read(item.storage_key)) is .Err(_)
+        }
+    }
+}
