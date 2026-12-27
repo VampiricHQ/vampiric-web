@@ -1,0 +1,23 @@
+namespace vamp_server
+
+test "UTC preserves nanoseconds and named zones reject unsupported civil times" {
+    provide { std.sys.SystemFs } {
+        let instant = std.time.parse_rfc3339("2024-03-10T06:30:00.123456789Z")?
+        let utc = presentation_zone("UTC")?
+        assert utc.resolve(utc.civil(instant))? == instant
+        assert (try presentation_zone("../Toronto")) is .Err(.UnknownZone)
+        assert (try presentation_zone("Not/A_Time_Zone")) is .Err(.UnknownZone)
+        if std.sys.Fs.exists("/usr/share/zoneinfo/America/Toronto")? {
+            let toronto = presentation_zone("America/Toronto")?
+            let at = toronto.civil(instant)
+            assert at.time.hour == 1 && at.time.minute == 30
+            assert toronto.resolve(at)? == instant
+            let spring = std.time.utc(std.time.parse_rfc3339("2024-03-10T02:30:00Z")?)
+            let fall = std.time.utc(std.time.parse_rfc3339("2024-11-03T01:30:00Z")?)
+            assert (try toronto.resolve(spring)) is .Err(.Nonexistent)
+            assert (try toronto.resolve(fall)) is .Err(.Ambiguous)
+            let after = std.time.parse_rfc3339("2024-03-10T07:30:00Z")?
+            assert toronto.civil(after).time.hour == 3
+        }
+    }
+}

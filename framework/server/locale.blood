@@ -1,0 +1,29 @@
+namespace vamp_server
+
+@derive(Eq, Copy)
+pub enum CivilError { UnknownZone, Ambiguous, Nonexistent, Invalid }
+
+pub struct PresentationZone { zone: time.TimeZone }
+
+/// Load at configuration time. Never substitute the machine's local offset.
+pub fn presentation_zone(name: str) -> PresentationZone needs { std.sys.Fs } fails { CivilError } {
+    let zone = if name == "UTC" { time.TimeZone.utc() }
+        else { time.load_system(name) ?? fail CivilError.UnknownZone }
+    PresentationZone { zone }
+}
+
+pub fn PresentationZone.civil(zone: PresentationZone, instant: std.time.Timestamp) -> std.time.DateTime {
+    zone.zone.date_time_at(instant)
+}
+
+pub fn PresentationZone.resolve(zone: PresentationZone, local: std.time.DateTime) -> std.time.Timestamp
+    fails { CivilError } {
+    // Treat fields as a UTC coordinate only to get the nanosecond count, then apply the unique zone offset.
+    let coordinate = std.time.parse_rfc3339(std.time.format_datetime_utc(local)) ?? fail CivilError.Invalid
+    let offset = match zone.zone.resolve_civil(local) {
+        .Unique(info) => info.offset_secs.to_i64(),
+        .Ambiguous { .. } => fail .Ambiguous,
+        .Gap { .. } => fail .Nonexistent,
+    }
+    std.time.add(coordinate, std.time.seconds(-offset)) ?? fail CivilError.Invalid
+}
