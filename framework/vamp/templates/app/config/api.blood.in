@@ -1,0 +1,17 @@
+namespace __APP__
+
+priv fn app_api() -> vamp_web.ApiSchema fails { vamp_web.UnsupportedApi } {
+    let result = vamp_web.ApiSchema {}
+    for resource in registered_resources() {
+        let contract = resource.api ?? continue
+        let .Ok(schema) = contract else { fail vamp_web.UnsupportedApi {} }
+        for endpoint in schema.endpoints { result.endpoints.push(endpoint.clone()) }
+    }
+    result
+}
+
+priv fn dispatch_api() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let contract = app_api() ?? return report(1, "Unsupported API shape")?
+    std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(contract)}\n")?
+    0
+}

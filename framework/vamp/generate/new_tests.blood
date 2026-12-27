@@ -77,3 +77,31 @@ test "app vendoring omits the framework test member and preserves runtime depend
     assert vendor_manifest("$before}\n")? == "$before}\n"
     assert (try vendor_manifest("$before    // vamp:begin workspace tests\n}\n")) is .Err(_)
 }
+
+test "API apps carry a release marker and omit HTML, editor and asset boot" {
+    let .New(defaults) = dispatch(["new", "garden", "--api"]).action else { fail std.NotFound {} }
+    assert defaults.api && defaults.local == "web"
+    let .New(request) = dispatch(["new", "garden", "--api", "--local", "/source/web"]).action else { fail std.NotFound {} }
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        local_fixture()?
+        let files = app_sources("/work", request)?
+        let seen: Vec<str> = []
+        for prop in files {
+            let path = prop.path
+            assert !seen.contains(path)
+            seen.push(path.clone())
+            assert !path.contains("/assets/") && !path.starts_with("app/views/")
+            if path.starts_with("vendor/") || path.ends_with("_tests.blood") { continue }
+            assert !prop.content.contains("__APP__")
+            if path.ends_with(".blood") {
+                assert !prop.content.contains("html.") && !prop.content.contains("name: \"html\"")
+                assert !prop.content.contains("--editor") && !prop.content.contains("load_assets")
+            }
+            if path == "config/api_only.blood" { assert prop.content.contains("API_ONLY: bool = true") }
+        }
+        for path in ["config/api_only.blood", "test/boot_tests.blood", "db/migrations.blood", "config/routes.blood",
+                     "AGENTS.md", ".agents/skills/vamp-app/SKILL.md", "config/api.blood", "package.blood"] {
+            assert seen.contains(path)
+        }
+    }
+}

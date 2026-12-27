@@ -170,6 +170,11 @@ priv fn execute_inspect(req: InspectRequest) -> Reply needs { std.sys.Env, std.s
         }
         let build = build_app(app)?
         if !build.body.ok { return incomplete_context(app, req, move build) }
+        if req.name == "api schema" {
+            let cmd = tool_command(app.root, "${app.root}/${build.body.data.binary}", ["api", "schema"])
+            let child = ToolRunner.run(cmd)?
+            return schema_reply(child.status, child.stdout)
+        }
         let args: Vec<str> = ["metadata"]
         if req.route is .Some(query) {
             args.push("--route")

@@ -15,6 +15,7 @@ priv fn reader_endpoint(row: vamp_web.NamedRoute) -> Endpoint {
 priv struct ResourceRoutes {
     resource: vamp_web.ResourceInfo
     endpoints: Vec<Endpoint>
+    api: Option<std.Result<vamp_web.ApiSchema, vamp_web.UnsupportedApi>> = .None
 }
 
 priv struct Route {
@@ -103,6 +104,10 @@ priv fn register_routes(mut router: http.RouterBuilder, table: RouteTable) fails
     for i in 0..table.routes.len() {
         let row = table.routes[i]
         let id = (i + 1).to_u32()
+        if row.info.pattern.starts_with("/api/v1/") {
+            router.add(row.method, row.info.pattern, id, .{ max_body: .Some(vamp_web.MAX_API_BYTES) })?
+            continue
+        }
         if row.method == .Post {
             router.add(row.method, row.info.pattern, id, .{ max_body: .Some(vamp_web.MAX_FORM_BYTES) })?
         } else {

@@ -3,30 +3,32 @@ namespace vamp
 @derive(cli.Command)
 priv struct NewOptions {
     local: Option<str>
+    api: bool = false
     dry_run: bool = false
     @cli.Command(positional: true)
     names: Vec<str>
 }
 
-priv struct NewRequest { app: str, local: str, dry_run: bool }
+priv struct NewRequest { app: str, local: str, dry_run: bool, api: bool = false }
 
 priv fn new_command() -> Command {
-    let info = CommandInfo { path: "new", usage: "vamp new NAME --local WEB [--dry-run]",
-        description: "Stage and verify a local Blood application.", arguments: ["NAME", "--local WEB", "[--dry-run]"],
-        examples: ["vamp new journal --local /path/to/framework/web --dry-run --json"], mutating: true }
+    let info = CommandInfo { path: "new", usage: "vamp new NAME [--api] [--local WEB] [--dry-run]",
+        description: "Stage and verify a local Blood application.", arguments: ["NAME", "[--api]", "[--local WEB]", "[--dry-run]"],
+        examples: ["vamp new journal --local /path/to/framework/web --dry-run --json", "vamp new catalog --api"], mutating: true }
     Command { info, handler: .New }
 }
 
 priv fn parse_new(options: NewOptions) -> Action {
-    let .Some(local) = options.local else {
+    if options.local is .None && !options.api {
         return .Print(spec_error("new", "--local", "Supply the path to framework/web until a release is pinned"))
     }
     try {
         let app = parse_app_name(options.names)?
+        let local = options.local ?? "web"
         if local.is_empty() || app == "vamp_web" || app == "vamp_server" || app == "vamp" {
             return .Print(spec_error("new", app, "Use an app name distinct from the framework and a nonempty --local path"))
         }
-        .New(NewRequest { app, local: local.clone(), dry_run: options.dry_run })
+        .New(NewRequest { app, local: local.clone(), dry_run: options.dry_run, api: options.api })
     } catch {
         SpecError { argument, hint } => .Print(spec_error("new", argument, hint)),
     }
@@ -58,7 +60,7 @@ priv fn app_sources(parent: str, request: NewRequest) -> Vec<Proposal>
     if !valid_identifier(request.app) || inspect_path(parent, request.app, true)? {
         fail plan_problem(request.app, "Choose an absent snake_case app directory")
     }
-    let files = bundled_app(request.app)
+    let files = if request.api { bundled_api(request.app) } else { bundled_app(request.app) }
     let web = std.sys.Fs.resolve(request.local)?
     let framework = std.path.parent(web) ?? fail plan_problem("--local", "Expected the framework/web package directory")
     let source_dirs = [web.clone(), std.path.join(framework, "server")]

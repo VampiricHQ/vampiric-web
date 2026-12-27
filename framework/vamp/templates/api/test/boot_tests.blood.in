@@ -1,0 +1,30 @@
+namespace __APP__
+
+test "JSON mode excludes editor flags, views and asset boot" {
+    assert API_ONLY
+    let options = boot_options(["server", "--database", "tmp/site.db", "--port", "0"])?
+    assert options.port == 0
+    assert (try boot_options(["server", "--database", "tmp/site.db", "--editor"])) is .Err(_)
+    let info = app_metadata(.None)?
+    assert info.middleware[0].name == "request_id"
+    assert info.initializers.len() == 2 && info.initializers[1].name == "listener"
+    for entry in info.routes { assert !entry.editor }
+    let schema = app_api()?
+    for endpoint in schema.endpoints {
+        assert endpoint.method == "GET" && endpoint.path.starts_with("/api/v1/")
+    }
+}
+
+test "a fresh API only serves health probes and declared resources" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes()) } {
+        assert http.call(.Get, "/up").status == 200
+        if !migrations().is_empty() { assert http.call(.Get, "/ready").status == 503 }
+        assert sql.migrate(migrations())? == migrations().len()
+        assert sql.migrate(migrations())? == 0
+        assert http.call(.Get, "/ready").status == 200
+        for path in ["/editor/posts/new", "/assets/vamp.css", "/posts"] {
+            let response = http.call(.Get, path)
+            assert response.status == 404 && response.headers.contains("X-Request-ID:")
+        }
+    }
+}

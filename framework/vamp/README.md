@@ -244,3 +244,18 @@ A successful rebuild records replaced files as expired. Clean checks
 ownership and content before removing expired files. It leaves current
 assets, unrelated files and the original stylesheet alone. Run clean
 after older application instances and cached documents are retired.
+
+## Read-only API applications
+
+From the framework workspace, run `vamp new catalog --api` to vendor
+the local `web` and `server` packages. In another working directory, supply
+`--local /path/to/framework/web`. Add `--dry-run --json` to preview the files.
+
+An API app keeps the migrations, tasks, health probes, agent instructions
+and boot tests. It omits the direct HTML dependency, CSS, view directories
+and editor startup. Its declaration lives in `config/api_only.blood`.
+The framework still uses HTML internally for shared full-stack utilities.
+Use `vamp routes --json` for runtime routes and `vamp api schema` for the
+version 1 wire contract. The latter exports only declared API endpoints.
+Use `vamp api schema --json` to read the same object under `data.api`
+in a CLI envelope. Neither command needs a running app or a database.
