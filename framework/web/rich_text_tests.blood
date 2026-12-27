@@ -1,0 +1,64 @@
+namespace vamp_web
+
+priv fn sample_rich_text() -> RichDocument {
+    RichDocument { paragraphs: [
+        RichParagraph { spans: [
+            RichSpan { text: "<b>&" }, RichSpan { kind: "emphasis", text: "important" },
+            RichSpan { kind: "link", text: "source", href: "https://example.invalid/read?x=1&y=2" },
+        ] },
+        RichParagraph { spans: [RichSpan { kind: "attachment", text: "file", blob: 17 }] },
+    ] }
+}
+
+test "versioned rich documents reject nested markup and derive escaped HTML and plain text" {
+    let value = sample_rich_text()
+    assert parse_rich_text(encode_rich_text(value)?)? == value
+    let view = render_rich_text(value, [17])?
+    assert view.markup.as_str().contains("&lt;b&gt;&amp;")
+    assert view.markup.as_str().contains("<em>important</em>")
+    assert view.markup.as_str().contains("/attachments/17")
+    assert view.plain == "<b>&importantsource\nfile"
+    let denied = render_rich_text(value, [])?
+    assert !denied.markup.as_str().contains("/attachments/17") && !denied.plain.contains("file")
+    let nested = r#"{"version":1,"paragraphs":[{"spans":[{"kind":"text","text":"A","children":[]}]}]}"#
+    assert (try parse_rich_text(nested)) is .Err(.Document)
+    assert (try parse_rich_text("<b>raw</b>")) is .Err(.Document)
+    assert (try parse_rich_text(std.text.repeat(" ", 65537))) is .Err(.Size)
+    value.version = 2
+    assert (try encode_rich_text(value)) is .Err(.Version)
+}
+
+test "rich link schemes, serialized size, paragraph and span counts are bounded" {
+    let value = sample_rich_text()
+    for href in ["javascript:alert(1)", "data:text/html,hi", "//other.invalid", "http://example.invalid", "https://", "/\\bad"] {
+        value.paragraphs[0].spans[2].href = href.clone()
+        assert (try encode_rich_text(value)) is .Err(.Url)
+    }
+    value.paragraphs[0].spans[2].href = "/read/1"
+    let _ = encode_rich_text(value)?
+    value.paragraphs[0].spans[0].text = std.text.repeat("a", 65537)
+    assert (try encode_rich_text(value)) is .Err(.Size)
+    value = sample_rich_text()
+    for _ in 0..128 { value.paragraphs[0].spans.push(.{ text: "x" }) }
+    assert (try encode_rich_text(value)) is .Err(.Size)
+    value = sample_rich_text()
+    for _ in 0..65 { value.paragraphs.push(.{ spans: [RichSpan { text: "" }] }) }
+    assert (try encode_rich_text(value)) is .Err(.Size)
+}
+
+test "server editor round trips all controls and plain conversion is opt-in" {
+    let value = sample_rich_text()
+    let fields = rich_inputs(value, "body")?
+    assert edit_rich_text(value, "body", fields)? == value
+    let form = rich_form(value, "body", true)?
+    assert form.as_str().contains("body_0_0_text") && form.as_str().contains("&lt;b&gt;")
+    assert rich_form(value, "body", false)?.as_str().contains("body_convert")
+    fields.push(("body_action", "add_paragraph"))
+    assert edit_rich_text(value, "body", fields)?.paragraphs.len() == 3
+    fields.push(("body_action", "add_paragraph"))
+    assert (try edit_rich_text(value, "body", fields)) is .Err(.Document)
+    assert (try plain_edit(value, "Hello")) is .Err(.Conversion)
+    let plain = plain_edit(value, "Hello\r\n\r\nWorld", true)?
+    assert render_rich_text(plain, [])?.plain == "Hello\n\nWorld"
+    assert plain_edit(plain, "Hello\n\nWorld")? == plain
+}
