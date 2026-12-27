@@ -1,0 +1,11 @@
+priv fn visible_posts_scope(id: Option<i64>) -> sql.Query needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    sql.where_all([
+        sql"published = 1 AND (publish_at IS NULL OR publish_at <= $now)",
+        sql.opt(id, |key| sql.eq(sql.ident("id"), key)),
+    ])
+}
+
+priv fn schedule_post(id: i64, at: i64) -> Post needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE posts SET published = 1, publish_at = $at WHERE id = $id RETURNING id, title, body, published".returning_one<Post>()?
+}
