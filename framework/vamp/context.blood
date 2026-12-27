@@ -137,6 +137,19 @@ priv fn source_points(path: str, source: str, resource: vamp_web.ResourceInfo, r
     }
 }
 
+priv fn reader_context(root: str, plural: str, record: str, mut stamp: str) -> str needs { std.sys.Fs } {
+    let types = "shared/$plural.blood"
+    let dto = context_source(root, types) ?? return ""
+    let rule = context_source(root, "shared/public.blood") ?? return ""
+    let reader = context_source(root, "shared/reader.blood") ?? return ""
+    if !dto.contains("pub struct Public$record {") || !reader.contains("Vec<Public$record>") ||
+        !rule.contains("pub fn displayable(") { return "" }
+    let view = "clients/desktop/view.blood"
+    let ui = context_source(root, view) ?? return ""
+    for source in [dto, rule, reader, ui] { stamp.push(std.enc.hex_str(std.crypto.sha256(source))) }
+    "$types · shared/public.blood · $view"
+}
+
 priv fn detailed_context(app: Project, req: InspectRequest, index: vamp_web.Metadata, proof: SourceProof)
     -> Reply needs { std.sys.Fs } fails { Diagnostic } {
     let reply = inspect_reply(req, index)
@@ -178,6 +191,9 @@ priv fn detailed_context(app: Project, req: InspectRequest, index: vamp_web.Meta
     }
     let plural = resource.reader.strip_prefix("visible_") ?? ""
     if valid_identifier(plural) {
+        if reply.body.data.summary.is_empty() {
+            reply.body.data.summary = reader_context(app.root, plural, model_symbol(resource), mut stamp)
+        }
         if (try plural.strip_suffix("_engine")) is .Ok(slug) && valid_identifier(slug) && req.field is .None {
             let dir = "app/engines/$slug"
             let mount = "$dir/routes.blood"
