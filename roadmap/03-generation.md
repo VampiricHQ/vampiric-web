@@ -40,6 +40,8 @@ These are future checks. Run framework tests from `framework/`. Build the CLI th
 
 ## G03 Apply a plan safely and recognize reruns
 
+- [x] Verified [apply and recovery](../framework/vamp/generate/README.md#applying-changes) under competing native writers, interrupted work, injected failures, hand edits and repeated requests.
+
 **Requires** G02
 
 **Files** `framework/vamp/generate/apply.blood`, `framework/vamp/generate/receipts.blood`, `framework/vamp/generate/apply_tests.blood`

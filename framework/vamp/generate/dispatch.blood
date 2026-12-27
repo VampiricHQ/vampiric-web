@@ -27,9 +27,9 @@ priv fn execute_generation(root: str, available: Vec<Generator>, request: Genera
     let name = request.name
     try {
         let proposals = propose(available, name, request.args)?
-        if !request.dry_run { return spec_error(name, "", "Use --dry-run to preview changes") }
-        let state = snapshot(root, proposal_paths(proposals))?
-        plan_reply(name, make_plan(state, proposals))
+        let work = prepare(root, Batch { name: name.clone(), resource: parse_resource(request.args)?, proposals })?
+        if !request.dry_run && work.plan.errors.is_empty() { apply_plan(root, work)? }
+        plan_reply(name, work.plan)
     } catch {
         SpecError { argument, hint } => spec_error(name, argument, hint),
         Diagnostic { code, message, path, .. } => plan_reply(name, Plan { errors: [Diagnostic { code, message, path }] }),
