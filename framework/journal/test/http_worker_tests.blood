@@ -1,0 +1,48 @@
+namespace journal
+
+test "bounded SQLite owner accepts typed edits and returns committed records to separate callers" {
+    provide { TestDatabase, std.tasks.PoolTasks } {
+        let _ = sql.migrate(migrations())?
+        let queue = std.sync.Channel.new<StoreJob>(2)
+        defer queue.close_drain(drop_job)
+        scope {
+            let owner = fork { serve_store(queue) }
+            defer std.tasks.Task.join_ok(move owner)
+            defer queue.close()
+            provide { QueuedStore(queue) } {
+                let created = Store.query(.SavePost { id: .None, draft: Draft { title: "Snow", body: "White" } })?
+                assert created is .Post(row) && row.id == 1 && !row.published
+                let published = Store.query(.Publish(1))?
+                assert published is .Post(row) && row.published
+                let first = fork { try Store.query(.Posts(.Some(1))) }
+                let second = fork { try Store.query(.Pages(.None)) }
+                let posts = std.tasks.Task.join_ok(move first)
+                let pages = std.tasks.Task.join_ok(move second)
+                assert posts is .Ok(.Posts(rows)) && rows.len() == 1 && rows[0].body == "White"
+                assert pages is .Ok(.Pages(rows)) && rows.is_empty()
+            }
+            assert queue.len() == 0
+        }
+        assert visible_posts(.Some(1))?.len() == 1
+    }
+}
+
+test "saturated and stopped SQLite owners fail promptly with Busy" {
+    let queue = std.sync.Channel.new<StoreJob>(1)
+    defer queue.close_drain(drop_job)
+    let reply = std.sync.Channel.new<std.Result<Records, sql.Error>>(1)
+    defer reply.release()
+    let job = StoreJob { query: .Posts(.None), reply: reply.sink() }
+    match queue.try_send(move job) {
+        .Ok(_) => (),
+        .Err(.Full { item }) => drop_job(move item),
+        .Err(.Closed { item }) => drop_job(move item),
+    }
+    assert queue.len() == 1
+    provide { QueuedStore(queue) } {
+        assert (try Store.query(.Publish(1))) is .Err(.Busy)
+        queue.close()
+        assert (try Store.query(.Publish(1))) is .Err(.Busy)
+    }
+    assert queue.len() == 1
+}
