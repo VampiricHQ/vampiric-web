@@ -22,6 +22,15 @@ on the virtual display. Use the temporary host only for these fixtures.
 Normal applications have no WebKit dependency. Never point the host at
 a directory of third-party extensions.
 
+The [native builder](builder/main.blood) stages the extension in a fresh
+Blood workspace. It copies the declared private policies from
+`framework/client/` and changes only their namespace for native use.
+Edit each policy at its source. The builder excludes the client entry,
+client tests and server packages. The temporary directory is removed
+after each build. This keeps the browser adapter outside the Wasm bundle.
+The first command above also runs check, lint and native tests on the
+staged extension. Use it for changes to the adapter or shared policies.
+
 1. WebDriver navigates to a loopback page and sends real keyboard and
    button input. It reads the form, output and callback counter. The page
    contains no scripts. No driver command computes or writes feedback.

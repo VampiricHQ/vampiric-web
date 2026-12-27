@@ -1,0 +1,51 @@
+namespace vamp_webkit_build
+
+// Compile the same private policies as the portable client. The host keeps
+// its native FFI declarations. No Wasm entry point or client tests are copied.
+priv fn stage(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("$root/workspace.blood", """
+        Workspace {
+            members: ["extension"]
+            toolchain: "0.0.24"
+        }
+        """)?
+    let dest = "$root/extension"
+    std.sys.Fs.create_dir(dest)?
+    for file in std.sys.Fs.list("extension")? {
+        let name = file.name
+        if !name.ends_with(".blood") { continue }
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow("extension/$name", 262144)?
+        std.sys.Fs.write("$dest/$name", bytes.view_of().to_vec())?
+    }
+    for policy in ["visit"] {
+        let data = std.sys.Fs.read_regular_bounded_nofollow("../../framework/client/$policy.blood", 262144)?
+        let source = data.to_str() ?? fail std.sys.io(.Invalid, "invalid policy encoding")
+        let body = source.strip_prefix("namespace vamp_client\n") ?? fail std.sys.io(.Invalid, "wrong policy namespace")
+        std.sys.write_text("$dest/policy_$policy.blood", "namespace vamp_host_extension\n$body")?
+    }
+}
+
+priv fn compile(root: str, args: [str]) -> bool needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let cmd = std.sys.command("blood")
+    cmd.cwd = root.clone()
+    cmd.args = args.to_vec()
+    cmd.timeout_ns = 90_000_000_000
+    let out = std.sys.Process.run_status(cmd)?
+    if out.status == .Code(0) { return true }
+    std.sys.Stdio.write_err_bytes_no_sigpipe("${out.stdout}${out.stderr}")?
+    false
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 || !args[0].starts_with("/") || !args[0].ends_with(".so") {
+        std.sys.Stdio.write_err_bytes_no_sigpipe("Supply an absolute output path ending in .so\n")?
+        return 2
+    }
+    let temp = std.r#test.TempDir.new()?
+    defer temp.close_quiet()
+    stage(temp.path())?
+    if !compile(temp.path(), ["build", "vamp_host_extension.main", "--dev", "--frozen",
+                   "--emit", "cdylib", "-o", args[0].clone()])? { return 1 }
+    0
+}
