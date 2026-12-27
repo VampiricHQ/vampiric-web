@@ -1,0 +1,41 @@
+namespace agent_bench
+
+test "synthetic paired trials alternate order and expose no provider ranking" {
+    let plan = run_pairs("draft")?
+    assert plan.len() == 4
+    assert plan[0].job.policy == "ordinary" && plan[1].job.policy == "focused"
+    assert plan[2].job.policy == "focused" && plan[3].job.policy == "ordinary"
+    for row in plan {
+        assert row.job.synthetic && row.accepted && row.attempts == 2
+        assert row.trace == ["failed", "accepted"]
+    }
+    let build = run_pairs("resource")?
+    assert build[0].job.policy == "manual" && build[1].job.policy == "scaffold"
+}
+
+test "offline runs cannot introduce arbitrary models, credentials or mixed briefs" {
+    let job = sample("draft", "focused")
+    job.model = "unconfigured"
+    assert (try offline(job)) is .Err(_)
+    job = sample("draft", "scaffold")
+    assert (try offline(job)) is .Err(_)
+    job = sample("unregistered", "ordinary")
+    assert (try offline(job)) is .Err(_)
+    job = sample("draft", "ordinary")
+    job.synthetic = false
+    assert (try offline(job)) is .Err(_)
+    let trace = r#"{"job":{},"attempts":[],"prompt":"secret-sentinel"}"#
+    assert (try read_record(trace)) is .Err(_)
+}
+
+test "an imported row needs only reviewed counts and fixed controls" {
+    let job = sample("form", "ordinary")
+    job.synthetic = false
+    job.model = "local-test-model-v2"
+    job.machine = "cpu-fixture-1"
+    let log = Record { job, attempts: [attempt(false), attempt(true)] }
+    let measured = read_record(std.json.encode(log))?
+    assert measured.accepted && !measured.job.synthetic && measured.cost == .Some(240)
+    log.job.model = "sensitive\\ntext"
+    assert (try read_record(std.json.encode(log))) is .Err(_)
+}

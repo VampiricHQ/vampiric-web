@@ -1,0 +1,39 @@
+namespace agent_bench
+
+priv const STARTER: str = "4ff852e8123bdfc3f1c08018b017695c576762cd"
+
+priv fn sample(task: str, policy: str) -> Job {
+    Job { task: task.clone(), policy: policy.clone(), starter: STARTER, model: "synthetic-v1", effort: "fixed",
+        machine: "offline", budget: 10_000, timeout_ms: 60_000, synthetic: true }
+}
+
+@derive(std.Json)
+priv struct Summary { kind: str, task: str, brief: str, runs: Vec<ResultRow>, groups: Vec<Totals> }
+
+priv fn synthetic(task: str) -> str fails { Unmatched } {
+    let rows = run_pairs(task)?
+    let first = aggregate([rows[0].clone(), rows[3].clone()])?
+    let second = aggregate([rows[1].clone(), rows[2].clone()])?
+    std.json.encode(Summary { kind: "synthetic-replay", task: task.clone(), brief: "tasks/$task.md", runs: rows, groups: [first, second] })
+}
+
+priv fn execute(args: Vec<str>) -> str needs { std.sys.Fs } fails { Unmatched } {
+    if args.is_empty() { return synthetic("draft")? }
+    if args.len() != 2 { fail Unmatched {} }
+    if args[0] == "--task" { return synthetic(args[1])? }
+    if args[0] != "--record" { fail Unmatched {} }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(args[1], 262144) ?? fail Unmatched {}
+    let text = raw.to_str() ?? fail Unmatched {}
+    let row = read_record(text)?
+    let group = aggregate([row.clone()])?
+    std.json.encode(Summary { kind: "local-unverified-record", task: row.job.task.clone(), brief: "tasks/${row.job.task}.md", runs: [row], groups: [group] })
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let .Ok(response) = try execute(std.os.args()) else {
+        std.sys.Stdio.write_err_bytes_no_sigpipe("Use --task draft|rename|form|resource or --record PATH with reviewed counts.\n")?
+        return 2
+    }
+    std.sys.Stdio.write_out_no_sigpipe("$response\n")?
+    0
+}
