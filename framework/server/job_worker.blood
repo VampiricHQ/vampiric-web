@@ -38,12 +38,13 @@ pub fn claim_job(queue: str, now: i64, policy: vamp_web.WorkerPolicy = .{}) -> O
     let expiry = now + policy.lease_seconds
     let limit = policy.attempts
     let claimed = sql.tx_write(|mut tx: sql.Tx| -> Option<ClaimedJob> {
-        // Count a crash on the final delivery even when the handler never acknowledges it.
-        let _ = tx.exec(sql"UPDATE vamp_jobs SET state = 'parked', last_error_code = 'lease_expired',
+        // A lower budget also applies to previously queued retries. Leave live claims alone.
+        let _ = tx.exec(sql"UPDATE vamp_jobs SET state = 'parked',
+            last_error_code = CASE WHEN state = 'running' THEN 'lease_expired' ELSE 'attempts_exhausted' END,
             lease_token = NULL, lease_expires_at = NULL
-            WHERE id IN (SELECT id FROM vamp_jobs WHERE queue = $queue AND state = 'running'
-                AND lease_expires_at <= $now AND attempts >= $limit ORDER BY lease_expires_at, id LIMIT 64)
-            AND state = 'running' AND lease_expires_at <= $now AND attempts >= $limit")?
+            WHERE id IN (SELECT id FROM vamp_jobs WHERE queue = $queue AND attempts >= $limit
+                AND (state = 'ready' OR (state = 'running' AND lease_expires_at <= $now)) ORDER BY id LIMIT 64)
+            AND attempts >= $limit AND (state = 'ready' OR (state = 'running' AND lease_expires_at <= $now))")?
         tx.returning_opt<ClaimedJob>(sql"UPDATE vamp_jobs SET state = 'running', attempts = attempts + 1,
             lease_token = $token, lease_expires_at = $expiry
             WHERE id = (SELECT id FROM vamp_jobs WHERE queue = $queue AND attempts < $limit AND

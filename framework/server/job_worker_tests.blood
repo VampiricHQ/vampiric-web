@@ -97,3 +97,18 @@ test "queue lists cap history at fifty newest metadata rows and omit all argumen
         assert !encoded.contains("private") && !encoded.contains("420000") && !encoded.contains("lease_token")
     }
 }
+
+test "lowering a worker's budget parks a retry that would otherwise remain ready forever" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+        install_test_jobs()?
+        let id = enqueue(test_job_kinds(), test_job())?
+        let first = claim_job("default", 100)? ?? fail sql.Error.NotFound
+        assert finish_job(first, .Retry, 101)?
+        assert claim_job("default", 106, attempts: 1)? is .None
+        let rows = list_jobs("default")?
+        assert rows[0].state == "parked" && rows[0].last_error_code == .Some("attempts_exhausted")
+        assert retry_job(id, 107)?
+        let reset = claim_job("default", 107, attempts: 1)? ?? fail sql.Error.NotFound
+        assert reset.id == id && reset.attempts == 1
+    }
+}
