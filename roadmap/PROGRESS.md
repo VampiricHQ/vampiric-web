@@ -2,6 +2,16 @@
 
 The [verified checklist](../ROADMAP.md#verified-work) tracks complete tasks. The dated entries here record intermediate work too. To pick up one task, run `blood run tools/roadmap/main.blood -- --next` at the repository root, then replace `--next` with the chosen ID. Run the listed evidence checks from their package directories.
 
+## December 27, 2026 · Native targets moved out of the roadmap
+
+N01–N04 were removed from the active roadmap at the maintainer's direction
+and documented as an exploratory idea in [IDEAS.md](../IDEAS.md). The earlier
+exploratory code (target probes, cross-arch Linux bundles, the desktop Blood
+UI reader and experimental mobile surfaces) stays in the tree, but native
+clients and per-target server bundles are not roadmap commitments. iOS
+testing still requires a macOS host and remains to be completed. The dated
+entries below are historical notes from when N01–N04 were active.
+
 ## December 27, 2026 · Concurrent agent queries
 
 The [second editor trial](../bench/agents/tasks/interactive-journal/AGENT_TRIAL.md#december-27-follow-up-on-concurrent-reads)
@@ -316,7 +326,7 @@ The stack through PR 196 includes fixes for generator ownership, schema readines
 ### Known coverage limits
 
 - [H03](../framework/probes/wasm/README.md#chromium-host-probe) recorded a browser loader rejection. Ordinary forms and standalone Wasm ran. A downloaded module does not establish event handling. Tasks depending on DOM access stay open.
-- [Native targets](12-native.md) need execution evidence for each target. A successful Linux build does not establish another OS, CPU, desktop window or mobile platform.
+- [Native targets](../IDEAS.md) moved out of the roadmap and are recorded as an idea with their remaining host and execution gaps (including iOS testing still to be completed). A successful Linux build does not establish another OS, CPU, desktop window or mobile platform.
 - [P06](08-delivery.md#p06-rehearse-restart-and-rollback-locally) needs the entire local sequence, including a failed candidate, refusal of an incompatible schema and a fresh restore. Keep the test offline and disposable.
 
 ## December 26, 2026 · distribution and local checks
