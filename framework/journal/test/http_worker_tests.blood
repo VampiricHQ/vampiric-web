@@ -46,3 +46,22 @@ test "saturated and stopped SQLite owners fail promptly with Busy" {
     }
     assert queue.len() == 1
 }
+
+priv layer BusyStore: Store {
+    fn query(move _op: Query) -> Records fails { sql.Error } { fail sql.Error.Busy }
+}
+
+test "database contention gets a retry delay on readers and writes" {
+    provide { BusyStore } {
+        let list = posts_index(.None)
+        assert list.status == 503 && list.headers.contains("Retry-After: 1")
+        assert posts_show("42", .None, false).status == 503
+        assert pages_index().status == 503
+        assert pages_show("1").status == 503
+        assert posts_transition(POSTS_PUBLISH, 42).status == 503
+        assert pages_archive(1).status == 503
+        assert record_failure(.Timeout).status == 503
+        assert record_failure(.NotFound).status == 404
+        assert record_failure(.Internal).status == 500
+    }
+}

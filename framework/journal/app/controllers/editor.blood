@@ -1,10 +1,19 @@
 namespace journal
 
-priv fn record_failure(err: sql.Error) -> http.Response {
-    if err is .NotFound { error_page(404) } else { error_page(500) }
+// A collection query represents a missing row with an empty result.
+// An adapter-level NotFound here can indicate a missing table.
+priv fn read_failure(err: sql.Error) -> http.Response {
+    if err is .Busy || err is .Timeout {
+        return http.Response.status(503).with_header("Retry-After", "1")
+    }
+    error_page(500)
 }
 
-priv fn editor_request(req: http.Request, local: LocalEditor) -> http.Response needs { sql.Db, std.sys.Clock } {
+priv fn record_failure(err: sql.Error) -> http.Response {
+    if err is .NotFound { error_page(404) } else { read_failure(err) }
+}
+
+priv fn editor_request(req: http.Request, local: LocalEditor) -> http.Response needs { Store } {
     if (req.header("Host") ?? "") != local.host { return http.Response.status(403) }
     let hint = req.header("Vamp-Frame")
     if req.route_id == POSTS_NEW {
