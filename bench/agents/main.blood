@@ -21,6 +21,7 @@ priv fn execute(args: Vec<str>) -> str needs { std.sys.Fs } fails { Unmatched } 
     if args.is_empty() { return synthetic("draft")? }
     if args.len() != 2 { fail Unmatched {} }
     if args[0] == "--task" { return synthetic(args[1])? }
+    if args[0] == "--study" { return std.json.encode(study(args[1])?) }
     if args[0] != "--record" && args[0] != "--records" { fail Unmatched {} }
     let raw = std.sys.Fs.read_regular_bounded_nofollow(args[1], 262144) ?? fail Unmatched {}
     let text = raw.to_str() ?? fail Unmatched {}
@@ -32,7 +33,7 @@ priv fn execute(args: Vec<str>) -> str needs { std.sys.Fs } fails { Unmatched } 
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let .Ok(response) = try execute(std.os.args()) else {
-        std.sys.Stdio.write_err_bytes_no_sigpipe("Use --task draft|rename|form|resource or --record PATH or --records PATH with reviewed counts.\n")?
+        std.sys.Stdio.write_err_bytes_no_sigpipe("Use --task draft|rename|form|resource, --study draft|rename|form, --record PATH or --records PATH with reviewed counts.\n")?
         return 2
     }
     std.sys.Stdio.write_out_no_sigpipe("$response\n")?
