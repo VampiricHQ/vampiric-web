@@ -63,6 +63,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] [H06 · Journal reader visits and revalidated history in the dedicated WebKitGTK host](roadmap/11-interactivity.md#h06-make-same-origin-page-visits-feel-instant)
 - [x] [H07 · In-place Post editing, validation and manual recovery in WebKitGTK](roadmap/11-interactivity.md#h07-edit-in-place-and-preserve-rejected-input)
 - [x] [H09 · Typed title behavior with per-form Wasm hints and listener cleanup in WebKitGTK](roadmap/11-interactivity.md#h09-attach-typed-blood-behaviors-to-existing-markup)
+- [x] [H10 · Generate, explain, check and package registered Blood behaviors with vamp](roadmap/11-interactivity.md#h10-generate-a-behavior-and-expose-its-wiring-to-agents)
 - [x] G04 · Independent apps from vamp new with local packages and a default skill
 - [x] S04 · Verified multicore HTTP execution, admission and overload
 - [x] S05 · Public invalidations after the outer transaction commits

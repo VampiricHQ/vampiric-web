@@ -1,0 +1,83 @@
+namespace vamp_test
+
+priv fn behavior_module(bin: str, root: str, answer: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let assets = "$root/public/assets"
+    let _ = scaffold_ok(bin, root, ["assets", "build", "--wasm", "--json"])?
+    let manifest = std.json.decode<PublishedAssets>(std.sys.Fs.read_text("$assets/manifest.json")?)?
+    let module = published_module(assets, manifest, manifest.entries[0])?
+    let path = "$assets/${module.file}"
+    // Wasmtime starts a fresh instance per command. Only the empty slice
+    // can be passed without allocating a buffer in that same instance.
+    assert wasm_invoke(path, "vamp_title_utf8_v1", ["0", "0"])? == answer
+    let description = wasm_command("wasm-objdump", ["-x", path.clone()])?
+    assert !description.contains("Import[") && description.contains("Export[7]:")
+    module.file.clone()
+}
+
+// H01 is an explicit app decision. A generated hint alone must stay inert.
+priv fn bind_title_rule(root: str)
+    needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    copy_workspace_sources("journal_rules", "$root/journal_rules")?
+    let workspace = "$root/workspace.blood"
+    let members = std.sys.Fs.read_text(workspace)?
+    std.sys.write_text(workspace, members.replace("members: [", "members: [\"journal_rules\", "))?
+    let manifest = "$root/package.blood"
+    let package = std.sys.Fs.read_text(manifest)?
+    std.sys.write_text(manifest, package.replace("deps: [", "deps: [Dep { name: \"journal_rules\", caps: [] },"))?
+    let path = "$root/app/behaviors/title_feedback.blood"
+    let source = std.sys.Fs.read_text(path)?
+    let original = "fn title_feedback_hint(_value: str) -> bool { false }"
+    let opted_in = "fn title_feedback_hint(value: str) -> bool { journal_rules.check_title(value) is .Blank }"
+    assert source.count(original) == 1
+    std.sys.write_text(path, source.replace(original, opted_in))?
+}
+
+@timeout(ms: 1_200_000)
+test "Wasm packages the registered app rules without unrelated application code or a second title ABI" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        if std.sys.Env.var("VAMP_TEST_WASM") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_WASM=1 to build a generated behavior in Wasmtime")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "behavior-assets-cli")?
+        let root = temp.join("mini_press")?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "mini_press", "--local", web.clone()])?
+        let _ = scaffold_ok(bin, root, ["generate", "scaffold", "Post", "title:str", "body:str"])?
+        let _ = scaffold_ok(bin, root, ["generate", "behavior", "TitleFeedback", "--resource", "Post"])?
+        let inert = behavior_module(bin, root, "0")?
+        bind_title_rule(root)?
+        let enabled = behavior_module(bin, root, "1")?
+        assert enabled != inert
+        let _ = scaffold_ok(bin, root, ["generate", "scaffold", "Page", "title:str", "body:str"])?
+        let _ = scaffold_ok(bin, root, ["generate", "behavior", "PageHint", "--resource", "Page"])?
+        let both = behavior_module(bin, root, "1")?
+        let ignored = "$root/app/behaviors/not_registered.blood"
+        let bad = "priv fn broken() { server_only_marker() }"
+        std.sys.write_text(ignored, "namespace mini_press\n$bad\n")?
+        assert behavior_module(bin, root, "1")? == both
+        let second = "$root/app/behaviors/page_hint.blood"
+        let source = std.sys.Fs.read_text(second)?
+        std.sys.write_text(second, "$source\n$bad\n")?
+        let path = "$root/public/assets/manifest.json"
+        let before = std.sys.Fs.read_text(path)?
+        let command: Vec<str> = ["assets", "build", "--wasm", "--json"]
+        let failure = app_invoke(bin, root, command)?
+        assert failure.status == .Code(1) && failure.stdout.contains("VAMP_WASM_BUILD")
+        assert !failure.stdout.contains(root) && !failure.stdout.contains("server_only_marker")
+        assert std.sys.Fs.read_text(path)? == before
+        std.sys.write_text(second, source)?
+        let registry = "$root/config/behaviors.blood"
+        let config = std.sys.Fs.read_text(registry)?
+        let unknown = config.replace("page_hint_behavior()", "unknown_behavior()")
+        assert config != unknown
+        std.sys.write_text(registry, unknown)?
+        let rejected = app_invoke(bin, root, command)?
+        assert rejected.status == .Code(1) && rejected.stdout.contains("VAMP_BEHAVIOR_BINDING")
+        assert std.sys.Fs.read_text(path)? == before
+    }
+}

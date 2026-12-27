@@ -1,7 +1,7 @@
 namespace vamp
 
-// Only these two capability-free manifests participate in the v1 build.
-// Never give the compiler the parent workspace's grants or dependency graph.
+// A hand-written H05 client uses these exact capability-free manifests.
+// A generated app gets the same ABI with a fresh isolated package below.
 priv const CLIENT_PACKAGE: str = """
     Package {
         name: "vamp_client"
@@ -27,23 +27,32 @@ priv fn client_source_error(path: str) -> Diagnostic {
         hint: .Some("Check $path against the pinned client example.") }
 }
 
-priv fn prepare_client(workspace: str, stage: str) needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
+priv fn wasm_members(workspace: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
     let config = "workspace.blood"
     if !inspect_path(workspace, config, false)? { fail client_source_error(config) }
     let text = manifest_text("$workspace/$config")?
-    let members = std.json.decode<Vec<str>>(manifest_field(text, config, "members")?) ?? []
+    std.json.decode<Vec<str>>(manifest_field(text, config, "members")?) ?? fail client_source_error(config)
+}
+
+priv fn stage_wasm_member(workspace: str, stage: str, member: str)
+    needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
+    let package = "$member/package.blood"
+    let expected = if member == "client" { CLIENT_PACKAGE } else { RULES_PACKAGE }
+    if !inspect_path(workspace, package, false)? ||
+       manifest_text("$workspace/$package")?.trim() != expected.trim() { fail client_source_error(package) }
+    let source = if member == "client" { "client/main.blood" } else { "journal_rules/title.blood" }
+    if !inspect_path(workspace, source, false)? { fail client_source_error(source) }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$workspace/$source", vamp_web.MAX_ASSET_BYTES)?
+    std.sys.Fs.create_dir("$stage/$member")?
+    exclusive("$stage/$package", expected)?
+    exclusive("$stage/$source", bytes.to_str() ?? fail client_source_error(source))?
+}
+
+priv fn prepare_client(workspace: str, stage: str) needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
+    let members = wasm_members(workspace)?
     for member in ["client", "journal_rules"] {
-        if !members.contains(member) { fail client_source_error(config) }
-        let package = "$member/package.blood"
-        let expected = if member == "client" { CLIENT_PACKAGE } else { RULES_PACKAGE }
-        if !inspect_path(workspace, package, false)? ||
-           manifest_text("$workspace/$package")?.trim() != expected.trim() { fail client_source_error(package) }
-        let source = if member == "client" { "client/main.blood" } else { "journal_rules/title.blood" }
-        if !inspect_path(workspace, source, false)? { fail client_source_error(source) }
-        let bytes = std.sys.Fs.read_regular_bounded_nofollow("$workspace/$source", vamp_web.MAX_ASSET_BYTES)?
-        std.sys.Fs.create_dir("$stage/$member")?
-        exclusive("$stage/$package", expected)?
-        exclusive("$stage/$source", bytes.to_str() ?? fail client_source_error(source))?
+        if !members.contains(member) { fail client_source_error("workspace.blood") }
+        stage_wasm_member(workspace, stage, member)?
     }
     exclusive("$stage/workspace.blood", """
         Workspace {
@@ -51,6 +60,82 @@ priv fn prepare_client(workspace: str, stage: str) needs { std.sys.Fs } fails { 
             toolchain: "$VAMP_BLOOD"
         }
         """)?
+}
+
+// The host owns DOM identity and timers. One invocation borrows a single
+// connected input. Only TitleFeedback may answer the fixed v1 title call.
+priv fn registered_entry(name: str, names: Vec<str>) -> str {
+    let title = names.contains("title_feedback")
+    let input = if title { "value" } else { "_value" }
+    let dispatch = if title {
+        """
+        let mount = TitleFeedbackMount {}
+            if !title_feedback_connect(mut mount, 1) { return 0 }
+            let hint = title_feedback_input(mount, 1, value)
+            let ended = title_feedback_disconnect(mut mount, 1)
+            if ended && hint == .Some(true) { 1 } else { 0 }
+        """
+    } else { "0" }
+    """
+        namespace $name
+
+        @export("vamp_client_abi_v1")
+        pub fn main() -> u32 {
+            let entries = registered_behaviors()
+            let names: Vec<str> = ${std.json.encode(names)}
+            if entries.len() != names.len() { return 0 }
+            for i in 0..entries.len() {
+                if entries[i].name != names[i] { return 0 }
+            }
+            1
+        }
+
+        @export("vamp_title_utf8_v1")
+        pub fn title_utf8(data: [u8]) -> u32 {
+            if data.len() > 1024 { return 4 }
+            let $input = std.bytes.to_str(data) ?? return 3
+            $dispatch
+        }
+        """
+}
+
+// Keep the validated app namespace so the original declarations compile
+// unmodified. Never copy the host manifest, its grants, server or views.
+priv fn stage_registered_client(app: Project, stage: str, bindings: [BehaviorInfo])
+    needs { std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
+    let rules = wasm_members(app.workspace)?.contains("journal_rules")
+    let members: Vec<str> = ["client"]
+    if rules {
+        stage_wasm_member(app.workspace, stage, "journal_rules")?
+        members.push("journal_rules")
+    }
+    let deps = if rules { "Dep { name: \"journal_rules\", caps: [] }" } else { "" }
+    std.sys.Fs.create_dir("$stage/client")?
+    exclusive("$stage/workspace.blood", """
+        Workspace {
+            members: ${std.json.encode(members)}
+            toolchain: "$VAMP_BLOOD"
+        }
+        """)?
+    exclusive("$stage/client/package.blood", """
+        Package {
+            name: "${app.name}"
+            entry: "${app.name}.main"
+            version: "0.0.1"
+            caps: []
+            ffi: Ffi { symbols: ["vamp_client_abi_v1", "vamp_title_utf8_v1"] }
+            deps: [$deps]
+        }
+        """)?
+    let registry = context_source(app.root, BEHAVIOR_CONFIG) ?? fail client_source_error(BEHAVIOR_CONFIG)
+    exclusive("$stage/client/registry.blood", registry)?
+    let names: Vec<str> = []
+    for item in bindings {
+        let source = context_source(app.root, item.declaration) ?? fail client_source_error(item.declaration)
+        exclusive("$stage/client/binding_${item.name}.blood", source)?
+        names.push(item.name.clone())
+    }
+    exclusive("$stage/client/main.blood", registered_entry(app.name, names))?
 }
 
 priv fn client_command(cwd: str, program: str, move args: Vec<str>) -> std.sys.Command needs { std.sys.Env } {
@@ -77,15 +162,30 @@ priv fn compile_client(app: Project) -> std.bytes.Bytes
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let stage = temp.path()
-        prepare_client(app.workspace, stage)?
+        let bindings = behavior_bindings(app.root)?
+        let entry = if bindings.is_empty() {
+            prepare_client(app.workspace, stage)?
+            "vamp_client.main"
+        } else {
+            stage_registered_client(app, stage, bindings)?
+            app.entry.clone()
+        }
         let path = temp.join(vamp_web.CLIENT_ASSET)?
         let build = client_command(stage, "blood", [
-            "--json", "build", "vamp_client.main", "--frozen", "--target", "wasm32-unknown",
+            "--json", "build", entry, "--frozen", "--target", "wasm32-unknown",
             "--emit", "cdylib", "-o", path.clone(),
         ])
-        if ToolRunner.run(build)?.status != 0 {
+        // Check all registered sources, including actions the v1 host does
+        // not dispatch. Unreachable definitions cannot borrow server code.
+        let check = client_command(stage, "blood", ["--json", "check", "--frozen"])
+        if (!bindings.is_empty() && ToolRunner.run(check)?.status != 0) || ToolRunner.run(build)?.status != 0 {
+            let hint = if bindings.is_empty() {
+                "Run vamp doctor --browser and check client/main.blood and journal_rules/title.blood."
+            } else {
+                "Run vamp check. Keep config/behaviors.blood and its registered rules portable and capability-free."
+            }
             fail Diagnostic { code: "VAMP_WASM_BUILD", message: "Blood could not compile the isolated client.",
-                hint: .Some("Run vamp doctor --browser and check client/main.blood and journal_rules/title.blood.") }
+                hint: .Some(hint) }
         }
         let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, vamp_web.MAX_ASSET_BYTES)?
         if ToolRunner.run(client_command(stage, "wasm-validate", [path.clone()]))?.status != 0 {
