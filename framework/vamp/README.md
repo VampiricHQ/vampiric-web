@@ -152,6 +152,27 @@ The command validates labels and dependencies before opening a new disposable SQ
 
 The command removes its database on exit. It takes no database or environment overrides. It leaves both development and ordinary test data alone. Use `vamp db seed` for persistent sample rows in a prepared database.
 
+## Cache public HTML fragments
+
+Night Journal caches only the HTML it can show an anonymous reader. Each request repeats the visibility query first. The cache key covers the application, environment, generation, locale, full page or frame, template revision, target, page offset, selected records and stylesheet URL. The public list and detail page never share entries with the editor. Forms, editor links, cookies and tokens stay out of the cache.
+
+Run these commands from `framework/journal/` with the local `vamp` binary on PATH.
+
+```sh
+vamp db prepare
+vamp cache clear --json
+vamp db prepare --environment test
+vamp cache clear --environment test
+```
+
+The SQLite command switches the app and environment to a new generation in one statement. Its first result is generation 2. Requests in another namespace keep their keys. A clear leaves previous entries unreachable until bounded cleanup removes them. The command refuses unknown environments and custom database paths. Install the [migration](../journal/db/migrate/004_create_fragment_cache.blood) before using it. A missing database stays absent.
+
+For another public projection, start with [the Journal reader](../journal/app/controllers/public_cache.blood) and [its database operations](../journal/config/cache.blood). Capture a key after permission and publication checks. Include every contributing version and bump the template revision when the view changes. Pass the next scheduled visibility change as `FragmentLifetime.transition_ms` in Unix milliseconds. Supply a shorter TTL when needed. Skip caching when a dependency is unknown. Use the original lookup slot for a late fill. Render normally when a read or write fails.
+
+Journal advances list and detail revisions in the same transaction as a public change. After commit it sends the event and evicts older revisions. An interrupted eviction leaves stale keys inaccessible. The SQLite owner serves worker requests through its bounded queue. PostgreSQL uses the same migration. Each fill stores at most 256 KiB and reclaims at most 16 expired rows.
+
+Use `MemoryFragments` with explicit clock ticks for deterministic tests. See [the cache contract](../web/cache_tests.blood) for get, put, fetch, delete and expiry and [the integration tests](../journal/test/cache_tests.blood) for visibility, rollback and shared workers.
+
 ## Verify and reproduce a SQLite schema
 
 From a migrated app, run `vamp db verify --json` and `vamp db schema dump`.

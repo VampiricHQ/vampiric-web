@@ -139,7 +139,7 @@ Build one card at a time. Paths start at the repository root. Run `vamp` example
 
 ## B10 Cache public fragments across workers
 
-**In progress** · [Public fragment keys and expiry](../framework/web/cache_tests.blood) are covered in memory, including a shortened visibility window. Shared storage, invalidation and the clear command are next.
+- [x] [Journal’s cache](../framework/vamp/README.md#cache-public-html-fragments) passed shared-worker, late-fill, expiry, withdrawal, rollback and PostgreSQL revision tests. [CLI coverage](../framework/test/cli_smoke_tests.blood) confirms successive generation bumps and refusal to create an absent database.
 
 **Requires** D01 W01 S05
 
@@ -154,6 +154,8 @@ Build one card at a time. Paths start at the repository root. Run `vamp` example
 **Stop** Defer personalized [fragments](https://guides.rubyonrails.org/caching_with_rails.html) until every access dependency has a tested key.
 
 ## B11 Validate conditional GET and HEAD
+
+- [x] [Public response validators](../framework/web/CONDITIONAL.md) passed weak tag, list, wildcard, precedence, HEAD, frame, locale and time-based visibility checks. Journal omits Last-Modified because it lacks a timestamp covering all representation changes.
 
 **Requires** B10
 

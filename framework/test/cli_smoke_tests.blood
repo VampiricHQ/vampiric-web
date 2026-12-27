@@ -399,6 +399,12 @@ test "Journal CLI resolves named writers and replays a separate archive snapshot
         let root = "$repo/journal"
         let live = scaffold_ok(bin, root, ["db", "prepare", "--db", "primary", "--json"])?
         assert std.json.decode<CliResponse>(live)?.data.get("db")? == .Str("primary")
+        let cleared = scaffold_ok(bin, root, ["cache", "clear", "--json"])?
+        assert cleared.contains("\"generation\":2") && cleared.contains("\"environment\":\"development\"")
+        assert scaffold_ok(bin, root, ["cache", "clear"])?.contains("cache generation 3")
+        let absent = app_invoke(bin, root, ["cache", "clear", "--environment", "test", "--json"])?
+        assert absent.status == .Code(1) && absent.stdout.contains("VAMP_DATABASE_MISSING")
+        assert !std.sys.Fs.exists("$root/tmp/test.sqlite3")?
         let pending = scaffold_ok(bin, root, ["db", "status", "--db", "archive", "--json"])?
         let response = std.json.decode<CliResponse>(pending)?
         assert response.data.get("db")? == .Str("archive")
