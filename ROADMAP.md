@@ -6,6 +6,8 @@
 
 [App conventions and sample transcript](roadmap/CONVENTIONS.md) · [Command and generator catalog](roadmap/CLI.md) · [Agent showcase](roadmap/10-proof.md#t04-give-visitors-a-reproducible-agent-walkthrough)
 
+[Progress and completion notes](roadmap/PROGRESS.md) link landed work to its checks and list what still needs exercising. Run `blood run tools/roadmap/main.blood -- --next` for the current count and unblocked tasks.
+
 ## Give one task to a coding agent
 
 Run `blood run tools/roadmap/main.blood -- --next` from the repository root. Pick one task from the result and use its ID in the brief. For example, to work on the native bundle experiment use the following instruction.

@@ -121,6 +121,8 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 ## A02 Generate authentication and authorize every access path
 
+**In progress** · [Identity](../framework/web/identity.blood) and [access decisions](../framework/web/policy_tests.blood) landed in PR 191. Generation and end-to-end authorization checks remain open.
+
 **Requires** A01 D01 G06
 
 **Files** `framework/vamp/generate/authentication.blood`, `framework/vamp/commands.blood`, `framework/web/{identity,policy,policy_tests}.blood`, generated `app/policies/`, `app/controllers/sessions.blood`, `test/sessions_tests.blood`.

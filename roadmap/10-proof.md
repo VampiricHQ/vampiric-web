@@ -39,7 +39,7 @@ Use [Night Journal](../DESIGN.md) and the [benchmark rules](../BENCHMARKS.md). R
 
 ## T03 Measure how much context a working change costs
 
-- [x] The [local harness](../bench/agents/README.md) passed nine checks with both engines. All four [independent evaluators](../framework/test/agent_cases_tests.blood) rejected broken starters and accepted repairs on the pinned revision. Synthetic replay gives no model rankings or measured token savings.
+- [x] The [local harness](../bench/agents/README.md) passes ten checks including [attempt accounting](../bench/agents/replay_tests.blood). Each synthetic group has two runs and four attempts. All four [independent evaluators](../framework/test/agent_cases_tests.blood) rejected broken starters and accepted repairs on the pinned revision. Synthetic replay gives no model rankings or measured token savings.
 
 **Requires** T01 L04 C07
 

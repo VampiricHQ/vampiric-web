@@ -55,6 +55,8 @@ Use a disposable app built by the local `vamp`. Paths start at the repo root unl
 
 ## P04 Assemble a versioned vamp distribution
 
+**In progress** · [Doctor diagnostics](../framework/vamp/compatibility_tests.blood) and [archive validation](../tools/package_cli/main_tests.blood) landed in PRs 192 and 193. Verify the installed CLI through a complete application build before marking this task done.
+
 **Requires** P02 P03
 
 **Files** `tools/package_cli/{package,main,main_tests}.blood`, `framework/test/distribution_smoke_tests.blood`, `framework/vamp/{commands,docs}.blood`, `framework/README.md`
