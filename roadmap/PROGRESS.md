@@ -12,9 +12,24 @@ The [verified checklist](../ROADMAP.md#verified-work) tracks complete tasks. The
   [optional Wasm delivery](../framework/server/README.md#optional-client-assets).
   The two new cases initially failed. Missing or modified client files now
   leave the stylesheet and subsequent image entries usable.
+- **H05** · [Optional packaging](../framework/vamp/README.md#package-the-blood-client)
+  passed 30 focused CLI tests and a separate end-to-end build. Journal
+  and a fresh full-stack app produced identical 11,862-byte modules on
+  this Linux host. Wasmtime returned version 1. All seven app boot tests
+  passed. An ordinary build retired the module and clean removed it.
+  [Journal's three navigation cases](../framework/journal/test/navigation_tests.blood)
+  passed with the module available by fingerprint and absent from reader
+  and validation-error HTML. Browser startup remains open.
 - **N04** · Both generated views handle Back during refresh. Check, lint and
   27 native tests passed including the generated reader. The headless tests
   exercise simulated inputs. Real device walkthroughs remain open.
+- **N04** · All 32 cases in the [loopback reader](../framework/vamp/MOBILE.md#local-public-reader)
+  selection passed, including a generated app with 11 internal tests.
+  The host probe read a published post and discarded a delayed reply
+  after withdrawal. Network cancellation on a device is still unverified.
+
+These selections overlap. The roadmap stays at **89 of 98** until the
+remaining browser and platform acceptance criteria pass.
 
 ## December 27, 2026 · Framework verification before the follow-up
 

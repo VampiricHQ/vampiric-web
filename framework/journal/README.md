@@ -135,8 +135,15 @@ has no URL. Asset paths never come from a request parameter.
 a correctable 422 and full navigation for redirects or incompatible results.
 The [Blood-only browser probe](../probes/wasm/README.md#chromium-host-probe)
 still blocks automatic partial updates, focus and history integration.
-No client script or Wasm payload is shipped. Native forms, links, browser
-history and accessible error anchors work without scripts.
+Reader and editor pages load no scripts or Wasm. Native forms, links,
+browser history and accessible error anchors work without scripts.
+
+To exercise optional packaging, run
+[`vamp assets build --wasm`](../vamp/README.md#package-the-blood-client)
+from this directory. Journal's workspace already contains the client and
+shared rule. The published module is available by fingerprint. Neither
+the public list nor a rejected edit references it. Run `vamp assets build`
+to return to the ordinary bundle.
 
 Run `blood test --engine native journal/test/navigation_tests.blood`
 from the workspace for lookup, caching, validation and fallback behavior.

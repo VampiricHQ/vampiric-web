@@ -46,7 +46,7 @@ test "redirects, non HTML, invalid focus targets and mismatches leave navigation
     assert request.decide(reply) == .Ignore
 }
 
-test "a manifest resolves bounded bytes outside templates and executable files stay private" {
+test "published assets resolve by digest without activating the client on reader or editor pages" {
     provide { std.sys.MemFs, TestDatabase } {
         std.sys.Fs.make_dir_all("/demo/public/assets")?
         std.sys.Fs.make_dir_all("/demo/app/assets")?
@@ -55,12 +55,16 @@ test "a manifest resolves bounded bytes outside templates and executable files s
         std.sys.write_text("/demo/public/assets/vamp.css", "current")?
         let image = vamp_web.fingerprint("cover.png", "before")?
         let css = vamp_web.fingerprint("vamp.css", ".btn{}")?
-        let manifest = vamp_web.AssetManifest { entries: [image.clone(), css.clone()] }
+        let bytes: Vec<u8> = [0, 97, 115, 109, 1, 0, 0, 0]
+        let module = vamp_web.fingerprint(vamp_web.CLIENT_ASSET, bytes)?
+        let manifest = vamp_web.AssetManifest { entries: [image.clone(), css.clone(), module.clone()] }
         let base = "/demo/public/assets"
         std.sys.write_text("$base/${image.file}", "before")?
         std.sys.write_text("$base/${css.file}", ".btn{}")?
+        std.sys.Fs.write("$base/${module.file}", bytes)?
         std.sys.write_text("$base/manifest.json", std.json.encode(manifest))?
         let live = vamp_server.load_assets("/demo", true)?
+        assert live.manifest.url(vamp_web.CLIENT_ASSET) is .None
         assert live.manifest.url("cover.png") != manifest.url("cover.png")
         let config = editor_fixture()
         config.assets = vamp_server.load_assets("/demo", false)?
@@ -68,6 +72,11 @@ test "a manifest resolves bounded bytes outside templates and executable files s
         provide { Journal(config) } {
             let _ = sql.migrate(migrations())?
             let list = reader("/posts", 200)
+            assert !list.contains(".wasm") && !list.contains("<script")
+            assert http.call(.Get, "/assets/vamp.wasm").status == 404
+            let client = http.call(.Get, "/assets/${module.file}")
+            assert client.status == 200 && client.content_type == "application/wasm"
+            assert client.body == .Bytes(bytes)
             assert list.contains("href=\"/assets/${css.file}\"")
             let style = http.call(.Get, "/assets/${css.file}")
             assert style.status == 200 && style.content_type == "text/css; charset=utf-8"
@@ -83,6 +92,7 @@ test "a manifest resolves bounded bytes outside templates and executable files s
             assert created.headers.contains("Location: /editor/posts/1/edit")
             let broken = editor_post("/editor/posts/1", "title=++&body=Noon&token=test-token", 422)
             let form = editor_text(move broken)
+            assert !form.contains(".wasm") && !form.contains("<script")
             assert form.contains("href=\"/assets/${css.file}\"")
             assert form.contains("action=\"/editor/posts/1\"") && form.contains("aria-invalid=\"true\"")
             assert form.contains("id=\"post_editor\"") && form.contains("href=\"#title\"")
