@@ -1,0 +1,36 @@
+namespace vamp_variants
+
+// This package is a separate process. Check the header under the decoder's
+// limits before allocating pixel buffers. Never pass an upload to a shell.
+priv const PIXELS: u64 = 1_048_576
+priv const INPUT: u64 = 4_194_304
+priv const OUTPUT: u64 = 1_100_000
+
+priv fn resize_png(bytes: [u8], name: str) -> Vec<u8> fails { image.Error } {
+    let side: u32 = match name { "thumbnail" => 128, "preview" => 512, _ => fail .Unsupported }
+    if bytes.len() > INPUT { fail .Unsupported }
+    let caps = image.Caps { max_pixels: PIXELS, max_chunks: 1024 }
+    let header = image.inspect(bytes, caps)?
+    if !(header.format is .Png) || header.w == 0 || header.h == 0 { fail .Unsupported }
+    let source = image.decode(bytes, caps)?
+    let largest = if source.w > source.h { source.w } else { source.h }
+    let output = if largest <= side { image.png_encode(source)? }
+    else {
+        // PIXELS * side fits in u32, including for a 1-pixel-wide source.
+        let w = source.w * side / largest
+        let h = source.h * side / largest
+        let resized = image.resize_with_cap(source, if w == 0 { 1 } else { w }, if h == 0 { 1 } else { h }, PIXELS)?
+        image.png_encode(resized)?
+    }
+    if output.len() > OUTPUT { fail .Unsupported }
+    output
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 2 { return 2 }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(args[1], INPUT) ?? return 2
+    let output = resize_png(bytes.view_of(), args[0]) ?? return 3
+    if (try std.sys.Stdio.write_out_no_sigpipe(output)) is .Err(_) { return 1 }
+    0
+}
