@@ -1,0 +1,36 @@
+namespace journal
+
+// Separate from the J03 demo server. An app has to supply the session store and opt in.
+priv layer SessionEditor(port: u16, enabled: bool): http.App
+    needs { sql.Db, std.sys.Clock, vamp_web.Events, vamp_web.Sessions } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        register_routes(mut router, journal_routes(false, enabled && port > 0))?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(response) { return response }
+        let config = AppConfig {}
+        if editor_route(req.route_id) {
+            if !enabled || port == 0 { return http.Response.status(404) }
+            let host = "127.0.0.1:$port"
+            let visit = try {
+                let input = vamp_server.session_input(req, host, false)?
+                vamp_web.session_request(input)?
+            } catch {
+                vamp_web.SessionError.Denied => return http.Response.status(403),
+                vamp_web.SessionError.Full => return http.Response.status(503),
+                vamp_web.SessionError.Unavailable => return http.Response.status(503),
+            }
+            config.editor = .Some(LocalEditor { host, token: visit.form_token.clone() })
+            let cookie = vamp_web.session_cookie(visit.handle, .{ secure: false }) ?? return http.Response.status(503)
+            let response = provide { InlineStore } { journal_action(req, config) }
+            return response.with_header("Set-Cookie", cookie)
+        }
+        provide { Journal(config) } { http.App.handle(mut req) }
+    }
+}
+
+priv fn editor_route(id: u32) -> bool {
+    for row in journal_routes(false, true) { if row.id == id { return row.info.editor } }
+    false
+}

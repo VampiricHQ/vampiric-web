@@ -1,0 +1,146 @@
+namespace journal
+
+// These deterministic providers are compiled only by the test runner.
+priv layer LocalTokens: vamp_web.SessionTokens {
+    let next: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(1)
+    fn issue() -> str fails { vamp_web.SessionError } {
+        let n = next.fetch_add(1, .AcqRel)
+        "journal_fixture_0000000000000000000000000000_$n"
+    }
+    fn matches(stored: str, supplied: str) -> bool { stored == supplied }
+}
+
+priv layer LocalTime: vamp_web.SessionClock {
+    fn now_ms() -> u64 { 1_000 }
+}
+
+priv struct SessionBrowser {
+    cookie: str
+    token: str
+}
+
+priv fn browser(cookie: str, html: str) -> SessionBrowser fails { std.NotFound } {
+    SessionBrowser {
+        cookie: cookie.split_once(";")?.before.clone(),
+        token: html.split_once("name=\"token\" value=\"")?.after.split_once("\"")?.before.clone(),
+    }
+}
+
+priv fn form_browser() -> SessionBrowser needs { http.App, std.r#test.Asserts } fails { std.NotFound } {
+    let form = http.call(.Get, "/editor/posts/new", LOCAL_HOST)
+    assert form.status == 200 && form.headers.contains("HttpOnly") && form.headers.contains("SameSite=Strict")
+    let cookie = form.headers.split_once("Set-Cookie: ")?.after.clone()
+    browser(cookie, editor_text(move form))?
+}
+
+priv fn write_status(client: SessionBrowser, body: str) -> u16 needs { http.App } {
+    http.call(.Post, "/editor/posts", "${FORM_HEADERS}Cookie: ${client.cookie}\r\n", body).status
+}
+
+test "session editing requires both explicit opt-in and an active provider" {
+    provide { TestDatabase, vamp_web.Sessions.Disabled } {
+        provide { SessionEditor(3000, false) } {
+            assert http.call(.Get, "/editor/posts/new", LOCAL_HOST).status == 404
+        }
+        provide { SessionEditor(3000, true) } {
+            assert http.call(.Get, "/editor/posts/new", LOCAL_HOST).status == 503
+        }
+    }
+}
+
+test "the editor rejects unrelated forms, missing credentials and stale session cookies before a write" {
+    provide { TestDatabase, LocalTokens, LocalTime, vamp_web.Sessions.Memory(.{ secure: false }), SessionEditor(3000, true) } {
+        let _ = sql.migrate(migrations())?
+        let first = form_browser()?
+        let second = form_browser()?
+        assert first.cookie != second.cookie && first.token != second.token
+        let input = "title=Session+draft&body=private"
+        let form = "$input&token=${first.token}"
+        assert write_status(first, input) == 403
+        assert write_status(second, form) == 403
+        assert write_status(first, "$form&token=${first.token}") == 403
+        assert write_status(first, "$form&_method=DELETE") == 403
+        assert http.call(.Post, "/editor/posts", FORM_HEADERS, form).status == 403
+        let submitted = "${FORM_HEADERS}Cookie: ${first.cookie}\r\n"
+        assert http.call(.Post, "/editor/posts", "${submitted}Cookie: ${second.cookie}\r\n", form).status == 403
+        assert http.call(.Post, "/editor/posts", "${submitted}Origin: https://elsewhere.invalid\r\n", form).status == 403
+        assert http.call(.Post, "/editor/posts", "${submitted}X-HTTP-Method-Override: PATCH\r\n", form).status == 403
+        assert http.call(.Post, "/editor/posts", "${submitted}Vamp-Frame: post_form\r\n", input).status == 403
+        assert http.call(.Post, "/editor/posts", "${LOCAL_HOST}Cookie: ${first.cookie}\r\n", form).status == 403
+        let key = first.cookie.split_once("=")?.after
+        let fresh = vamp_web.Sessions.rotate(key, .Some(7))?
+        assert write_status(first, form) == 403
+        let changed = SessionBrowser { cookie: "vamp_session=${fresh.handle}", token: fresh.form_token.clone() }
+        assert write_status(changed, form) == 403
+        vamp_web.Sessions.revoke(fresh.handle)?
+        assert write_status(changed, "$input&token=${fresh.form_token}") == 403
+        assert sql"SELECT COUNT(*) FROM posts".scalar<i64>()? == 0
+        assert write_status(second, "$input&token=${second.token}") == 303
+        assert sql"SELECT COUNT(*) FROM posts".scalar<i64>()? == 1
+    }
+}
+
+priv fn live_browser(site: str) -> SessionBrowser needs { http.Client } fails { http.ClientError, std.NotFound } {
+    let req = http.ClientRequest.get("$site/editor/posts/new").with_timeout(.{ total_ms: 3_000 })
+    let res = http.Client.execute(req)?
+    browser(res.headers.get("Set-Cookie") ?? "", res.text()?)?
+}
+
+priv fn rejected_forms(port: u16) -> bool
+    needs { http.Client } fails { http.ClientError, http.InvalidHeader, std.NotFound } {
+    let site = "http://127.0.0.1:$port"
+    let first = live_browser(site)?
+    let second = live_browser(site)?
+    if first.cookie == second.cookie || first.token == second.token { return false }
+    let input = "title=DoNotPrint&body=FormSecret"
+    for body in [input.clone(), "$input&token=${first.token}"] {
+        let req = http.ClientRequest.post("$site/editor/posts")
+            .with_text_body(body)
+            .with_header("Cookie", second.cookie)?
+            .with_header("Origin", site)?
+            .with_header("Content-Type", "application/x-www-form-urlencoded")?
+        if http.Client.execute(req.with_timeout(.{ total_ms: 3_000 }))?.status != 403 { return false }
+    }
+    true
+}
+
+@timeout(ms: 15_000)
+test "loopback logs exclude both browser credentials and rejected form contents" {
+    provide { Sockets, http.ClientFetch(LOCAL_CLIENT), sql.sqlite.Memory,
+              LocalTokens, LocalTime, vamp_web.Sessions.Memory(.{ secure: false }) } {
+        let _ = sql.migrate(migrations())?
+        let logs = std.sync.Channel.new<vamp_web.Completion>(8)
+        defer logs.release()
+        let signals = std.sys.Signals.open([.Hup])?
+        defer { let _ = try signals.close() }
+        let (server, handle) = vamp_server.bind(.{ drain_ms: 500 })?
+        defer handle.release()
+        let routes = trace_catalog(worker_config(handle.port(), false))
+        provide { vamp_web.Instrumentation.Recording(logs, routes), SessionEditor(handle.port(), true),
+                  http.Exchange.FromApp, vamp_server.Observed(POSTS_EVENTS) } {
+            scope {
+                let driver = fork {
+                    defer handle.shutdown()
+                    rejected_forms(handle.port()) ?? false
+                }
+                let served: Option<()> = try vamp_server.serve(move server, signals)
+                assert std.tasks.Task.join_ok(move driver) && served is .Some(())
+            }
+        }
+        assert sql"SELECT COUNT(*) FROM posts".scalar<i64>()? == 0
+        assert logs.len() == 4
+        let denied = 0u64
+        for _ in 0..4 {
+            let .Ok(row) = logs.try_recv() else {
+                assert false
+                return
+            }
+            if row.status == 403 { denied += 1 }
+            let text = std.json.encode(row)
+            for sensitive in ["journal_fixture_", "vamp_session", "DoNotPrint", "FormSecret", "token="] {
+                assert !text.contains(sensitive)
+            }
+        }
+        assert denied == 2
+    }
+}

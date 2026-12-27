@@ -1,0 +1,43 @@
+namespace vamp_server
+
+/// Blood's single-header accessor returns the first match. Reject ambiguous browser
+/// credentials before creating a session or accepting a form.
+priv fn unambiguous(req: http.Request) -> bool {
+    let span = req.head.headers
+    let off = span.off.to_u64()
+    let text = http.text(req.rx.view_of(), off, off + span.len.to_u64()) ?? return false
+    let seen: Vec<str> = []
+    for line in text.lines() {
+        if line.is_empty() { continue }
+        let field = line.split_once(":") ?? return false
+        for name in ["Host", "Cookie", "Origin", "Content-Type"] {
+            if !field.before.eq_ignore_ascii_case(name) { continue }
+            if seen.contains(name) { return false }
+            seen.push(name.clone())
+        }
+    }
+    true
+}
+
+/// Supply an application-configured authority. This adapter accepts ordinary forms only.
+pub fn session_input(req: http.Request, host: str, secure: bool = true) -> vamp_web.SessionRequest
+    fails { vamp_web.SessionError } {
+    if host.is_empty() || !unambiguous(req) { fail .Denied }
+    let scheme = if secure { "https" } else { "http" }
+    if req.header("Host") != .Some(host.clone()) || req.header("X-HTTP-Method-Override") is .Some { fail .Denied }
+    let input = vamp_web.SessionRequest {
+        method: req.method().name(), site: "$scheme://$host", origin: req.header("Origin"), cookie: req.header("Cookie") ?? "",
+    }
+    if req.method() == .Post {
+        let text = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? fail vamp_web.SessionError.Denied
+        let pairs = http.parse_query_pairs(text) ?? fail vamp_web.SessionError.Denied
+        for field in pairs {
+            if field.0 == "_method" { fail .Denied }
+            if field.0 == "token" {
+                if input.form_token is .Some { fail .Denied }
+                input.form_token = .Some(field.1.clone())
+            }
+        }
+    }
+    input
+}
