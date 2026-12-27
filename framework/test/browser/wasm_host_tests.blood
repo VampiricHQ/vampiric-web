@@ -19,26 +19,34 @@ priv const HOST_FORM: str = """
     </html>
     """
 
-priv layer WasmFixture(module: Vec<u8>, css: str): http.Exchange {
+// Only these three route IDs matter to the proof. Never record form values.
+priv const VISIT: u32 = 1
+priv const MODULE: u32 = 2
+priv const SUBMIT: u32 = 4
+
+priv layer WasmFixture(module: Vec<u8>, css: str, requests: std.sync.Channel<u32>): http.Exchange {
     fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
-        router.add_with_plan(.Get, "/", 1, .Discard)?
-        router.add_with_plan(.Get, "/journal.wasm", 2, .Discard)?
+        router.add_with_plan(.Get, "/", VISIT, .Discard)?
+        router.add_with_plan(.Get, "/journal.wasm", MODULE, .Discard)?
         router.add_with_plan(.Get, "/assets/vamp.css", 3, .Discard)?
-        router.add_with_plan(.Get, "/check", 4, .Discard)?
+        router.add_with_plan(.Get, "/check", SUBMIT, .Discard)?
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        if meta.route_id == 1 {
+        if meta.route_id == VISIT || meta.route_id == MODULE || meta.route_id == SUBMIT {
+            if requests.try_send(meta.route_id) is .Err(_) { return .Reply(http.Response.status(503)) }
+        }
+        if meta.route_id == VISIT {
             return .Reply(http.Response.text(200, HOST_FORM.clone()).with_header("Content-Type", "text/html; charset=utf-8"))
         }
-        if meta.route_id == 2 {
+        if meta.route_id == MODULE {
             return .Reply(http.Response.bytes(200, module.clone())
                 .with_header("Content-Type", "application/wasm").with_header("Cache-Control", "no-store"))
         }
         if meta.route_id == 3 {
             return .Reply(http.Response.text(200, css.clone()).with_header("Content-Type", "text/css"))
         }
-        if meta.route_id == 4 {
+        if meta.route_id == SUBMIT {
             let query = std.bytes.to_str(req.query()) ?? return .Reply(http.Response.status(400))
             let pairs = http.parse_query_pairs(query) ?? return .Reply(http.Response.status(400))
             if pairs.len() != 1 || pairs[0].0 != "title" { return .Reply(http.Response.status(400)) }
@@ -52,43 +60,98 @@ priv layer WasmFixture(module: Vec<u8>, css: str): http.Exchange {
     }
 }
 
-priv fn try_form(session: str, port: u16) -> bool
+priv fn saw_only(requests: std.sync.Channel<u32>, expected: [u32]) -> bool {
+    for route in expected {
+        let .Ok(id) = requests.try_recv() else { return false }
+        if id != route { return false }
+    }
+    requests.try_recv() is .Err(_)
+}
+
+priv fn try_form(session: str, port: u16, requests: std.sync.Channel<u32>, blocked: bool) -> bool
     needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
     let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"http://127.0.0.1:$port/\"}")?
     let field = vamp_browser.element(session, "#title")?
     let output = vamp_browser.element(session, "#feedback")?
+    if vamp_browser.webdriver("GET", "$session/element/$output/text")? != .Str("") {
+        fail vamp_browser.BrowserError.Unexpected("feedback was already present before input")
+    }
     let _ = vamp_browser.webdriver("POST", "$session/element/$field/value", "{\"text\":\" \"}")?
     std.sys.Clock.sleep(std.time.millis(300))
     let feedback = vamp_browser.webdriver("GET", "$session/element/$output/text")?
     let _ = vamp_browser.webdriver("POST", "$session/element/$field/value", "{\"text\":\"Night\"}")?
+    let expected: Vec<u32> = if blocked { [VISIT] } else { [VISIT, MODULE] }
+    if !saw_only(requests, expected) {
+        fail vamp_browser.BrowserError.Unexpected("unexpected module or form request before submit (blocked=$blocked)")
+    }
+    if feedback != .Str("") && (blocked || feedback != .Str("Enter a title.")) {
+        fail vamp_browser.BrowserError.Unexpected("unexpected title feedback")
+    }
     let button = vamp_browser.element(session, "button.btn")?
-    let _ = vamp_browser.webdriver("POST", "$session/element/$button/click")?
+    vamp_browser.navigate(session, "$session/element/$button/click")?
     let body = vamp_browser.element(session, "#accepted")?
     let result = vamp_browser.webdriver("GET", "$session/element/$body/text")?
-    if result.as_str() != .Some("Title accepted.") {
-        fail vamp_browser.BrowserError.Unexpected("plain form did not submit")
+    if result.as_str() != .Some("Title accepted.") || !saw_only(requests, [SUBMIT]) {
+        fail vamp_browser.BrowserError.Unexpected("expected one successful ordinary form submission")
     }
     feedback.as_str() == .Some("Enter a title.")
 }
 
 priv enum HostResult { Observed, Blocked, Failed(str) }
 
-priv fn host_probe(session: str, port: u16) -> HostResult
+priv fn rejected_module(log: std.json.Value, asset: str) -> bool {
+    if !log.is_array() { return false }
+    for index in 0..log.len() {
+        let entry = log.at(index) ?? continue
+        let message = entry.get("message") ?? continue
+        let text = message.as_str() ?? continue
+        if text.starts_with("$asset ") && text.contains("Failed to load module script") &&
+            text.contains("application/wasm") { return true }
+    }
+    false
+}
+
+priv fn host_probe(session: str, port: u16, requests: std.sync.Channel<u32>) -> HostResult
     needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
-    let changed = try_form(session, port)?
-    let log = std.json.encode(vamp_browser.webdriver("POST", "$session/se/log", "{\"type\":\"browser\"}")?)
+    let changed = try_form(session, port, requests, false)?
+    let log = vamp_browser.webdriver("POST", "$session/se/log", "{\"type\":\"browser\"}")?
     let _ = vamp_browser.webdriver("POST", "$session/goog/cdp/execute", "{\"cmd\":\"Network.enable\",\"params\":{}}")?
     let block = """
         {"cmd":"Network.setBlockedURLs","params":{"urls":["*/journal.wasm"]}}
         """
     let _ = vamp_browser.webdriver("POST", "$session/goog/cdp/execute", block)?
-    let blocked = try_form(session, port)?
-    if blocked { fail vamp_browser.BrowserError.Unexpected("feedback changed when module was blocked") }
+    let _ = try_form(session, port, requests, true)?
     if changed { return .Observed }
-    if log.contains("/journal.wasm") && log.contains("Failed to load module script") && log.contains("application/wasm") {
+    if rejected_module(log, "http://127.0.0.1:$port/journal.wasm") {
         return .Blocked
     }
-    .Failed("No title feedback, browser log $log")
+    .Failed("No title feedback and no matching Wasm loader rejection")
+}
+
+test "a blocked Wasm request cannot look like a second rejected module or an early form submission" {
+    let requests = std.sync.Channel.new<u32>(8)
+    defer requests.release()
+    for event in [VISIT, MODULE] { assert requests.try_send(event) is .Ok(_) }
+    assert !saw_only(requests, [VISIT])
+    for event in [VISIT, SUBMIT] { assert requests.try_send(event) is .Ok(_) }
+    assert !saw_only(requests, [VISIT])
+    assert requests.try_send(VISIT) is .Ok(_)
+    assert !saw_only(requests, [VISIT, MODULE])
+    for event in [SUBMIT, SUBMIT] { assert requests.try_send(event) is .Ok(_) }
+    assert !saw_only(requests, [SUBMIT])
+}
+
+test "Wasm loader rejection needs one matching diagnostic from this origin" {
+    let asset = "http://127.0.0.1:8765/journal.wasm"
+    let line = "Failed to load module script: application/wasm"
+    let full = std.json.Value.parse("[{\"message\":\"$asset - $line\"}]")?
+    assert rejected_module(full, asset)
+    assert !rejected_module(full, "http://127.0.0.1:8766/journal.wasm")
+    let split = std.json.Value.parse("[{\"message\":\"$asset\"},{\"message\":\"$line\"}]")?
+    assert !rejected_module(split, asset)
+    let other = std.json.Value.parse("[{\"message\":\"$asset - Failed to load module script: text/plain\"}]")?
+    assert !rejected_module(other, asset)
+    assert !rejected_module(.Null, asset)
 }
 
 @timeout(ms: 180_000)
@@ -127,12 +190,14 @@ test "a browser without a script bridge updates the title before submitting" {
             let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
             defer handle.release()
             let port = handle.port()
-            let observed = provide { WasmFixture(module, css) } {
+            let requests = std.sync.Channel.new<u32>(8)
+            defer requests.release()
+            let observed = provide { WasmFixture(module, css, requests) } {
                 scope {
                     let client = fork {
                         defer handle.shutdown()
                         try {
-                            host_probe(session, port)?
+                            host_probe(session, port, requests)?
                         } catch {
                             vamp_browser.BrowserError.Startup => HostResult.Failed("Failed to start the browser"),
                             vamp_browser.BrowserError.Unexpected(reason) => HostResult.Failed(reason),

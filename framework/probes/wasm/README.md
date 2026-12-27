@@ -53,12 +53,25 @@ VAMP_TEST_WASM_BROWSER=1 blood test --engine native --show-output test/browser/w
 
 The [probe](../../test/browser/wasm_host_tests.blood) builds the real module, starts a Blood loopback fixture and opens a temporary browser profile. A plain HTML module script references the Wasm file directly. WebDriver submits keystrokes and reads the feedback element. It never writes feedback. A recognized loader rejection counts as skipped only after the ordinary form works on both runs. Other failures remain test failures.
 
+The fixture records only the page, module and form route IDs. Before the
+first submit it saw one page and one module request. With the module
+blocked it saw only the page request. Typing caused no form request in
+either pass. Each click produced one successful submission. Blocking an
+unrelated URL instead caused the probe to fail before the second submit.
+The loader diagnostic must identify the same asset, error and MIME type
+in a single console entry.
+
+The H02 artifact exports pure validation functions and imports no DOM
+operations. A browser that accepts the file still needs a Blood binding to
+connect the input and output. If the loader error disappears without
+working feedback, the probe fails and the host capabilities remain unknown.
+
 | Operation | Observed result |
 | --- | --- |
 | Fetch the Wasm asset | Reached the browser with the correct MIME type |
 | Start the module from HTML | Blocked by module script handling |
 | Update a named output after a keystroke | No feedback before submit |
-| Submit the ordinary HTML form | Passed with the module requested and with the request blocked |
+| Submit the ordinary HTML form | One submission per pass, with one module GET on the first pass and zero on the second |
 | Attach or remove handlers, read or write the DOM from Blood | Unknown |
 | Fetch and cancellation, HTML parsing and form interception from Blood | Unknown |
 | Focus, history, scroll, page lifecycle and SSE from Blood | Unknown |
