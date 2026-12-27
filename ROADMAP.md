@@ -46,6 +46,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] G02 · Read-only generation previews with keyed changes
 - [x] J04 · Native journal boot, migrations and restart on loopback
 - [x] J05 · Independent Page reader, editor and archive policy
+- [x] C03 · CLI server and development restart on changes
 
 ## What to ship first
 

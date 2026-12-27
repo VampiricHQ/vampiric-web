@@ -95,9 +95,144 @@ priv fn watched_build(cmd: std.sys.Command, signals: std.sys.SignalWatcher) -> C
         }
         if bytes.len() > 4_194_304 { fail Diagnostic { code: "VAMP_OUTPUT_LIMIT", message: "Build output exceeded 4 MiB." } }
         if count == 0 {
-            if child.wait_within(100_000_000)? is .Some(.Code(status)) {
+            if child.wait_within(100_000_000)? is .Some(exit) {
+                let .Code(status) = exit else { fail Diagnostic { code: "VAMP_CANCELLED", message: "Compiler interrupted." } }
                 return ChildReport { status, stdout: bytes.to_str() ?? "" }
             }
         }
+    }
+}
+
+priv struct ServerRequest { name: str, options: ServerOptions }
+@derive(std.Json)
+priv struct ReadyLine { event: str, port: u16 }
+
+priv fn server_commands() -> Vec<Command> {
+    let entries: Vec<Command> = []
+    for name in ["server", "dev"] {
+        let info = CommandInfo {
+            path: name.clone(), usage: "vamp $name [--port N] [--database PATH] [--editor]",
+            description: if name == "dev" { "Restart on source changes." } else { "Run the local server." },
+            arguments: ["[--port N]", "[--database PATH]", "[--editor]"],
+            requires_app: true, examples: ["vamp $name --port 3000"],
+        }
+        entries.push(Command { info, handler: .Server })
+    }
+    entries
+}
+
+priv fn read_ready(mut child: std.sys.IoChild, signals: std.sys.SignalWatcher) -> ReadyLine
+    needs { std.sys.Signals } fails { std.sys.IoError, Diagnostic } {
+    let start = std.perf.now_ns()
+    let bytes = std.bytes.Bytes.new()
+    while std.perf.now_ns() - start < 15_000_000_000 {
+        interrupted(signals)?
+        let count = try { child.read_stdout_within(mut bytes, 100_000_000)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue,
+            _ => ?,
+        }
+        if count == 0 || bytes.len() > 1024 { break }
+        let text = bytes.to_str() ?? ""
+        if text.ends_with("\n") {
+            if (try std.json.decode<ReadyLine>(text)) is .Ok(ready) && ready.event == "ready" && ready.port > 0 {
+                return ready
+            }
+            break
+        }
+    }
+    fail Diagnostic { code: "VAMP_SERVER_START", message: "Server did not report readiness. Check the port and database schema." }
+}
+
+priv fn drain(mut child: std.sys.IoChild, signal: std.sys.Signal) -> std.sys.Exit
+    needs { std.sys.Process } fails { std.sys.IoError, Diagnostic } {
+    if child.try_wait()? is .Some(status) { return status }
+    try {
+        std.sys.Process.kill(child.pid().to_u64(), signal.number())?
+    } catch {
+        std.os.Errno { .. } => {
+            if child.try_wait()? is .Some(status) { return status }
+            fail Diagnostic { code: "VAMP_SIGNAL", message: "Could not signal the server." }
+        },
+    }
+    let .Some(status) = child.wait_within(6_000_000_000)? else {
+        fail Diagnostic { code: "VAMP_DRAIN", message: "Server missed its shutdown deadline." }
+    }
+    status
+}
+
+priv fn server_exit(name: str, status: std.sys.Exit) -> Reply {
+    if status == .Code(0) { return success(name, Data { summary: "Server stopped." }) }
+    let error = failure(name, Diagnostic { code: "VAMP_SERVER_EXIT", message: "Server exited unexpectedly." })
+    if status is .Code(code) {
+        error.body.data.child_status = .Some(code)
+        if code == 2 { error.status = .Usage }
+    }
+    error
+}
+
+priv fn compile_server(app: Project, signals: std.sys.SignalWatcher) -> Reply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Process } fails { std.sys.IoError, Diagnostic } {
+    provide { ToolRunner.Watched(signals) } { build_app(app)? }
+}
+
+priv fn supervise(app: Project, request: ServerRequest, json: bool, signals: std.sys.SignalWatcher) -> Reply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Diagnostic } {
+    let watching = request.name == "dev"
+    let cmd = server_command(app, request.options)?
+    let snapshot: Vec<Source> = if watching { source_snapshot(app)? } else { [] }
+    let initial = compile_server(app, signals)?
+    if !initial.body.ok {
+        initial.body.command = request.name.clone()
+        return initial
+    }
+    loop {
+        let child = std.sys.spawn_io(cmd, stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true)?
+        // Covers failed startup, read errors and timeouts as well as a reaped child.
+        defer child.abort()
+        let ready = read_ready(mut child, signals)?
+        let line = std.json.encode(ready)
+        if json { std.sys.Stdio.eprintln(line) } else { std.sys.Stdio.write_out_no_sigpipe("$line\n")? }
+        let pending = false
+        loop {
+            if child.try_wait()? is .Some(status) { return server_exit(request.name, status) }
+            if std.sys.Signals.wait(signals, .Some(150_000_000))? is .Some(signal) {
+                return server_exit(request.name, drain(mut child, signal)?)
+            }
+            if !watching { continue }
+            let current = source_snapshot(app)?
+            if current != snapshot {
+                pending = true
+                snapshot = current
+                continue
+            }
+            if !pending { continue }
+            pending = false
+            std.sys.Stdio.eprintln("Rebuilding…")
+            let rebuilt = try { compile_server(app, signals)? } catch {
+                Diagnostic { code: "VAMP_CANCELLED", .. } => return server_exit(request.name, drain(mut child, .Term)?),
+                Diagnostic { code, message, .. } => failure("dev", Diagnostic { code, message }),
+                _ => ?,
+            }
+            if !rebuilt.body.ok {
+                std.sys.Stdio.eprintln("Rebuild failed. Serving the previous build.\n${render(rebuilt)}")
+                continue
+            }
+            let status = drain(mut child, .Term)?
+            if status != .Code(0) { return server_exit(request.name, status) }
+            break
+        }
+    }
+}
+
+priv fn run_server(request: ServerRequest, json: bool) -> Reply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Process, std.sys.Stdio } {
+    try {
+        let app = locate_project(std.sys.Fs.resolve(".")?)?
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer signals.close()?
+        supervise(app, request, json, signals)?
+    } catch {
+        std.sys.IoError { path, .. } => failure(request.name, Diagnostic { code: "VAMP_SERVER_IO", message: "Server I/O failed at $path." }),
+        diagnostic => failure(request.name, diagnostic),
     }
 }
