@@ -10,6 +10,8 @@ priv struct ServerOptions {
     max_in_flight: Option<u64>
     drain_ms: Option<u64>
     realtime: Option<str>
+    max_request_bytes: Option<u64>
+    requests_per_minute: Option<u64>
 }
 
 priv fn database_path(app: Project, overrides: Option<str>, environment: str) -> str fails { Diagnostic } {
@@ -22,7 +24,13 @@ priv fn database_path(app: Project, overrides: Option<str>, environment: str) ->
 
 priv fn server_command(app: Project, options: ServerOptions) -> std.sys.Command
     needs { std.sys.Fs, std.sys.Env } fails { Diagnostic } {
-    let database = database_path(app, options.database, "development")?
+    let environment = std.sys.Env.var("VAMP_PROFILE") ?? "development"
+    let flags: Vec<(str, str)> = []
+    if options.editor { flags.push(("editor", "true")) }
+    let _ = vamp_web.configure_profile(environment, false, [], flags) ?? fail Diagnostic {
+        code: "VAMP_PROFILE", message: "Unknown profile or editor outside development.",
+    }
+    let database = database_path(app, options.database, environment)?
     let found = try { std.sys.Fs.stat(database)?.kind is .File } catch { std.sys.IoError { .. } => false }
     if !found {
         fail Diagnostic { code: "VAMP_DATABASE_MISSING", message: "Missing database $database.", hint: .Some("Run vamp db prepare with the same database path.") }
@@ -46,6 +54,9 @@ priv fn server_command(app: Project, options: ServerOptions) -> std.sys.Command
         args.push(mode.clone())
     }
     let cmd = tool_command(app.root, "${app.root}/tmp/bin/${app.name}", move args)
+    let env = cmd.env ?? []
+    for item in move runtime_environment(app.root, options.max_request_bytes, options.requests_per_minute)? { env.push(item) }
+    cmd.env = .Some(env)
     cmd.timeout_ns = 0
     cmd
 }
@@ -69,7 +80,7 @@ priv fn source_snapshot(app: Project) -> Vec<Source> needs { std.sys.Fs } fails 
             let path = std.path.join(dir, name)
             if item.kind is .Dir {
                 dirs.push(path)
-            } else if item.kind is .File && (name.ends_with(".blood") || name.ends_with(".html")
+            } else if item.kind is .File && (name.ends_with(".blood") || name.ends_with(".html") || path == "${app.root}/config/credentials.json"
                 || (name.ends_with(".css") && !path.starts_with("${app.root}/public/assets/vamp-"))
                 || (path.starts_with("${app.root}/app/assets/") && (vamp_web.asset_type(name) is .Some || name == "manifest.json"))) {
                 result.push(snapshot_entry(path)?)
@@ -154,9 +165,9 @@ priv fn server_commands() -> Vec<Command> {
     let entries: Vec<Command> = []
     for name in ["server", "dev"] {
         let info = CommandInfo {
-            path: name.clone(), usage: "vamp $name [--port N] [--database PATH] [--editor] [--workers N] [--max-in-flight N] [--drain-ms N] [--realtime off|sse]",
+            path: name.clone(), usage: "vamp $name [--port N] [--database PATH] [--editor] [--workers N] [--max-in-flight N] [--drain-ms N] [--realtime off|sse] [--max-request-bytes N] [--requests-per-minute N]",
             description: if name == "dev" { "Restart on source changes." } else { "Run the local server." },
-            arguments: ["[--port N]", "[--database PATH]", "[--editor]", "[--workers N]", "[--max-in-flight N]", "[--drain-ms N]", "[--realtime off|sse]"],
+            arguments: ["[--port N]", "[--database PATH]", "[--editor]", "[--workers N]", "[--max-in-flight N]", "[--drain-ms N]", "[--realtime off|sse]", "[--max-request-bytes N]", "[--requests-per-minute N]"],
             requires_app: true, examples: ["vamp $name --port 3000", "vamp $name --workers 2 --max-in-flight 8 --drain-ms 5000 --realtime sse"],
         }
         entries.push(Command { info, handler: .Server })

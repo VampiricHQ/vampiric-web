@@ -1,0 +1,28 @@
+namespace __APP__
+
+// Release staging replaces this empty string with a validated list of names.
+// Never place credential values in this file.
+priv const PROFILE_CREDENTIALS: str = ""
+
+priv fn runtime_profile(editor: bool) -> vamp_web.Profile needs { std.sys.Env, std.sys.Fs } fails { vamp_web.ConfigError } {
+    let deployed = !PROFILE_CREDENTIALS.is_empty()
+    let fallback = if deployed { "release" } else { "development" }
+    let profile = std.sys.Env.var("VAMP_PROFILE") ?? fallback
+    let values: Vec<(str, str)> = []
+    if std.sys.Env.var("VAMP_EDITOR") is .Some { fail .Invalid }
+    for input in vamp_web.profile_keys() {
+        if std.sys.Env.var(input.0) is .Some(value) { values.push((input.1.clone(), value.clone())) }
+    }
+    let flags: Vec<(str, str)> = []
+    if editor { flags.push(("editor", "true")) }
+    let settings = vamp_web.configure_profile(profile, deployed, values, flags)?
+    let references = if deployed { PROFILE_CREDENTIALS.clone() } else {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow("config/credentials.json", 16_384) ?? fail vamp_web.ConfigError.Invalid
+        bytes.to_str() ?? fail vamp_web.ConfigError.Invalid
+    }
+    let required = vamp_web.credential_names(references)?
+    provide { vamp_web.Secrets.Process } {
+        if !vamp_web.missing_secrets(required)?.is_empty() { fail vamp_web.ConfigError.Missing }
+    }
+    settings
+}

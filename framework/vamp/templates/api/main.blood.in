@@ -30,6 +30,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
     }
     provide { std.sys.SystemFs, std.sys.Clock.Live } {
         if options.action != .Serve { return dispatch_database(options)? }
+        let profile = runtime_profile(false) ?? return report(2, "invalid profile or missing credentials. Run vamp credentials check")?
         let pending = "database missing or stale, run vamp db prepare with the same database path"
         if !std.sys.Fs.exists(options.database)? {
             return report(1, pending)?
@@ -54,7 +55,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
                     defer handle.release()
                     let config = AppConfig { workers: true }
                     let table = app_routes()
-                    provide { Application(config, table), http.Exchange.FromApp, http.Ticker.None, http.SseHub.None,
+                    provide { Application(config, table), http.Exchange.FromApp, vamp_server.Guarded(profile), http.Ticker.None, http.SseHub.None,
                               http.PipeLane.None, vamp_server.StreamStats.Memory } {
                         serve_actions(move server, signals, pool, options, config, table)?
                     }

@@ -33,6 +33,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
     if options.editor && !local_editor_allowed() { return report(2, "this application disables the demo editor")? }
     provide { std.sys.SystemFs, std.sys.Clock.Live } {
         if options.action != .Serve { return dispatch_database(options)? }
+        let profile = app_profile(options.editor) ?? return report(2, "invalid profile or missing credentials. Run vamp credentials check")?
         let pending = "database missing or stale, run vamp db prepare with the same database path"
         if !std.sys.Fs.exists(options.database)? {
             return report(1, pending)?
@@ -56,9 +57,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
                         if limits.sse {
                             let hub = http.SseHubConfig { max_pending_per_conn: 8, max_topics: table.streams.len(),
                                                          max_topics_per_conn: 1 }
-                            provide { http.SseHub.Memory(hub) } { listen_app(options, move assets, table)? }
+                            provide { http.SseHub.Memory(hub) } { listen_app(options, move assets, table, profile)? }
                         } else {
-                            provide { http.SseHub.None } { listen_app(options, move assets, table)? }
+                            provide { http.SseHub.None } { listen_app(options, move assets, table, profile)? }
                         }
                     }
                 }
@@ -69,7 +70,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
     }
 }
 
-priv fn listen_app(options: BootOptions, move assets: vamp_server.AssetBundle, table: RouteTable) -> u8
+priv fn listen_app(options: BootOptions, move assets: vamp_server.AssetBundle, table: RouteTable, profile: vamp_web.Profile) -> u8
     needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals,
             std.sys.Stdio, std.tasks.Tasks, std.sys.Random, http.SseHub, vamp_server.StreamStats }
     fails { std.sys.IoError, http.RouteConflict } {
@@ -93,7 +94,7 @@ priv fn listen_app(options: BootOptions, move assets: vamp_server.AssetBundle, t
     config.assets = assets
     config.workers = true
     provide { Application(config, table), http.Exchange.FromApp,
-              vamp_server.Streams(table.streams, .{}), http.Ticker.None, http.PipeLane.None } {
+              vamp_server.Streams(table.streams, .{}), vamp_server.Guarded(profile), http.Ticker.None, http.PipeLane.None } {
         serve_actions(move server, signals, pool, options, config, table)?
     }
 }
