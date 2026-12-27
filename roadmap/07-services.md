@@ -38,6 +38,8 @@ Build one card at a time. Paths start at the repository root. Run `vamp` example
 
 ## B03 Schedule recurring work
 
+**In progress** · [Schedule tests](../framework/server/schedules_tests.blood) cover concurrent ticks, missed intervals and transaction rollback. Registration in generated apps and the external tick command are pending.
+
 **Requires** B02
 
 **Files** `framework/web/schedules.blood`, `framework/web/schedules_tests.blood`, `framework/vamp/jobs.blood`, `framework/vamp/job_generator.blood`, `framework/journal/config/schedules.blood`

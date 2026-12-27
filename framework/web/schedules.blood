@@ -1,0 +1,44 @@
+namespace vamp_web
+
+@derive(Copy, Eq)
+pub enum ScheduleIssue { Name, Start, Interval, Job, Overflow }
+
+/// Times and intervals are UTC Unix seconds. A rule owns its job's due time and key.
+pub struct Schedule {
+    pub name: str
+    pub start: i64
+    pub interval: i64
+    pub job: Job
+}
+
+@derive(Copy, Eq)
+pub struct JobSlot { pub at: i64, pub skipped: u64 }
+
+pub fn validate_schedules(kinds: [JobKind], rules: [Schedule]) fails { ScheduleIssue } {
+    let names: Vec<str> = []
+    for rule in rules {
+        if !job_name(rule.name) || names.contains(rule.name) { fail .Name }
+        names.push(rule.name.clone())
+        if rule.start < 0 { fail .Start }
+        if rule.interval <= 0 { fail .Interval }
+        if rule.job.due_at != 0 || rule.job.key is .Some { fail .Job }
+        let _ = validate_job(kinds, rule.job) ?? fail ScheduleIssue.Job
+    }
+}
+
+/// -1 is the sentinel for a schedule with no previously committed slot.
+pub fn Schedule.slot(rule: Schedule, now: i64, previous: i64) -> Option<JobSlot> {
+    if rule.start < 0 || rule.interval <= 0 || now < rule.start { return .None }
+    let index = (now - rule.start) / rule.interval
+    let at = rule.start + index * rule.interval
+    if at <= previous { return .None }
+    let skipped = if previous < rule.start { index } else { (at - previous - 1) / rule.interval }
+    .Some(JobSlot { at, skipped: skipped.to_u64() })
+}
+
+pub fn schedule_schema() -> str {
+    "CREATE TABLE vamp_schedules (
+        name TEXT PRIMARY KEY NOT NULL,
+        last_slot BIGINT NOT NULL CHECK (last_slot >= -1)
+    )"
+}
