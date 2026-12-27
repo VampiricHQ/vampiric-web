@@ -138,6 +138,12 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
     let observed = paths.clone()
     if batch.reader_template is .Some { observed.push(READER_OVERRIDE.clone()) }
     let shared: Vec<Proposal> = []
+    if batch.name == "generate variants" {
+        shared = shared_queue(root, STORAGE_MIGRATION) ?? fail plan_problem("db/migrate", "Run vamp generate storage first")
+        for item in move shared_queue(root, QUEUE_MIGRATION)? { shared.push(item) }
+        observed.push("config/storage.blood")
+        observed.push("config/routes/attachments.blood")
+    }
     if batch.name == "generate storage" && !installs_queue(expected) {
         shared = shared_queue(root, QUEUE_MIGRATION)?
     }
@@ -198,6 +204,10 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
         if !host.contains("if resource.invalid_mount") || !host.contains("origin: resource.origin.clone()") {
             fail plan_problem(routes, "Use the engine-aware host route table. See vamp docs engines")
         }
+    }
+    if batch.name == "generate variants" && (original(state, "config/storage.blood")? is .None ||
+        original(state, "config/routes/attachments.blood")? is .None) {
+        fail plan_problem("config/storage.blood", "Restore the generated attachment setup first")
     }
     if batch.reader_template is .Some(selected) && template_use(original(state, READER_OVERRIDE)?)? != selected {
         fail plan_problem(READER_OVERRIDE, "Reader template changed during preview. Retry the preview")
