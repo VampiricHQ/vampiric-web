@@ -60,6 +60,17 @@ An unavailable target exits 1 with a reason and one suggested command. Unknown s
 
 Use `vamp server --port 0 --database PATH` with a migrated database. The app binds loopback and reports its assigned port. The default port is 3000. Add `--editor` only for the local editing demo.
 
+Try the worker pool and [public post stream](../journal/README.md) in the journal app.
+
+```sh
+vamp db prepare
+vamp server --editor --workers 2 --max-in-flight 8 --drain-ms 5000 --realtime sse
+```
+
+Journal defaults to one worker, four slots, a five-second drain and `--realtime off`. Choose 1–256 slots, 1–60000 milliseconds and at most one worker per slot. The host scheduler may allow fewer workers. Read the effective settings and bound port from the readiness line. Each request still uses the shared SQLite owner for storage.
+
+The current `vamp new` app template uses an inline server. Omit all four controls for those apps. The CLI forwards only requested flags and rejects a child that fails to confirm its settings.
+
 `vamp dev` accepts the same arguments. It watches Blood, CSS and HTML files, keeps the previous build serving on compiler errors and restarts after a successful build. Stop with Ctrl-C. With `--json`, readiness and progress go to stderr and one final result goes to stdout.
 
 ## Manage a local database

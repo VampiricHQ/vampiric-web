@@ -6,6 +6,10 @@ priv struct ServerOptions {
     port: u16
     database: Option<str>
     editor: bool
+    workers: Option<u64>
+    max_in_flight: Option<u64>
+    drain_ms: Option<u64>
+    realtime: Option<str>
 }
 
 priv fn database_path(app: Project, overrides: Option<str>, environment: str) -> str fails { Diagnostic } {
@@ -25,6 +29,22 @@ priv fn server_command(app: Project, options: ServerOptions) -> std.sys.Command
     }
     let args: Vec<str> = ["server", "--port", "${options.port}", "--database", database]
     if options.editor { args.push("--editor") }
+    if options.workers is .Some(n) {
+        args.push("--workers")
+        args.push("$n")
+    }
+    if options.max_in_flight is .Some(n) {
+        args.push("--max-in-flight")
+        args.push("$n")
+    }
+    if options.drain_ms is .Some(n) {
+        args.push("--drain-ms")
+        args.push("$n")
+    }
+    if options.realtime is .Some(mode) {
+        args.push("--realtime")
+        args.push(mode.clone())
+    }
     let cmd = tool_command(app.root, "${app.root}/tmp/bin/${app.name}", move args)
     cmd.timeout_ns = 0
     cmd
@@ -103,25 +123,46 @@ priv fn watched_build(cmd: std.sys.Command, signals: std.sys.SignalWatcher) -> C
     }
 }
 
-priv struct ServerRequest { name: str, options: ServerOptions }
-@derive(std.Json)
-priv struct ReadyLine { event: str, port: u16 }
+priv struct ServerRequest { name: str, options: ServerOptions, limits: vamp_web.ServerLimits }
+
+priv fn parse_server(name: str, move options: ServerOptions) -> Action {
+    let limits = try {
+        vamp_web.server_limits(options.workers, options.max_in_flight, options.drain_ms, options.realtime)?
+    } catch {
+        vamp_web.BadLimits { reason } => return .Print(usage_error(name, code: "VAMP_SERVER_LIMITS",
+            message: reason, next: "vamp help $name")),
+    }
+    .Server(ServerRequest { name: name.clone(), options, limits })
+}
+
+priv fn controls_requested(options: ServerOptions) -> bool {
+    options.workers is .Some || options.max_in_flight is .Some || options.drain_ms is .Some || options.realtime is .Some
+}
+
+// A port-only app remains compatible unless the caller explicitly asked it to apply controls.
+priv fn verify_controls(request: ServerRequest, ready: vamp_web.ServerReady) fails { Diagnostic } {
+    if !controls_requested(request.options) && ready == vamp_web.server_ready(ready.port, .None) { return }
+    if ready != vamp_web.server_ready(ready.port, .Some(request.limits)) {
+        fail Diagnostic { code: "VAMP_SERVER_CONTROLS", message: "App did not confirm the requested server controls.",
+            hint: .Some("Omit worker, drain and realtime options or use an app with worker controls such as journal.") }
+    }
+}
 
 priv fn server_commands() -> Vec<Command> {
     let entries: Vec<Command> = []
     for name in ["server", "dev"] {
         let info = CommandInfo {
-            path: name.clone(), usage: "vamp $name [--port N] [--database PATH] [--editor]",
+            path: name.clone(), usage: "vamp $name [--port N] [--database PATH] [--editor] [--workers N] [--max-in-flight N] [--drain-ms N] [--realtime off|sse]",
             description: if name == "dev" { "Restart on source changes." } else { "Run the local server." },
-            arguments: ["[--port N]", "[--database PATH]", "[--editor]"],
-            requires_app: true, examples: ["vamp $name --port 3000"],
+            arguments: ["[--port N]", "[--database PATH]", "[--editor]", "[--workers N]", "[--max-in-flight N]", "[--drain-ms N]", "[--realtime off|sse]"],
+            requires_app: true, examples: ["vamp $name --port 3000", "vamp $name --workers 2 --max-in-flight 8 --drain-ms 5000 --realtime sse"],
         }
         entries.push(Command { info, handler: .Server })
     }
     entries
 }
 
-priv fn read_ready(mut child: std.sys.IoChild, signals: std.sys.SignalWatcher) -> ReadyLine
+priv fn read_ready(mut child: std.sys.IoChild, signals: std.sys.SignalWatcher, request: ServerRequest) -> vamp_web.ServerReady
     needs { std.sys.Signals } fails { std.sys.IoError, Diagnostic } {
     let start = std.perf.now_ns()
     let bytes = std.bytes.Bytes.new()
@@ -134,16 +175,20 @@ priv fn read_ready(mut child: std.sys.IoChild, signals: std.sys.SignalWatcher) -
         if count == 0 || bytes.len() > 1024 { break }
         let text = bytes.to_str() ?? ""
         if text.ends_with("\n") {
-            if (try std.json.decode<ReadyLine>(text)) is .Ok(ready) && ready.event == "ready" && ready.port > 0 {
+            if (try std.json.decode<vamp_web.ServerReady>(text)) is .Ok(ready) && ready.event == "ready" && ready.port > 0 {
+                verify_controls(request, ready)?
                 return ready
             }
             break
         }
     }
-    fail Diagnostic { code: "VAMP_SERVER_START", message: "Server did not report readiness. Check the port and database schema." }
+    let hint: Option<str> = if controls_requested(request.options) {
+        .Some("Check the app's worker support and scheduler capacity or retry without server controls.")
+    } else { .None }
+    fail Diagnostic { code: "VAMP_SERVER_START", message: "Server did not report readiness. Check the port and database schema.", hint }
 }
 
-priv fn drain(mut child: std.sys.IoChild, signal: std.sys.Signal) -> std.sys.Exit
+priv fn drain(mut child: std.sys.IoChild, signal: std.sys.Signal, drain_ms: u64) -> std.sys.Exit
     needs { std.sys.Process } fails { std.sys.IoError, Diagnostic } {
     if child.try_wait()? is .Some(status) { return status }
     try {
@@ -154,7 +199,7 @@ priv fn drain(mut child: std.sys.IoChild, signal: std.sys.Signal) -> std.sys.Exi
             fail Diagnostic { code: "VAMP_SIGNAL", message: "Could not signal the server." }
         },
     }
-    let .Some(status) = child.wait_within(6_000_000_000)? else {
+    let .Some(status) = child.wait_within((drain_ms + 1_000) * 1_000_000)? else {
         fail Diagnostic { code: "VAMP_DRAIN", message: "Server missed its shutdown deadline." }
     }
     status
@@ -189,14 +234,14 @@ priv fn supervise(app: Project, request: ServerRequest, json: bool, signals: std
         let child = std.sys.spawn_io(cmd, stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true)?
         // Covers failed startup, read errors and timeouts as well as a reaped child.
         defer child.abort()
-        let ready = read_ready(mut child, signals)?
+        let ready = read_ready(mut child, signals, request)?
         let line = std.json.encode(ready)
         if json { std.sys.Stdio.eprintln(line) } else { std.sys.Stdio.write_out_no_sigpipe("$line\n")? }
         let pending = false
         loop {
             if child.try_wait()? is .Some(status) { return server_exit(request.name, status) }
             if std.sys.Signals.wait(signals, .Some(150_000_000))? is .Some(signal) {
-                return server_exit(request.name, drain(mut child, signal)?)
+                return server_exit(request.name, drain(mut child, signal, request.limits.drain_ms)?)
             }
             if !watching { continue }
             let current = source_snapshot(app)?
@@ -209,7 +254,7 @@ priv fn supervise(app: Project, request: ServerRequest, json: bool, signals: std
             pending = false
             std.sys.Stdio.eprintln("Rebuilding…")
             let rebuilt = try { compile_server(app, signals)? } catch {
-                Diagnostic { code: "VAMP_CANCELLED", .. } => return server_exit(request.name, drain(mut child, .Term)?),
+                Diagnostic { code: "VAMP_CANCELLED", .. } => return server_exit(request.name, drain(mut child, .Term, request.limits.drain_ms)?),
                 Diagnostic { code, message, .. } => failure("dev", Diagnostic { code, message }),
                 _ => ?,
             }
@@ -217,7 +262,7 @@ priv fn supervise(app: Project, request: ServerRequest, json: bool, signals: std
                 std.sys.Stdio.eprintln("Rebuild failed. Serving the previous build.\n${render(rebuilt)}")
                 continue
             }
-            let status = drain(mut child, .Term)?
+            let status = drain(mut child, .Term, request.limits.drain_ms)?
             if status != .Code(0) { return server_exit(request.name, status) }
             break
         }
