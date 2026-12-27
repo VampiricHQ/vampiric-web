@@ -105,7 +105,7 @@ Use a disposable app built by the local `vamp`. Paths start at the repo root unl
 
 ## P07 Mount an isolated engine
 
-**In progress** · [Mount contracts](../framework/web/engine_tests.blood) verify that route helpers, typed parameters and API schema paths move together. The host rejects name and route collisions. The [engine generator](../framework/vamp/README.md#mount-a-reader-engine) installs the reader, routes, client and tests. The isolated host exercise follows separately.
+- [x] [Mount contracts](../framework/web/engine_tests.blood) passed. The [fresh Reports host](../framework/test/engine_smoke_tests.blood) moved HTML and API routes from `/reports` to `/weekly`, checked old URLs returned 404, traced both mounts with `vamp context` and rejected `/up`.
 
 **Requires** P03 W03 W04 W01
 

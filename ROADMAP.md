@@ -80,6 +80,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] W01 · Typed HTML layouts and accessible scaffold forms
 - [x] L02 · Compact source locations, field context and framework command lookup
 - [x] W04 · Named resource routes, middleware and initializer inspection
+- [x] W05 · An owned scaffold shares owner checks and optimistic locking across HTML and JSON.
 - [x] D03 · Journal and model contracts on SQLite and local PostgreSQL
 - [x] L04 · Changed and route test selection with explicit full-suite fallbacks
 - [x] T01 · Independent HTTP acceptance and frozen app CI with bounded workers
@@ -106,6 +107,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] S12 · Generated Post streams notify two Blood subscribers and reconcile a missed withdrawal.
 - [x] A01 · Experimental session and form protection in a test-only loopback fixture.
 - [x] A02 · Generated session routes, provider-backed sign-in and per-operation authorization with a disabled live adapter.
+- [x] A03 · Profiles and credentials are verified from local CLI checks through packaged boot.
 - [x] T04 · Offline agent exercise with pinned replay, reviewed evidence and two live readers.
 - [x] B01 · Transactional typed jobs with an idempotent shared queue migration.
 - [x] B02 · A bounded worker leases, retries and parks jobs with explicit replay.
@@ -119,6 +121,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] P04 · A verified local Linux x64 archive can create and package an app after relocation.
 - [x] P05 · Receipt-based template 1 to 2 upgrade with repeatable preview and isolated release checks.
 - [x] P06 · Isolated images drain in-flight work, reject a failed candidate and restore a verified backup.
+- [x] P07 · Mounted engines expose their handlers to agents and reject route collisions.
 - [x] P08 · App-owned list headings with typed placeholders, recorded origins and safe replay.
 
 ## What to ship first

@@ -73,6 +73,8 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 ## W05 Finish authorized CRUD in generated apps
 
+- [x] The [generated Note exercise](../framework/test/crud_smoke_tests.blood) ran both [sets of request tests](../framework/vamp/generate/owned_cases.blood). They cover missing tokens, forged owners, stale writes and repeated deletion. Both readers returned 404 after deletion. Live writes remain denied until the application supplies a policy.
+
 **Requires** W04 W01 A02 W03
 
 **Files** `framework/vamp/generate/{scaffold,scaffold_tests}.blood`, `framework/vamp/templates/components/`, `framework/web/forms.blood`, `framework/test/crud_smoke_tests.blood`.
@@ -138,7 +140,7 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 ## A03 Configure environments and credentials without leaking values
 
-**In progress** · [Configuration parsing](../framework/web/config_tests.blood) and [request policy tests](../framework/server/profiles_tests.blood) cover profile precedence, redaction, host filtering and finite request budgets. The CLI, app templates and packaged boot still need a combined test.
+- [x] [Configuration](../framework/web/config_tests.blood), [request budgets](../framework/server/profiles_tests.blood) and [credential filtering](../framework/vamp/credentials_tests.blood) passed. The [relocated release](../framework/test/release_smoke_tests.blood) rejected missing credentials and a development override without disclosing the fixture value, then served with a runtime secret.
 
 **Requires** C05 A01
 
