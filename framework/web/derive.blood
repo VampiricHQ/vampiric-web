@@ -1,0 +1,42 @@
+namespace vamp_web
+
+/// Derive the submitted field names from a typed input, never from a database record.
+@deriver(vamp_web.derive_form_fields)
+pub trait FormFields {
+    fn form_fields() -> Vec<str>
+}
+
+priv fn check_form_field(name: str, shape: std.meta.TyNode, known: Vec<str>) -> str fails { std.meta.Refused } {
+    if name == "id" || !(shape is .Str || shape is .Bool || shape is .Scalar { kind: .I64 }) {
+        fail std.meta.Refused { field: name.clone(), reason: "FormFields expects writable str, i64 or bool fields" }
+    }
+    let key = if name == "token" { "field[token]" } else { name.clone() }
+    if known.contains(key) { fail std.meta.Refused { field: name.clone(), reason: "Duplicate form field" } }
+    key
+}
+
+priv fn form_fields_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let .Struct { linear: false, fields } = std.meta.def_info(s, s.target).shape else {
+        fail std.meta.Refused { field: "", reason: "FormFields expects a non-linear input struct" }
+    }
+    let b = std.meta.builder(s)
+    let keys: Vec<str> = []
+    let expressions: Vec<std.meta.Expr> = []
+    for field in fields {
+        if !(field.default is .Required) || field.refined is .Some(_) {
+            fail std.meta.Refused { field: field.name.clone(), reason: "FormFields expects explicit required inputs" }
+        }
+        let key = check_form_field(field.name, std.meta.ty_node(s, field.ty), keys)?
+        expressions.push(std.meta.str_lit(mut b, key))
+        keys.push(key)
+    }
+    let body: std.meta.Expr = quote { [..$expressions] }
+    std.meta.emit_one(b, "form_fields", .Default, body)
+}
+
+@budget(max_steps: 500000)
+pub fn derive_form_fields(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { form_fields_plan(s)? } catch {
+        std.meta.Refused { field, reason } => .Refuse { field, reason },
+    }
+}
