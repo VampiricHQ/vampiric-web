@@ -4,6 +4,8 @@ Build one card at a time. Paths start at the repository root. Run `vamp` example
 
 ## B01 Enqueue a typed job in a transaction
 
+- [x] [Job generation](../framework/web/JOBS.md) verified in a clean app with two registered jobs, one queue migration, matching preview and repeat, rollback and duplicate-key coverage. Worker recovery belongs to B02.
+
 **Requires** D01 G06
 
 **Files** `framework/web/jobs.blood`, `framework/vamp/commands.blood`, `framework/vamp/job_generator.blood`, `framework/web/jobs_tests.blood`
