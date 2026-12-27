@@ -64,6 +64,7 @@ priv struct TestOptions {
     filter: Option<str> = .None
     list: bool = false
     failed: bool = false
+    parallel: Option<u64> = .None
     changed: bool = false
     base: Option<str> = .None
     route: Option<str> = .None
@@ -84,6 +85,10 @@ priv struct ToolRequest { name: str, options: TestOptions, target: Option<str> =
 
 priv fn tool_commands() -> Vec<Command> {
     [
+        Command { handler: .Tool, info: CommandInfo {
+            path: "ci", usage: "vamp ci [--parallel N]", description: "Verify the toolchain, frozen dependencies, full checks, tests and build.",
+            arguments: ["[--parallel N]"], requires_app: true, mutating: true, examples: ["vamp ci --parallel 2 --json"],
+        } },
         Command { handler: .Tool, info: CommandInfo {
             path: "check", usage: "vamp check [--changed [--base REV]] [--limit N] [--verbose]", description: "Check app types and ownership.",
             arguments: ["[--changed]", "[--base REV]", "[--limit N]", "[--verbose]"],
@@ -108,8 +113,8 @@ priv fn tool_commands() -> Vec<Command> {
             requires_app: true, mutating: true, examples: ["vamp build"],
         } },
         Command { handler: .Tool, info: CommandInfo {
-            path: "test", usage: "vamp test [PATH | --changed [--base REV] | --route METHOD_PATH] [-k TEXT] [--list] [--limit N] [--verbose] | vamp test --failed",
-            arguments: ["[PATH]", "[--changed]", "[--base REV]", "[--route METHOD_PATH]", "[-k TEXT]", "[--list]", "[--failed]", "[--limit N]", "[--verbose]"],
+            path: "test", usage: "vamp test [PATH | --changed [--base REV] | --route METHOD_PATH] [-k TEXT] [--parallel N] [--list] [--limit N] [--verbose] | vamp test --failed",
+            arguments: ["[PATH]", "[--changed]", "[--base REV]", "[--route METHOD_PATH]", "[-k TEXT]", "[--parallel N]", "[--list]", "[--failed]", "[--limit N]", "[--verbose]"],
             description: "Run or list application tests.", requires_app: true,
             examples: ["vamp test test/posts_tests.blood", "vamp test -k draft", "vamp test --failed"],
         } },
@@ -159,13 +164,14 @@ priv struct Span { file: str, line: u64, col: u64 }
 priv struct Finding { rule: str, message: str, span: Option<Span> }
 @derive(std.Json)
 priv struct Report {
-    ok: Option<bool>
+    ok: Option<bool> = .None
     diagnostics: Vec<str> = []
-    defs: Option<u64>
-    count: Option<u64>
+    defs: Option<u64> = .None
+    count: Option<u64> = .None
     findings: Vec<Finding> = []
-    picked: Option<u64>
+    picked: Option<u64> = .None
     passed: u64 = 0
+    skipped: u64 = 0
     listing: bool = false
     choices: Vec<Choice> = []
     refusals: Vec<Refusal> = []
@@ -182,9 +188,12 @@ priv fn adapt_report(app: Project, name: str, child: ChildReport, options: Repor
     if name == "test" && report.picked is .None && report.diagnostics.is_empty() { return fallback }
     if name == "test" && report.picked is .Some(_) {
         let count = report.picked ?? 0
+        report.choices.sort_by { a, b => a.name.cmp(b.name) }
         result.body.data.count = .Some(count)
         if count == 0 {
             add_issue(mut errors, Diagnostic { code: "VAMP_NO_TESTS", message: "No matching tests.", hint: .Some("Try vamp test --list") }, "")
+        } else if !report.listing && report.passed == 0 && report.skipped == count {
+            add_issue(mut errors, Diagnostic { code: "VAMP_SKIPPED_SUITE", message: "All $count selected tests were skipped. Enable their required providers." }, "")
         } else {
             result.body.data.summary = if report.listing { "$count tests" } else { "${report.passed}/$count tests passed" }
         }
@@ -273,7 +282,7 @@ priv fn test_arguments(app: Project, opts: TestOptions) -> Vec<str> needs { std.
     args
 }
 
-priv fn build_app(app: Project, options: ReportOptions = .{}) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+priv fn build_app(app: Project, options: ReportOptions = .{}, frozen: bool = false) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     let dir = std.path.join(app.root, "tmp/bin")
     if std.sys.Fs.resolve(dir)? != dir {
         fail Diagnostic { code: "VAMP_BUILD_PATH", message: "Expected a local tmp/bin directory." }
@@ -282,7 +291,9 @@ priv fn build_app(app: Project, options: ReportOptions = .{}) -> Reply needs { s
     let stage = std.r#test.TempDir.new_in(dir, "build")?
     defer stage.close_quiet()
     let path = stage.join(app.name)?
-    let child = run_blood(app, ["build", app.entry.clone(), "-o", path.clone()])?
+    let build_args: Vec<str> = ["build", app.entry.clone(), "-o", path.clone()]
+    if frozen { build_args.push("--frozen") }
+    let child = run_blood(app, build_args)?
     let result = adapt_report(app, "build", child, options)
     if result.body.ok {
         std.sys.Fs.rename(path, std.path.join(dir, app.name))?
@@ -297,6 +308,7 @@ priv fn execute_tool(tool: ToolRequest) -> Reply needs { std.sys.Env, std.sys.Fs
         let app = locate_project(std.sys.Fs.resolve(".")?)?
         if tool.name == "targets" || tool.target is .Some { return target_doctor(app, tool.target)? }
         if tool.name == "doctor" { return doctor(app) }
+        if tool.name == "ci" { return execute_ci(app, tool.options.parallel ?? 2)? }
         let options = ReportOptions { limit: tool.options.limit, verbose: tool.options.verbose }
         if tool.name == "build" { return build_app(app, options)? }
         if tool.options.changed || tool.options.route is .Some { return run_selection(app, tool, options)? }
@@ -305,7 +317,9 @@ priv fn execute_tool(tool: ToolRequest) -> Reply needs { std.sys.Env, std.sys.Fs
         } else {
             [tool.name.clone(), app.member.clone()]
         }
-        let child = run_blood(app, args)?
+        let child = if tool.name == "test" {
+            ToolRunner.run(test_command(app, args, tool.options.parallel ?? 0, false))?
+        } else { run_blood(app, args)? }
         let result = adapt_report(app, tool.name, child, options)
         if tool.name == "test" && !result.body.ok && tool.options.path is .Some(file) && file.ends_with(".blood") {
             let source: Option<str> = try manifest_text(std.path.join(app.root, file))
