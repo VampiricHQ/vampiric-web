@@ -57,6 +57,8 @@ Keep the editable rules in `app/models/`. Build on Blood's [SQL layers](https://
 
 ## D04 Verify migration history and reproduce a schema
 
+- [x] Verified [catalog and history checks](../framework/web/schema_tests.blood) and [a generated application](../framework/test/cli_smoke_tests.blood). Repeated dumps matched, clean replay loaded no rows, drift was detected and an edited snapshot or existing target was refused. PostgreSQL snapshot support remains disabled.
+
 **Requires** D01 C04
 
 **Files** `framework/web/{migrate,schema,schema_tests}.blood`, `framework/vamp/{commands,db,db_tests}.blood`, `framework/test/cli_smoke_tests.blood`, generated `db/schema.json`

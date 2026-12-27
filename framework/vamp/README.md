@@ -123,6 +123,20 @@ From the journal app, run `vamp db status --json` for the ordered migration list
 
 The default database is `tmp/development.sqlite3`. Use `--environment test` for `tmp/test.sqlite3`. Each environment reserves its default file. `--database PATH` accepts a custom file relative to the app root or an absolute path. Use separate custom files for each environment. Writes announce the target on stderr before launching the app. If another prepare holds the database lock, retry when it finishes.
 
+## Verify and reproduce a SQLite schema
+
+From a migrated app, run `vamp db verify --json` and `vamp db schema dump`.
+The CLI compares ordered migration identities and the live catalog against
+a clean replay by your compiled app. Dump writes `db/schema.json` atomically.
+A second dump of the same schema has identical bytes. Add that file and the
+original migrations to source control.
+
+Use `vamp db schema load` in a clean copy with no target database. The CLI
+checks the file against a fresh replay before publishing a database. The
+snapshot never supplies executable SQL. Existing targets, PostgreSQL, views,
+triggers, generated columns, expression or partial indexes and migrations
+that leave rows in the replay are refused. Keep fixture data in seeds.
+
 ## Run a task in a generated app
 
 With a Post model in a new app, register and run a reader count.

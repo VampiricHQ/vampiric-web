@@ -319,3 +319,51 @@ priv fn exercise_inspection(cli: str)
         if args[0] == "about" { assert result.stdout.contains("journal") }
     }
 }
+
+@timeout(ms: 1_500_000)
+test "a clean generated app verifies, dumps and loads a data-free SQLite schema without replacing an existing target" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "schema-smoke")?
+        let root = temp.join("catalog")?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "catalog", "--local", web.clone()])?
+        let _ = scaffold_ok(bin, root, ["generate", "resource", "Post", "title:str"])?
+        let _ = scaffold_ok(bin, root, ["db", "migrate"])?
+        let database = "$root/tmp/development.sqlite3"
+        provide { sql.sqlite.Open(database, .{}) } {
+            let _ = sql"INSERT INTO posts(title) VALUES ('not-for-the-snapshot')".exec()?
+        }
+        let verified = app_invoke(bin, root, ["db", "verify", "--json"])?
+        std.r#test.assert_eq(verified.stdout, verified.status, .Code(0))
+        assert verified.stderr.is_empty() && std.json.decode<CliResponse>(verified.stdout)?.command == "db verify"
+        let _ = scaffold_ok(bin, root, ["db", "schema", "dump"])?
+        let snapshot = "$root/db/schema.json"
+        let first = std.sys.Fs.read_text(snapshot)?
+        assert first.contains("create_posts") && !first.contains("not-for-the-snapshot")
+        let again = app_invoke(bin, root, ["db", "schema", "dump"])?
+        assert again.status == .Code(0) && again.stderr.contains(snapshot)
+        assert std.sys.Fs.read_text(snapshot)? == first
+        assert app_invoke(bin, root, ["db", "schema", "load", "--json"])?.status == .Code(1)
+        let target = "$root/tmp/test.sqlite3"
+        std.sys.write_text(snapshot, first.replace("INTEGER", "ignored"))?
+        let load = ["db", "schema", "load", "--environment", "test", "--json"]
+        assert app_invoke(bin, root, load)?.status == .Code(1)
+        assert !std.sys.Fs.exists(target)?
+        std.sys.write_text(snapshot, first)?
+        let loaded = app_invoke(bin, root, load)?
+        std.r#test.assert_eq(loaded.stdout, loaded.status, .Code(0))
+        assert loaded.stderr.contains(target) && std.json.decode<CliResponse>(loaded.stdout)?.ok
+        let _ = scaffold_ok(bin, root, ["db", "verify", "--environment", "test"])?
+        let migrated = scaffold_ok(bin, root, ["db", "migrate", "--environment", "test", "--json"])?
+        assert migrated.contains("\"applied\":0")
+        provide { sql.sqlite.Open(target, .{}) } {
+            assert sql"SELECT COUNT(*) FROM posts".scalar<i64>()? == 0
+            let _ = sql"ALTER TABLE posts ADD COLUMN extra TEXT".exec()?
+        }
+        let drift = app_invoke(bin, root, ["db", "verify", "--environment", "test", "--json"])?
+        assert drift.status == .Code(1) && drift.stdout.contains("table posts") && drift.stdout.contains("db/migrate/001_create_posts.blood")
+    }
+}

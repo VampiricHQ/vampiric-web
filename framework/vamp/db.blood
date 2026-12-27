@@ -77,11 +77,12 @@ priv fn execute_database(request: DatabaseRequest) -> Reply needs { std.sys.Env,
             return build
         }
         let environment = request.options.environment
+        if name != "db status" && name != "db verify" {
+            let target = if name == "db schema dump" { "${app.root}/db/schema.json" } else { path }
+            std.sys.Stdio.write_err_bytes_no_sigpipe("$name  $environment  $target\n")?
+        }
         if name == "db verify" || name.starts_with("db schema ") {
             return run_schema(app, build.body.data.binary, path, request)?
-        }
-        if name != "db status" {
-            std.sys.Stdio.write_err_bytes_no_sigpipe("$name  $environment  $path\n")?
         }
         let args: Vec<str> = ["db", name.split(" ")[1].clone(), "--database", path.clone()]
         let cmd = tool_command(app.root, "${app.root}/${build.body.data.binary}", move args)
