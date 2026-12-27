@@ -22,7 +22,10 @@ priv fn post_change(op: Query) -> (Records, vamp_web.PendingChanges) needs { sql
         _ => fail sql.Error.Usage,
     }
     let changes = vamp_web.PendingChanges {}
-    if result is .Post(row) && before != visible_posts(.Some(row.id))? { mark_changed("posts", mut changes)? }
+    if result is .Post(row) && before != visible_posts(.Some(row.id))? {
+        advance_post_revision(row.id)?
+        mark_changed("posts", mut changes)?
+    }
     (result, changes)
 }
 
@@ -31,7 +34,11 @@ priv fn write_post(op: Query) -> Records needs { sql.Db, vamp_web.Events } fails
     let (result, pending) = sql.tx_write(|mut tx: sql.Tx| -> (Records, vamp_web.PendingChanges) {
         provide { sql.InTx(tx.id()) } { post_change(op)? }
     })?
+    let changed = pending.topics.contains("posts")
     pending.dispatch()
+    if changed && result is .Post(row) {
+        if (try evict_old_posts(row.id)) is .Err(_) { return result }
+    }
     result
 }
 
