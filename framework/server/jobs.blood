@@ -1,0 +1,45 @@
+namespace vamp_server
+
+@derive(sql.Row, Copy)
+priv struct QueueId { id: i64 }
+
+@derive(sql.Row)
+priv struct ExistingJob {
+    id: i64
+    version: i64
+    payload: str
+    queue: str
+    scheduled_at: i64
+}
+
+/// Borrow the caller's linear transaction. The caller dispatches its pending changes only after commit.
+pub fn enqueue_in(tx: sql.Tx, kinds: [vamp_web.JobKind], job: vamp_web.Job, mut pending: vamp_web.PendingChanges)
+    -> i64 needs { sql.Db } fails { sql.Error, vamp_web.JobIssue } {
+    let payload = std.json.encode(vamp_web.validate_job(kinds, job)?)
+    let created = tx.returning_opt<QueueId>(sql"INSERT INTO vamp_jobs
+        (kind, version, payload, queue, scheduled_at, due_at, dedup_key)
+        VALUES (${job.kind}, ${job.version}, $payload, ${job.queue}, ${job.due_at}, ${job.due_at}, ${job.key})
+        ON CONFLICT (kind, dedup_key) DO NOTHING RETURNING id")?
+    if created is .Some(row) {
+        pending.record("jobs:${job.queue}")
+        return row.id
+    }
+    let key = job.key ?? fail sql.Error.Usage
+    let original = tx.query_one<ExistingJob>(sql"SELECT id, version, payload, queue, scheduled_at
+        FROM vamp_jobs WHERE kind = ${job.kind} AND dedup_key = $key")?
+    if original.version != job.version || original.payload != payload || original.queue != job.queue ||
+        original.scheduled_at != job.due_at { fail vamp_web.JobIssue.Conflict }
+    original.id
+}
+
+/// A standalone enqueue owns the transaction and sends its best-effort wake outside the lock.
+pub fn enqueue(kinds: [vamp_web.JobKind], job: vamp_web.Job)
+    -> i64 needs { sql.Db, vamp_web.Events } fails { sql.Error, vamp_web.JobIssue } {
+    let (id, changes) = sql.tx_write(|mut tx: sql.Tx| -> (i64, vamp_web.PendingChanges) {
+        let pending = vamp_web.PendingChanges {}
+        let id = enqueue_in(tx, kinds, job, mut pending)?
+        (id, pending)
+    })?
+    changes.dispatch()
+    id
+}
