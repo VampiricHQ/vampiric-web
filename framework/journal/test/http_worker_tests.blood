@@ -180,10 +180,31 @@ test "inline and worker sockets return identical reader and editor responses" {
     assert traces[0] == traces[1]
 }
 
-// The held writer deliberately occupies the only SQLite connection. The preloaded
-// stylesheet is the ping path and must complete while the second write is pending.
-priv fn race_write(handle: http.ServerHandle, pool: http.WorkerPool) -> bool
-    needs { sql.Db, std.sys.Clock, std.tasks.Tasks, http.Client } fails { sql.Error } {
+priv layer WatchWriter(entered: std.sync.WaitFlag, returned: std.sync.WaitFlag): sql.Db needs { sql.Db } {
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
+        entered.notify_all()
+        defer returned.notify_all()
+        sql.Db.begin(mode)?
+    }
+    ..
+}
+
+priv fn watch_writer(move server: http.BoundServer, signals: std.sys.SignalWatcher, config: AppConfig, pool: http.WorkerPool,
+    entered: std.sync.WaitFlag, returned: std.sync.WaitFlag)
+    needs { sql.Db, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio,
+            std.tasks.Tasks, http.WorkerLane, http.Ticker, http.SseHub, http.PipeLane,
+            vamp_web.Events, vamp_server.StreamStats, vamp_web.Instrumentation }
+    fails { std.sys.IoError, http.RouteConflict } {
+    provide { WatchWriter(entered, returned) } {
+        serve_journal(move server, signals, config, pool, .Some(.{ workers: 2 }), 2)?
+    }
+}
+
+// The held writer deliberately occupies the writer connection. Both the
+// preloaded stylesheet and an uncached database read must finish before the
+// blocked request reaches the SQLite busy timeout.
+priv fn race_write(handle: http.ServerHandle, entered: std.sync.WaitFlag, returned: std.sync.WaitFlag) -> bool
+    needs { sql.Db, std.tasks.Tasks, http.Client } fails { sql.Error } {
     let held = sql.Db.begin(.Immediate)?
     defer { let _ = try sql.Db.rollback(held) }
     let port = handle.port()
@@ -192,23 +213,22 @@ priv fn race_write(handle: http.ServerHandle, pool: http.WorkerPool) -> bool
             let reply: Option<Reply> = try request(port, "/editor/posts/1/publish", "token=test")
             reply
         }
-        let deadline = http.read_deadline(std.sys.Clock.now(), 2_000)
-        while pool.in_flight() == 0 && std.sys.Clock.now() < deadline {
-            if handle.wait_timeout(1_000_000) { break }
-        }
+        let writing = entered.wait_cancel(.Some(2_000_000_000))
         let ping: Option<Reply> = try request(port, "/assets/vamp.css")
-        let responsive = pool.in_flight() > 0 && ping is .Some(css) && css.body == ".list{}"
+        let edit: Option<Reply> = try request(port, "/editor/posts/1/edit")
+        let responsive = writing && !returned.is_set() && ping is .Some(css) && css.body == ".list{}" &&
+            edit is .Some(page) && page.status == 200 && page.body.contains("White")
         let reply = std.tasks.Task.join_ok(move blocked)
         responsive && reply is .Some(row) && row.status == 503 && row.retry_after == "1"
     }
 }
 
-test "a held SQLite writer keeps the reactor responsive and releases the worker slot" {
+test "a held SQLite writer keeps the reactor and independent database reads responsive" {
     provide { Sockets, std.sys.SystemEnv, http.ClientFetch(LOCAL_CLIENT) } {
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let path = temp.join("locked.db")?
-        provide { sql.sqlite.Open(path, .{ busy_ms: JOURNAL_BUSY_MS }) } {
+        provide { sql.sqlite.Open(path, readers: 2, busy_ms: JOURNAL_BUSY_MS) } {
             let _ = sql.migrate(migrations())?
             let _ = save_draft(.None, .{ title: "Snow", body: "White" })?
             let signals = std.sys.Signals.open([.Usr2])?
@@ -218,15 +238,17 @@ test "a held SQLite writer keeps the reactor responsive and releases the worker 
             let (server, handle) = vamp_server.bind(.{})?
             defer handle.release()
             let config = worker_config(handle.port(), true)
+            let entered = std.sync.WaitFlag.new()
+            let returned = std.sync.WaitFlag.new()
             scope {
                 let client = fork {
                     defer handle.shutdown()
-                    let busy = race_write(handle, pool) ?? false
+                    let busy = race_write(handle, entered, returned) ?? false
                     let unchanged = (try post_for_editor(1)) is .Ok(post) && !post.published
                     let retry: Option<Reply> = try request(handle.port(), "/editor/posts/1/publish", "token=test")
                     (busy, unchanged, retry is .Some(row) && row.status == 303)
                 }
-                let served: Option<()> = try serve_journal(move server, signals, config, pool)
+                let served: Option<()> = try watch_writer(move server, signals, config, pool, entered, returned)
                 let (busy, unchanged, retried) = std.tasks.Task.join_ok(move client)
                 assert served is .Some(())
                 assert busy

@@ -30,7 +30,14 @@ priv service Store {
     fn query(move op: Query) -> Records fails { sql.Error }
 }
 
+// Fragment lookups can shorten the expiry with UPDATE. Only the single
+// statement projections below may bypass the transaction owner.
+priv fn record_read(op: Query) -> bool {
+    op is .Posts || op is .PostPage || op is .PostForEditor || op is .Pages || op is .PagePage
+}
+
 priv fn execute_query(move op: Query) -> Records needs { sql.Db, std.sys.Clock, vamp_web.Events } fails { sql.Error } {
+    if record_read(op) { return execute_read(move op)? }
     if op is .SavePost || op is .Publish || op is .Withdraw { return write_post(op)? }
     if op is .SavePage || op is .Archive { return write_page(op)? }
     match move op {
@@ -39,6 +46,12 @@ priv fn execute_query(move op: Query) -> Records needs { sql.Db, std.sys.Clock, 
             store_fragment(slot, body, std.sys.Clock.wall().ns / 1_000_000)?
             .Stored
         },
+        _ => fail sql.Error.Usage,
+    }
+}
+
+priv fn execute_read(move op: Query) -> Records needs { sql.Db } fails { sql.Error } {
+    match move op {
         .Posts(id) => .Posts(visible_posts(id)?),
         .PostPage(window) => .Posts(page_visible_posts(.None, window)?),
         .PostForEditor(id) => .Post(post_for_editor(id)?),
@@ -51,6 +64,8 @@ priv fn execute_query(move op: Query) -> Records needs { sql.Db, std.sys.Clock, 
 priv layer InlineStore: Store needs { sql.Db, std.sys.Clock, vamp_web.Events } {
     fn query(move op: Query) -> Records fails { sql.Error } { execute_query(move op)? }
 }
+
+priv const STORE_TIMEOUT_NS: u64 = 3_000_000_000
 
 priv struct StoreJob {
     query: Query,
@@ -80,11 +95,48 @@ priv fn serve_store(queue: std.sync.Channel<StoreJob>)
         let StoreJob { query, reply, trace, queued_ns } = move job
         let start = std.perf.now_ns()
         let result = try execute_query(move query)
-        if trace is .Some(key) {
-            vamp_web.Instrumentation.database(key, start - queued_ns, std.perf.now_ns() - start)
+        complete_job(move reply, move result, trace, queued_ns, start)
+    }
+}
+
+priv fn complete_job(move reply: std.sync.Sink<std.Result<Records, sql.Error>>, move result: std.Result<Records, sql.Error>,
+    trace: Option<vamp_web.RequestKey>, queued_ns: u64, start: u64) needs { vamp_web.Instrumentation } {
+    if trace is .Some(key) {
+        vamp_web.Instrumentation.database(key, start - queued_ns, std.perf.now_ns() - start)
+    }
+    let _ = reply.try_send(move result)
+    reply.release()
+}
+
+priv fn start_reader(queue: std.sync.Channel<StoreJob>, ready: std.sync.Channel<bool>)
+    needs { sql.Db, vamp_web.Instrumentation } {
+    let ok = provide { sql.ReadOnly } { can_read_storage() }
+    let _ = ready.try_send(ok)
+    if ok { serve_reads(queue) }
+}
+
+priv fn serve_reads(queue: std.sync.Channel<StoreJob>) needs { sql.Db, vamp_web.Instrumentation } {
+    provide { sql.ReadOnly } {
+        loop {
+            let job = queue.recv() ?? return
+            let StoreJob { query, reply, trace, queued_ns } = move job
+            let start = std.perf.now_ns()
+            let result: std.Result<Records, sql.Error> = if std.tasks.scope_cancelled() || start - queued_ns >= STORE_TIMEOUT_NS {
+                .Err(.Timeout)
+            } else {
+                try execute_read(move query)
+            }
+            complete_job(move reply, move result, trace, queued_ns, start)
         }
-        let _ = reply.try_send(move result)
-        reply.release()
+    }
+}
+
+priv layer RoutedStore(writes: std.sync.Channel<StoreJob>, reads: std.sync.Channel<StoreJob>, trace: Option<vamp_web.RequestKey>): Store {
+    fn query(move op: Query) -> Records fails { sql.Error } {
+        if record_read(op) {
+            return provide { QueuedStore(reads, trace) } { Store.query(move op)? }
+        }
+        provide { QueuedStore(writes, trace) } { Store.query(move op)? }
     }
 }
 
@@ -104,7 +156,7 @@ priv layer QueuedStore(queue: std.sync.Channel<StoreJob>, trace: Option<vamp_web
                 fail sql.Error.Busy
             },
         }
-        match reply.recv_timeout(3_000_000_000) {
+        match reply.recv_timeout(STORE_TIMEOUT_NS) {
             .Ok(.Ok(rows)) => rows,
             .Ok(.Err(err)) => fail err,
             .Err(_) => fail sql.Error.Timeout,
