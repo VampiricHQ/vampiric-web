@@ -1,0 +1,20 @@
+namespace vamp_web
+
+test "validation reports the editable field without returning submitted values" {
+    assert normalized_text("one\r\ntwo\rthree") == "one\ntwo\nthree"
+    assert (try required_text("title", " \n", 100)) == .Err(FieldError.Blank("title"))
+    assert (try required_text("title", "abcde", 4)) == .Err(FieldError.TooLong("title"))
+    required_text("title", "abcd", 4)?
+    assert (try confirm_text("repeat", "abc", "other")) == .Err(FieldError.Mismatch("repeat"))
+    confirm_text("repeat", "abc", "abc")?
+}
+
+test "page requests have fixed sort modes and positive bounded sizes" {
+    let window = reader_window("-title", "title", 200, 8)?
+    assert window.order == .LabelDesc && window.limit == 100 && window.offset == 8
+    assert reader_window("id", "headline", 1)?.order == .Id
+    assert reader_window("headline", "headline", 5)?.order == .Label
+    assert (try reader_window("title DESC", "title", 1)) is .Err(_)
+    assert (try reader_window("title", "title", 0)) is .Err(_)
+    assert (try reader_window("title", "title", 5, -2)) is .Err(_)
+}

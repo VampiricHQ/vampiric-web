@@ -1,0 +1,33 @@
+namespace journal
+
+test "one reader scope drives stable pages, counts and single-record lookup" {
+    provide { TestDatabase } {
+        seed_posts(false)?
+        assert count_visible_posts()? == 0
+        let _ = sql"UPDATE posts SET published = 1, title = 'Same title'".exec()?
+        assert count_visible_posts()? == 2
+        let first = page_visible_posts(.None, vamp_web.reader_window("title", "title", 1)?)?
+        let second = page_visible_posts(.None, vamp_web.reader_window("title", "title", 1, 1)?)?
+        assert first.len() == 1 && first[0].id == 7
+        assert second.len() == 1 && second[0].id == 42
+        assert visible_posts(.Some(42))? == second
+        let _ = withdraw_post(7)?
+        assert count_visible_posts()? == 1 && visible_posts(.Some(7))?.is_empty()
+        let _ = save_page(.None, PageInput { title: "First", body: "" })?
+        let _ = save_page(.None, PageInput { title: "Next", body: "" })?
+        assert count_visible_pages()? == 2
+        assert page_visible_pages(.None, vamp_web.reader_window("-title", "title", 1)?)?[0].id == 2
+        let _ = archive_page(2)?
+        assert visible_pages(.Some(2))?.is_empty() && count_visible_pages()? == 1
+    }
+}
+
+test "a direct invalid window fails even when it bypasses request parsing" {
+    provide { TestDatabase } {
+        seed_posts(true)?
+        let _ = publish_post(42)?
+        assert (try page_visible_posts(.None, .{ limit: 101 })) is .Err(.Usage)
+        assert (try page_visible_pages(.None, .{ offset: -1 })) is .Err(.Usage)
+        assert count_visible_posts()? == 1
+    }
+}

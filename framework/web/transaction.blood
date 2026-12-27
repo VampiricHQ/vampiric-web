@@ -1,0 +1,20 @@
+namespace vamp_web
+
+/// A savepoint gets its own list. Merge it only after the inner database scope succeeds.
+@derive(Eq)
+pub struct PendingChanges { pub topics: Vec<str> = [] }
+
+pub fn PendingChanges.record(mut changes: PendingChanges, topic: str) {
+    if !changes.topics.contains(topic) { changes.topics.push(topic.clone()) }
+}
+
+pub fn PendingChanges.merge(mut parent: PendingChanges, move inner: PendingChanges) {
+    for topic in inner.topics { parent.record(topic) }
+}
+
+/// Consume a successful transaction's result once, outside the database lock.
+pub fn PendingChanges.dispatch(move changes: PendingChanges) needs { Events } {
+    for topic in changes.topics {
+        if !Events.resource_changed(topic) { Events.record_miss() }
+    }
+}

@@ -1,0 +1,34 @@
+namespace vamp_web
+
+@derive(Copy, Eq, Show)
+pub enum ReaderOrder { Id, IdDesc, Label, LabelDesc }
+
+@derive(Copy, Eq)
+pub struct ReaderWindow {
+    pub order: ReaderOrder = .Id
+    pub limit: i64 = 100
+    pub offset: i64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum InvalidWindow { Sort, Size, Offset }
+
+/// The model supplies its one allowed label column. Request text never enters SQL.
+pub fn reader_window(sort: str, label: str, limit: i64, offset: i64 = 0) -> ReaderWindow fails { InvalidWindow } {
+    if limit < 1 { fail .Size }
+    if offset < 0 { fail .Offset }
+    let order: ReaderOrder = if sort == "id" {
+        .Id
+    } else if sort == "-id" {
+        .IdDesc
+    } else if !label.is_empty() && sort == label {
+        .Label
+    } else if !label.is_empty() && sort == "-$label" {
+        .LabelDesc
+    } else { fail .Sort }
+    ReaderWindow { order, limit: if limit > 100 { 100 } else { limit }, offset }
+}
+
+pub fn ReaderWindow.valid(window: ReaderWindow) -> bool {
+    window.limit >= 1 && window.limit <= 100 && window.offset >= 0
+}
