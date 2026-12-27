@@ -104,6 +104,8 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 ## A01 Build replaceable sessions and form protection
 
+- [x] [Session fixture](../framework/web/SESSIONS.md) passed nine native checks with two independent cookie jars, request logging and zero writes after rejected submissions. The default token provider is disabled.
+
 **Requires** W04
 
 **Files** `framework/web/{sessions,csrf,sessions_tests}.blood`, `framework/journal/config/app.blood`, `framework/journal/test/session_tests.blood`.

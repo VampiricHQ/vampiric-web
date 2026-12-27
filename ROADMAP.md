@@ -97,6 +97,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] P03 · Local plugins expose a typed command and a reversible namespaced report generator.
 - [x] D08 · Plan and apply a new forward migration to reverse an index change.
 - [x] S12 · Generated Post streams notify two Blood subscribers and reconcile a missed withdrawal.
+- [x] A01 · Experimental session and form protection in a test-only loopback fixture.
 
 ## What to ship first
 
