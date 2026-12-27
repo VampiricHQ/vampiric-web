@@ -39,6 +39,19 @@ priv fn valid_identifier(name: str) -> bool {
     true
 }
 
+/// Migration stems are derived names (`create_<plural>`, `add_<field>_to_<plural>`),
+/// not user identifiers, so generated prefixes count against a wider bound.
+priv fn valid_migration_stem(name: str) -> bool {
+    if name.is_empty() || name.len() > 192 { return false }
+    for part in name.split("_") {
+        if part.is_empty() { return false }
+        for i in 0..part.len() {
+            if !std.text.is_ascii_lower(part.byte(i)) { return false }
+        }
+    }
+    true
+}
+
 priv fn pluralize(word: str) -> str {
     if word.ends_with("y") && word.len() > 1 {
         let preceding = word.byte(word.len() - 2)

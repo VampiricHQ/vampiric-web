@@ -83,6 +83,13 @@ priv fn locked_apply(root: str, work: Prepared, before: u64 -> Option<Diagnostic
         let targets: Vec<str> = []
         for file in work.state.files { targets.push(file.path.clone()) }
         if snapshot(root, targets)? != work.state { fail plan_problem(".", "App changed since preview. Regenerate the plan") }
+        // Reject outputs the snapshot limit could never read back, before any
+        // file is staged or published.
+        for edit in work.plan.edits {
+            if (edit.after ?? "").len() > 4_194_304 {
+                fail plan_problem(edit.change.path, "Proposed output exceeds the 4 MiB snapshot limit. Split the registration or shrink the generated source")
+            }
+        }
         stage_files(stage, work.plan)?
         for i in 0..work.plan.edits.len() {
             let edit = work.plan.edits[i]
@@ -92,11 +99,15 @@ priv fn locked_apply(root: str, work: Prepared, before: u64 -> Option<Diagnostic
             check_original(root, edit)?
             ensure_parents(root, edit.change.path, mut created)?
             if edit.before is .None {
-                let fd = std.sys.Fs.open(path, .CreateNew)?
-                defer std.sys.Fs.close_quiet(move fd)
+                // Publish the fully staged bytes with one rename, so a failed
+                // write can never leave an empty or partial new file behind.
+                let staged_file = "$stage/next-$i"
+                if edit.after is .None {
+                    fail plan_problem(edit.change.path, "Missing new content")
+                }
+                std.sys.Fs.rename(staged_file, path)?
+                if !matches_bytes(path, edit.after) { fail recovery_error() }
                 completed.push(i)
-                let bytes = edit.after ?? fail plan_problem(edit.change.path, "Missing new content")
-                std.sys.Fs.write_all(fd, bytes)?
             } else {
                 let displaced = "$stage/next-$i"
                 if edit.after is .Some(_) {

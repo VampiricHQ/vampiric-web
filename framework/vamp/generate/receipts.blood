@@ -78,9 +78,10 @@ priv fn owned_text(proposal: Proposal) -> str {
 
 /// Bump only the generators whose emitted source changes.
 priv fn generator_template(name: str) -> u64 {
-    if name == "generate scaffold" { return 9 }
+    if name == "generate scaffold" { return 11 }
     if name == "generate route" || name == "generate view" { return 4 }
-    if name == "generate resource" { return 4 }
+    if name == "generate resource" { return 5 }
+    if name == "generate fixture" { return 2 }
     if name == "generate model" { return 3 }
     if name == "generate migration" { return 2 }
     if name == "generate test" || name == "generate task" { 2 } else { 1 }
@@ -107,7 +108,17 @@ priv fn verify_owned(file: str, proposal: Proposal) fails { Diagnostic } {
         if file.count(text) != 1 { fail invalid }
         let block = registration_block(path, key)?
         let pair = file.split_once(text) ?? fail invalid
-        if !pair.before.contains("// vamp:begin $block\n") || !pair.after.contains("// vamp:end $block") { fail invalid }
+        // Match markers the way the planner does: trimmed lines, so trailing
+        // whitespace or CRLF endings on the marker line cannot strand a rerun.
+        let has_begin = false
+        for line in pair.before.split("\n") {
+            if line.trim() == "// vamp:begin $block" { has_begin = true }
+        }
+        let has_end = false
+        for line in pair.after.split("\n") {
+            if line.trim() == "// vamp:end $block" { has_end = true }
+        }
+        if !has_begin || !has_end { fail invalid }
         // Revalidate the block and ensure there is no second registration with this key.
         let _ = insert_fragment(proposal, file.replace(text, ""), key)?
     } else if file != proposal.content { fail invalid }

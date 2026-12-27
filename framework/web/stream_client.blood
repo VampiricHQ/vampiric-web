@@ -6,7 +6,10 @@ pub struct Refresh {
     pub html: Option<str> = .None,
     priv next: u64 = 1,
     priv active: Option<u64> = .None,
+    // `pending` is a real invalidation that arrived during a fetch; a due
+    // poll is not. Conflating them discards every slow response forever.
     priv pending: bool = false,
+    priv poll_due: bool = false,
     priv disposed: bool = false,
     priv connected: bool = false,
     priv reconnect_at: u64 = 0,
@@ -34,22 +37,25 @@ pub fn Refresh.changed(mut view: Refresh) {
 
 pub fn Refresh.tick(mut view: Refresh, now: u64) {
     if !view.disposed && now >= view.poll_at {
-        view.pending = true
+        view.poll_due = true
         view.poll_at = after(now, 30_000)
     }
 }
 
 pub fn Refresh.begin(mut view: Refresh) -> Option<u64> {
-    if view.disposed || !view.pending || view.active is .Some { return .None }
+    if view.disposed || (!view.pending && !view.poll_due) || view.active is .Some { return .None }
     view.active = .Some(view.next)
     view.next += 1
     view.pending = false
+    view.poll_due = false
     view.active
 }
 
 pub fn Refresh.finish(mut view: Refresh, ticket: u64, status: u16, move html: str) {
     if view.disposed || view.active != .Some(ticket) { return }
     view.active = .None
+    // Only a real invalidation discards this response. A poll that became
+    // due mid-fetch still applies it and refetches on the next begin().
     if view.pending { return }
     if status == 200 { view.html = .Some(move html) }
     if status == 404 && view.detail { view.html = .None }
@@ -68,5 +74,6 @@ pub fn Refresh.can_connect(view: Refresh, now: u64) -> bool {
 pub fn Refresh.dispose(mut view: Refresh) {
     view.disposed = true
     view.pending = false
+    view.poll_due = false
     view.active = .None
 }

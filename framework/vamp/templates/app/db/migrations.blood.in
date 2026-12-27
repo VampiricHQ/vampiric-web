@@ -46,13 +46,65 @@ priv fn migration_history(expected: [sql.Migration]) -> Vec<vamp_web.MigrationIn
     migration_status(expected, applied)?
 }
 
+priv fn bare_table_name(token: str) -> str {
+    let word = token.trim()
+    let start = if word.starts_with("\"") { 1u64 } else { 0u64 }
+    let end = word.len()
+    while end > start && word.byte(end - 1) == '"' { end -= 1 }
+    if end <= start { "" } else { word[start..end].clone() }
+}
+
+/// Tables a migration's forward SQL creates or alters. Generated migrations
+/// only create tables/indexes and add columns, so the table name is the
+/// token after TABLE (or after ON for indexes); DROPs are not required.
+priv fn migration_tables(up: str) -> Vec<str> {
+    let tables: Vec<str> = []
+    let words = up.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+        .replace("(", " ( ").replace(",", " ").split(" ")
+    let i = 0u64
+    while i < words.len() {
+        let word = words[i]
+        if word.eq_ignore_ascii_case("TABLE") && i > 0 && !words[i - 1].eq_ignore_ascii_case("DROP") {
+            let name_at = if i + 1 < words.len() && words[i + 1].eq_ignore_ascii_case("IF") { i + 4 } else { i + 1 }
+            if name_at < words.len() {
+                let table = bare_table_name(words[name_at])
+                if !table.is_empty() && !tables.contains(table.clone()) { tables.push(table) }
+            }
+        } else if word.eq_ignore_ascii_case("INDEX") {
+            let j = i + 1
+            while j < words.len() && j < i + 6 {
+                if words[j].eq_ignore_ascii_case("ON") && j + 1 < words.len() {
+                    let table = bare_table_name(words[j + 1])
+                    if !table.is_empty() && !tables.contains(table.clone()) { tables.push(table) }
+                    break
+                }
+                j += 1
+            }
+        }
+        i += 1
+    }
+    tables
+}
+
 priv fn schema_ready() -> bool needs { sql.Db } fails { sql.Error } {
     let history = try { migration_history(migrations())? } catch {
         sql.Error.MigrationMismatch { .. } => return false,
         _ => ?,
     }
+    let applied: Vec<i64> = []
     for row in history {
         if row.state != "applied" { return false }
+        applied.push(row.id)
+    }
+    // The ledger alone is not readiness: every table an applied migration
+    // created must still be present in live storage.
+    for migration in migrations() {
+        if !applied.contains(migration.version) { continue }
+        for table in migration_tables(migration.up) {
+            if sql"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = $table".scalar<i64>()? != 1 {
+                return false
+            }
+        }
     }
     true
 }

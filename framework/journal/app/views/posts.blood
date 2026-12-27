@@ -3,7 +3,7 @@ namespace journal
 priv fn post_frame(id: i64) -> vamp_web.Frame { .Record("post", id) }
 priv fn post_editor_frame() -> vamp_web.Frame { .Named("post_editor") }
 
-priv fn render_posts(posts: [Post], hint: Option<str>) -> http.Response needs { vamp_web.AssetUrls, vamp_web.CurrentLocale } {
+priv fn render_posts(posts: [Post], hint: Option<str>, offset: i64) -> http.Response needs { vamp_web.AssetUrls, vamp_web.CurrentLocale } {
     let messages = post_catalog()
     let rows: Vec<html.Html> = []
     for post in posts {
@@ -12,9 +12,15 @@ priv fn render_posts(posts: [Post], hint: Option<str>) -> http.Response needs { 
     let title = label(messages, "posts.title")
     let list = journal_list(title, label(messages, "posts.empty"), rows)
     let count = messages.plural("posts", posts.len()) ?? return http.Response.status(500)
+    let next = if posts.len() >= 100 {
+        html"""
+        <p class="mb-6"><a class="link underline-offset-4" href="/posts?offset=${offset + 100}">Next page</a></p>
+        """
+    } else { html.Html.empty() }
     let content = html"""
         $list
         <p class="mb-6 text-sm text-base-content/70">$count</p>
+        $next
         <a class="link underline-offset-4" href="/posts">${label(messages, "posts.refresh")}</a>
         """
     framed_page(title, .Named("posts"), hint, content, 200, .Some(messages.locale))

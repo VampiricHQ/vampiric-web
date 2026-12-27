@@ -59,7 +59,16 @@ pub fn session_request(req: SessionRequest) -> SessionVisit needs { Sessions } f
     let cookie = session_handle(req.cookie)?
     if req.method_override is .Some(method) && (req.method != "POST" || !mutation(method)) { fail .Denied }
     if req.method == "GET" || req.method == "HEAD" {
-        if cookie is .Some(handle) { return Sessions.visit(handle, .None)? }
+        if cookie is .Some(handle) {
+            // An expired or replaced handle must not strand safe browsing until
+            // the browser drops its cookie; unsafe requests below still deny.
+            let visit = try { Sessions.visit(handle, .None)? } catch {
+                SessionError.Denied => return Sessions.create()?,
+                SessionError.Unavailable => fail SessionError.Unavailable,
+                SessionError.Full => fail SessionError.Full,
+            }
+            return visit
+        }
         return Sessions.create()?
     }
     if !mutation(req.method) || req.site.is_empty() || req.origin != .Some(req.site.clone()) { fail .Denied }

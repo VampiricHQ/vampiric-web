@@ -19,6 +19,23 @@ test "asset commands are discoverable with no arbitrary path argument" {
     }
 }
 
+test "asset commands report success and failure with output and exit status" {
+    provide { std.sys.MemFs } {
+        asset_fixture()?
+        let built = execute_assets_at("assets build", "/app")
+        assert built.body.ok && exit_code(built.status) == 0
+        assert render(built).contains("3 active assets, 0 expired.")
+        assert std.json.encode(built.body).contains("\"count\":3")
+        let cleaned = execute_assets_at("assets clean", "/app")
+        assert cleaned.body.ok && exit_code(cleaned.status) == 0
+        assert render(cleaned).contains("3 active assets, 0 expired.")
+        let missing = execute_assets_at("assets build", "/missing")
+        assert !missing.body.ok && exit_code(missing.status) == 1
+        assert render(missing).contains("Cannot read or publish assets")
+        assert std.json.encode(missing.body).contains("VAMP_ASSETS")
+    }
+}
+
 test "build publishes sorted fingerprints, clean retains current and unrelated files" {
     provide { std.sys.MemFs } {
         asset_fixture()?

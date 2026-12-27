@@ -23,6 +23,15 @@ priv fn pg_command(program: str, args: [str], root: str) -> std.sys.Command {
     cmd
 }
 
+/// Password files must be owner-only (0600): libpq ignores a pgpass file
+/// that group or world can read, whatever the enclosing directory mode is.
+priv fn write_owner_only(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384) ?? return false
+    defer std.sys.Fs.close_quiet(move fd)
+    let _ = std.sys.Fs.write_all(fd, text) ?? return false
+    true
+}
+
 priv fn pg_success(cmd: std.sys.Command) -> bool needs { std.sys.Process } {
     let result = std.sys.Process.run_status(cmd) ?? return false
     result.status == .Code(0)
@@ -73,7 +82,7 @@ priv fn start_fixture(root: str, tools: PgTools) -> PgFixture
     let secret = "$root/init.password"
     let random = std.sys.Random.bytes(32) ?? fail FixtureError.Random
     let password = std.enc.hex_str(random)
-    std.sys.write_text(secret, "$password\n") ?? fail FixtureError.Files
+    if !write_owner_only(secret, "$password\n") { fail FixtureError.Files }
     let setup = pg_command(init, ["-D", data.clone(), "--username=vamp", "--pwfile=$secret", "--no-sync",
         "--auth-host=scram-sha-256", "--auth-local=scram-sha-256", "--encoding=UTF8", "--locale=C"], root)
     if !pg_success(setup) { fail FixtureError.Init }
@@ -90,7 +99,7 @@ priv fn start_fixture(root: str, tools: PgTools) -> PgFixture
     let start = pg_command(manager, ["-D", data.clone(), "-l", "$root/pg.log", "-w", "-t", "15", "start"], root)
     if !pg_success(start) { fail FixtureError.Start }
     let passfile = "$root/pgpass"
-    std.sys.write_text(passfile, "127.0.0.1:$port:*:vamp:$password\n") ?? fail FixtureError.Files
+    if !write_owner_only(passfile, "127.0.0.1:$port:*:vamp:$password\n") { fail FixtureError.Files }
     let cmd = pg_command(create, ["--host=127.0.0.1", "--port=$port", "--username=vamp",
         "--no-password", "--maintenance-db=postgres", "vamp_test"], root)
     cmd.env = .Some(["LC_ALL=C", "PATH=/usr/bin:/bin", "PGPASSFILE=$passfile", "PGSSLMODE=disable", "PGCONNECT_TIMEOUT=5"])

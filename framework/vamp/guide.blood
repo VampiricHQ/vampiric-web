@@ -1,5 +1,16 @@
 namespace vamp
 
+/// Registration counts must see active code only; a commented-out push or
+/// dispatch is a broken registration, not a substring match.
+priv fn uncommented(text: str) -> str {
+    let out = ""
+    for line in text.lines() {
+        if (try line.split_once("//")) is .Ok(part) { out.push(part.before) } else { out.push(line) }
+        out.push("\n")
+    }
+    out
+}
+
 /// Check both generated profiles without requiring receipts or executing the app.
 priv fn route_issue(root: str) -> Option<Diagnostic> needs { std.sys.Fs } {
     let source = context_source(root, "config/routes.blood") ?? ""
@@ -20,13 +31,14 @@ priv fn route_issue(root: str) -> Option<Diagnostic> needs { std.sys.Fs } {
             let key = line.trim().strip_prefix(prefix) ?? continue
             if valid_identifier(key) && !names.contains(key) { names.push(key.clone()) }
         }
+        let active_source = uncommented(source)
         for plural in names {
             let path = "$dir/$plural.blood"
-            let content = context_source(root, path) ?? ""
+            let content = uncommented(context_source(root, path) ?? "")
             let call = "resources.push($plural${suffix}_routes())"
             let handler = "$plural${suffix}_handle"
-            if source.count(call) != 1 || content.count("fn $plural${suffix}_routes() -> ResourceRoutes") != 1 ||
-                source.count("return $handler($args)") != 1 || !content.contains("fn $handler(") {
+            if active_source.count(call) != 1 || content.count("fn $plural${suffix}_routes() -> ResourceRoutes") != 1 ||
+                active_source.count("return $handler($args)") != 1 || !content.contains("fn $handler(") {
                 return .Some(Diagnostic {
                     code: "VAMP_REGISTRATION_CONFLICT", path: .Some("config/routes.blood"),
                     message: "Registration in config/routes.blood disagrees with $path.",

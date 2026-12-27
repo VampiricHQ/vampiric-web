@@ -18,7 +18,8 @@ priv fn compatibility_issue(app: Project) -> Option<Diagnostic> needs { std.sys.
     if app.member != "." { return .None }
     let receipt = ".vamp/generators/new.json"
     let root = app.root
-    if std.sys.Fs.exists("$root/$receipt") ?? true {
+    let generated = std.sys.Fs.exists("$root/$receipt") ?? false
+    if generated {
         let bad = incompatible_component("RECEIPT", receipt, "Restore new.json from this app's matching template release.")
         let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/$receipt", 1_048_576) ?? return bad
         let record = std.json.decode_bytes<AppReceipt>(bytes) ?? return bad
@@ -27,7 +28,12 @@ priv fn compatibility_issue(app: Project) -> Option<Diagnostic> needs { std.sys.
             return incompatible_component("TEMPLATE", receipt, "Use the CLI matching app template ${record.template}. See vamp docs compatibility.")
         }
     }
-    if !(std.sys.Fs.exists("$root/vendor") ?? true) { return .None }
+    if !(std.sys.Fs.exists("$root/vendor") ?? true) {
+        if generated {
+            return incompatible_component("LIBRARY", "vendor/vamp_web/package.blood", "Restore vendor/vamp_web ${vamp_web.version()} from the matching framework checkout.")
+        }
+        return .None
+    }
     for member in ["vamp_web", "vamp_server"] {
         let path = "vendor/$member/package.blood"
         let issue = incompatible_component("LIBRARY", path, "Restore $member ${vamp_web.version()} from the matching framework checkout.")

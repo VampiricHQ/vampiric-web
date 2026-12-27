@@ -1,8 +1,9 @@
 namespace journal
 
-priv fn posts_index(hint: Option<str>) -> http.Response needs { Store, vamp_web.AssetUrls, vamp_web.CurrentLocale } {
-    match (try Store.query(.Posts(.None))) {
-        .Ok(.Posts(rows)) => render_posts(rows, hint),
+priv fn posts_index(hint: Option<str>, offset: i64) -> http.Response needs { Store, vamp_web.AssetUrls, vamp_web.CurrentLocale } {
+    if offset < 0 { return error_page(400) }
+    match (try Store.query(.PostPage(vamp_web.ReaderWindow { offset }))) {
+        .Ok(.Posts(rows)) => render_posts(rows, hint, offset),
         .Err(err) => read_failure(err),
         _ => error_page(500),
     }

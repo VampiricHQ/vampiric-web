@@ -9,6 +9,9 @@ priv fn field_target(root: str, input: ResourceSpec) -> ResourceSpec needs { std
     let (parent, _) = registered_parent(root, input.names.singular)?
     let spec = ResourceSpec { names: parent.names.clone(), fields: input.fields.clone() }
     let field = spec.fields[0].name
+    if !valid_migration_stem("add_${field}_to_${spec.names.plural}") {
+        fail plan_problem(spec.names.model, "The composed migration name add_${field}_to_${spec.names.plural} is too long. Shorten the field or table name")
+    }
     let path = spec.names.model
     let conflict = plan_problem(path, "The field $field already exists. Use vamp context ${spec.names.record} --field $field before an explicit rename migration")
     for item in parent.fields {
@@ -20,6 +23,9 @@ priv fn field_target(root: str, input: ResourceSpec) -> ResourceSpec needs { std
     let source = original(state, path)? ?? fail conflict
     for line in source.lines() {
         if line.trim().starts_with("${field}:") { fail conflict }
+        // A handwritten row mapping may store the column under a different
+        // field name: @sql.Row(column: "summary") blurb: str.
+        if line.contains("column:") && line.contains("\"$field\"") { fail conflict }
     }
     for file in state.migrations {
         if file.ends_with("_add_${field}_to_${spec.names.plural}.blood") { fail conflict }

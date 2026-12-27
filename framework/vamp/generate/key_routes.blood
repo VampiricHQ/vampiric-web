@@ -61,6 +61,14 @@ priv fn __PLURAL___editor_error(reason: sql.Error) -> http.Response {
     }
 }
 
+/// Model validation failures (.Usage, for example a blank required text
+/// field) re-render the submitted form instead of replacing the editor
+/// with a bare status page, so entered values survive for correction.
+priv fn __PLURAL___form_error(reason: sql.Error, key: __RECORD__Key, creating: bool, values: [str], token: str) -> http.Response needs { vamp_web.AssetUrls } {
+    if reason is .Usage { return __PLURAL___form(key, creating, values, token, "__INVALID__") }
+    __PLURAL___editor_error(reason)
+}
+
 priv fn __PLURAL___editor(req: http.Request, action: str, config: AppConfig) -> http.Response needs { sql.Db, vamp_web.AssetUrls } {
     let .Some(local) = config.editor else { return http.Response.status(404) }
     let key = __PLURAL___parse(req) ?? return http.Response.status(404)
@@ -71,7 +79,12 @@ priv fn __PLURAL___editor(req: http.Request, action: str, config: AppConfig) -> 
     // The router has already checked the local editor, Host, Origin and form token.
     let access = sql"1 = 1"
     if action == "__PLURAL___edit" {
-        let __ROW__ = scoped___NAME__(key, access) ?? return http.Response.status(404)
+        // A missing tuple is a 404; a storage failure is not. Keep the two
+        // distinct, as the single-id editor does through its error helper.
+        let __ROW__ = match (try scoped___NAME__(key, access)) {
+            .Ok(row) => row,
+            .Err(err) => return if err is .NotFound { http.Response.status(404) } else { __PLURAL___editor_error(err) },
+        }
         let values: Vec<str> = [__EDITED__]
         return __PLURAL___form(key, false, values, local.token, "")
     }
@@ -89,7 +102,7 @@ __BINDINGS__    }
     let _ = try {
         if creating { create___NAME__(key, input)? } else { update___NAME__(key, access, input)? }
     } catch {
-        reason => return __PLURAL___editor_error(reason),
+        reason => return __PLURAL___form_error(reason, key, creating, values, local.token),
     }
     http.Response.status(303).with_header("Location", "/editor/__PLURAL__/${__NAME___path(key)}/edit")
 }
@@ -110,7 +123,7 @@ test "__RECORD__ routes require the whole identity and refuse changed key fields
             assert http.call(.Get, "$path/new", host).status == 200
             assert http.call(.Post, "$path/create", headers, "__FORM__").status == 303
             assert http.call(.Get, "$path/edit", host).status == 200
-            assert http.call(.Post, path, headers, "__FORM__&__PART__=99").status == 400
+            assert http.call(.Post, path, headers, "__FORM__&__PART__=99").status == __EXPECTED__
             assert http.call(.Post, path, headers, "__FORM__").status == 303
             let incomplete = http.call(.Get, "/editor/__PLURAL__/7/1/edit", host).status
             assert incomplete == 404 || incomplete == 405
@@ -128,7 +141,16 @@ test "__RECORD__ routes require the whole identity and refuse changed key fields
         let value = match field.kind { .Text => "alpha", .Boolean => "true", .Integer => "10" }
         form.push("&${form_key(field)}=$value")
     }
-    render_component(source.replace("__ONE__", example_key(spec, 1)).replace("__PART__", spec.key[0]).replace("__FORM__", form), ctx, spec)
+    // Probing with a key part named "token" would collide with the editor
+    // authentication field (duplicate tokens are refused with 403 before
+    // the controller runs). Prefer another key part; expect 403 only when
+    // "token" is the sole key part.
+    let probe = spec.key[0].clone()
+    for name in spec.key {
+        if probe == "token" && name != "token" { probe = name.clone() }
+    }
+    let expected = if probe == "token" { "403" } else { "400" }
+    render_component(source.replace("__ONE__", example_key(spec, 1)).replace("__PART__", probe).replace("__EXPECTED__", expected).replace("__FORM__", form), ctx, spec)
 }
 
 priv fn key_scaffold(ctx: RenderContext, spec: ResourceSpec) -> Vec<Proposal> {

@@ -83,6 +83,35 @@ test "failed builds distinguish a linker, missing SDK and source without disclos
     assert !std.json.encode(source).contains("secret excerpt")
 }
 
+test "windows readiness requires the declared lld-link capability" {
+    let windows = target_fixture("windows-x64")?
+    let tools = TargetTools { host: "windows-x64", blood: true, clang: true, inspect: true, linker: true }
+    assert target_readiness(windows, tools).state == "missing_linker"
+    let ready = tools.clone()
+    ready.lld_link = true
+    assert target_readiness(windows, ready).state == "unchecked"
+}
+
+test "apple SDK readiness compares detected versions with the declared minimum" {
+    assert sdk_version_at_least("17.4", "17.4")
+    assert sdk_version_at_least("18.0", "17.4")
+    assert sdk_version_at_least("17.4.1", "17.4")
+    assert !sdk_version_at_least("17.3.1", "17.4")
+    assert !sdk_version_at_least("16.9", "17.4")
+    let ios = target_fixture("ios-sim-arm64")?
+    let base = TargetTools { host: "macos-arm64", blood: true, clang: true, inspect: true, linker: true }
+    assert target_readiness(ios, base).state == "missing_sdk"
+    let old = base.clone()
+    old.apple_sdks = ["iphonesimulator=17.2"]
+    assert target_readiness(ios, old).state == "missing_sdk"
+    let bare = base.clone()
+    bare.apple_sdks = ["iphonesimulator"]
+    assert target_readiness(ios, bare).state == "missing_sdk"
+    let current = base.clone()
+    current.apple_sdks = ["iphonesimulator=17.4"]
+    assert target_readiness(ios, current).state == "unchecked"
+}
+
 test "mixed architecture object lists cannot receive a build pass" {
     let spec = target_fixture("ios-sim-arm64")?
     assert !artifact_matches(spec, "Format: Mach-O arm64\nArch: aarch64\nFormat: Mach-O 64-bit x86-64\nArch: x86_64")

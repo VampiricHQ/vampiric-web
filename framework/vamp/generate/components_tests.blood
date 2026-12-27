@@ -1,13 +1,18 @@
 namespace vamp
 
 test "create-table grammar and canonical record spelling agree for migration planning" {
-    for pair in [("CreatePosts", "Post"), ("CreateBlogPosts", "BlogPost"), ("CreateStories", "Story"),
+    for pair in [("CreatePosts", "Post"), ("CreateBlogPosts", "BlogPost"),
                  ("CreateBoxes", "Box"), ("CreateArticles", "Article")] {
         let name = component_resource("generate migration", [pair.0.clone(), "title:str"])?
         assert name.names.record == pair.1
         assert name.fields.len() == 1
     }
     assert component_resource("generate migration", ["Person", "--plural", "people"])?.names.plural == "people"
+    for ambiguous in ["CreateMovies", "CreateStories", "CreateCases"] {
+        assert (try component_resource("generate migration", [ambiguous.clone(), "title:str"])) is .Err(_)
+    }
+    assert component_resource("generate migration", ["Story", "title:str"])?.names.record == "Story"
+    assert component_resource("generate migration", ["Movie", "title:str"])?.names.record == "Movie"
     assert (try component_resource("generate migration", ["CreatePost"])) is .Err(_)
     assert (try component_resource("generate migration", ["Create"])) is .Err(_)
     assert component_resource("generate model", ["CreatePosts"])?.names.record == "CreatePosts"
@@ -47,6 +52,8 @@ test "one route declaration and its handler land in their own blocks only" {
 }
 
 priv fn component_root() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/project/test/fixtures")?
+    std.sys.write_text("/project/test/fixtures/registry_tests.blood", "namespace blog\n    // vamp:begin fixtures\n    // vamp:end fixtures\n    // vamp:begin fixture_loaders\n    // vamp:end fixture_loaders\n")?
     std.sys.Fs.make_dir_all("/project/db")?
     std.sys.Fs.make_dir_all("/project/config")?
     std.sys.write_text("/project/package.blood", "Package {\n name: \"blog\"\n entry: \"blog.main\"\n toolchain: \"0.0.24\"\n}")?

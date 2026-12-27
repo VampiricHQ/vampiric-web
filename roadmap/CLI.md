@@ -38,6 +38,7 @@ Every item below starts with `vamp`. Commands are grouped here for lookup. The i
 | `new NAME [--local PATH]`, `generate [GENERATOR]`, `destroy GENERATOR NAME`, `expand SYMBOL` | G01–G08 |
 | `context NAME --field FIELD`, `context --command 'generate scaffold'`, `context NAME --explain`, `check --changed`, `test --changed`, `test --route 'GET /posts/42'` | L02–L04 |
 | `assets build`, `assets clean`, `new NAME --api`, `api schema`, `middleware`, `initializers`, `locales check` | W02–W04, W06 |
+| `doctor --browser --json`, `assets build --wasm`, `docs interactivity` | [H05, H10](11-interactivity.md) |
 | `credentials check`, `credentials edit` | A03 |
 | `jobs work [--once]`, `jobs list`, `jobs retry ID`, `jobs tick`, `mail preview NAME ACTION`, `cache clear` | B02–B05, B10 |
 | `build --release`, `plugin SLUG COMMAND`, `app update` | P02–P05 |
@@ -58,6 +59,7 @@ Every item below starts with `vamp`. Commands are grouped here for lookup. The i
 | `resource Comment post:references body:str` | Bound relationship and foreign key | D02 |
 | `task CountPosts`, `api Post`, `authentication`, `channel Posts` | Registered task, service, access flow or experimental channel | C06, W03, A02, S11 |
 | `stream Post` | After-commit SSE refresh, typed Blood client and focused stream tests | S12 |
+| `behavior TitleFeedback --resource Post` | Local Blood behavior, typed bindings, view guidance and lifecycle tests | [H10](11-interactivity.md#h10-generate-a-behavior-and-expose-its-wiring-to-agents) |
 | `job PublishPost`, `mailer Digest`, `mailbox Replies` | Typed handler, registration, related views and tests | B01, B05, B07 |
 | `storage`, `rich_text Post body` | Optional feature setup and migrations | B06, B09 |
 | `plugin Reports`, `reports/report Sales`, `engine Reports` | Extension, namespaced generator or isolated mount | P03, P07 |

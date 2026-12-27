@@ -1,8 +1,9 @@
 namespace journal
 
-priv fn pages_index() -> http.Response needs { Store, vamp_web.AssetUrls } {
-    match (try Store.query(.Pages(.None))) {
-        .Ok(.Pages(rows)) => http.Response.html(200, render_pages(rows)),
+priv fn pages_index(offset: i64) -> http.Response needs { Store, vamp_web.AssetUrls } {
+    if offset < 0 { return error_page(400) }
+    match (try Store.query(.PagePage(vamp_web.ReaderWindow { offset }))) {
+        .Ok(.Pages(rows)) => http.Response.html(200, render_pages(rows, offset)),
         .Err(err) => read_failure(err),
         _ => error_page(500),
     }

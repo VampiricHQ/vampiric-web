@@ -57,3 +57,22 @@ pub fn write_logs(logs: std.sync.Channel<vamp_web.Completion>) needs { std.sys.S
         let _ = std.sys.Stdio.write_err_bytes_no_sigpipe("$line\n") ?? return
     }
 }
+
+/// Bounded-shutdown variant: poll the scope cancellation flag between
+/// items so a shutdown never waits on this writer draining the channel.
+/// The flag is also rechecked after every receive, before anything is
+/// written. Cancelling the writer's task flips the flag.
+pub fn write_logs_until(logs: std.sync.Channel<vamp_web.Completion>)
+    needs { std.sys.Stdio } {
+    loop {
+        if std.tasks.scope_cancelled() { return }
+        let item = match logs.recv_timeout(50_000_000) {
+            .Ok(item) => item,
+            .Err(.Timeout) => continue,
+            .Err(.Closed) => return,
+        }
+        if std.tasks.scope_cancelled() { return }
+        let line = std.json.encode(item)
+        let _ = std.sys.Stdio.write_err_bytes_no_sigpipe("$line\n") ?? return
+    }
+}

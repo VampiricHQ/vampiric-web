@@ -137,8 +137,9 @@ priv fn doctor(app: Project) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunne
         let output = run_blood(app, ["--version"])?
         std.json.decode<Version>(output.stdout)?.version
     } catch { Diagnostic { .. } | std.json.Bad { .. } => "missing" }
+    let clang_tool = std.sys.Env.var("BLOOD_CC") ?? "clang"
     let clang = try {
-        ToolRunner.run(tool_command(app.workspace, "clang", ["--version"]))?.status == 0
+        ToolRunner.run(tool_command(app.workspace, clang_tool, ["--version"]))?.status == 0
     } catch { Diagnostic { .. } => false }
     let lockfile = std.sys.Fs.exists(std.path.join(app.workspace, "package.lock")) ?? false
     let ok = compiler == app.pin && clang

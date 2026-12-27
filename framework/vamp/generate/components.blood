@@ -154,7 +154,9 @@ priv fn test_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
 }
 
 priv fn fixture_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
-    [Proposal { path: "test/fixtures/${spec.names.plural}_tests.blood", content: fixture_source(ctx.app, spec) }]
+    let files = fixture_registration(spec)
+    files.push(Proposal { path: "test/fixtures/${spec.names.plural}_tests.blood", content: fixture_source(ctx.app, spec) })
+    files
 }
 
 priv fn policy_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
@@ -187,7 +189,15 @@ priv fn linked_spec(root: str, name: str, input: ResourceSpec) -> ResourceSpec
     if !linked.contains(name) { return input.clone() }
     let required = if name == "generate model" { "migration" } else { "model" }
     let path = receipt_path("generate $required", input)?
-    let paths: Vec<str> = [path.clone()]
+    // A resource or scaffold generation also records the schema. Components
+    // requested afterwards must inherit those fields instead of silently
+    // falling back to the empty input (an ID-only view for `generate view`).
+    let candidates: Vec<str> = [path.clone()]
+    if required == "model" {
+        candidates.push(receipt_path("generate resource", input)?)
+        candidates.push(receipt_path("generate scaffold", input)?)
+    }
+    let paths: Vec<str> = candidates.clone()
     if required == "model" { paths.push(names.model.clone()) }
     if name == "generate route" {
         paths.push(names.controller.clone())
@@ -210,13 +220,15 @@ priv fn linked_spec(root: str, name: str, input: ResourceSpec) -> ResourceSpec
             fail plan_problem(names.view, "Run vamp generate view ${names.record} first")
         }
     }
-    if original(state, path)? is .Some(bytes) {
-        let previous = std.json.decode<Receipt>(bytes) ?? fail plan_problem(path, "Review the invalid generator receipt")
-        if previous.model != names.record || previous.plural != names.plural ||
-            (!input.fields.is_empty() && normalized_fields(input) != previous.fields) {
-            fail plan_problem(path, "Use the existing ${names.record} spelling and fields, or inspect the recorded schema")
+    for candidate in candidates {
+        if original(state, candidate)? is .Some(bytes) {
+            let previous = std.json.decode<Receipt>(bytes) ?? fail plan_problem(candidate, "Review the invalid generator receipt")
+            if previous.model != names.record || previous.plural != names.plural ||
+                (!input.fields.is_empty() && normalized_fields(input) != previous.fields) {
+                fail plan_problem(candidate, "Use the existing ${names.record} spelling and fields, or inspect the recorded schema")
+            }
+            return existing_spec(previous, candidate)?
         }
-        return existing_spec(previous, path)?
     }
     input.clone()
 }

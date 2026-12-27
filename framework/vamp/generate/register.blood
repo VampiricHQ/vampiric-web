@@ -36,14 +36,35 @@ priv fn component_resource(name: str, args: Vec<str>) -> ResourceSpec fails { Sp
     if (try plural.strip_suffix("es")) is .Ok(stem) { forms.push(stem.clone()) }
     if (try plural.strip_suffix("s")) is .Ok(stem) { forms.push(stem.clone()) }
     let spelled = resource_names(plural, .None) ?? fail invalid
+    if forms.is_empty() { fail invalid }
+    let ies_form = forms[0]
+    let plain_form = forms[forms.len() - 1]
+    // -ies and plain -s round-trip to different singulars for both movie->movies
+    // and story->stories, so neither spelling can be chosen safely. A single
+    // trailing -s in the -es stem is likewise ambiguous (Cas/Case), while
+    // sibilant stems (Box, Class, Watch) keep the -es reading.
+    let es_form = if (try plural.strip_suffix("es")) is .Ok(stem) { stem.clone() } else { "" }
+    let single_s = !es_form.is_empty() && es_form.byte(es_form.len() - 1) == 's' &&
+        (es_form.len() == 1 || es_form.byte(es_form.len() - 2) != 's')
+    if ((plural.ends_with("ies") && create_candidate(ies_form, spelled.singular)) ||
+        (single_s && create_candidate(es_form, spelled.singular))) &&
+        create_candidate(plain_form, spelled.singular) && plain_form != ies_form && plain_form != es_form {
+        fail bad_field(args[0], "Ambiguous Create name. Use an explicit model name instead of ${args[0]}")
+    }
     for stem in forms {
-        if (try resource_names(stem, .None)) is .Ok(candidate) && candidate.plural == spelled.singular {
+        if create_candidate(stem, spelled.singular) {
             let next = args.clone()
             next[0] = stem.clone()
             return parse_resource(next)?
         }
     }
     fail invalid
+}
+
+priv fn create_candidate(stem: str, singular: str) -> bool {
+    if stem.is_empty() { return false }
+    if (try resource_names(stem, .None)) is .Ok(candidate) { return candidate.plural == singular }
+    false
 }
 
 priv fn migration_digits(number: u64) -> str {
@@ -81,7 +102,7 @@ priv fn migration_number(files: Vec<str>, registry: str, previous: Option<u64>) 
             let pair = base.split_once("_") ?? fail problem
             let number = pair.before.parse_u64() ?? fail problem
             if number == 0 || number >= 9223372036854775807 || pair.before != migration_digits(number) ||
-                !valid_identifier(pair.after) { fail problem }
+                !valid_migration_stem(pair.after) { fail problem }
             if name != "${pair.after}_${pair.before}" { continue }
             if matched || number <= highest { fail problem }
             highest = number

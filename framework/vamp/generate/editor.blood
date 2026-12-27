@@ -71,7 +71,15 @@ __BINDINGS__    }
     http.Response.status(303).with_header("Location", "/editor/__PLURAL__/${saved.id}/edit")
 }
 "# }
+    let invalid_field = ""
+    for field in spec.fields {
+        if invalid_field.is_empty() && field.kind == .Text && field.initial is .None &&
+            field.reference is .None && !spec.key.contains(field.name) {
+            invalid_field = field.name.clone()
+        }
+    }
     source.replace("__PLURAL__", plural).replace("__NAME__", spec.names.singular)
+        .replace("__INVALID__", if invalid_field.is_empty() { "record" } else { invalid_field })
         .replace("__RECORD__", spec.names.record).replace("__BLANK__", std.json.encode(blank).replace(",", ", "))
         .replace("__EDITED__", std.text.join(edited, ", "))
         .replace("__CHECKBOXES__", std.json.encode(checkboxes).replace(",", ", "))

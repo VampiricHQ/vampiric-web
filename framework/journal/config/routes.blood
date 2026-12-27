@@ -52,8 +52,8 @@ priv fn journal_routes(css: bool, editor: bool, events: bool = false) -> Vec<Rou
     }
     if css {
         routes.push(route(STYLESHEET, .Get, "/assets/vamp.css", .{ resource: "", name: "stylesheet", handler: "Journal.handle" }))
-        routes.push(route(ASSET, .Get, "/assets/{file}", .{ resource: "", name: "fingerprint", handler: "vamp_server.asset_response" }))
     }
+    routes.push(route(ASSET, .Get, "/assets/{file}", .{ resource: "", name: "fingerprint", handler: "vamp_server.asset_response" }))
     if editor {
         routes.push(route(POSTS_NEW, .Get, "/editor/posts/new", .{ resource: "Post", name: "posts_new", handler: "editor_request" }))
         routes.push(route(POSTS_EDIT, .Get, "/editor/posts/{id}/edit", .{ resource: "Post", name: "posts_edit", handler: "posts_edit" }))
@@ -102,16 +102,29 @@ priv layer Journal(config: AppConfig): http.App needs { sql.Db, std.sys.Clock, v
     }
 
     fn handle(mut req: http.Request) -> http.Response {
-        if http.unmatched_response(req) is .Some(response) { return response }
-        if req.route_id == UP { return http.Response.empty(200) }
-        if req.route_id == READY { return http.Response.empty(if can_read_storage() { 200 } else { 503 }) }
-        if req.route_id == ASSET { return vamp_server.asset_response(config.assets, req.param(0) ?? "") }
+        // Early responses go through the same middleware as dispatched ones,
+        // so in-memory calls and worker dispatch carry identical headers.
+        let state = vamp_web.enter(vamp_web.middleware(), std.perf.now_ns(), req.body_bytes().len())
+        if state.rejected is .Some(code) {
+            return vamp_server.finish_request(state, .Ok(http.Response.status(code)))
+        }
+        if http.unmatched_response(req) is .Some(response) { return vamp_server.finish_request(state, .Ok(response)) }
+        if req.route_id == UP { return vamp_server.finish_request(state, .Ok(http.Response.empty(200))) }
+        if req.route_id == READY {
+            return vamp_server.finish_request(state, .Ok(http.Response.empty(if can_read_storage() { 200 } else { 503 })))
+        }
+        if req.route_id == ASSET {
+            return vamp_server.finish_request(state, .Ok(vamp_server.asset_response(config.assets, req.param(0) ?? "")))
+        }
         if req.route_id == STYLESHEET {
-            return http.Response.text(200, config.css.clone()).with_header("Content-Type", "text/css; charset=utf-8")
+            let css = http.Response.text(200, config.css.clone()).with_header("Content-Type", "text/css; charset=utf-8")
+            return vamp_server.finish_request(state, .Ok(css))
         }
         // Blood falls back to inline dispatch if a Worker route has no attached lane.
-        if config.workers { return provide { vamp_web.AssetUrls.Empty } { record_failure(.Busy) } }
-        provide { InlineStore } { journal_action(req, config) }
+        if config.workers {
+            return vamp_server.finish_request(state, .Ok(provide { vamp_web.AssetUrls.Empty } { record_failure(.Busy) }))
+        }
+        provide { InlineStore } { journal_dispatch(req, config, state) }
     }
 }
 
@@ -121,6 +134,10 @@ priv fn journal_action(req: http.Request, config: AppConfig, request_id: u64 = 0
     if state.rejected is .Some(code) {
         return vamp_server.finish_request(state, .Ok(http.Response.status(code)))
     }
+    journal_dispatch(req, config, state)
+}
+
+priv fn journal_dispatch(req: http.Request, config: AppConfig, state: vamp_web.Entered) -> http.Response needs { Store, std.sys.Clock } {
     let localized = req.route_id == POSTS_INDEX || req.route_id == POSTS_SHOW ||
         req.route_id == POSTS_EDIT || req.route_id == POSTS_NEW ||
         req.route_id == POSTS_UPDATE || req.route_id == POSTS_CREATE
@@ -133,14 +150,29 @@ priv fn journal_action(req: http.Request, config: AppConfig, request_id: u64 = 0
     }
 }
 
+/// Reader pages beyond the first window stay reachable via ?offset=.
+/// Malformed or out-of-range values yield -1, which index handlers 400.
+priv fn index_offset(req: http.Request) -> i64 {
+    if req.query().len() > 1024 { return -1 }
+    let query = std.bytes.to_str(req.query()) ?? return -1
+    let pairs = http.parse_query_pairs(query) ?? return -1
+    for (name, value) in pairs {
+        if name == "offset" {
+            let offset = value.parse_i64() ?? return -1
+            return if offset < 0 || offset > 100_000 { -1 } else { offset }
+        }
+    }
+    0
+}
+
 priv fn dispatch_action(req: http.Request, config: AppConfig) -> http.Response needs { Store, vamp_web.AssetUrls, vamp_web.CurrentLocale, std.sys.Clock } {
     if req.route_id == POSTS_API || req.route_id == POSTS_API + 1 { return posts_api(req) }
-    if req.route_id == POSTS_INDEX { return posts_index(req.header("Vamp-Frame")) }
+    if req.route_id == POSTS_INDEX { return posts_index(req.header("Vamp-Frame"), index_offset(req)) }
     if req.route_id == POSTS_SHOW {
         let can_edit = config.editor is .Some(local) && (req.header("Host") ?? "") == local.host
         return posts_show(req.param(0) ?? "", req.header("Vamp-Frame"), can_edit)
     }
-    if req.route_id == PAGES_INDEX { return pages_index() }
+    if req.route_id == PAGES_INDEX { return pages_index(index_offset(req)) }
     if req.route_id == PAGES_SHOW { return pages_show(req.param(0) ?? "") }
     if config.editor is .Some(local) {
         return editor_request(req, local)

@@ -28,7 +28,13 @@ test "a route registration check names its declaration and registry without repa
         assert (issue.hint ?? "").contains("posts_routes()")
         assert std.sys.Fs.read_text(path)? == broken
         std.sys.write_text(path, before)?
+        let declarations = std.sys.Fs.read_text("/project/config/routes/posts.blood")?
         std.sys.Fs.remove("/project/config/routes/posts.blood")?
+        assert route_issue("/project") is .Some(_)
+        std.sys.write_text("/project/config/routes/posts.blood", declarations)?
+        assert route_issue("/project") is .None
+        let registry = std.sys.Fs.read_text(path)?
+        std.sys.write_text(path, registry.replace("resources.push(posts_routes())", "// resources.push(posts_routes())"))?
         assert route_issue("/project") is .Some(_)
     }
 }

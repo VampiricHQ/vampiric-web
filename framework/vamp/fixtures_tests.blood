@@ -21,6 +21,12 @@ test "fixture labels resolve in dependency order and report only the failing sou
     assert (try vamp_web.fixture_order([sample_fixture("../bad")])) is .Err(_)
 }
 
+test "a failed fixture load names its origin in human-readable output too" {
+    let text = render(fixture_error("test/fixtures/posts_tests.blood"))
+    assert text.contains("test/fixtures/posts_tests.blood") && text.contains("VAMP_FIXTURE")
+    assert render(fixture_error("test/fixtures/registry_tests.blood")).contains("registry_tests.blood")
+}
+
 test "fixture storage rejects aliases, existing contents and caller-selected databases" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/news/tmp/private")?
@@ -48,4 +54,21 @@ test "fixture load accepts no database overrides or payload and hides child outp
     let broken = fixture_result(r#"{"labels":[],"failed":"test/fixtures/comments_tests.blood"}"#)
     assert !broken.body.ok && broken.body.errors[0].path == .Some("test/fixtures/comments_tests.blood")
     assert !render(fixture_result("sample private payload")).contains("private")
+}
+
+test "typed fixture registration reuses the seeded parent and is removed by destroy" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        assert association_plan(["Post", "title:str"]).body.ok
+        assert association_plan(["Comment", "post:references", "body:str"]).body.ok
+        let path = "/project/test/fixtures/registry_tests.blood"
+        let registry = std.sys.Fs.read_text(path)?
+        assert registry.contains("depends: [\"post\"]") && registry.contains("create_comment_with_events(comment_input()")
+        assert !registry.contains("post_fixture()")
+        assert association_plan(["Comment", "post:references", "body:str"]).body.ok
+        let batch = registered_batch("/project", "blog", DestroyRequest { kind: "resource", record: "Comment", dry_run: true })?
+        apply_plan("/project", inverse_batch("/project", batch)?)?
+        let after = std.sys.Fs.read_text(path)?
+        assert !after.contains("comment") && after.contains("post")
+    }
 }

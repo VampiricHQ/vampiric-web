@@ -167,7 +167,11 @@ __SETUP__    create___NAME__(key, __NAME___input()__ALLOW__)?
             sample.push("        ${field.name}: ${example_literal(field)},\n")
         }
     }
-    let setup = if spec.tuple is .Some(link) { "    let _ = ${link.names.singular}_fixture(${tuple_value(link)})?\n" } else { "" }
+    // Reuse an existing parent row: two child fixtures sharing a parent key
+    // prefix must not create the parent twice (primary-key violation).
+    let setup = if spec.tuple is .Some(link) {
+        "    let _ = try {\n        scoped_${link.names.singular}(${tuple_value(link)}, sql\"1 = 1\")?\n    } catch {\n        sql.Error.NotFound => ${link.names.singular}_fixture(${tuple_value(link)})?,\n        _ => ?,\n    }\n"
+    } else { "" }
     let allow = if spec.tuple is .Some { ", sql\"1 = 1\"" } else { "" }
     render_component(source.replace("__SAMPLE__", sample).replace("__SETUP__", setup).replace("__ALLOW__", allow), ctx, spec)
 }
@@ -221,6 +225,7 @@ priv fn key_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
     files.push(Proposal { path: spec.names.model.clone(), content: key_model(spec, ctx) })
     files.push(Proposal { path: spec.names.controller.clone(), content: controller })
     files.push(Proposal { path: "test/fixtures/${spec.names.plural}_tests.blood", content: key_fixture(spec, ctx) })
+    for item in fixture_registration(spec) { files.push(item.clone()) }
     files.push(Proposal { path: spec.names.request_test.clone(), content: key_test(spec, ctx) })
     files
 }

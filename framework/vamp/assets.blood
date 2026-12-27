@@ -109,7 +109,16 @@ priv fn update_assets(root: str, clean: bool) -> vamp_web.AssetManifest
 priv fn execute_assets(name: str) -> Reply needs { std.sys.Fs } {
     try {
         let app = locate_project(std.sys.Fs.resolve(".")?)?
-        let manifest = update_assets(app.root, name == "assets clean")?
+        execute_assets_at(name, app.root)
+    } catch {
+        std.sys.IoError { path, .. } => failure(name, asset_problem(path, "Cannot read or publish assets")),
+        diagnostic => failure(name, diagnostic),
+    }
+}
+
+priv fn execute_assets_at(name: str, root: str) -> Reply needs { std.sys.Fs } {
+    try {
+        let manifest = update_assets(root, name == "assets clean")?
         let paths: Vec<str> = []
         for entry in manifest.entries { paths.push("public/assets/${entry.file}") }
         success(name, Data { summary: "${paths.len()} active assets, ${manifest.expired.len()} expired.", count: .Some(paths.len()), files: paths })
