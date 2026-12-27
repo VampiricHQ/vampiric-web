@@ -1,0 +1,47 @@
+namespace journal
+
+/// Routing, authorization, publication and the request's representation are
+/// already resolved. Preserve selected headers when replying without a body.
+priv fn conditional_reader(req: http.Request, move response: http.Response) -> http.Response needs { std.sys.Clock } {
+    if req.method() != .Get && req.method() != .Head { return response }
+    if req.route_id != POSTS_INDEX && req.route_id != POSTS_SHOW &&
+        req.route_id != PAGES_INDEX && req.route_id != PAGES_SHOW { return response }
+    if response.header("Cache-Control") is .Some { return response }
+    if response.status != 200 ||
+        response.header("Set-Cookie") is .Some || response.content_type != vamp_web.HTML_CONTENT_TYPE {
+        return response.with_header("Cache-Control", "no-store")
+    }
+    let .Text(body) = response.body else { return response.with_header("Cache-Control", "no-store") }
+    // Journal tracks no reliable timestamp shared by all rows, layouts and translations.
+    let validators = vamp_web.PublicValidators.from_html(response.header("Content-Language") ?? "en", body)
+    if reader_unchanged(req, validators) {
+        response.status = 304
+        response.content_type = ""
+        response.body = .Empty
+    }
+    response.with_header("Cache-Control", "no-cache").with_header("ETag", validators.etag)
+}
+
+/// A field list can span multiple lines. The single-header accessor reads
+/// only the first. A repeated timestamp is invalid and disables date matching.
+priv fn reader_unchanged(req: http.Request, validators: vamp_web.PublicValidators) -> bool needs { std.sys.Clock } {
+    let span = req.head.headers
+    let off = span.off.to_u64()
+    let text = http.text(req.rx.view_of(), off, off + span.len.to_u64()) ?? return false
+    let tags: Vec<str> = []
+    let since: Option<str> = .None
+    let dates = 0u64
+    for line in text.lines() {
+        if line.is_empty() { continue }
+        let field = line.split_once(":") ?? return false
+        if field.before.eq_ignore_ascii_case("If-None-Match") {
+            tags.push(field.after.trim().clone())
+        } else if field.before.eq_ignore_ascii_case("If-Modified-Since") {
+            dates += 1
+            if dates == 1 { since = .Some(field.after.trim().clone()) }
+            else { since = .None }
+        }
+    }
+    let combined: Option<str> = if tags.is_empty() { .None } else { .Some(std.text.join(tags, ",")) }
+    validators.unchanged(combined, since, std.sys.Clock.wall())
+}
