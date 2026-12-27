@@ -16,10 +16,22 @@ pub fn form_text(content_type: str, body: [u8]) -> str fails { FormError } {
     std.bytes.to_str(body) ?? fail FormError.Invalid
 }
 
-/// Return values in the declared order. Exact cardinality rejects extra and repeated keys.
-pub fn checked_fields(pairs: [(str, str)], names: [str]) -> Vec<str> fails { FormError } {
-    if pairs.len() != names.len() { fail .Invalid }
+/// Exactly one value per allowlisted name. HTML omits unchecked boxes entirely.
+/// Absence is false only for fields explicitly declared as checkboxes by this form.
+pub fn checked_fields(pairs: [(str, str)], names: [str], checkboxes: [str] = []) -> Vec<str> fails { FormError } {
+    if pairs.len() > names.len() || pairs.len() + checkboxes.len() < names.len() { fail .Invalid }
+    let allowed: Vec<str> = []
+    for name in names {
+        if name.is_empty() || allowed.contains(name) { fail .Invalid }
+        allowed.push(name.clone())
+    }
+    let optional: Vec<str> = []
+    for key in checkboxes {
+        if !allowed.contains(key) || optional.contains(key) { fail .Invalid }
+        optional.push(key.clone())
+    }
     let values: Vec<str> = []
+    let consumed = 0u64
     for name in names {
         let found = false
         for pair in pairs {
@@ -27,9 +39,14 @@ pub fn checked_fields(pairs: [(str, str)], names: [str]) -> Vec<str> fails { For
                 if found { fail .Invalid }
                 values.push(pair.1.clone())
                 found = true
+                consumed += 1
             }
         }
-        if !found { fail .Invalid }
+        if !found {
+            if !optional.contains(name) { fail .Invalid }
+            values.push("false")
+        }
     }
+    if consumed != pairs.len() { fail .Invalid }
     values
 }

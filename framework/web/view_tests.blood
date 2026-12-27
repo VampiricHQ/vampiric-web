@@ -1,0 +1,45 @@
+namespace vamp_web
+
+test "typed page slots escape text once and preserve markup" {
+    let title = "<night> & day"
+    let page = page_layout(title, "A & B", html"<h1>$title</h1>")?
+    let markup = page.as_str()
+    assert markup.contains("<title>&lt;night&gt; &amp; day · A &amp; B</title>")
+    assert markup.contains("<h1>&lt;night&gt; &amp; day</h1>")
+    assert !markup.contains("&amp;lt;") && markup.count("<main") == 1
+    assert (try page_layout(title, "Example", html.Html.empty(), "//example.com/danger")) is .Err(_)
+    assert (try html.strict"<input value=\"") is .Err(.MalformedTemplate { .. })
+}
+
+test "reader rows require local URLs and escape attributes" {
+    for path in ["javascript:alert(1)", "//bad.example", "/\\bad", " \n/posts", "https://elsewhere/"] {
+        assert (try reader_row(path, "title", "post_1")) is .Err(_)
+    }
+    let item = reader_row("/posts/1?q=A&B", "<unsafe>", "post_1\" role=\"none")?
+    assert item.as_str().contains("q=A&amp;B")
+    assert !item.as_str().contains(" role=\"none\"")
+    assert item.as_str().contains("&lt;unsafe&gt;")
+}
+
+test "the error summary links to the same control as the inline description" {
+    let summary = error_summary("title", "Book <title>")?
+    let description = field_error("title", "Enter a title & author.")?
+    assert summary.as_str().contains("role=\"alert\"")
+    assert summary.as_str().contains("href=\"#title\"")
+    assert summary.as_str().contains("Book &lt;title&gt;")
+    assert description.as_str().contains("id=\"title-error\"")
+    assert description.as_str().contains("Enter a title &amp; author.")
+    assert (try field_error("broken id", "message")) is .Err(_)
+}
+
+test "only declared checkboxes can be absent and the allowlist itself must be unique" {
+    let names = ["title", "active"]
+    assert checked_fields([("title", "first")], names, ["active"])? == ["first", "false"]
+    assert checked_fields([("active", "true"), ("title", "other")], names, ["active"])? == ["other", "true"]
+    assert (try checked_fields([("title", "first")], names)) is .Err(.Invalid)
+    assert (try checked_fields([("active", "true")], names, ["active"])) is .Err(.Invalid)
+    assert (try checked_fields([("active", "true"), ("active", "false")], names, ["active"])) is .Err(.Invalid)
+    assert (try checked_fields([("title", "first"), ("active[]", "true")], names, ["active"])) is .Err(.Invalid)
+    assert (try checked_fields([("title", "x"), ("other", "y")], ["title", "title"])) is .Err(.Invalid)
+    assert (try checked_fields([], names, ["unknown"])) is .Err(.Invalid)
+}
