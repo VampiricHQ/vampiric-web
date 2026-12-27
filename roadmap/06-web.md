@@ -38,6 +38,8 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 ## W03 Derive a JSON service, client and API-only app
 
+- [x] The [native app exercise](../framework/test/api_smoke_tests.blood) reproduced the Journal schema with an extra internal column and excluded private fields. The stale typed client failed to compile after changing a public return type. Generated API and HTML routes can coexist.
+
 **Requires** G08 C05
 
 **Files** `framework/web/{api,api_tests}.blood`, `framework/vamp/{commands,api}.blood`, `framework/vamp/generate/{new,api,api_tests}.blood`, `framework/journal/app/api/posts.blood`, `framework/journal/test/posts_api_tests.blood`.

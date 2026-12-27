@@ -1,0 +1,38 @@
+namespace vamp_test
+
+@timeout(ms: 900000)
+test "an API app exports only public model fields through the compiled contract" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "api-smoke")?
+        let root = temp.join("catalog")?
+        let web = std.sys.Fs.resolve("web")?
+        let created = app_invoke(bin, temp.path(), ["new", "catalog", "--api", "--local", web.clone(), "--json"])?
+        std.r#test.assert_eq(created.stdout, created.status, .Code(0))
+        assert !std.sys.Fs.exists("$root/app/views")? && !std.sys.Fs.exists("$root/public/assets")?
+        assert !std.sys.Fs.read_text("$root/package.blood")?.contains("name: \"html\"")
+        let steps: Vec<Vec<str>> = [
+            ["generate", "migration", "CreatePosts", "title:str", "body:str", "staff_note:str", "published:bool=false"],
+            ["generate", "model", "Post"],
+            ["generate", "api", "Post", "--dry-run", "--json"],
+            ["generate", "api", "Post"],
+            ["check"], ["lint"], ["test"],
+        ]
+        for args in steps {
+            let result = app_invoke(bin, root, args)?
+            std.r#test.assert_eq("${result.stdout} ${result.stderr}", result.status, .Code(0))
+        }
+        let routes = app_invoke(bin, root, ["routes", "--json"])?
+        std.r#test.assert_eq(routes.stdout, routes.status, .Code(0))
+        assert routes.stdout.contains("/api/v1/posts/{id}") && !routes.stdout.contains("/assets/")
+        let schema = app_invoke(bin, root, ["api", "schema"])?
+        std.r#test.assert_eq(schema.stdout, schema.status, .Code(0))
+        assert !schema.stdout.contains("staff_note") && !schema.stdout.contains("published")
+        assert schema.stdout.trim() == std.sys.Fs.read_text("journal/test/fixtures/posts_api_v1.json")?.trim()
+        let info = app_invoke(bin, root, ["context", "--route", "GET /api/v1/posts/9", "--json"])?
+        std.r#test.assert_eq(info.stdout, info.status, .Code(0))
+        assert info.stdout.contains("test/posts_api_tests.blood") && info.stdout.contains("\"valid\":true")
+    }
+}
