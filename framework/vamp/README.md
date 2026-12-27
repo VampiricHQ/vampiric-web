@@ -36,6 +36,20 @@ From `framework/journal/`, run the binary built above. These commands also work 
 
 Use a Blood 0.0.24 app with one quoted `name` and an `entry` of `NAME.main`, each on its own line in `package.blood`. Keep the quoted `toolchain` pin there for standalone apps or in the enclosing `workspace.blood` with an explicit one-line `members` list. The CLI accepts this limited layout and asks Blood to resolve dependencies. Each tool invocation has a two-minute deadline and a 4 MiB output limit.
 
+## Check a build target
+
+Run these commands inside an app. `vamp targets` lists the [known targets](targets.blood) and checks for local tools without compiling or installing anything. An `unchecked` row needs the second command.
+
+```sh
+vamp targets --json
+vamp doctor --target linux-x64 --json
+vamp doctor --target linux-arm64
+```
+
+The target check builds a small Blood program in a disposable package, using separate build slots for the host and requested target. It uses `llvm-readobj` to verify the artifact format and architecture. Only a compatible host executable runs. `executed` means the probe returned its expected exit status. `built` means the artifact passed inspection and its runtime remains untested. A complete app still needs platform-specific tests.
+
+An unavailable target exits 1 with a reason and one suggested command. Unknown spellings exit 2. The unqualified `vamp doctor` retains its normal app checks. From `framework/`, run `blood test vamp/targets_tests.blood` and `blood test --engine native test/target_smoke_tests.blood`. The native smoke test skips when `llvm-readobj` is absent.
+
 ## Run a local app
 
 Use `vamp server --port 0 --database PATH` with a migrated database. The app binds loopback and reports its assigned port. The default port is 3000. Add `--editor` only for the local editing demo.

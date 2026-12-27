@@ -1,0 +1,47 @@
+namespace vamp_test
+
+priv fn target_cli(bin: str, args: [str]) -> std.sys.Command {
+    let cmd = std.sys.command(bin)
+    cmd.args = args.to_vec()
+    cmd.cwd = "vamp"
+    cmd.timeout_ns = 150_000_000_000
+    cmd
+}
+
+@timeout(ms: 360_000)
+test "target discovery distinguishes a host execution, a missing linker and unknown input" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        if std.sys.which("llvm-readobj", .BinaryOnly) is .None {
+            std.r#test.skip("llvm-readobj is required to verify the host artifact")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "target-smoke")?
+        let list = std.sys.Process.run_status(target_cli(bin, ["targets", "--json"]))?
+        std.r#test.assert_eq(list.stdout, list.status, .Code(0))
+        assert list.stdout.contains("\"target\":\"linux-x64\"")
+        assert list.stdout.contains("\"target\":\"ios-sim-arm64\"")
+        assert !list.stdout.contains("\"state\":\"executed\"")
+        let unknown = std.sys.Process.run_status(target_cli(bin, ["doctor", "--target", "other", "--json"]))?
+        assert unknown.status == .Code(2)
+        assert unknown.stdout.contains("VAMP_UNKNOWN_TARGET")
+        let missing = target_cli(bin, ["doctor", "--target", "wasm32-unknown", "--json"])
+        let env: Vec<str> = ["BLOOD_WASM_LD=/missing/private-linker"]
+        for key in ["PATH", "HOME", "TMPDIR", "XDG_CACHE_HOME", "BLOOD_HOME"] {
+            if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
+        }
+        missing.env = .Some(env)
+        let failed = std.sys.Process.run_status(missing)?
+        assert failed.status == .Code(1)
+        assert failed.stdout.contains("\"state\":\"missing_linker\"")
+        assert failed.stdout.contains("wasm-ld")
+        assert !failed.stdout.contains("private-linker")
+        if std.os.target() is .Linux && std.os.host_arch() == .Some(.X86_64) {
+            let host = std.sys.Process.run_status(target_cli(bin, ["doctor", "--target", "linux-x64", "--json"]))?
+            std.r#test.assert_eq(host.stdout, host.status, .Code(0))
+            assert host.stdout.contains("\"state\":\"executed\"")
+            assert host.stderr.is_empty()
+        }
+    }
+}

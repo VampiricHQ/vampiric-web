@@ -58,6 +58,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] G04 · Independent apps from vamp new with local packages and a default skill
 - [x] S04 · Verified multicore HTTP execution, admission and overload
 - [x] S05 · Public invalidations after the outer transaction commits
+- [x] N01 · Target discovery, isolated builds and host execution checks
 
 ## What to ship first
 
