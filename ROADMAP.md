@@ -86,6 +86,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] T03 · Independent agent exercises and offline, paired scoring
 - [x] P02 · Frozen Linux x64 packages with a movable executable and verified assets
 - [x] D05 · Named primary, replica and independent archive connections
+- [x] L05 · Defaulted column plans and an independently tested maintainer handoff
 
 ## What to ship first
 

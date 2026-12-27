@@ -74,6 +74,8 @@ These work items make [the conventions](CONVENTIONS.md) executable. Treat the tw
 
 ## L05 Plan a field change without rewriting the app
 
+- [x] [Repeat the editable summary trial](../framework/vamp/generate/README.md#repeat-the-handoff). The [populated fixture](../framework/test/field_change_tests.blood) passed. A fresh agent changed five app files from the edit list, preserved the reader predicate and passed all 12 tests on independent rerun.
+
 **Requires** L02 G07 D04
 
 **Files** `framework/vamp/generate/{field,field_tests}.blood`, `framework/vamp/{commands,context}.blood`, `framework/test/field_change_tests.blood`.
