@@ -86,7 +86,9 @@ Blood renders ordinary HTML elements styled by Tailwind and daisyUI. The same UR
 
 ## H05 Package optional Wasm through vamp
 
-**In progress** · [Browser toolchain diagnostics](../framework/vamp/README.md#check-the-browser-toolchain) distinguish a missing linker and a verified probe module from H03's browser results. `vamp doctor --browser --json` leaves local browser capabilities unknown. Client packaging, page activation and the successful browser exercise remain open.
+**In progress** · [Browser toolchain diagnostics](../framework/vamp/README.md#check-the-browser-toolchain) distinguish a missing linker and a verified probe module from H03's browser results. `vamp doctor --browser --json` leaves local browser capabilities unknown.
+
+On December 27 the [portable client](../framework/client/README.md) shared Journal's title rules with no imports. Wasmtime executed both versioned exports. Blood 0.0.24 can resolve sibling namespaces in a larger workspace, so the [boundary test](../framework/test/client_boundary_tests.blood) builds with just the two permitted members. It then verifies that server, storage, CLI, filesystem and environment references fail. Client packaging, page activation and the successful browser exercise remain open.
 
 **Requires** H03 W02 C02
 

@@ -1,0 +1,86 @@
+namespace vamp_test
+
+// Blood can resolve sibling namespaces in a larger workspace even without a Dep.
+// Build from the real sources with only the two permitted members present.
+priv fn stage_client(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for member in ["client", "journal_rules"] {
+        copy_workspace_sources(member, "$root/$member")?
+    }
+    std.sys.write_text("$root/workspace.blood", """
+        Workspace {
+            members: ["client", "journal_rules"]
+            toolchain: "0.0.24"
+        }
+        """)?
+}
+
+priv fn build_client(root: str, output: str, wasm: bool = false) -> std.sys.Output
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("blood")
+    cmd.cwd = root.clone()
+    cmd.args = ["build", "vamp_client.main", "--frozen", "--emit", "cdylib", "-o", output.clone()]
+    if wasm {
+        cmd.args.push("--target")
+        cmd.args.push("wasm32-unknown-unknown")
+    }
+    cmd.timeout_ns = 90_000_000_000
+    std.sys.Process.run_status(cmd)?
+}
+
+@timeout(ms: 180_000)
+test "the isolated client builds without server, storage or CLI access" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        stage_client(root)?
+        let clean = build_client(root, "$root/clean")?
+        std.r#test.assert_eq(clean.stderr, clean.status, .Code(0))
+        let path = "$root/client/main.blood"
+        let source = std.sys.Fs.read_text(path)?
+        let entry = "pub fn main() -> u32 {"
+        assert source.contains(entry)
+        let forbidden = [
+            ("let _ = vamp_server.AssetBundle.empty()", "unbound_name: vamp_server.AssetBundle"),
+            ("let _ = vamp_server.BlobStorage.read(\"test\") ?? []", "unbound_name: vamp_server.BlobStorage"),
+            ("let _ = vamp_web.storage_key(\"test\")", "unbound_name: vamp_web"),
+            ("let _ = vamp.main()", "unbound_name: vamp "),
+            ("provide { std.sys.SystemFs } { let _ = std.sys.Fs.exists(\"test\") ?? false }", "does not declare capability `.Fs`"),
+            ("provide { std.sys.SystemEnv } { let _ = std.sys.Env.var(\"VAMP_SECRET\") }", "does not declare capability `.Env`"),
+        ]
+        for (operation, diagnostic) in forbidden {
+            std.sys.write_text(path, source.replace(entry, "$entry\n    $operation\n    "))?
+            let rejected = build_client(root, "$root/forbidden")?
+            std.r#test.assert_eq("$operation: ${rejected.stderr}", rejected.status, .Code(1))
+            std.r#test.assert_eq("$operation: ${rejected.stderr}", rejected.stderr.contains(diagnostic), true)
+            assert !std.sys.Fs.exists("$root/forbidden")?
+        }
+    }
+}
+
+@timeout(ms: 180_000)
+test "the isolated Wasm client exports only the v1 title ABI and Blood runtime" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        if std.sys.Env.var("VAMP_TEST_WASM") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_WASM=1 to link and invoke the portable client")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let module = temp.join("client.wasm")?
+        stage_client(temp.path())?
+        let linked = build_client(temp.path(), module, true)?
+        std.r#test.assert_eq(linked.stderr, linked.status, .Code(0))
+        let description = wasm_command("wasm-objdump", ["-x", module.clone()])?
+        let expected = [
+            "memory", "__wasm_call_ctors", "blood_alloc", "blood_free", "__blood_last_trap_ptr",
+            "vamp_client_abi_v1", "vamp_title_utf8_v1",
+        ]
+        assert !description.contains("Import[")
+        assert description.contains("Export[${expected.len()}]:")
+        for name in expected {
+            std.r#test.assert_eq("missing Wasm export $name", description.contains(" -> \"$name\""), true)
+        }
+        assert wasm_invoke(module, "vamp_client_abi_v1", [])? == "1"
+        assert wasm_invoke(module, "vamp_title_utf8_v1", ["0", "0"])? == "1"
+    }
+}

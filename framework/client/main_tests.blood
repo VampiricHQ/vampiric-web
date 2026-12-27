@@ -1,0 +1,21 @@
+namespace vamp_client
+
+test "client ABI v1 uses Journal's title decisions and accepts empty input" {
+    assert main() == 1
+    assert title_utf8([]) == 1
+    for sample in journal_rules.title_examples() {
+        let expected: u32 = if sample.expected is .Blank { 1 } else { 0 }
+        assert title_utf8(std.bytes.of_str(sample.title)) == expected
+    }
+}
+
+test "client ABI v1 checks the byte limit before UTF-8 decoding" {
+    assert title_utf8([0xff]) == 3
+    assert title_utf8([0xc3]) == 3
+    assert title_utf8(std.bytes.of_str(std.text.repeat("é", 512))) == 0
+    assert title_utf8(std.bytes.of_str(std.text.repeat(" ", 1024))) == 1
+    let bytes = std.bytes.of_str(std.text.repeat("x", 1024))
+    bytes.push(0xff)
+    assert title_utf8(bytes) == 4
+    assert title_utf8(std.bytes.of_str(std.text.repeat("é", 513))) == 4
+}

@@ -368,14 +368,14 @@ test "a clean generated app verifies, dumps and loads a data-free SQLite schema 
     }
 }
 
-/// Copy source files only. Database commands must never target a developer's Journal data.
-priv fn copy_database_sources(source: str, dest: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Copy production Blood sources only. Keep databases and build outputs out of fixtures.
+priv fn copy_workspace_sources(source: str, dest: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(dest)?
     for item in std.sys.Fs.list(source)? {
         let name = item.name
         if name == "tmp" || name == "test" || name.starts_with(".") || name.ends_with("_tests.blood") { continue }
         let path = "$source/$name"
-        if item.kind == .Dir { copy_database_sources(path, "$dest/$name")? }
+        if item.kind == .Dir { copy_workspace_sources(path, "$dest/$name")? }
         else if item.kind == .File && name.ends_with(".blood") {
             let _ = std.sys.Fs.copy_file_with(path, "$dest/$name", .{})?
         }
@@ -392,8 +392,8 @@ test "Journal CLI resolves named writers and replays a separate archive snapshot
         let repo = temp.join("workspace")?
         // Blood resolves every member of workspace.blood even when building
         // only Journal. Keep this source allowlist in sync with that manifest.
-        for member in ["web", "server", "journal", "journal_rules", "vamp", "browser", "test", "probes"] {
-            copy_database_sources(member, "$repo/$member")?
+        for member in ["web", "server", "journal", "journal_rules", "client", "vamp", "browser", "test", "probes"] {
+            copy_workspace_sources(member, "$repo/$member")?
         }
         for file in ["workspace.blood", "package.lock"] {
             let _ = std.sys.Fs.copy_file_with(file, "$repo/$file", .{})?
