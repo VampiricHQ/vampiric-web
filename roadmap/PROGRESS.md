@@ -2,6 +2,31 @@
 
 The [verified checklist](../ROADMAP.md#verified-work) tracks complete tasks. The dated entries here record intermediate work too. To pick up one task, run `blood run tools/roadmap/main.blood -- --next` at the repository root, then replace `--next` with the chosen ID. Run the listed evidence checks from their package directories.
 
+## December 27, 2026 · Final framework verification
+
+On Linux with Blood 0.0.24, `blood test --list` in `framework/` reported
+**633 tests**. Across six native selections, **632 passed, one skipped
+and none failed**. The selected paths covered all 210 framework test files
+once. This includes the [isolated database fixture correction](https://github.com/maplepreneur/vampiric-web/pull/273).
+The only skip was H03. Chromium rejected direct Wasm startup after fetching
+the module. The ordinary form worked with the module request allowed and
+blocked. The roadmap stays at **89 of 98**.
+
+| Selection | Passed | Skipped |
+| --- | ---: | ---: |
+| Framework packages, server probes and seven integration files | 588 | 0 |
+| [Browser, CLI and relocated distribution](../tools/native_suite/README.md#recheck-a-browser-failure-in-a-generated-app) | 8 | 1 |
+| [Native x64 and QEMU ARM64 release](../framework/test/target_release_tests.blood) | 1 | 0 |
+| Three [isolated groups](../tools/native_suite/README.md) of remaining applications and integrations | 12 + 13 + 10 | 0 |
+
+The groups used fresh CLI and Journal builds and private temporary apps.
+The tests included live PostgreSQL, a container upgrade and rollback, both
+generated system profiles, a desktop reader and host-side mobile views.
+Physical ARM64, iOS and Android devices were outside this run. Framework
+check and lint passed. All 49 standalone package tests also passed, counted
+separately. The two small examples ran locally. The visibility example
+returned 404, 200 and 404 through publication and withdrawal.
+
 ## December 27, 2026 · Generated app system checks
 
 T05 raises the verified count to **89 of 98**. The [system
@@ -24,9 +49,7 @@ The [browser samples](../BENCHMARKS.md#browser-page-observations) cover
 one cold and warm visit per app. The separate [HTTP
 verification](../benchmarks/http/README.md#verify-saved-results) checked
 210 timed samples and 154,145,744 successful responses with zero errors.
-The core run passed 577 checks, including live PostgreSQL and the linked
-Wasm rule. All 49 standalone package tests passed. Each count describes
-its own selection and overlapping checks are counted within each run.
+The 49 CLI and browser checks above overlap the final framework run.
 
 ## December 27, 2026 · Private channels
 
