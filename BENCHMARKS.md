@@ -13,6 +13,18 @@ Use Night Journal as the shared application. Build the app, benchmark harness an
 - Report cold start separately from warmed request latency, throughput and memory. Record the median and tail latency with the run count and error rate. An in-memory predicate is not a substitute for measuring an HTTP app.
 - Publish the harness, raw observations and hardware configuration before drawing conclusions.
 
+### Night Journal on loopback
+
+Run `blood check && blood lint && blood test && blood run` from
+[`bench/http`](bench/http/README.md). The standalone Blood runner verifies
+publication, withdrawal and restart before timing a fixed form, a SQLite
+detail, contended updates and mixed traffic with two idle SSE clients.
+A failed response check suppresses timing. The
+[shared-host observations](bench/http/worker-samples.txt) record 576
+successful requests over one and two workers. The guide reports the
+variation across batches and the limits of that comparison. HTTP response
+bytes and post text arrival are separate from browser paint and agent costs.
+
 ## AI efficiency and accuracy
 
 The [evaluation and showcase plan](roadmap/10-proof.md) specifies the fixtures, failure cases, scoring checks and a public walkthrough. Compare ordinary repository search with [focused app context](roadmap/09-agents.md) on the same task and starter. Publish a trace only after review. Keep illustrative transcripts separate from recorded results.

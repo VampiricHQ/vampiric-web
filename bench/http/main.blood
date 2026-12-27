@@ -1,0 +1,412 @@
+namespace journal_bench
+
+@derive(Copy, Eq, Show)
+priv enum BenchIssue { Build, Migrate, Ready, Acceptance, Client, Sample, Stop, Limits, Form, List, Public, Private, Invalid, Create, Draft, Publish, Page, Transfer, Stream, Event, Warmup }
+
+@derive(Copy, Eq)
+priv enum Work { Form, Detail, Write, Mixed }
+
+priv struct Page { status: u16, body: str = "", location: str = "" }
+priv struct Fixture { port: u16, form: str, detail: str, token: str }
+priv struct Batch { times: Vec<u64> = [], failed: u64 = 0 }
+priv struct CpuSample { ids: Vec<str>, ns: u64 }
+
+priv fn valid_page(page: Page) -> bool {
+    page.status == 200 && page.body.contains("First snow") && page.body.contains("By morning &lt;dawn&gt;") &&
+        !page.body.contains("<dawn>") && !page.body.contains("Private only")
+}
+
+priv fn accepted(kind: Work, page: Page, expected: str) -> bool {
+    match kind {
+        .Form => page.status == 200 && !expected.is_empty() && page.body == expected,
+        .Detail => valid_page(page) && page.body == expected,
+        .Write => page.status == 303 && page.body == "See Other\n" && page.location == "/editor/posts/2/edit",
+        .Mixed => false,
+    }
+}
+
+priv fn operation(kind: Work, lane: u64, index: u64) -> Work {
+    if kind != .Mixed { return kind }
+    match (index + lane) % 3 { 0 => .Form, 1 => .Detail, _ => .Write }
+}
+
+priv fn request(port: u16, path: str, payload: str = "") -> Page
+    needs { http.Client } fails { BenchIssue } {
+    let origin = "http://127.0.0.1:$port"
+    let req = if payload.is_empty() {
+        http.ClientRequest.get("$origin$path")
+    } else {
+        let post = http.ClientRequest.post("$origin$path").with_text_body(payload)
+        let typed = post.with_header("Content-Type", "application/x-www-form-urlencoded") ?? fail BenchIssue.Client
+        typed.with_header("Origin", origin) ?? fail BenchIssue.Client
+    }
+    let response = http.Client.execute(req.with_timeout(.{ total_ms: 5_000 })) ?? fail BenchIssue.Client
+    Page { status: response.status, body: response.text() ?? fail BenchIssue.Client,
+        location: response.headers.get("Location") ?? "" }
+}
+
+priv fn checked_form(port: u16) -> (str, str) needs { http.Client } fails { BenchIssue } {
+    let page = request(port, "/editor/posts/new")?
+    if page.status != 200 || !page.body.contains("name=\"title\"") || !page.body.contains("name=\"body\"") ||
+        !page.body.contains("action=\"/editor/posts\"") || page.body.count("name=\"token\"") != 1 { fail .Form }
+    let hidden = page.body.split_once("name=\"token\" value=\"") ?? fail BenchIssue.Acceptance
+    let token = (hidden.after.split_once("\"") ?? fail BenchIssue.Acceptance).before
+    if token.is_empty() { fail .Form }
+    (page.body.clone(), token.clone())
+}
+
+priv fn visibility(port: u16, visible: bool) needs { http.Client } fails { BenchIssue } {
+    let list = request(port, "/posts")?
+    let page = request(port, "/posts/1")?
+    if list.status != 200 || list.body.contains("First snow") != visible ||
+        list.body.contains("href=\"/posts/1\"") != visible || list.body.contains("Private only") { fail .List }
+    if visible {
+        if !valid_page(page) { fail .Public }
+    } else {
+        let missing = request(port, "/posts/999999")?
+        if page.status != 404 || missing.status != 404 || missing.body != page.body ||
+            page.body.contains("First snow") || page.body.contains("By morning") { fail .Private }
+    }
+}
+
+priv fn seed(port: u16) needs { http.Client } fails { BenchIssue } {
+    let (_, token) = checked_form(port)?
+    let invalid = request(port, "/editor/posts", "token=$token&title=+++&body=By+morning+%3Cdawn%3E")?
+    if invalid.status != 422 || !invalid.body.contains("By morning &lt;dawn&gt;") || invalid.body.contains("<dawn>") {
+        fail .Invalid
+    }
+    let create = request(port, "/editor/posts", "token=$token&title=First+snow&body=By+morning+%3Cdawn%3E")?
+    if create.status != 303 || create.body != "See Other\n" || create.location != "/editor/posts/1/edit" { fail .Create }
+    let draft = request(port, "/editor/posts", "token=$token&title=Private+only&body=Seed")?
+    if !accepted(.Write, draft, "") { fail .Draft }
+    visibility(port, false)?
+    for action in ["publish", "withdraw", "publish"] {
+        let response = request(port, "/editor/posts/1/$action", "token=$token")?
+        if response.status != 303 || response.body != "See Other\n" || response.location != create.location { fail .Publish }
+        visibility(port, action == "publish")?
+    }
+}
+
+priv fn write_body(token: str, marker: str) -> str { "token=$token&title=Private+only&body=$marker" }
+
+priv fn client_run(input: Fixture, kind: Work, lane: u64, count: u64, marker: str) -> Batch
+    needs { http.Client, std.sys.Clock } {
+    let batch = Batch {}
+    let payload = write_body(input.token, marker)
+    for index in 0..count {
+        let task = operation(kind, lane, index)
+        let path = match task { .Form => "/editor/posts/new", .Detail => "/posts/1", _ => "/editor/posts/2" }
+        let start = std.sys.Clock.now()
+        let response = try request(input.port, path, if task == .Write { payload } else { "" })
+        let elapsed = std.sys.Clock.now() - start
+        let ok = match response {
+            .Ok(page) => accepted(task, page, if task == .Form { input.form } else { input.detail }),
+            .Err(_) => false,
+        }
+        if !ok { batch.failed += 1 } else { batch.times.push(elapsed) }
+    }
+    batch
+}
+
+priv fn batch(input: Fixture, kind: Work, count: u64, marker: str) -> Batch
+    needs { http.Client, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let a = fork { client_run(input, kind, 0, count, marker) }
+        let b = fork { client_run(input, kind, 1, count, marker) }
+        let first = std.tasks.Task.join_ok(move a)
+        let second = std.tasks.Task.join_ok(move b)
+        for ns in second.times { first.times.push(ns) }
+        first.failed += second.failed
+        first
+    }
+}
+
+/// Same fields and sorting convention as the S04 worker samples. A failed
+/// oracle never emits raw timings, a successful subset or a throughput claim.
+priv fn report(workers: u64, run: u64, result: Batch, elapsed: u64, cpu: Option<u64>, expected: u64) -> Option<str> {
+    let n = result.times.len()
+    if result.failed != 0 || n == 0 || n != expected || elapsed == 0 { return .None }
+    let raw = std.text.show(result.times)
+    let times = result.times.clone()
+    times.sort()
+    let median = times[(n - 1) / 2]
+    let tail = times[(n * 95 + 99) / 100 - 1]
+    let rate = n * 1_000_000_000_000 / elapsed
+    let usage = if cpu is .Some(ns) { "cpu_ns=$ns cores_milli=${ns * 1000 / elapsed}" }
+        else { "cpu_ns=unverified cores_milli=unverified" }
+    .Some("raw workers=$workers run=$run ns=$raw\nresult workers=$workers run=$run requests=$n failed=0 elapsed_ns=$elapsed $usage rps_milli=$rate p50_ns=$median p95_ns=$tail")
+}
+
+// Read the server's scheduler counters, excluding the client and the compiler.
+priv fn cpu_time(pid: u32) -> Option<CpuSample> needs { std.sys.Fs } {
+    if !std.os.linux() { return .None }
+    let dir = "/proc/$pid/task"
+    let entries = std.sys.Fs.list(dir) ?? return .None
+    let ids: Vec<str> = []
+    let ns = 0u64
+    for entry in entries {
+        let row = std.sys.Fs.read_text("$dir/${entry.name}/schedstat") ?? return .None
+        let pair = row.split_once(" ") ?? return .None
+        ns += pair.before.parse_u64() ?? return .None
+        ids.push(entry.name.clone())
+    }
+    if ids.is_empty() { return .None }
+    ids.sort()
+    .Some(.{ ids, ns })
+}
+
+priv fn cpu_delta(before: Option<CpuSample>, after: Option<CpuSample>) -> Option<u64> {
+    let first = before ?? return .None
+    let last = after ?? return .None
+    if first.ids != last.ids || last.ns <= first.ns { return .None }
+    .Some(last.ns - first.ns)
+}
+
+priv fn resource(path: str, field: str = "") -> str needs { std.sys.Fs } {
+    if !std.os.linux() { return "unavailable" }
+    let value = std.sys.Fs.read_text(path) ?? return "unavailable"
+    if field.is_empty() { return value.trim().clone() }
+    for line in value.lines() {
+        if (try line.strip_prefix(field)) is .Ok(text) { return text.trim().clone() }
+    }
+    "unavailable"
+}
+
+priv fn rss(pid: u32) -> str needs { std.sys.Fs } {
+    let value = resource("/proc/$pid/status", "VmRSS:")
+    if (try value.split_once(" ")) is .Ok(parts) && parts.after.trim() == "kB" { return parts.before.clone() }
+    "unavailable"
+}
+
+/// These are response body bytes received over a fresh loopback HTTP stream.
+/// The first chunk containing the post text does not measure a browser paint.
+priv fn page_visit(port: u16, expected: str, visit: str) -> str
+    needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BenchIssue } {
+    let req = http.ClientRequest.get("http://127.0.0.1:$port/posts/1").with_timeout(.{ total_ms: 5000 })
+    let start = std.sys.Clock.now()
+    let stream = http.HttpStream.open(req, .{ allow_http: true, allow_private_ips: true, max_body_bytes: .Some(65_536) })
+        ?? fail BenchIssue.Client
+    defer stream.close()
+    if stream.status() != 200 { fail .Page }
+    let first = 0u64
+    let body = std.bytes.Bytes.new()
+    loop {
+        let part = stream.next_chunk() ?? fail BenchIssue.Client
+        let bytes = part ?? break
+        body.push_bytes(bytes)
+        if first == 0 && (body.to_str() ?? "").contains("By morning &lt;dawn&gt;") {
+            first = std.sys.Clock.now() - start
+        }
+    }
+    if first == 0 || (body.to_str() ?? "") != expected { fail .Transfer }
+    "page visit=$visit body_bytes=${body.len()} text_received_ns=$first browser_paint_ns=unavailable\n"
+}
+
+priv fn open_sse(port: u16) -> http.HttpStream
+    needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BenchIssue } {
+    let request = http.ClientRequest.get("http://127.0.0.1:$port/posts/events")
+        .with_timeout(.{ total_ms: 90_000, headers_ms: 3_000, idle_ms: 5_000 })
+    let stream = http.HttpStream.open(request, .{ allow_http: true, allow_private_ips: true })
+        ?? fail BenchIssue.Client
+    errdefer stream.close()
+    if stream.status() != 200 || !(stream.header("Content-Type") ?? "").contains("text/event-stream") {
+        fail .Stream
+    }
+    move stream
+}
+
+priv fn refresh(mut stream: http.HttpStream)
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BenchIssue } {
+    let parser = http.SseParser.new()
+    let message = stream.next_sse(mut parser) ?? fail BenchIssue.Client
+    let event = message ?? fail BenchIssue.Acceptance
+    if event.event != "posts_changed" || event.data != "refresh" { fail .Event }
+}
+
+priv fn measure(input: Fixture, pid: u32, workers: u64, kind: Work) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, http.Client, std.sys.Stdio }
+    fails { BenchIssue, std.sys.IoError } {
+    let name = match kind { .Form => "fixed_html", .Detail => "sqlite_detail", .Write => "contended_write", .Mixed => "mixed" }
+    let busy = if kind == .Mixed { 2u64 } else { 0u64 }
+    let output = "case name=$name idle_sse=$busy\n"
+    let warmup = batch(input, kind, 2, "Warmup")
+    if warmup.failed != 0 || warmup.times.len() != 4 { fail .Warmup }
+    for run in 1..4 {
+        let marker = "${name}_$run"
+        let before = cpu_time(pid)
+        let start = std.sys.Clock.now()
+        let result = batch(input, kind, 12, marker)
+        let elapsed = std.sys.Clock.now() - start
+        let cpu = cpu_delta(before, cpu_time(pid))
+        let memory = rss(pid)
+        if kind == .Mixed || kind == .Write {
+            let stored = request(input.port, "/editor/posts/2/edit")?
+            if stored.status != 200 || !stored.body.contains(marker) || !stored.body.contains("Private only") {
+                result.failed += 1
+            }
+        }
+        if report(workers, run, result, elapsed, cpu, 24) is .Some(lines) {
+            output.push("$lines rss_kib=$memory\n")
+        } else {
+            std.sys.Stdio.write_err_bytes("rejected case=$name workers=$workers run=$run failed=${result.failed} timing=omitted\n")?
+            fail .Sample
+        }
+    }
+    output
+}
+
+@derive(std.Json)
+priv struct Ready { event: str, port: u16, workers: u64, max_in_flight: u64, realtime: str }
+priv struct ChildConfig { root: str, binary: str, database: str, workers: u64 }
+
+priv fn launch(config: ChildConfig) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(config.binary)
+    cmd.cwd = config.root.clone()
+    cmd.args = ["server", "--port", "0", "--database", config.database.clone(), "--editor",
+        "--workers", "${config.workers}", "--max-in-flight", "4", "--realtime", "sse"]
+    cmd.timeout_ns = 120_000_000_000
+    std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
+}
+
+priv fn ready(mut child: std.sys.IoChild, workers: u64) -> u16 fails { std.sys.IoError, BenchIssue } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 256 {
+        if child.read_stdout_within(mut bytes, 5_000_000_000)? == 0 { break }
+        if bytes.view_of()[bytes.len() - 1] == 10 { break }
+    }
+    let event = std.json.decode_bytes<Ready>(bytes.view_of()) ?? fail BenchIssue.Ready
+    if event.event != "ready" || event.port == 0 || event.workers != workers ||
+        event.max_in_flight != 4 || event.realtime != "sse" { fail .Ready }
+    event.port
+}
+
+priv fn stop(mut child: std.sys.IoChild) needs { std.sys.Process } fails { BenchIssue } {
+    std.sys.Process.kill(child.pid().to_u64(), std.os.SIGTERM) ?? fail BenchIssue.Stop
+    if (child.wait_within(6_000_000_000) ?? .None) != .Some(.Code(0)) { fail .Stop }
+}
+
+priv fn prepare(config: ChildConfig) -> str needs { std.sys.Process, http.Client }
+    fails { std.sys.IoError, BenchIssue } {
+    let cmd = std.sys.command(config.binary)
+    cmd.cwd = config.root.clone()
+    cmd.args = ["db", "migrate", "--database", config.database.clone()]
+    cmd.timeout_ns = 20_000_000_000
+    if std.sys.Process.run_status(cmd)?.status != .Code(0) { fail .Migrate }
+    let child = launch(config)?
+    defer child.abort()
+    let port = ready(mut child, config.workers)?
+    if request(port, "/ready")?.status != 200 { fail .Ready }
+    seed(port)?
+    let expected = request(port, "/posts/1")?
+    if !valid_page(expected) { fail .Public }
+    stop(mut child)?
+    expected.body
+}
+
+priv fn exercise(config: ChildConfig) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio,
+            http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll }
+    fails { std.sys.IoError, BenchIssue } {
+    let expected = prepare(config)?
+    let workers = config.workers
+    let start = std.sys.Clock.now()
+    let child = launch(config)?
+    defer child.abort()
+    let port = ready(mut child, workers)?
+    let startup = std.sys.Clock.now() - start
+    let output = "server workers=$workers startup_ns=$startup acceptance=passed\n"
+    output.push(page_visit(port, expected, "cold_process")?)
+    output.push(page_visit(port, expected, "warm_process")?)
+    let (form, token) = checked_form(port)?
+    let input = Fixture { port, form, detail: expected, token }
+    let write_bytes = write_body(input.token, "contended_write_1").len()
+    let mixed_bytes = write_body(input.token, "mixed_1").len()
+    output.push("payload html_bytes=${input.form.len()} detail_bytes=${input.detail.len()} write_bytes=$write_bytes mixed_write_bytes=$mixed_bytes\n")
+    visibility(port, true)?
+    for kind in [Work.Form, Work.Detail, Work.Write] {
+        output.push(measure(input, child.pid(), workers, kind)?)
+    }
+    let mixed = {
+        let first = open_sse(port)?
+        defer first.close()
+        let second = open_sse(port)?
+        defer second.close()
+        let result = measure(input, child.pid(), workers, .Mixed)?
+        visibility(port, true)?
+        // Outside the timed batch, verify both connections stayed subscribed.
+        let change = request(port, "/editor/posts/1/withdraw", "token=${input.token}")?
+        if change.status != 303 || change.body != "See Other\n" || change.location != "/editor/posts/1/edit" { fail .Publish }
+        refresh(mut first)?
+        refresh(mut second)?
+        visibility(port, false)?
+        result
+    }
+    output.push(mixed)
+    stop(mut child)?
+    output
+}
+
+priv fn metadata(binary: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(binary)
+    cmd.args = args.clone()
+    cmd.timeout_ns = 5_000_000_000
+    let output = std.sys.Process.run_status(cmd) ?? return "unavailable"
+    if output.status != .Code(0) || output.stdout.len() > 256 { return "unavailable" }
+    output.stdout.trim().replace("\n", " ")
+}
+
+priv fn limits() -> str needs { std.sys.Fs } {
+    let allowed = resource("/proc/self/status", "Cpus_allowed_list:")
+    let group = resource("/proc/self/cgroup", "0::")
+    let base = if group.starts_with("/") && !group.contains("..") { "/sys/fs/cgroup$group" } else { "/sys/fs/cgroup" }
+    let cpu = resource("$base/cpu.max")
+    let memory = resource("$base/memory.max")
+    let cpu_name = resource("/proc/cpuinfo", "model name\t:")
+    "host cpu=${std.json.encode(cpu_name)} allowed=$allowed cpu_max=${std.json.encode(cpu)} memory_max=$memory\n"
+}
+
+priv fn run() -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio, std.sys.Env,
+            http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll }
+    fails { std.sys.IoError, BenchIssue } {
+    let capacity = http.WorkerPool.max_workers()
+    if capacity < 2 { fail .Limits }
+    let temp = std.r#test.TempDir.new()?
+    defer temp.close_quiet()
+    let binary = temp.join("journal")?
+    let root = std.sys.Fs.resolve("../../framework")?
+    let build = std.sys.command("blood")
+    build.cwd = root.clone()
+    build.args = ["build", "journal.main", "--slot", "t05-release", "--release", "-o", binary.clone()]
+    build.timeout_ns = 600_000_000_000
+    if std.sys.Process.run_status(build)?.status != .Code(0) { fail .Build }
+    let compiler = metadata("blood", ["--version"])
+    let revision = std.sys.Env.var("VAMP_BENCH_REVISION") ?? metadata("git", ["rev-parse", "HEAD"])
+    let output = "probe_version=1 max_workers=$capacity admission=4 parallel_clients=2 warmup=4 batches=3 requests_per_batch=24\n"
+    output.push("app=journal revision=${std.json.encode(revision)} compiler=${std.json.encode(compiler)} settings=--release database=sqlite host=shared\n")
+    output.push(limits())
+    output.push("start_unix_ns=${std.sys.Clock.wall().ns} load=${std.json.encode(resource("/proc/loadavg"))}\n")
+    for workers in [1u64, 2u64] {
+        let config = ChildConfig { root: "$root/journal", binary: binary.clone(), database: temp.join("run$workers.sqlite3")?, workers }
+        output.push(exercise(config)?)
+    }
+    output.push("end_unix_ns=${std.sys.Clock.wall().ns} load=${std.json.encode(resource("/proc/loadavg"))}\n")
+    output
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    if !std.os.args().is_empty() { std.sys.Stdio.write_err_bytes("Run blood run in bench/http with no arguments.\n")?; return 2 }
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Random.Live,
+              std.sys.TlsRoots.Live, http.DnsLookup, http.TlsNone,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        try {
+            let result = run()?
+            std.sys.Stdio.write_out(result)?
+            0
+        } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.write_err_bytes("http benchmark I/O failed. Timing omitted.\n")?; 1 },
+            issue => { std.sys.Stdio.write_err_bytes("http benchmark rejected $issue. Timing omitted.\n")?; 1 },
+        }
+    }
+}

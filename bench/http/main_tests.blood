@@ -1,0 +1,45 @@
+namespace journal_bench
+
+test "incorrect body, redirect or sample count withholds all latency and throughput claims" {
+    let detail = Page { status: 200, body: "First snow By morning &lt;dawn&gt;" }
+    assert valid_page(detail) && accepted(.Detail, detail, detail.body)
+    let wrong = detail.clone()
+    wrong.body = "First snow but no body"
+    assert !valid_page(wrong) && !accepted(.Detail, wrong, detail.body)
+    assert !accepted(.Detail, .{ status: 404, body: detail.body.clone() }, detail.body)
+    assert !accepted(.Write, .{ status: 303, location: "/editor/posts/1/edit" }, "")
+    assert !accepted(.Write, .{ status: 303, location: "/editor/posts/2/edit" }, "")
+    assert accepted(.Write, .{ status: 303, location: "/editor/posts/2/edit", body: "See Other\n" }, "")
+    let sample = Batch { times: [1, 2, 3, 4], failed: if accepted(.Detail, wrong, detail.body) { 0 } else { 1 } }
+    assert report(1, 1, sample, 20, .None, 4) is .None
+    sample.failed = 0
+    assert report(1, 1, sample, 20, .None, 3) is .None
+    assert report(1, 1, sample, 0, .None, 4) is .None
+    let valid = report(1, 1, sample, 20, .None, 4) ?? fail BenchIssue.Sample
+    assert valid.contains("raw workers=1 run=1 ns=[1, 2, 3, 4]")
+    assert valid.contains("p50_ns=2 p95_ns=4") && valid.contains("cpu_ns=unverified")
+}
+
+test "server CPU deltas require a stable thread set and an advancing counter" {
+    let start = CpuSample { ids: ["a"], ns: 10 }
+    assert cpu_delta(.Some(start.clone()), .Some(.{ ids: ["b"], ns: 12 })) is .None
+    assert cpu_delta(.Some(start.clone()), .Some(.{ ids: ["a"], ns: 9 })) is .None
+    assert cpu_delta(.Some(start), .Some(.{ ids: ["a"], ns: 20 })) == .Some(10)
+}
+
+test "the mixed batch has eight requests per operation and excludes idle SSE handshakes" {
+    let html = 0u64
+    let detail = 0u64
+    let writes = 0u64
+    for lane in 0..2 {
+        for index in 0..12 {
+            match operation(.Mixed, lane, index) {
+                .Form => html += 1,
+                .Detail => detail += 1,
+                .Write => writes += 1,
+                .Mixed => fail BenchIssue.Sample,
+            }
+        }
+    }
+    assert html == 8 && detail == 8 && writes == 8
+}
