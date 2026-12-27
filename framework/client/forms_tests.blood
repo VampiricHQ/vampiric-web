@@ -64,6 +64,7 @@ test "save, publish and withdraw each preserve the action and exact successful f
 @derive(Copy)
 priv struct EditorProbe {
     mounted: u64 = 9
+    creating: bool = false
     transition: EditorButton = .Publish
     get: bool = true
     post: PostStart = .Sent
@@ -74,6 +75,12 @@ priv layer FormHost.Recording(log: std.sync.Channel<str>, fixture: EditorProbe):
     fn current() -> Option<EditorRoot> {
         let root = active_editor()
         root.id = fixture.mounted
+        root.existing_record = !fixture.creating
+        if fixture.creating {
+            root.save = "/editor/posts"
+            root.readback = "/editor/posts/new"
+            root.transition = .None
+        }
         if fixture.transition == .Withdraw { root.transition = .Some((.Withdraw, "$SAVE_POST/withdraw")) }
         .Some(root)
     }
@@ -163,6 +170,44 @@ test "blank title correction preserves the body, blocks repeat submit and follow
         "busy 9", "POST 1 post_editor save $SAVE_POST", "ready 9", "install 1 post_editor", "announce and focus 9 title",
         "busy 9", "POST 2 post_editor save $SAVE_POST", "GET 3 post_editor $EDIT_GET", "ready 9", "install 3 post_editor",
         "busy 9", "POST 4 post_editor publish $SAVE_POST/publish", "GET 5 post_editor $EDIT_GET", "ready 9", "navigate $EDIT_GET",
+    ]
+}
+
+@tag("form-trace")
+test "a hidden redirect after creation cannot reset the editor or enable another submit" {
+    let log = std.sync.Channel.new<str>(12)
+    provide { FormHost.Recording(log, .{ creating: true }) } {
+        let state = FrameEditor { root: 9 }
+        let form = example_form()
+        form.action.path = "/editor/posts"
+        assert submit_edit(mut state, form) == .Write(edit_ticket(1))
+        let reply = edit_response(0, "/editor/posts")
+        reply.opaque_redirect = true
+        assert finish_edit(mut state, edit_ticket(1), .Some(reply)) == .Uncertain
+        assert submit_edit(mut state, form) == .Blocked
+    }
+    assert std.sync.Channel.into_vec(move log) == [
+        "busy 9", "POST 1 post_editor save /editor/posts", "ready 9", "uncertain 9",
+    ]
+}
+
+@tag("form-trace")
+test "an opaque manual redirect only reads the declared editor after a write" {
+    let log = std.sync.Channel.new<str>(12)
+    provide { FormHost.Recording(log, .{}) } {
+        let state = FrameEditor { root: 9 }
+        assert submit_edit(mut state, example_form()) == .Write(edit_ticket(1))
+        let blocked = edit_response(0, SAVE_POST)
+        blocked.opaque_redirect = true
+        assert finish_edit(mut state, edit_ticket(1), .Some(blocked)) == .Read(edit_ticket(2))
+        assert submit_edit(mut state, example_form()) == .Blocked
+        assert finish_edit(mut state, edit_ticket(2), .Some(edit_response(200, EDIT_GET))) == .Installed
+        assert submit_edit(mut state, example_form()) == .Write(edit_ticket(3))
+        assert finish_edit(mut state, edit_ticket(3), .Some(edit_response(0, SAVE_POST))) == .Uncertain
+    }
+    assert std.sync.Channel.into_vec(move log) == [
+        "busy 9", "POST 1 post_editor save $SAVE_POST", "GET 2 post_editor $EDIT_GET", "ready 9", "install 2 post_editor",
+        "busy 9", "POST 3 post_editor save $SAVE_POST", "ready 9", "uncertain 9",
     ]
 }
 

@@ -24,7 +24,9 @@ These are simulated transports. They do not count database writes.
    `FrameEditor` on it and serialize events. Scope every host call to the
    matching root. Read `EditorRoot` from the live mount. Supply a declared
    GET for read-back and the current form actions. Do not infer routes by
-   slicing URLs. On creation an uncertain write may require checking a
+   slicing URLs. Set `existing_record` only for a bound record. Its
+   declared read-back URL must stay identical through the entire write.
+   On creation an uncertain write may require checking a
    server list before editing again.
 2. Pass the Edit link and its declared `data-vamp-target` to `edit_link`.
    Require a mount for that target. Keep ordinary links, including links to
@@ -63,6 +65,8 @@ These are simulated transports. They do not count database writes.
 | GET failure or mismatched frame | Navigate with a full GET to the requested local path. |
 | POST 422 | Install the returned form with escaped input, announce the summary and focus the first invalid title or body. On failure retain the draft and explain how to correct it. |
 | POST 303 | Keep submit controls busy through a fresh GET of the checked Location. A frame mismatch navigates to that GET. |
+| Manual Fetch redirect | WebKit exposes `opaqueredirect` with status zero and no Location. For an existing record only, follow the same mount's declared read-back with GET. Never infer a successful write from that response alone. |
+| Other status zero | Mark the outcome uncertain and wait for a manual read-back. |
 | 401, 403 or 404 | Clear the protected frame and block further writes on this mount. |
 | Ambiguous POST, invalid redirect or lost reply | Announce that the result is unknown. Offer an explicit `read_back` GET. Never replay the POST. |
 
