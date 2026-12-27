@@ -1,0 +1,18 @@
+namespace vamp
+
+test "command context locates real registry, planner, form and tests without application boot" {
+    provide { std.sys.SystemFs } {
+        let result = command_focus(std.sys.Fs.resolve(".")?, "generate scaffold")?
+        let text = render(result)
+        assert text.contains("vamp/generate/components.blood")
+        assert text.contains("vamp/generate/scaffold.blood")
+        assert text.contains("vamp/generate/form.blood")
+        assert text.contains("vamp/generate/scaffold_tests.blood")
+        assert !text.contains("packed.blood")
+        assert std.json.encode(result.body).len() <= 2048
+        let check = command_focus(std.sys.Fs.resolve(".")?, "context")?
+        assert render(check).contains("vamp/inspect.blood")
+        let missing: Option<Reply> = try command_focus(".", "generate unknown")
+        assert missing is .None
+    }
+}
