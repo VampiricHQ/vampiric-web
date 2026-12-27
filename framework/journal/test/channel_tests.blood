@@ -1,0 +1,173 @@
+namespace journal
+
+priv layer ChannelIdentity: vamp_web.Identities {
+    fn authenticate(name: str, proof: str) -> Option<u64> {
+        if proof != "fixture" { return .None }
+        if name == "Lee" { return .Some(1) }
+        if name == "Sam" { return .Some(2) }
+        .None
+    }
+    fn active(id: u64) -> bool { id == 1 || id == 2 }
+    fn request_recovery(_subject: str) {}
+    fn redeem(_ticket: str) -> Option<vamp_web.Recovery> { .None }
+}
+
+priv layer ChannelAccess: vamp_web.AccessPolicy {
+    fn allows(actor: u64, owner: u64, op: vamp_web.Access) -> bool {
+        actor == owner && (op == .Subscribe || op == .Command || op == .Deliver)
+    }
+}
+
+priv fn channel_upgrade(port: u16, cookie: str) -> str {
+    let host = "127.0.0.1:$port"
+    "GET /cable HTTP/1.1\r\nHost: $host\r\nOrigin: http://$host\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nCookie: vamp_session=$cookie\r\n\r\n"
+}
+
+priv fn connect_channel(port: u16, head: str, expected: str) -> std.os.Fd
+    needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(.{ sec: 2, nsec: 0 }))?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, head)?
+    std.sys.Net.set_nonblocking(fd, true)?
+    let timeout = http.read_deadline(std.sys.Clock.now(), 3_000)
+    let rx = std.bytes.Bytes.new()
+    while std.sys.Clock.now() < timeout && rx.len() < 4096 {
+        let n = try { std.sys.Net.recv_upto(fd, mut rx, 1)? } catch {
+            reason => {
+                if reason.kind is .WouldBlock { std.sys.Clock.sleep(std.time.millis(2)); continue }
+                fail reason
+            }
+        }
+        if n == 0 { break }
+        if rx.len() >= 4 && rx.view_of()[rx.len() - 4..rx.len()] == b"\r\n\r\n" {
+            let response = std.bytes.to_str(rx.view_of()) ?? break
+            if !response.starts_with("HTTP/1.1 $expected ") { fail std.sys.io(.Invalid, "unexpected status") }
+            if expected == "101" && !response.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") { break }
+            return move fd
+        }
+    }
+    fail std.sys.io(.Invalid, "handshake")
+}
+
+priv fn channel_refusal(port: u16, head: str, expected: str)
+    needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let rejected = connect_channel(port, head, expected)?
+    std.sys.Net.close_quiet(move rejected)
+}
+
+priv fn channel_frame(fd: std.os.Fd, wait_ms: u64 = 3_000) -> http.WsFrame needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let timeout = http.read_deadline(std.sys.Clock.now(), wait_ms)
+    let rx = std.bytes.Bytes.new()
+    while std.sys.Clock.now() < timeout {
+        let n = try { std.sys.Net.recv_upto(fd, mut rx, 1)? } catch {
+            reason => {
+                if reason.kind is .WouldBlock { std.sys.Clock.sleep(std.time.millis(2)); continue }
+                fail reason
+            }
+        }
+        if n == 0 { break }
+        match http.ws_decode_frame(rx.view_of(), vamp_web.CHANNEL_MAX_BYTES) {
+            .Incomplete => continue,
+            .Frame { frame, .. } => {
+                if frame.masked { break }
+                return frame
+            },
+            _ => break,
+        }
+    }
+    fail std.sys.io(.Invalid, "frame")
+}
+
+priv fn write_channel(fd: std.os.Fd, text: str, opcode: u8 = 1)
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    let frame = http.ws_encode_frame(true, opcode, text, .Some([1, 2, 3, 4]))
+    std.sys.Net.send(fd, frame.view_of())?
+}
+
+priv fn watch_posts(fd: std.os.Fd) -> bool needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    write_channel(fd, "{\"action\":\"subscribe\"}")?
+    let event = channel_frame(fd)?
+    event.opcode == 1 && event.payload.view_of() == b"{\"event\":\"subscribed\"}"
+}
+
+priv fn check_channels(server: http.ServerHandle, lee: str, sam: str, guest: str) -> bool
+    needs { std.sys.Net, std.sys.Clock, vamp_web.Sessions, ChannelStats, http.Client, http.Tls, http.HostLookup, std.sys.Poll }
+    fails { std.sys.IoError, vamp_web.SessionError, http.ClientError } {
+    let port = server.port()
+    let head = channel_upgrade(port, lee)
+    channel_refusal(port, channel_upgrade(port, guest), "403")?
+    channel_refusal(port, head.replace("Origin: http://", "Origin: https://"), "403")?
+    channel_refusal(port, head.replace("Version: 13", "Version: 12"), "400")?
+    channel_refusal(port, head.replace("Version: 13", "Version: 13\r\nSec-WebSocket-Version: 13"), "400")?
+    let first = connect_channel(port, head, "101")?
+    defer std.sys.Net.close_quiet(move first)
+    let second = connect_channel(port, channel_upgrade(port, sam), "101")?
+    defer std.sys.Net.close_quiet(move second)
+    if !watch_posts(first)? || !watch_posts(second)? || ChannelStats.subscriptions() != 2 { return false }
+    channel_refusal(port, head, "503")?
+    let up = http.Client.execute(http.ClientRequest.get("http://127.0.0.1:$port/up"))?
+    if up.status != 200 { return false }
+    let events = open_events(port)?
+    defer events.close()
+    if events.status() != 200 || !(events.header("Content-Type") ?? "").contains("text/event-stream") { return false }
+    write_channel(first, "{\"action\":\"refresh\"}")?
+    if channel_frame(first)?.payload.view_of() != b"{\"event\":\"refresh\",\"path\":\"/posts\"}" { return false }
+    write_channel(second, "ready", 9)?
+    let pong = channel_frame(second)?
+    if pong.opcode != 10 || pong.payload.view_of() != b"ready" { return false }
+    vamp_web.Sessions.revoke(lee)?
+    if channel_frame(first)?.opcode != 8 { return false }
+    write_channel(second, "", 8)?
+    if channel_frame(second)?.opcode != 8 { return false }
+    let wait = http.read_deadline(std.sys.Clock.now(), 2_000)
+    while ChannelStats.live() != 0 && std.sys.Clock.now() < wait { std.sys.Clock.sleep(std.time.millis(3)) }
+    for invalid in [http.ws_encode_frame(true, 1, "unmasked", .None),
+                    http.ws_encode_frame(false, 1, "partial", .Some([1, 2, 3, 4])),
+                    http.ws_encode_frame(true, 1, std.text.repeat("z", 513), .Some([1, 2, 3, 4]))] {
+        let fd = connect_channel(port, channel_upgrade(port, sam), "101")?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, invalid.view_of())?
+        if channel_frame(fd)?.opcode != 8 { return false }
+    }
+    let dropped = connect_channel(port, channel_upgrade(port, sam), "101")?
+    std.sys.Net.close_quiet(move dropped)
+    let idle = connect_channel(port, channel_upgrade(port, sam), "101")?
+    defer std.sys.Net.close_quiet(move idle)
+    if channel_frame(idle, 8_000)?.opcode != 9 || channel_frame(idle)?.opcode != 8 { return false }
+    let last = connect_channel(port, channel_upgrade(port, sam), "101")?
+    defer std.sys.Net.close_quiet(move last)
+    if !watch_posts(last)? { return false }
+    server.shutdown()
+    channel_frame(last)?.opcode == 8
+}
+
+@timeout(ms: 30_000)
+test "experimental loopback posts channel owns, authorizes and closes every detached socket" {
+    provide { Sockets, http.ClientFetch(LOCAL_CLIENT), sql.sqlite.Memory, LocalTokens, LocalTime,
+              ChannelIdentity, ChannelAccess, vamp_web.Attempts.Window(6, 30_000),
+              vamp_web.Sessions.Memory(.{ secure: false }), LocalChannelStats } {
+        let _ = sql.migrate(migrations())?
+        let lee = vamp_web.sign_in(vamp_web.Sessions.create()?.handle, "Lee", "fixture")?
+        let sam = vamp_web.sign_in(vamp_web.Sessions.create()?.handle, "Sam", "fixture")?
+        let guest = vamp_web.Sessions.create()?
+        let signals = std.sys.Signals.open([.Quit])?
+        defer { let _ = try signals.close() }
+        provide { http.SseHub.Memory(POSTS_HUB) } {
+            let (server, handle) = vamp_server.bind(.{ drain_ms: 500 })?
+            defer handle.release()
+            scope {
+                let client = fork {
+                    defer handle.shutdown()
+                    provide { http.TlsNone } {
+                        check_channels(handle, lee.handle, sam.handle, guest.handle) ?? false
+                    }
+                }
+                let served: Option<()> = try serve_posts_channels(move server, signals)
+                let done = std.tasks.Task.join_ok(move client)
+                assert served is .Some && done
+                assert ChannelStats.live() == 0 && ChannelStats.opened() == 8 && ChannelStats.closed() == 8
+                assert ChannelStats.subscriptions() == 0
+            }
+        }
+    }
+}
