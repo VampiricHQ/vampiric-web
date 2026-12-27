@@ -1,8 +1,9 @@
 # Portable title validation
 
 `vamp_client.main` is an H05 build prerequisite. It shares Journal’s H01
-rule and requests no platform capabilities. H03 browser startup, DOM access
-and input events remain open. This package does not activate client behavior.
+rule and requests no platform capabilities. [Visits](VISITS.md) and
+[root-local behaviors](BEHAVIORS.md) require browser adapters. This
+package alone leaves native browser behavior in place.
 
 | Wasm export | Call |
 | --- | --- |
