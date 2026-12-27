@@ -1,0 +1,78 @@
+namespace vamp_server
+
+// Linux worker capability. Trust only an operator-installed binary under the
+// direct application root. Neither path nor flags come from uploaded names.
+priv const LIMIT_EXEC: str = "/usr/bin/prlimit"
+priv const PROCESSOR_PATH: str = "tmp/bin/vamp-variants"
+
+priv fn executable(path: str) -> bool needs { std.sys.Fs } {
+    let meta = std.sys.Fs.lstat(path) ?? return false
+    meta.kind == .File && (meta.mode & 73) != 0 && (std.sys.Fs.resolve(path) ?? "") == path
+}
+
+pub fn variant_available(root: str) -> bool needs { std.sys.Fs } {
+    let base = std.sys.Fs.resolve(root) ?? return false
+    executable(LIMIT_EXEC) && executable("$base/$PROCESSOR_PATH")
+}
+
+priv fn variant_command(program: str, directory: str, path: str, preset: vamp_web.VariantPreset) -> std.sys.Command {
+    let cmd = std.sys.command(LIMIT_EXEC)
+    cmd.args = ["--as=268435456", "--cpu=4", "--", program.clone(), preset.label(), path.clone()]
+    cmd.cwd = directory.clone()
+    cmd.env = .Some([])
+    cmd.timeout_ns = 5_000_000_000
+    cmd.stdout = .Capture
+    cmd.stderr = .Null
+    cmd
+}
+
+pub layer VariantProcessor.Native(root: str): VariantProcessor needs { std.sys.Fs, std.sys.Process } {
+    fn process(source: [u8], preset: vamp_web.VariantPreset) -> Vec<u8> fails { vamp_web.VariantIssue } {
+        if source.len() > vamp_web.VARIANT_INPUT_BYTES { fail .Unsupported }
+        let base = std.sys.Fs.resolve(root) ?? fail vamp_web.VariantIssue.Unavailable
+        if !variant_available(base) { fail .Unavailable }
+        let private = "$base/storage"
+        let info = std.sys.Fs.lstat(private) ?? fail vamp_web.VariantIssue.Unavailable
+        if info.kind != .Dir { fail .Unavailable }
+        let dir = std.r#test.TempDir.new_in(private, "variant") ?? fail vamp_web.VariantIssue.Unavailable
+        defer dir.close_quiet()
+        let path = dir.join("source.png") ?? fail vamp_web.VariantIssue.Unavailable
+        std.sys.Fs.write(path, source.to_vec()) ?? fail vamp_web.VariantIssue.Unavailable
+        let cmd = variant_command("$base/$PROCESSOR_PATH", dir.path(), path, preset)
+        let result = try {
+            std.sys.run_bytes(cmd, vamp_web.VARIANT_OUTPUT_BYTES)?
+        } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => fail vamp_web.VariantIssue.Timeout,
+            _ => fail vamp_web.VariantIssue.Unavailable,
+        }
+        if result.timed_out { fail .Timeout }
+        if result.spawn is .Some || !(result.status is .Code) { fail .Unavailable }
+        if result.status == .Code(3) { fail .Unsupported }
+        if result.status != .Code(0) { fail .Unavailable }
+        if result.truncated || !vamp_web.variant_header(result.stdout, preset) { fail .Output }
+        result.stdout
+    }
+}
+
+pub layer VariantProcessor.Disabled: VariantProcessor {
+    fn process(_source: [u8], _preset: vamp_web.VariantPreset) -> Vec<u8> fails { vamp_web.VariantIssue } {
+        fail .Unavailable
+    }
+}
+
+/// Reader code can ask whether a bounded worker is installed and reserve a
+/// private object key. Only a job runner receives process execution authority.
+pub shareable service VariantAccess default VariantAccess.Disabled {
+    fn available() -> bool
+    fn reserve() -> str from {} fails { vamp_web.StorageIssue }
+}
+
+pub layer VariantAccess.Disabled: VariantAccess {
+    fn available() -> bool { false }
+    fn reserve() -> str fails { vamp_web.StorageIssue } { fail .Unavailable }
+}
+
+pub layer VariantAccess.Native(root: str): VariantAccess needs { std.sys.Fs, std.sys.Random } {
+    fn available() -> bool { variant_available(root) }
+    fn reserve() -> str fails { vamp_web.StorageIssue } { new_blob_key()? }
+}
