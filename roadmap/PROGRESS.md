@@ -2,6 +2,32 @@
 
 The [verified checklist](../ROADMAP.md#verified-work) tracks complete tasks. The dated entries here record intermediate work too. To pick up one task, run `blood run tools/roadmap/main.blood -- --next` at the repository root, then replace `--next` with the chosen ID. Run the listed evidence checks from their package directories.
 
+## December 27, 2026 · Generated app system checks
+
+T05 raises the verified count to **89 of 98**. The [system
+suite](../framework/test/browser/README.md#generated-app-system-checks)
+ran `vamp test system` and `vamp ci --system` against a generated Post app.
+The default routes passed. The first custom plural run exposed a hardcoded
+editor URL. [The fix](https://github.com/maplepreneur/vampiric-web/pull/266)
+checks the generator receipt against the route registration before using
+the plural for navigation, SSE and measurement. Both profiles passed with
+`--plural articles`. A separate keyboard test caught an early URL read
+after a successful 303. Waiting for the document to change passed three
+consecutive keyboard runs without repeating any submission.
+
+The combined CLI and browser run passed 49 checks and skipped H03.
+Chromium rejected the direct Wasm module. The form worked with the request
+allowed and blocked. H05–H11 still depend on H03. N04 still needs mobile
+packaging and device checks.
+
+The [browser samples](../BENCHMARKS.md#browser-page-observations) cover
+one cold and warm visit per app. The separate [HTTP
+verification](../benchmarks/http/README.md#verify-saved-results) checked
+210 timed samples and 154,145,744 successful responses with zero errors.
+The core run passed 577 checks, including live PostgreSQL and the linked
+Wasm rule. All 49 standalone package tests passed. Each count describes
+its own selection and overlapping checks are counted within each run.
+
 ## December 27, 2026 · Private channels
 
 S11 raises the verified count to **88 of 98**. The [socket

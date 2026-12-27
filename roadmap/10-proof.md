@@ -75,6 +75,8 @@ Use [Night Journal](../DESIGN.md) and the [benchmark rules](../BENCHMARKS.md). R
 
 ## T05 Verify browser behavior and benchmark the server separately
 
+- [x] The [system fixture](../framework/test/browser/README.md#generated-app-system-checks) ran both CLI profiles with Chromium for default and explicit Post plurals. The [browser observations](../BENCHMARKS.md#browser-page-observations) follow validation, restart and withdrawal. The [Blood HTTP workload](../bench/http/README.md) covers SQLite contention and idle subscribers. Browser updates still require the HTML refresh link.
+
 **Requires** T01 S12
 
 **Files** `framework/vamp/{commands,system_tests}.blood`, `framework/test/browser/{driver,browser_tests}.blood`, `bench/http/{package,main,main_tests}.blood`, [BENCHMARKS.md](../BENCHMARKS.md).

@@ -111,6 +111,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] A02 · Generated session routes, provider-backed sign-in and per-operation authorization with a disabled live adapter.
 - [x] A03 · Profiles and credentials are verified from local CLI checks through packaged boot.
 - [x] T04 · Offline agent exercise with pinned replay, reviewed evidence and two live readers.
+- [x] T05 · Generated Post journeys verify editor recovery, subscriber reconnect and browser timings separately from HTTP throughput.
 - [x] B01 · Transactional typed jobs with an idempotent shared queue migration.
 - [x] B02 · A bounded worker leases, retries and parks jobs with explicit replay.
 - [x] B03 · External ticks enqueue the latest due UTC slot and coalesce missed intervals.
