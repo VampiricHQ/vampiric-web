@@ -1,0 +1,21 @@
+namespace vamp
+
+/// All files share one parsed spec, number, conflict check and receipt.
+priv fn resource_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
+    let files = migration_files(spec, ctx)
+    for file in model_files(spec, ctx) { files.push(file.clone()) }
+    for file in controller_files(spec, ctx) { files.push(file.clone()) }
+    for file in fixture_files(spec, ctx) { files.push(file.clone()) }
+    for file in test_files(spec, ctx) { files.push(file.clone()) }
+    files
+}
+
+priv fn generation_reply(name: str, spec: ResourceSpec, plan: Plan) -> Reply {
+    let reply = plan_reply(name, plan)
+    if reply.body.ok && (name == "generate resource" || name == "generate scaffold") {
+        let test_command = "vamp test ${spec.names.request_test}"
+        reply.body.next = ["vamp db migrate", test_command.clone()]
+        reply.body.data.summary = "${spec.names.model} · visible_${spec.names.plural}\n$test_command"
+    }
+    reply
+}
