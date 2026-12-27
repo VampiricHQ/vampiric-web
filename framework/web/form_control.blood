@@ -3,14 +3,22 @@ namespace vamp_web
 @derive(Copy, Eq)
 pub enum ControlKind { Text, Integer, Checkbox }
 
+/// Server-validated text fields post even empty values. The supplied message
+/// describes a rejection and is escaped in the normal field error slot.
+pub enum TextDisplay { RequiredArea, ServerLine(str), ServerArea(str) }
+
 /// Shared by all scaffold editors. Keep rejected number strings in a text box so
 /// a browser cannot discard the invalid value before the reader can correct it.
-pub fn form_control(id: str, kind: ControlKind, value: str, invalid: bool, local: str = "") -> html.Html fails { html.Error } {
+pub fn form_control(id: str, kind: ControlKind, value: str, invalid: bool, local: str = "",
+                    display: TextDisplay = .RequiredArea) -> html.Html fails { html.Error } {
     check_control_id(id)?
     let name = if id == "token" { "field[token]" } else { id.clone() }
     let label = id.replace("_", " ")
     let note = match kind {
-        .Text => "Enter a value.",
+        .Text => match display {
+            .RequiredArea => "Enter a value.",
+            .ServerLine(message) | .ServerArea(message) => message.clone(),
+        },
         .Integer => "Enter a whole number.",
         .Checkbox => "Choose true or false.",
     }
@@ -21,9 +29,17 @@ pub fn form_control(id: str, kind: ControlKind, value: str, invalid: bool, local
     } else { html.Attrs.new() }
     if kind == .Text && local == id { attrs = attrs.data("vamp-local", id) }
     let control = match kind {
-        .Text => html.strict"""
-            <textarea id="$id" name="$name" class="textarea w-full" rows="3" required $attrs>$value_prefix$value</textarea>
-            """?,
+        .Text => match display {
+            .RequiredArea => html.strict"""
+                <textarea id="$id" name="$name" class="textarea w-full" rows="3" required $attrs>$value_prefix$value</textarea>
+                """?,
+            .ServerArea(_) => html.strict"""
+                <textarea id="$id" name="$name" class="textarea w-full" $attrs>$value_prefix$value</textarea>
+                """?,
+            .ServerLine(_) => html.strict"""
+                <input id="$id" name="$name" class="input w-full" type="text" value="$value" $attrs>
+                """?,
+        },
         .Integer => html.strict"""
             <input id="$id" name="$name" class="input w-full" type="text" inputmode="numeric" required value="$value" $attrs>
             """?,

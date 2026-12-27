@@ -407,6 +407,22 @@ Pass `local` as the fifth argument of the matching text control. Keep
 come from the registered binding. If the generator
 reports `app_edits`, review the change in that view. Run the checks again.
 
+Scaffold text fields default to a required textarea. When the server
+should handle blank values, keep `local` in the fifth position and pass
+an explicit presentation as the sixth argument. For example, the
+generated Journal uses a single-line title and a multiline body.
+
+```blood
+let fields = [
+    vamp_web.form_control("title", .Text, values[0], invalid == "title", local, .ServerLine("Enter a title.")) ?? return http.Response.status(500),
+    vamp_web.form_control("body", .Text, values[1], invalid == "body", local, .ServerArea("Enter the body.")) ?? return http.Response.status(500),
+]
+```
+
+Both controls keep their label and local binding. A rejected field
+gets focus and references its escaped error message. Supply a literal
+message in a generated view so the binding checker can read the call.
+
 Generate one behavior per scaffold editor. Existing apps without a
 `config/behaviors.blood` registry still generate ordinary forms. To opt
 in, copy that file from a new full-stack app with the same namespace.

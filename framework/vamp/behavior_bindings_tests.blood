@@ -1,5 +1,24 @@
 namespace vamp
 
+test "behavior binding permits server validation display options only after the local argument" {
+    provide { std.sys.MemFs } {
+        behavior_fixture()?
+        let path = "/project/app/views/posts.blood"
+        let source = std.sys.Fs.read_text(path)?
+        for display in [".ServerLine(\"Enter a title.\")", ".ServerArea(\"Enter the body.\")"] {
+            let updated = source.replace(", local)", ", local, $display)")
+            assert source != updated
+            std.sys.write_text(path, updated)?
+            assert behavior_bindings("/project")?.len() == 1
+        }
+        for bad in [", local, false)", ", other, .ServerLine(\"Enter a title.\"))",
+                    ", local, .Unknown(\"message\"))", ", local, .ServerLine(\"missing close\")"] {
+            std.sys.write_text(path, source.replace(", local)", bad))?
+            assert (try behavior_bindings("/project")) is .Err(d) && d.path == .Some("app/views/posts.blood")
+        }
+    }
+}
+
 priv fn behavior_fixture() needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError } {
     behavior_root()?
     assert generate_component("scaffold", "Post", false).body.ok
