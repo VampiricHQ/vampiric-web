@@ -25,3 +25,9 @@ The stack through PR 196 includes fixes for generator ownership, schema readines
 - [H03](../framework/probes/wasm/README.md#chromium-host-probe) recorded a browser loader rejection. Ordinary forms and standalone Wasm ran. A downloaded module does not establish event handling. Tasks depending on DOM access stay open.
 - [Native targets](12-native.md) need execution evidence for each target. A successful Linux build does not establish another OS, CPU, desktop window or mobile platform.
 - [P06](08-delivery.md#p06-rehearse-restart-and-rollback-locally) needs the entire local sequence, including a failed candidate, refusal of an incompatible schema and a fresh restore. Keep the test offline and disposable.
+
+## December 26, 2026 · distribution and local checks
+
+- **P04 verified.** The [archive walkthrough](../tools/package_cli/README.md) exercises a moved installation, an app release, damaged bytes and a mismatched library. The original cold test timed out. [PR 204](https://github.com/maplepreneur/vampiric-web/pull/204) increased the bounded native compilation allowance. The full installation test then passed.
+- Both [example packages](../examples) ran locally and passed all four tests. The visibility example returned 404, 200 and 404 as the same post changed state. Roadmap, template packing, scoring, report and documentation protocol packages passed 25 more native checks in a clean snapshot. The protocol probe matched the installed documentation, refused execution and handled disconnects.
+- [PR 200](https://github.com/maplepreneur/vampiric-web/pull/200) closed a gap between preview and apply. A late file creation survives publication, and a registration larger than the snapshot limit is rejected before writing.
