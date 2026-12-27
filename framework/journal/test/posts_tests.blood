@@ -265,3 +265,71 @@ test "unsupported, oversized and ambiguous forms leave the published page intact
         assert reader("/posts/42", 200).contains("By morning")
     }
 }
+
+fn reader_frame(path: str, target: str, status: u16) -> str needs { http.App, std.r#test.Asserts } {
+    let response = http.call(.Get, path, "Vamp-Frame: $target")
+    vamp_web.assert_status("GET", path, status, response.status)
+    assert response.content_type == vamp_web.HTML_CONTENT_TYPE
+    if status == 200 { assert response.headers.contains("Vary: Vamp-Frame") }
+    match move response.body {
+        .Text(text) => text,
+        _ => {
+            std.r#test.fail_msg("GET $path expected an HTML frame")
+            ""
+        },
+    }
+}
+
+test "the posts region persists when empty and never represents a hidden row" {
+    provide { TestDatabase, Journal(editor_fixture()) } {
+        seed_posts(true)?
+        let empty = reader_frame("/posts", "posts", 200)
+        assert empty.contains("<section id=\"posts\" data-vamp-frame>")
+        assert empty.contains("No published posts yet.")
+        assert !empty.contains("<!doctype")
+        assert reader("/posts", 200).contains(empty)
+        let _ = publish_post(42)?
+        let list = reader_frame("/posts", "posts", 200)
+        assert list.contains("id=\"post_42\"")
+        assert list.contains("href=\"/posts/42\"")
+        assert !list.contains("Second draft")
+        assert !list.contains("post_7")
+        assert !list.contains("/posts/7")
+        let _ = withdraw_post(42)?
+        assert reader_frame("/posts", "posts", 200) == empty
+        assert !reader("/posts", 200).contains("post_42")
+        assert !empty.contains("post_42")
+        assert !empty.contains("First snow")
+        assert !empty.contains("By morning")
+    }
+}
+
+test "a detail frame varies only for the matching visible record" {
+    provide { TestDatabase, Journal(editor_fixture()) } {
+        seed_posts(false)?
+        let unknown = reader_frame("/posts/999", "post_999", 404)
+        assert reader_frame("/posts/42", "post_42", 404) == unknown
+        assert reader_frame("/posts/42", "post_editor", 404) == unknown
+        let _ = publish_post(42)?
+        let detail = reader_frame("/posts/42", "post_42", 200)
+        assert detail.contains("<section id=\"post_42\" data-vamp-frame>")
+        assert detail.contains("By morning")
+        assert !detail.contains("<html")
+        let full = reader("/posts/42", 200)
+        assert full.contains(detail)
+        assert full.contains("<!doctype html>")
+        for target in ["post_editor", "post_7", "posts", "post_42,post_editor"] {
+            assert reader_frame("/posts/42", target, 200) == full
+        }
+        let list = reader("/posts", 200)
+        assert reader_frame("/posts", "post_editor", 200) == list
+        for path in ["/posts", "/posts/42"] {
+            let response = http.call(.Get, path)
+            assert response.headers.contains("Vary: Vamp-Frame")
+        }
+        assert !full.contains("test-token")
+        assert !full.contains("<form")
+        let _ = withdraw_post(42)?
+        assert reader_frame("/posts/42", "post_42", 404) == unknown
+    }
+}
