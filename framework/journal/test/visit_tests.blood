@@ -1,0 +1,55 @@
+namespace journal
+
+priv fn check_reader_main(page: str) needs { std.r#test.Asserts } {
+    assert page.count("<main") == 1 && page.count("</main>") == 1
+    assert page.count("id=\"content\"") == 1 && page.count("tabindex=\"-1\"") == 1
+    assert page.contains("<main id=\"content\" tabindex=\"-1\" data-vamp-visit=\"journal-v1\" class=\"mt-8 wrap-anywhere\">")
+    assert page.count("<header ") == 1 && page.contains(">Night Journal</header>")
+    assert !page.contains("<script") && !page.contains(".wasm")
+}
+
+test "only reader rows and Back opt in inside one focusable main" {
+    provide { TestDatabase, Journal(editor_fixture()) } {
+        seed_posts(true)?
+        let empty = reader("/posts", 200)
+        check_reader_main(empty)
+        assert empty.count("data-vamp-visit") == 1
+        let _ = publish_post(42)?
+        let list = reader("/posts", 200)
+        let detail = reader("/posts/42", 200)
+        let reply = http.call(.Get, "/posts/42", LOCAL_HOST)
+        assert reply.status == 200 && reply.header("Cache-Control") == .Some("no-store")
+        let local = std.bytes.to_str(reply.body.as_bytes())?
+        assert local.contains("href=\"/editor/posts/42/edit\"")
+        for page in [list.clone(), detail.clone(), local.clone()] {
+            check_reader_main(page)
+            assert page.count("data-vamp-visit") == 2
+            assert page.contains(">Refresh</a>")
+        }
+        assert list.contains(" data-vamp-visit href=\"/posts/42\">First snow</a>")
+        assert detail.contains(" data-vamp-visit href=\"/posts\">All posts</a>")
+        assert local.contains(" data-vamp-visit href=\"/posts\">All posts</a>")
+        for fragment in [reader_frame("/posts", "posts", 200), reader_frame("/posts/42", "post_42", 200)] {
+            assert fragment.count("data-vamp-visit") == 1 && !fragment.contains("<main")
+            assert !fragment.contains("journal-v1")
+        }
+        let _ = withdraw_post(42)?
+        assert !reader("/posts/42", 404).contains("data-vamp-visit")
+    }
+}
+
+test "page routes, editors and validation responses retain ordinary navigation" {
+    provide { TestDatabase, Journal(editor_fixture()) } {
+        seed_posts(false)?
+        let page = save_page(.None, PageInput { title: "About", body: "A page" })?
+        for path in ["/pages", "/pages/${page.id}", "/editor/pages/new", "/editor/posts/new", "/editor/posts/42/edit"] {
+            let reply = http.call(.Get, path, LOCAL_HOST)
+            assert reply.status == 200
+            let body = std.bytes.to_str(reply.body.as_bytes())?
+            assert body.contains("<main class=\"mt-8 wrap-anywhere\">")
+            assert !body.contains("data-vamp-visit") && !body.contains("id=\"content\"")
+        }
+        let form = editor_post("/editor/posts", "title=++&body=Retain&token=test-token", 422)
+        assert !editor_text(move form).contains("data-vamp-visit")
+    }
+}

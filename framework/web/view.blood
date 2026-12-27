@@ -1,9 +1,17 @@
 namespace vamp_web
 
 /// Only a rendered value can occupy the content slot. Strings stay in text contexts.
-pub fn page_layout(title: str, site: str, content: html.Html, stylesheet: str = "/assets/vamp.css", locale: Locale = .En)
+pub fn page_layout(title: str, site: str, content: html.Html, stylesheet: str = "/assets/vamp.css",
+                   locale: Locale = .En, visit_revision: Option<str> = .None)
     -> html.Html fails { html.Error } {
     let css = html.Url.parse_local(stylesheet)?
+    let main_slot = if visit_revision is .Some(revision) {
+        html.strict"""
+            <main id="content" tabindex="-1" data-vamp-visit="$revision" class="mt-8 wrap-anywhere">$content</main>
+            """?
+    } else {
+        html.strict"<main class=\"mt-8 wrap-anywhere\">$content</main>"?
+    }
     html.strict"""
         <!doctype html>
         <html lang="${locale.tag()}">
@@ -16,18 +24,24 @@ pub fn page_layout(title: str, site: str, content: html.Html, stylesheet: str = 
         <body>
           <div class="mx-auto max-w-2xl px-5 py-10 sm:px-8 sm:py-16">
             <header class="border-b border-base-300 pb-5 text-sm font-semibold tracking-widest uppercase text-base-content/70">$site</header>
-            <main class="mt-8 wrap-anywhere">$content</main>
+            $main_slot
           </div>
         </body>
         </html>
         """?
 }
 
-pub fn reader_row(path: str, label: str, id: str) -> html.Html fails { html.Error } {
+pub fn reader_row(path: str, label: str, id: str, visit: bool = false) -> html.Html fails { html.Error } {
     let href = html.Url.parse_local(path)?
+    let style = "link list-col-grow min-w-0 font-serif text-xl underline-offset-4 sm:text-2xl"
+    let link = if visit {
+        html.strict"<a class=\"$style\" data-vamp-visit href=\"$href\">$label</a>"?
+    } else {
+        html.strict"<a class=\"$style\" href=\"$href\">$label</a>"?
+    }
     html.strict"""
         <li id="$id" class="list-row px-0 py-5">
-          <a class="link list-col-grow min-w-0 font-serif text-xl underline-offset-4 sm:text-2xl" href="$href">$label</a>
+          $link
         </li>
         """?
 }

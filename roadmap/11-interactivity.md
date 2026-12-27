@@ -112,6 +112,8 @@ On December 27 the [portable client](../framework/client/README.md) shared Journ
 
 **In progress** · The [visit decisions and host contract](../framework/client/VISITS.md) now cover admission, cancellation, stale responses, history restoration and fallback. Native tests use deterministic effects. The default host leaves links to the browser. Real page replacement, focus, history and reader withdrawal still require end-to-end verification before activation.
 
+Journal's [reader tests](../framework/journal/test/visit_tests.blood) verify a single focusable main region and opt in only the Post rows and detail Back link. The reader cache revision changed with this markup. Refresh, pagination, editor controls and Page links retain ordinary navigation.
+
 **Requires** H05
 
 **Files** `framework/client/{visit,visit_tests}.blood`, `framework/journal/app/views/layout.blood`, `framework/test/browser/visit_tests.blood`.

@@ -7,7 +7,7 @@ priv fn render_posts(posts: [Post], hint: Option<str>, offset: i64) -> http.Resp
     let messages = post_catalog()
     let rows: Vec<html.Html> = []
     for post in posts {
-        rows.push(journal_link("/posts/${post.id}", post.title, post_frame(post.id)))
+        rows.push(journal_link("/posts/${post.id}", post.title, post_frame(post.id), true))
     }
     let title = label(messages, "posts.title")
     let list = journal_list(title, label(messages, "posts.empty"), rows)
@@ -23,23 +23,23 @@ priv fn render_posts(posts: [Post], hint: Option<str>, offset: i64) -> http.Resp
         $next
         <a class="link underline-offset-4" href="/posts">${label(messages, "posts.refresh")}</a>
         """
-    framed_page(title, .Named("posts"), hint, content, 200, .Some(messages.locale))
+    framed_page(title, .Named("posts"), hint, content, 200, .Some(messages.locale), true)
 }
 
 priv fn render_post(post: Post, hint: Option<str>, can_edit: bool) -> http.Response needs { vamp_web.AssetUrls, vamp_web.CurrentLocale } {
     let messages = post_catalog()
-    let entry = journal_article(post.title, post.body, href: "/posts", label: label(messages, "posts.back"))
+    let entry = journal_article(post.title, post.body, href: "/posts", label: label(messages, "posts.back"), visit: true)
     let article = html"""
         $entry
         <a class="link underline-offset-4" href="/posts/${post.id}">${label(messages, "posts.refresh")}</a>
         """
     let target = post_frame(post.id)
-    if !can_edit { return framed_page(post.title, target, hint, article, 200, .Some(messages.locale)) }
+    if !can_edit { return framed_page(post.title, target, hint, article, 200, .Some(messages.locale), true) }
     let local = html"""
         $article
         <a class="link underline-offset-4" href="/editor/posts/${post.id}/edit" data-vamp-target="${post_editor_frame().id()}">${label(messages, "posts.edit")}</a>
         """
-    framed_page(post.title, target, hint, local, 200, .Some(messages.locale)).with_header("Cache-Control", "no-store")
+    framed_page(post.title, target, hint, local, 200, .Some(messages.locale), true).with_header("Cache-Control", "no-store")
 }
 
 priv fn draft_form(id: Option<i64>, draft: Draft, token: str, published: bool, invalid: bool, hint: Option<str>) -> http.Response
