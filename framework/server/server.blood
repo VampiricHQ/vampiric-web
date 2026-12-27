@@ -28,3 +28,41 @@ pub fn bind(config: Config) -> (http.BoundServer, http.ServerHandle)
         },
     })?
 }
+
+// Wait for the reactor to finish route compilation and signal and worker attachment.
+// On startup failure the handle signals completion without ever becoming ready.
+priv fn announce(handle: http.ServerHandle) -> bool needs { std.sys.Stdio } {
+    while !handle.is_ready() {
+        if handle.wait_timeout(1_000_000) || handle.is_stopping() { return true }
+    }
+    let port = handle.port()
+    let sent: Option<()> = try std.sys.Stdio.write_out_no_sigpipe("{\"event\":\"ready\",\"port\":$port}\n")
+    if sent is .None {
+        handle.shutdown()
+        return false
+    }
+    true
+}
+
+/// Call after storage and application startup checks. The caller owns the signal watcher.
+/// Blood clears readiness and drains admitted requests on shutdown or a terminal signal.
+pub fn serve(move server: http.BoundServer, signals: std.sys.SignalWatcher)
+    needs { http.Exchange, http.Ticker, http.SseHub, http.WorkerLane, http.PipeLane,
+            std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError, http.RouteConflict } {
+    let handle = server.handle()
+    defer handle.release()
+    scope {
+        let notice = fork { announce(handle) }
+        try {
+            server.run_on_signals(signals)?
+        } catch {
+            err => {
+                let _ = std.tasks.Task.join_ok(move notice)
+                fail err
+            },
+        }
+        let sent = std.tasks.Task.join_ok(move notice)
+        if !sent { fail std.sys.io(.Invalid, "cannot announce readiness") }
+    }
+}

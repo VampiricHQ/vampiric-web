@@ -42,3 +42,163 @@ test "loopback assigns port zero and owns it until closed" {
         second.release()
     }
 }
+
+priv shareable service Gate {
+    fn waiting() -> bool;
+    fn hold() -> bool;
+    fn open();
+    fn close(reason: http.StreamCloseReason);
+    fn clean() -> bool;
+    fn forced() -> bool;
+}
+
+priv layer Watch: Gate {
+    let entered: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    let released: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    let finished: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    let aborted: std.sync.WaitFlag = std.sync.WaitFlag.new()
+
+    fn waiting() -> bool { entered.wait_cancel(.Some(3_000_000_000)) }
+    fn hold() -> bool {
+        entered.notify_all()
+        !released.is_set()
+    }
+    fn open() { released.notify_all() }
+    fn close(reason: http.StreamCloseReason) {
+        if reason == .Closed { finished.notify_all() }
+        if reason == .Shutdown { aborted.notify_all() }
+    }
+    fn clean() -> bool { finished.is_set() }
+    fn forced() -> bool { aborted.is_set() }
+}
+
+priv layer Requests: http.Exchange needs { Gate } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/held", 1)?
+        b.add(.Post, "/body", 2)?
+    }
+    fn handle(meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id == 2 { return .Reply(http.Response.text(200, "accepted")) }
+        .Pull { head: http.ResponseHead.ok(), flight: http.FlightId.new(1) }
+    }
+    fn pull(_meta: http.RequestMeta, _flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        if Gate.hold() { return .Wait }
+        out.push_str("finished")
+        .Done
+    }
+    fn on_close(_meta: http.RequestMeta, reason: http.StreamCloseReason) {
+        Gate.close(reason)
+    }
+}
+
+priv layer Conflicting: http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/duplicate", 1)?
+        b.add(.Get, "/duplicate", 2)?
+    }
+    fn handle(_meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(http.Response.text(500, "unexpected request"))
+    }
+}
+
+priv layer Runtime = {
+    std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+    std.sys.Stdio.Capture, std.tasks.PoolTasks, http.Ticker.None, http.WorkerLane.None,
+    http.PipeLane.None, http.SseHub.None
+}
+
+test "conflicting routes close the listener before advertising readiness" {
+    provide { Runtime, Conflicting } {
+        let signals = std.sys.Signals.open([.Usr1])?
+        defer { let _ = try signals.close() }
+        let (server, handle) = bind(.{})?
+        defer handle.release()
+        let served: Option<()> = try serve(move server, signals)
+        assert served is .None
+        assert handle.is_done() && !handle.is_ready()
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+test "shutdown before the event loop starts never advertises readiness" {
+    provide { Runtime, Watch, Requests } {
+        let signals = std.sys.Signals.open([.Hup])?
+        defer { let _ = try signals.close() }
+        let (server, handle) = bind(.{})?
+        defer handle.release()
+        handle.shutdown()
+        serve(move server, signals)?
+        assert handle.is_done() && !handle.is_ready()
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+priv fn client_get(port: u16) -> bool needs { http.Client } {
+    let req = http.ClientRequest.get("http://127.0.0.1:$port/held").with_timeout(.{ total_ms: 6_000 })
+    let result: Option<http.ClientResponse> = try http.Client.execute(req)
+    let response = result ?? return false
+    let text: Option<str> = try response.text()
+    response.status == 200 && text is .Some("finished")
+}
+
+priv fn oversized(port: u16) -> bool needs { http.Client } {
+    let req = http.ClientRequest.post("http://127.0.0.1:$port/body")
+        .with_text_body("too long").with_timeout(.{ total_ms: 3_000 })
+    let result: Option<http.ClientResponse> = try http.Client.execute(req)
+    let response = result ?? return false
+    response.status == 413
+}
+
+priv fn exercise(handle: http.ServerHandle, release: bool) -> bool
+    needs { http.Client, Gate, std.tasks.Tasks, std.sys.Stdio.CaptureControl, std.sys.Clock } {
+    let deadline = http.read_deadline(std.sys.Clock.now(), 2_000)
+    while std.sys.Stdio.Capture.stdout_bytes().is_empty() {
+        if handle.wait_timeout(1_000_000) || std.sys.Clock.now() >= deadline {
+            handle.shutdown()
+            return false
+        }
+    }
+    let port = handle.port()
+    let limited = oversized(port)
+    scope {
+        let request = fork { client_get(port) }
+        let started = Gate.waiting() && handle.is_ready()
+        handle.shutdown()
+        let stopping = handle.is_stopping() && !handle.is_ready()
+        if release {
+            Gate.open()
+            handle.wake()
+        }
+        let drained = handle.wait_timeout(2_000_000_000)
+        let answered = std.tasks.Task.join_ok(move request)
+        limited && started && stopping && drained && answered == release
+    }
+}
+
+priv const LOCAL: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+
+test "shutdown finishes admitted work or cuts it off at the drain deadline" {
+    for release in [true, false] {
+        provide { Runtime, Watch, Requests, std.sys.Dns.Live, std.sys.Random.Live,
+                  std.sys.TlsRoots.Live, http.DnsLookup, http.ClientFetch(LOCAL) } {
+            let signals = std.sys.Signals.open([.Usr2])?
+            defer { let _ = try signals.close() }
+            let (server, handle) = bind(.{ max_body_bytes: 4, drain_ms: if release { 1_000 } else { 50 } })?
+            defer handle.release()
+            let port = handle.port()
+            scope {
+                let client = fork { exercise(handle, release) }
+                let served: Option<()> = try serve(move server, signals)
+                let observed = std.tasks.Task.join_ok(move client)
+                assert served is .Some(())
+                assert observed
+            }
+            assert std.sys.Stdio.Capture.stdout_text()? == "{\"event\":\"ready\",\"port\":$port}\n"
+            assert handle.is_done() && !handle.is_ready()
+            assert Gate.clean() == release && Gate.forced() != release
+            let (again, control) = bind(.{ port })?
+            again.close()
+            control.release()
+        }
+    }
+}

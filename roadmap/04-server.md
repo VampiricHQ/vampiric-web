@@ -23,15 +23,17 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 
 ## S02 Own listener startup and shutdown
 
+- [x] Verified the [listener lifecycle](../framework/server/README.md) on real sockets in a dedicated package to isolate HTTP grants from the CLI.
+
 **Requires** S01 J04
 
-**Files** `framework/web/server.blood`, `framework/web/server_tests.blood`, `framework/journal/main.blood`
+**Files** `framework/server/server.blood`, `framework/server/server_tests.blood`, `framework/journal/main.blood`
 
-1. Move the tested listener lifecycle into `vamp_web`. Accept a typed config with bounded connection count, body size, read and write deadlines and drain duration. Bind once, default to loopback and expose the assigned port through the [server handle](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/server/server.blood#L112-L148).
+1. Move the tested listener lifecycle into `vamp_server`. Accept a typed config with bounded connection count, body size, read and write deadlines and drain duration. Bind once, default to loopback and expose the assigned port through the [server handle](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/server/server.blood#L112-L148).
 2. Start the journal through `Exchange.FromApp`. Use the same route declarations as the in-memory tests. Check route conflicts and storage readiness before advertising the port. Keep signal handling at the executable boundary.
 3. On shutdown clear readiness, stop accepting connections and allow admitted requests to finish within the drain budget. Then close resources and join scoped tasks. Handle early bind and startup errors too. Scope cancellation is an immediate stop, so use the graceful path first.
 
-**Verify** Run `blood test --engine native web/server_tests.blood`. Bind port 0, read a response, reject a second bind on the same port, drain a held request, force a timeout on another run and rebind after exit. Test by readiness signals, without startup sleeps.
+**Verify** Run `blood test --engine native server/server_tests.blood`. Bind port 0, read a response, reject a second bind on the same port, drain a held request, force a timeout on another run and rebind after exit. Test by readiness signals, without startup sleeps.
 
 **Stop** Keep the inline path for comparison. A [runtime trap](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/README.md#http11-server) exits the process and skips cleanup. Never rely on drain for durability.
 
