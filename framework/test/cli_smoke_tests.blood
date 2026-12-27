@@ -418,3 +418,73 @@ test "Journal CLI resolves named writers and replays a separate archive snapshot
         let _ = scaffold_ok(bin, root, ["db", "verify"])?
     }
 }
+
+@timeout(ms: 1_500_000)
+test "generated fixtures repeat in isolation and fail atomically on broken or cyclic dependencies" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "fixtures-smoke")?
+        let root = temp.join("catalog")?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "catalog", "--local", web.clone()])?
+        let _ = scaffold_ok(bin, root, ["generate", "resource", "Post", "title:str"])?
+        let _ = scaffold_ok(bin, root, ["db", "migrate"])?
+        let database = "$root/tmp/development.sqlite3"
+        provide { sql.sqlite.Open(database, .{}) } {
+            let _ = sql"INSERT INTO posts(title) VALUES ('not-for-the-snapshot')".exec()?
+        }
+        let _ = scaffold_ok(bin, root, ["db", "migrate", "--environment", "test"])?
+        let target = "$root/tmp/test.sqlite3"
+        let _ = scaffold_ok(bin, root, ["generate", "resource", "Comment", "post:references", "body:str"])?
+        let fixtures = ["db", "fixtures", "load", "--json"]
+        let summary = scaffold_ok(bin, root, fixtures)?
+        assert summary.contains("\"labels\":[\"post\",\"comment\"]") && summary.contains("\"count\":2")
+        assert !summary.contains("Sample") && !summary.contains("not-for-the-snapshot")
+        assert scaffold_ok(bin, root, fixtures)? == summary
+        let linked = "$root/tmp/alias.sqlite3"
+        std.sys.Fs.symlink(database, linked)?
+        let alias = app_invoke(bin, root, ["db", "fixtures", "load", "--database", linked.clone(), "--json"])?
+        assert alias.status == .Code(2)
+        // Blood refuses a package containing symlinks before it can run the fixture registry.
+        std.sys.Fs.remove(linked)?
+        let child = "$root/test/fixtures/comments_tests.blood"
+        let original = std.sys.Fs.read_text(child)?
+        let broken = original.replace("Sample body", "  ")
+        assert broken != original
+        std.sys.write_text(child, broken)?
+        let rejected = app_invoke(bin, root, fixtures)?
+        std.r#test.assert_eq(rejected.stdout, rejected.status, .Code(1))
+        std.r#test.assert_eq(rejected.stdout, rejected.stdout.contains("test/fixtures/comments_tests.blood"), true)
+        assert !rejected.stdout.contains("Sample") && !rejected.stdout.contains("\"count\":1")
+        std.sys.write_text("$root/test/rollback_tests.blood", r#"namespace catalog
+
+test "a broken child rolls back the registered parent" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, FixtureRecorder } {
+        let _ = sql.migrate(migrations())?
+        let entries = fixture_entries()
+        let report = load_fixture_rows(entries, vamp_web.fixture_order(entries)?)
+        assert report.failed == "test/fixtures/comments_tests.blood" && report.labels.is_empty()
+        assert sql"SELECT count(*) FROM posts".scalar<i64>()? == 0
+        assert sql"SELECT count(*) FROM comments".scalar<i64>()? == 0
+    }
+}
+"#)?
+        let _ = scaffold_ok(bin, root, ["test", "test/rollback_tests.blood"])?
+        std.sys.write_text(child, original)?
+        let registry = "$root/test/fixtures/registry_tests.blood"
+        let text = std.sys.Fs.read_text(registry)?
+        let cycle = text.replace("label: \"post\", depends: []", "label: \"post\", depends: [\"comment\"]")
+        assert cycle != text
+        std.sys.write_text(registry, cycle)?
+        let invalid = app_invoke(bin, root, fixtures)?
+        assert invalid.status == .Code(1) && invalid.stdout.contains("test/fixtures/posts_tests.blood")
+        provide { sql.sqlite.Open(database, .{}) } {
+            assert sql"SELECT title FROM posts".scalar<str>()? == "not-for-the-snapshot"
+        }
+        provide { sql.sqlite.Open(target, .{}) } {
+            assert sql"SELECT COUNT(*) FROM posts".scalar<i64>()? == 0
+        }
+    }
+}
