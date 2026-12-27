@@ -80,6 +80,15 @@ produce the expected library and pass inspection.
 Run `blood test --engine native vamp/android_tests.blood` from `framework/`
 to test discovery with complete and incomplete directory fixtures on Linux.
 
+## Inspect an unsigned Android package
+
+The [development packager](../../tools/android_package/README.md) accepts
+an existing NativeActivity library. On December 27 the Linux test linked
+a manifest with Debian AAPT2 2.19 and API 33 resources. It verified the
+package ID, API 28 minimum, API 34 target, launcher, arm64 ABI and INTERNET
+permission. The library contained inert test metadata. This exercise
+does not compile the Android reader or install an app.
+
 ## Evidence required before enabling a platform
 
 1. Record the compiler pin, SDK, architecture, toolkit and dependency lock.

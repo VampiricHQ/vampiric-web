@@ -2,6 +2,16 @@
 
 The [verified checklist](../ROADMAP.md#verified-work) tracks complete tasks. The dated entries here record intermediate work too. To pick up one task, run `blood run tools/roadmap/main.blood -- --next` at the repository root, then replace `--next` with the chosen ID. Run the listed evidence checks from their package directories.
 
+## December 27, 2026 · Live reader updates
+
+H08 passed a [two-session WebKit test](../framework/test/browser/live_posts_tests.blood)
+with a real SQLite database, editor writes and a server restart. The list
+retained an unchanged row. The editor kept its text, focus and selection
+across a withdrawal. Restarting without editor access originally left five
+controls on the previously hidden story. The regression test now verifies
+their removal, recovery of an offline publication and an open stream
+count of two, one and zero as the readers leave.
+
 ## December 27, 2026 · In-place editing
 
 H07 raises the verified count to **94 of 98**. Both [real WebKit runs](../framework/test/browser/frame_form_tests.blood)

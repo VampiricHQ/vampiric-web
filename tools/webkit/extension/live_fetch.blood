@@ -1,0 +1,184 @@
+namespace vamp_host_extension
+
+priv fn fetch_live(window: u64, path: str, op: u64) -> bool needs { Reader, Dom, WasmApi, Network, Page } {
+    let ctx = WasmApi.context(window)
+    let options = Network.object(ctx, 0, 0)
+    let controller = construct(ctx, c"AbortController", [])
+    let signal = wasm_object(controller, c"signal")
+    let url = js_string(ctx, path)
+    let ok = callback(ctx, Reader.live_response_cb(), op)
+    let bad = callback(ctx, Reader.live_failure_cb(), op)
+    defer wasm_unref(options)
+    defer wasm_unref(controller)
+    defer wasm_unref(signal)
+    defer wasm_unref(url)
+    defer wasm_unref(ok)
+    defer wasm_unref(bad)
+    if signal == 0 || options == 0 || url == 0 || ok == 0 || bad == 0 { return false }
+    Dom.set(options, c"signal", signal)
+    set_string(options, c"mode", "same-origin")
+    set_string(options, c"redirect", "error")
+    set_string(options, c"cache", "no-store")
+    Dom.set(window, c"vampLiveAbort", controller)
+    let promise = method(window, c"fetch", [url, options])
+    defer wasm_unref(promise)
+    let next = method(promise, c"then", [ok, bad])
+    defer wasm_unref(next)
+    next != 0
+}
+
+priv fn request_live(window: u64, signal: Option<RegionSignal>, source: ReadSource = .Refresh)
+    needs { Reader, Dom, WasmApi, Network, Page } {
+    let session = live_session(window) ?? return
+    let reads = live_reads(session) ?? return
+    if signal is .Some(change) { let _ = signal_region(mut reads, change) }
+    let ticket = begin_region(mut reads, source)
+    save_reads(mut session, reads)
+    save_live(window, session)
+    if ticket is .None { return }
+    // A new visit can mount the same URL with revision 1 again. A separate
+    // document-wide serial rejects callbacks belonging to the old mount.
+    let op = behavior_number(window, c"vampLiveOp") + 1
+    behavior_set(window, c"vampLiveOp", op)
+    if !fetch_live(window, session.path, op) {
+        session.active = false
+        save_live(window, session)
+    }
+}
+
+priv fn active_live(window: u64, op: u64) -> Option<LiveSession> needs { Dom, WasmApi } {
+    if op == 0 || behavior_number(window, c"vampLiveOp") != op { return .None }
+    let session = live_session(window) ?? return .None
+    if !session.active { return .None }
+    .Some(session)
+}
+
+priv fn clear_live(doc: u64, current: u64, denied: bool) needs { Reader, Dom, WasmApi } {
+    wasm_unref(method(current, c"replaceChildren", []))
+    if denied {
+        let editor = unique(doc, c"#post_editor")
+        defer wasm_unref(editor)
+        wasm_unref(method(editor, c"remove", []))
+    }
+    let tag = Dom.string(WasmApi.context(doc), c"h1")
+    let heading = method(doc, c"createElement", [tag])
+    defer wasm_unref(tag)
+    defer wasm_unref(heading)
+    set_string(heading, c"textContent", "Page not found")
+    set_string(doc, c"title", "Page not found · Night Journal")
+    wasm_unref(method(current, c"append", [heading]))
+}
+
+priv fn complete_live(window: u64, op: u64, status: u16, fresh: u64, title: str)
+    needs { Reader, Dom, WasmApi, Network, Page } {
+    let session = active_live(window, op) ?? return
+    let reads = live_reads(session) ?? return
+    let ticket = reads.active ?? return
+    let target = ticket.owner.target
+    let doc = wasm_object(window, c"document")
+    let main = reader_main(doc)
+    let current = live_section(main)
+    let location = wasm_object(window, c"location")
+    defer wasm_unref(doc)
+    defer wasm_unref(main)
+    defer wasm_unref(current)
+    defer wasm_unref(location)
+    if current == 0 || reader_revision(doc) != .Some(session.revision.clone()) ||
+       string_prop(location, c"origin") != session.origin ||
+       displayed_path(location) != session.path {
+        stop_live(window)
+        return
+    }
+    let before: Option<ReaderImage> = if reads.hidden { .None } else { live_image(current, target, 0) }
+    let prior = if before is .Some { current } else { 0u64 }
+    let old = before ?? ReaderImage { target, rows: [], chrome: 0, permission: 0 }
+    let candidate = live_image(fresh, target, prior)
+    let decision = finish_region(mut reads, ticket, old, status, candidate)
+    // A hidden story no longer has a previous permission marker. The fresh
+    // page alone decides if a mounted editor is still allowed.
+    let lost_editor = target is .Post(_) && candidate is .Some(page) && page.permission != 2
+    let reload = false
+    match decision {
+        .Keep | .Refresh | .Patch(_) => {
+            if !apply_live_rows(current, fresh, decision) { reload = true }
+            else {
+                set_string(doc, c"title", title)
+                if lost_editor {
+                    let editor = unique(doc, c"#post_editor")
+                    defer wasm_unref(editor)
+                    wasm_unref(method(editor, c"remove", []))
+                }
+            }
+        },
+        .Clear => clear_live(doc, current, lost_editor || status == 401 || status == 403 || status == 410),
+        .Reload => { reload = true },
+        .Discard => {},
+    }
+    if reload {
+        stop_live(window)
+        wasm_unref(method(current, c"replaceChildren", []))
+        wasm_unref(method(location, c"reload", []))
+        return
+    }
+    behavior_set(window, c"vampLiveAbort")
+    save_reads(mut session, reads)
+    save_live(window, session)
+    live_label(window, session)
+    if reads.queued != .None { request_live(window, .None) }
+}
+
+@c_fn("vamp_live_failure")
+priv fn live_failure(err: u64, op: u64) needs { Reader, Dom, WasmApi, Network, Page } {
+    let window = Dom.global(WasmApi.context(err), c"window")
+    defer wasm_unref(window)
+    complete_live(window, op, 0, 0, "")
+}
+
+@c_fn("vamp_live_response")
+priv fn live_response(response: u64, op: u64) needs { Reader, Dom, WasmApi, Network, Page } {
+    let ctx = WasmApi.context(response)
+    let window = Dom.global(ctx, c"window")
+    defer wasm_unref(window)
+    let session = active_live(window, op) ?? return
+    let status = wasm_scalar(WasmApi.property(response, c"status")) ?? 0
+    if status > 599 || string_prop(response, c"url") != "${session.origin}${session.path}" {
+        complete_live(window, op, 0, 0, "")
+        return
+    }
+    let req = PendingVisit { path: session.path.clone(), mode: .Advance,
+        shell: .{ origin: session.origin.clone(), main: "content", revision: session.revision.clone() } }
+    if approved_reply(response, req) {
+        let text = method(response, c"text", [])
+        let ok = callback(ctx, Reader.live_body_cb(), op)
+        let bad = callback(ctx, Reader.live_failure_cb(), op)
+        defer wasm_unref(text)
+        defer wasm_unref(ok)
+        defer wasm_unref(bad)
+        let next = method(text, c"then", [ok, bad])
+        defer wasm_unref(next)
+        if next != 0 { return }
+    }
+    complete_live(window, op, status.to_u16(), 0, "")
+}
+
+@c_fn("vamp_live_body")
+priv fn live_body(html: u64, op: u64) needs { Reader, Dom, WasmApi, Network, Page } {
+    let ctx = WasmApi.context(html)
+    let window = Dom.global(ctx, c"window")
+    defer wasm_unref(window)
+    let session = active_live(window, op) ?? return
+    let parser = construct(ctx, c"DOMParser", [])
+    let mime = Dom.string(ctx, c"text/html")
+    let doc = method(parser, c"parseFromString", [html, mime])
+    let main = reader_main(doc)
+    let section = live_section(main)
+    defer wasm_unref(parser)
+    defer wasm_unref(mime)
+    defer wasm_unref(doc)
+    defer wasm_unref(main)
+    defer wasm_unref(section)
+    if section != 0 && reader_revision(doc) == .Some(session.revision.clone()) &&
+       inert_reader(main, session.path.split("?")[0]) {
+        complete_live(window, op, 200, section, string_prop(doc, c"title"))
+    } else { complete_live(window, op, 200, 0, "") }
+}

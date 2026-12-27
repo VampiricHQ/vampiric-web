@@ -78,6 +78,12 @@ and an empty tool search path. Physical arm64 hardware remains unverified.
 
 **In progress** · [The adapter comparison](../framework/vamp/MOBILE.md) records the platform dependencies and the Blood Native pin mismatch. The [host exercise](../framework/test/mobile_reader_tests.blood) generated the iOS and Android views, ran the shared lifecycle tests and kept the combined context below 2 KiB. Both platforms still need their own packaged development build and device walkthrough. This Linux run supplied neither.
 
+The [Android packaging tests](../tools/android_package/README.md) linked
+and inspected an unsigned NativeActivity fixture on Linux with AAPT2.
+They verified the launcher, single permission, ABI and library metadata.
+The ELF fixture contains no reader code. Step 3 remains open for both
+platforms pending a native host build.
+
 On December 27 the headless tests reproduced an unhandled Back event on both generated surfaces. The [surface tests](../framework/vamp/templates/mobile/clients/surface/view_tests.blood.in) now tap measured button bounds, return from a pending detail refresh, discard late results and check the Android event reply. They also clear the layout during suspension and sign-out. These runs used simulated events and responses.
 
 The [Android probe](../framework/vamp/MOBILE.md#check-the-local-android-toolchain) now checks the pinned compiler's NDK locations. Two Linux tests reproduced a false positive for an empty SDK and a missed alternate NDK path. Both pass with the new checks. A real Android build and a device walkthrough remain open.

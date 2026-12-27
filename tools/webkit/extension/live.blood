@@ -1,0 +1,131 @@
+namespace vamp_host_extension
+
+priv fn live_timer(window: u64, cb: std.ffi.CFn<u64>, id: u64, delay: u64, repeat: bool)
+    -> u64 needs { Dom, WasmApi } {
+    let ctx = WasmApi.context(window)
+    let handler = callback(ctx, cb, id)
+    let ms = WasmApi.number(ctx, delay.to_f64())
+    defer wasm_unref(handler)
+    defer wasm_unref(ms)
+    let op = if repeat { c"setInterval" } else { c"setTimeout" }
+    (wasm_scalar(method(window, op, [handler, ms, window])) ?? 0).to_u64()
+}
+
+priv fn live_cancel_timer(window: u64, name: std.ffi.CStr) needs { Dom, WasmApi } {
+    let id = WasmApi.property(window, name)
+    defer wasm_unref(id)
+    wasm_unref(method(window, c"clearTimeout", [id]))
+    behavior_set(window, name)
+}
+
+priv fn close_stream(window: u64) needs { Dom, WasmApi } {
+    // Invalidate callbacks queued by a previous connection on this same mount.
+    behavior_set(window, c"vampStreamSerial", behavior_number(window, c"vampStreamSerial") + 1)
+    let source = wasm_object(window, c"vampStream")
+    defer wasm_unref(source)
+    wasm_unref(method(source, c"close", []))
+    behavior_set(window, c"vampStream")
+}
+
+priv fn stop_live(window: u64) needs { Dom, WasmApi } {
+    let session = live_session(window) ?? return
+    let reads = live_reads(session) ?? return
+    let stop = stop_region(mut reads) ?? return
+    behavior_set(window, c"vampLive")
+    close_stream(window)
+    live_cancel_timer(window, c"vampPoll")
+    live_cancel_timer(window, c"vampRetry")
+    if stop.cancel is .Some {
+        let controller = wasm_object(window, c"vampLiveAbort")
+        defer wasm_unref(controller)
+        wasm_unref(method(controller, c"abort", []))
+    }
+    behavior_set(window, c"vampLiveAbort")
+}
+
+priv fn retry_live(window: u64, id: u64) needs { Dom, WasmApi, Reader } {
+    let session = live_session(window) ?? return
+    if session.id != id { return }
+    close_stream(window)
+    live_cancel_timer(window, c"vampRetry")
+    session.connected = false
+    session.delay = live_delay(session.delay)
+    save_live(window, session)
+    live_label(window, session)
+    behavior_set(window, c"vampRetry", live_timer(window, Reader.retry_cb(), id, session.delay, false))
+}
+
+@c_fn("vamp_live_retry")
+priv fn connect_live(window: u64, id: u64) needs { Dom, WasmApi, Reader, Page } {
+    let session = live_session(window) ?? return
+    if session.id != id || session.connected { return }
+    close_stream(window)
+    let ctx = WasmApi.context(window)
+    let path = Dom.string(ctx, c"/posts/events")
+    let source = construct(ctx, c"EventSource", [path])
+    defer wasm_unref(path)
+    defer wasm_unref(source)
+    if source == 0 { retry_live(window, id); return }
+    Dom.set(window, c"vampStream", source)
+    let serial = behavior_number(window, c"vampStreamSerial")
+    if !reader_listener(source, c"open", Reader.stream_cb(), serial) ||
+       !reader_listener(source, c"error", Reader.stream_cb(), serial) ||
+       !reader_listener(source, c"posts_changed", Reader.stream_cb(), serial) {
+        retry_live(window, id)
+    }
+}
+
+priv fn start_live(window: u64) needs { Dom, WasmApi, Reader, Page } {
+    stop_live(window)
+    let doc = wasm_object(window, c"document")
+    let main = reader_main(doc)
+    let section = live_section(main)
+    let location = wasm_object(window, c"location")
+    defer wasm_unref(doc)
+    defer wasm_unref(main)
+    defer wasm_unref(section)
+    defer wasm_unref(location)
+    if section == 0 { return }
+    let path = displayed_path(location)
+    if live_target(path) is .None { return }
+    let shell = current_reader(window) ?? return
+    let id = behavior_number(window, c"vampMountCount") + 1
+    behavior_set(window, c"vampMountCount", id)
+    let session = LiveSession { id, visit: reader_state(window).sequence, path,
+                                origin: shell.origin.clone(), revision: shell.revision.clone() }
+    save_live(window, session)
+    live_label(window, session)
+    behavior_set(window, c"vampPoll", live_timer(window, Reader.poll_cb(), id, 30000, true))
+    connect_live(window, id)
+}
+
+@c_fn("vamp_live_poll")
+priv fn live_poll(window: u64, id: u64) needs { Dom, WasmApi, Reader, Network, Page } {
+    let session = live_session(window) ?? return
+    if session.id == id { request_live(window, .Some(.Poll)) }
+}
+
+@c_fn("vamp_live_event")
+priv fn live_event(event: u64, serial: u64) needs { Dom, WasmApi, Reader, Network, Page } {
+    let window = Dom.global(WasmApi.context(event), c"window")
+    defer wasm_unref(window)
+    let session = live_session(window) ?? return
+    if serial == 0 || serial != behavior_number(window, c"vampStreamSerial") { return }
+    match string_prop(event, c"type") {
+        "error" => retry_live(window, session.id),
+        "open" => {
+            session.delay = 0
+            session.connected = true
+            save_live(window, session)
+            live_label(window, session)
+            request_live(window, .Some(.Reconnected))
+        },
+        "posts_changed" => if string_prop(event, c"data") == "refresh" { request_live(window, .Some(.Changed)) },
+        _ => {},
+    }
+}
+
+priv fn live_roots() needs { Dom, WasmApi, Reader, Network, Page } {
+    live_poll(0, 0); live_event(0, 0); connect_live(0, 0)
+    live_response(0, 0); live_body(0, 0); live_failure(0, 0)
+}

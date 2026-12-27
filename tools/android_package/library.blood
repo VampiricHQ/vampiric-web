@@ -1,0 +1,51 @@
+namespace android_package
+
+// N04 has one supported packaging shape. An executable, another ABI, a
+// missing Blood callback or an extra runtime library must fail before AAPT2.
+priv fn reader_exports(data: [u8], elf: binfmt.Elf64File) -> bool {
+    let index = binfmt.find_section_by_type(elf, 11) ?? return false // SHT_DYNSYM
+    let table = elf.shdrs[index]
+    let link = table.sh_link.to_u64()
+    if table.sh_entsize != 24 || table.sh_size % 24 != 0 || link >= elf.shdrs.len() ||
+        elf.shdrs[link].sh_type != 3 { return false }
+    let symbols = binfmt.section_bytes(data, elf, index) ?? return false
+    let names = binfmt.section_bytes(data, elf, link) ?? return false
+    let required: Vec<str> = ["ANativeActivity_onCreate", "blood_android_open", "blood_android_close",
+                              "blood_android_event", "blood_android_snapshot"]
+    let found: Vec<str> = []
+    for i in 0..symbols.len() / 24 {
+        let pos = i * 24
+        // STB_GLOBAL, STT_FUNC and STV_DEFAULT. Imports have section zero.
+        if symbols[pos + 4] != 18 || (symbols[pos + 5] & 3) != 0 { continue }
+        let section = (binfmt.u16_le(symbols, pos + 6) ?? return false).to_u64()
+        if section == 0 || section >= elf.shdrs.len() { continue }
+        let offset = (binfmt.u32_le(symbols, pos) ?? return false).to_u64()
+        let name = binfmt.cstr(names, offset, 64) ?? return false
+        if !required.contains(name) { continue }
+        let text = elf.shdrs[section]
+        let address = binfmt.u64_le(symbols, pos + 8) ?? return false
+        if found.contains(name) || offset + name.len() >= names.len() || names[offset + name.len()] != 0 ||
+            (text.sh_flags & 4) == 0 || address < text.sh_addr || address - text.sh_addr >= text.sh_size ||
+            binfmt.vaddr_to_offset(elf, address) is .None { return false }
+        found.push(name)
+    }
+    found.len() == required.len()
+}
+
+priv fn inspect_library(data: [u8]) -> Option<Vec<str>> {
+    let elf = binfmt.parse_elf64(data)?
+    if elf.ehdr.e_type != binfmt.ET_DYN || elf.ehdr.e_machine != binfmt.EM_AARCH64 ||
+        binfmt.find_phdr(elf, binfmt.PT_INTERP) is .Some { return .None }
+    for segment in elf.phdrs {
+        if segment.p_type == binfmt.PT_LOAD && (segment.p_align < 16_384 ||
+            segment.p_offset % 16_384 != segment.p_vaddr % 16_384) { return .None }
+    }
+    let info = binfmt.dynamic_info(data, elf)?
+    if info.soname != .Some("libreader.so") || !info.needed.contains("libc.so") ||
+        !info.needed.contains("libandroid.so") || !reader_exports(data, elf) { return .None }
+    for lib in info.needed {
+        if lib != "libandroid.so" && lib != "libc.so" && lib != "liblog.so" &&
+            lib != "libm.so" && lib != "libdl.so" { return .None }
+    }
+    .Some(info.needed)
+}

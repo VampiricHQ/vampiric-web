@@ -81,7 +81,9 @@ URL separately. Never interpret the POST body, a 422 or an uncertain
 write as reader HTML. Never replay a POST. Subsequent invalidations of
 the same saved rows yield `Keep`.
 
-Before enabling this path, test list, detail and editor tabs in a real
-browser. Publish, edit and withdraw a post. Drop the last event, reconnect
-and restore a hidden tab. Compare both readers to fresh authorized GETs,
-check focus and unsaved edits, and verify subscriber counts after closing.
+The [WebKitGTK adapter](../../tools/webkit/extension/live.blood) implements
+this policy in Blood on Linux for Journal's marked reader pages. The
+[browser exercise](../../tools/webkit/README.md#test-live-reader-updates)
+compares two live readers to fresh authorized GETs, checks focus and
+unsaved edits, and verifies subscriber counts after closing. Ordinary
+browsers can still use the server-rendered Refresh link.

@@ -55,9 +55,9 @@ priv fn complete_editor(window: u64, frame: u64, op: u64, incoming: u64, reply: 
     if frame == 0 || op == 0 || behavior_number(frame, c"vampActive") != op { return }
     let state = edit_state(frame, behavior_number(frame, c"vampEditor"))
     let ticket = EditTicket { root: state.root, serial: state.serial }
-    provide { BrowserForms(window, frame, incoming, 0) } {
-        let _ = finish_edit(mut state, ticket, reply)
-    }
+    let following = state.pending is .Some(request) && request.phase == .Follow
+    let result = provide { BrowserForms(window, frame, incoming, 0) } { finish_edit(mut state, ticket, reply) }
+    if following && result == .Installed { request_live(window, .None, .FollowForm) }
     remember_edit(frame, state)
 }
 
