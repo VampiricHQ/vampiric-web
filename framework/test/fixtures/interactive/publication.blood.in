@@ -1,0 +1,15 @@
+
+priv fn change_publication(id: i64, published: bool) needs { sql.Db, vamp_web.Events } fails { sql.Error } {
+    let pending = sql.tx_write(|mut tx: sql.Tx| -> vamp_web.PendingChanges {
+        provide { sql.InTx(tx.id()) } {
+            let before = post_for_editor(id)?
+            let changes = vamp_web.PendingChanges {}
+            if before.published != published {
+                let _ = sql"UPDATE posts SET published = $published WHERE id = $id".exec()?
+                changes.record("posts")
+            }
+            changes
+        }
+    })?
+    pending.dispatch()
+}

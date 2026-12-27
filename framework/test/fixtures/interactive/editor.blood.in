@@ -1,0 +1,22 @@
+    let read = if id is .Some { "$action/edit" } else { "/editor/posts/new" }
+    let toggle = if id is .Some {
+        let verb = if published { "withdraw" } else { "publish" }
+        let label = if published { "Withdraw" } else { "Publish" }
+        html"""
+            <form method="post" action="$action/$verb" data-vamp-action="$verb">
+              <input type="hidden" name="token" value="$token">
+              <button class="btn" type="submit">$label</button>
+            </form>
+            """
+    } else { html.Html.empty() }
+    let frame_attrs = if binding is .Some(item) {
+        html.Attrs.new().set("id", item.frame).flag("data-vamp-frame")
+    } else { html.Attrs.new().set("id", "post_editor").flag("data-vamp-frame") }
+    let section = html"""
+        <section $frame_attrs data-vamp-read="$read">$form$toggle</section>
+        """
+    let page = if hint == .Some("post_editor") {
+        move section
+    } else {
+        vamp_web.page_layout(heading, "Night Journal", section, vamp_web.stylesheet_url()) ?? return http.Response.status(500)
+    }

@@ -1,0 +1,13 @@
+    if action == "posts_publish" || action == "posts_withdraw" {
+        let key = id ?? return http.Response.status(404)
+        let text = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? return http.Response.status(400)
+        let pairs = http.parse_query_pairs(text) ?? return http.Response.status(400)
+        let fields = vamp_web.checked_fields(pairs, ["token"]) ?? return http.Response.status(400)
+        if fields[0] != local.token { return http.Response.status(403) }
+        try {
+            change_publication(key, action == "posts_publish")?
+        } catch {
+            reason => return posts_editor_error(reason),
+        }
+        return http.Response.status(303).with_header("Location", "/editor/posts/$key/edit")
+    }

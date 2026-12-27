@@ -1,0 +1,97 @@
+namespace vamp_test
+
+// Linux schedstat column one counts time running, already in nanoseconds.
+// Include the reactor, workers and logger. Reject incomplete snapshots.
+priv fn interactive_tasks(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ids: Vec<str> = []
+    for entry in std.sys.Fs.list(root)? { ids.push(entry.name.clone()) }
+    ids.sort()
+    ids
+}
+
+priv fn interactive_task_time(pid: u32) -> u64
+    needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError } {
+    let root = "/proc/$pid/task"
+    let tasks = interactive_tasks(root)?
+    assert !tasks.is_empty()
+    let total = 0u64
+    for id in tasks {
+        let row = std.sys.Fs.read("$root/$id/schedstat")?
+        let line = std.bytes.to_str(row.view_of()) ?? ""
+        let fields = line.split(" ")
+        assert fields.len() == 3
+        let cpu = fields[0].parse_u64() ?? std.u64.MAX
+        assert cpu < std.u64.MAX - total
+        total += cpu
+    }
+    assert tasks == interactive_tasks(root)?
+    total
+}
+
+priv fn interactive_cpu(server: std.sys.IoChild) -> u64
+    needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError } {
+    interactive_task_time(server.pid())?
+}
+
+// A trace distinguishes this fence from ordinary GET /up requests.
+priv const INTERACTIVE_MARK: str = "98fe2938e63541ccaf82444e5e090c03"
+
+priv fn interactive_rows(log: str) -> Vec<FrameTrace>
+    needs { std.r#test.Asserts } fails { std.json.Bad } {
+    let rows: Vec<FrameTrace> = []
+    let complete = false
+    for line in log.lines() {
+        assert !complete
+        let row = std.json.decode<FrameTrace>(line)?
+        if line.contains("\"trace_id\":\"$INTERACTIVE_MARK\"") {
+            assert row.route == "/up" && row.method == "GET" && row.status == 200
+            complete = true
+        } else { rows.push(row) }
+    }
+    assert complete
+    rows
+}
+
+// Call after the action settles. Count responses when headers are sent,
+// including an SSE connection once, never individual stream events.
+priv fn interactive_requests(mut server: std.sys.IoChild, port: u16) -> Vec<FrameTrace>
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, std.sys.IoError, std.json.Bad } {
+    let probe = http.ClientRequest.get("http://127.0.0.1:$port/up")
+        .with_timeout(.{ total_ms: 3_000 })
+        .with_header("traceparent", "00-$INTERACTIVE_MARK-443f1ac4b9baa6db-01") ?? {
+            std.r#test.fail_msg("invalid checkpoint header")
+            return []
+        }
+    assert http.Client.execute(probe)?.status == 200
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 65_536 {
+        if server.read_stderr_within(mut bytes, 3_000_000_000)? == 0 { break }
+        let log = bytes.to_str() ?? ""
+        if log.ends_with("\n") && log.contains(INTERACTIVE_MARK) { break }
+    }
+    let log = bytes.to_str() ?? ""
+    assert bytes.len() < 65_536 && log.ends_with("\n")
+    interactive_rows(log)?
+}
+
+test "interactive CPU sums all server tasks and excludes run queue time and timeslices" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/proc/61/task/61")?
+        std.sys.Fs.make_dir_all("/proc/61/task/62")?
+        std.sys.write_text("/proc/61/task/61/schedstat", "1200 520 9\n")?
+        std.sys.write_text("/proc/61/task/62/schedstat", "4356 3990 80\n")?
+        assert interactive_task_time(61)? == 5556
+    }
+}
+
+test "interactive metrics exclude the traced checkpoint and retain only route, method and status" {
+    let log = """
+        {"route":"/up","method":"GET","status":200,"trace_id":"ordinary"}
+        {"route":"/editor/posts/{id}","method":"POST","status":422,"trace_id":"local","extra":"discard"}
+        {"route":"/up","method":"GET","status":200,"trace_id":"98fe2938e63541ccaf82444e5e090c03"}
+        """
+    let rows = interactive_rows(log)?
+    assert rows.len() == 2 && rows[0].route == "/up"
+    assert rows[1].route == "/editor/posts/{id}" && rows[1].method == "POST" && rows[1].status == 422
+    assert !std.json.encode(rows).contains("discard")
+}

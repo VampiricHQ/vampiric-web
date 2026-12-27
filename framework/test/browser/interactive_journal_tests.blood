@@ -1,0 +1,360 @@
+namespace vamp_test
+
+priv const DEMO_SAVE: str = "#post_editor form[data-vamp-action=save][action='/editor/posts/1']"
+priv const DEMO_EDIT: str = "#post_1 a[data-vamp-target=post_editor]"
+priv const DEMO_PUBLISH: str = "#post_editor form[data-vamp-action=publish] button.btn[type=submit]"
+priv const DEMO_WITHDRAW: str = "#post_editor form[data-vamp-action=withdraw] button.btn[type=submit]"
+
+priv struct DemoTabs {
+    author: str
+    list: str
+    detail: str
+    port: u16
+    enhanced: bool
+    live: bool
+}
+
+@derive(std.Json)
+priv struct DemoAction { action: str, requests: u64, writes: u64, elapsed_ns: u64 }
+
+@derive(std.Json)
+priv struct DemoReport {
+    mode: str
+    startup_ns: u64
+    cold_ns: u64 = 0
+    warm_ns: u64 = 0
+    html_bytes: u64 = 0
+    css_bytes: u64 = 0
+    wasm_bytes: u64 = 0
+    feedback_ns: Option<u64> = .None
+    publish_to_readers_ns: u64 = 0
+    withdraw_to_readers_ns: u64 = 0
+    server_cpu_ns: u64 = 0
+    actions: Vec<DemoAction> = []
+}
+
+// Drain only through the checkpoint. Neither request bodies nor URLs are
+// included in the result. A second POST before the next step fails the test.
+priv fn demo_action(mut report: DemoReport, mut server: std.sys.IoChild, port: u16,
+                    action: str, start: u64, write: Option<(str, u16)> = .None)
+    needs { http.Client, std.r#test.Asserts, std.sys.Clock }
+    fails { http.ClientError, std.sys.IoError, std.json.Bad } {
+    let elapsed = std.sys.Clock.now() - start
+    let rows = interactive_requests(mut server, port)?
+    let writes: Vec<(str, u16)> = []
+    for row in rows {
+        if row.method == "POST" { writes.push((row.route.clone(), row.status)) }
+    }
+    if write is .Some(pair) {
+        std.r#test.assert_eq(action, writes, [pair.clone()])
+    } else { assert writes.is_empty() }
+    report.actions.push(.{ action: action.clone(), requests: rows.len(), writes: writes.len(), elapsed_ns: elapsed })
+}
+
+priv fn demo_open(session: str, port: u16, path: str)
+    needs { http.Client } fails { http.ClientError, vamp_browser.BrowserError } {
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"http://127.0.0.1:$port$path\"}")?
+}
+
+priv fn demo_reader_pair(tabs: DemoTabs, published: bool)
+    needs { http.Client, std.sys.Clock, std.r#test.Asserts } fails { http.ClientError, vamp_browser.BrowserError } {
+    // Use the ordinary GETs a reader needs without subscriptions. Keep both
+    // live views on their current page throughout the same transitions.
+    if !tabs.live {
+        demo_open(tabs.list, tabs.port, "/posts")?
+        demo_open(tabs.detail, tabs.port, "/posts/1")?
+    }
+    if published {
+        live_text(tabs.list, STORY_LINK, "Aurora")?
+        live_text(tabs.detail, "#post_1 article h1", "Aurora")?
+        live_text(tabs.detail, "#post_1 article p", "body · Café & snow")?
+        client_elements(tabs.list, "#posts #post_1", 1)?
+        client_elements(tabs.detail, "#post_1 article", 1)?
+    } else {
+        live_text(tabs.list, "#posts h1 + p", "No posts yet.")?
+        if tabs.live { live_text(tabs.detail, "main[data-vamp-live=missing] h1", "Page not found")? }
+        client_elements(tabs.list, "#post_1", 0)?
+        client_elements(tabs.detail, "article, form, [name=token]", 0)?
+        let title = vamp_browser.webdriver("GET", "${tabs.detail}/title")?
+        assert !(title.as_str() ?? "").contains("Aurora")
+    }
+}
+
+priv fn demo_fresh(port: u16, published: bool)
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError } {
+    let list = fetch(port, "/posts", 200)?
+    let detail = fetch(port, "/posts/1", if published { 200 } else { 404 })?
+    if published {
+        assert list.count("id=\"post_1\"") == 1 && list.contains(">Aurora</a>")
+        assert detail.contains(">Aurora</h1>") && detail.contains("Café &amp; snow")
+    } else {
+        assert !list.contains("post_1") && list.contains("No posts yet.")
+        assert !detail.contains("Aurora") && !detail.contains("Café") && !detail.contains("name=\"token\"")
+    }
+}
+
+priv fn demo_editor(tabs: DemoTabs, header: str)
+    needs { http.Client, std.sys.Clock, std.r#test.Asserts } fails { http.ClientError, vamp_browser.BrowserError } {
+    let session = tabs.author
+    frame_send(session, vamp_browser.element(session, STORY_LINK)?, tabs.enhanced)?
+    let edit = vamp_browser.element(session, DEMO_EDIT)?
+    if tabs.enhanced { assert vamp_browser.element(session, "header")? == header }
+    frame_send(session, edit, tabs.enhanced)?
+    let _ = vamp_browser.element(session, DEMO_WITHDRAW)?
+    let _ = vamp_browser.element(session, "$DEMO_SAVE input.input#title:not([required])")?
+    let _ = vamp_browser.element(session, "$DEMO_SAVE textarea.textarea#body:not([required])")?
+    live_text(session, "$DEMO_SAVE label[for=title]", "title")?
+    live_text(session, "$DEMO_SAVE label[for=body]", "body")?
+    live_text(session, "$DEMO_SAVE button.btn[type=submit]", "Save Post")?
+    frame_shell(session, header, tabs.port, tabs.enhanced)?
+}
+
+priv fn demo_blank(tabs: DemoTabs, mut report: DemoReport)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let session = tabs.author
+    let title = vamp_browser.element(session, "$DEMO_SAVE input#title")?
+    let body = vamp_browser.element(session, "$DEMO_SAVE textarea#body")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$body/clear")?
+    behavior_input_key(session, "$DEMO_SAVE #body", "Café & snow")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$title/clear")?
+    if tabs.enhanced { let _ = behavior_output(session, "#feedback", "ready")? }
+    let start = std.sys.Clock.now()
+    behavior_input_key(session, "$DEMO_SAVE input#title", " ")?
+    if tabs.enhanced {
+        live_text(session, "#feedback[aria-live=polite]", "Enter a title.")?
+        report.feedback_ns = .Some(std.sys.Clock.now() - start)
+    } else { live_text(session, "#feedback", "")? }
+}
+
+
+priv fn demo_journey(tabs: DemoTabs, mut server: std.sys.IoChild, mut report: DemoReport, mut phase: str)
+    needs { http.Client, std.sys.Clock, std.sys.Fs, std.r#test.Asserts }
+    fails { http.ClientError, vamp_browser.BrowserError, std.sys.IoError, std.json.Bad } {
+    let port = tabs.port
+    let author = tabs.author
+    let _ = interactive_requests(mut server, port)?
+    let cpu = interactive_cpu(server)?
+    for label in ["cold", "warm"] {
+        phase = label.clone()
+        let start = std.sys.Clock.now()
+        demo_open(author, port, "/posts")?
+        live_text(author, STORY_LINK, "Winter")?
+        let ns = std.sys.Clock.now() - start
+        if label == "cold" { report.cold_ns = ns } else { report.warm_ns = ns }
+        if tabs.live { let _ = vamp_browser.element(author, "main[data-vamp-live=connected]")? }
+        demo_action(mut report, mut server, port, label, start)?
+    }
+    let header = vamp_browser.element(author, "header")?
+    let start = std.sys.Clock.now()
+    phase = "open both readers"
+    // A negative element check would otherwise spend the full implicit
+    // timeout waiting for a withdrawn article. Use the same explicit waits
+    // on both reader sessions in all three modes.
+    for tab in [tabs.list.clone(), tabs.detail.clone()] {
+        let _ = vamp_browser.webdriver("POST", "$tab/timeouts", "{\"implicit\":0}")?
+    }
+    if tabs.live {
+        open_live(tabs.list, port, "/posts")?
+        open_live(tabs.detail, port, "/posts/1")?
+    } else {
+        demo_open(tabs.list, port, "/posts")?
+        demo_open(tabs.detail, port, "/posts/1")?
+    }
+    live_text(tabs.list, STORY_LINK, "Winter")?
+    live_text(tabs.detail, "#post_1 article h1", "Winter")?
+    demo_action(mut report, mut server, port, phase, start)?
+    start = std.sys.Clock.now()
+    phase = "edit"
+    demo_editor(tabs, header)?
+    demo_action(mut report, mut server, port, phase, start)?
+    start = std.sys.Clock.now()
+    phase = "type"
+    demo_blank(tabs, mut report)?
+    demo_action(mut report, mut server, port, phase, start)?
+    assert report.actions[report.actions.len() - 1].requests == 0
+
+    phase = "reject"
+    start = std.sys.Clock.now()
+    let button = vamp_browser.element(author, "$DEMO_SAVE button[type=submit]")?
+    frame_send(author, button, tabs.enhanced)?
+    let invalid = vamp_browser.element(author, "$DEMO_SAVE input#title[aria-invalid=true][aria-describedby=title-error]")?
+    live_text(author, "#title-error", "Enter a title.")?
+    let _ = vamp_browser.element(author, "[role=alert] a[href='#title']")?
+    assert vamp_browser.element_id(vamp_browser.webdriver("GET", "$author/element/active")?)? == invalid
+    let body = vamp_browser.element(author, "$DEMO_SAVE textarea#body")?
+    assert vamp_browser.webdriver("GET", "$author/element/$body/property/value")? == .Str("Café & snow")
+    frame_shell(author, header, port, tabs.enhanced)?
+    demo_action(mut report, mut server, port, phase, start, .Some(("/editor/posts/{id}", 422)))?
+
+    phase = "correct"
+    start = std.sys.Clock.now()
+    let _ = vamp_browser.webdriver("POST", "$author/element/$invalid/clear")?
+    frame_send(author, invalid, tabs.enhanced, "Aurora\\uE007")?
+    let _ = vamp_browser.element(author, "$DEMO_SAVE input#title[value=Aurora]:not([aria-invalid=true])")?
+    let publish = vamp_browser.element(author, DEMO_PUBLISH)?
+    demo_reader_pair(tabs, false)?
+    demo_action(mut report, mut server, port, phase, start, .Some(("/editor/posts/{id}", 303)))?
+
+    phase = "publish"
+    start = std.sys.Clock.now()
+    frame_send(author, publish, tabs.enhanced)?
+    let _ = vamp_browser.element(author, DEMO_WITHDRAW)?
+    demo_reader_pair(tabs, true)?
+    report.publish_to_readers_ns = std.sys.Clock.now() - start
+    demo_action(mut report, mut server, port, phase, start, .Some(("/editor/posts/{id}/publish", 303)))?
+    demo_fresh(port, true)?
+    demo_terminal(mut server, port)?
+
+    phase = "back"
+    start = std.sys.Clock.now()
+    if tabs.enhanced {
+        let _ = vamp_browser.webdriver("POST", "$author/back")?
+    } else {
+        frame_send(author, vamp_browser.element(author, "$DEMO_SAVE a[href='/posts']")?, false)?
+    }
+    live_text(author, STORY_LINK, "Aurora")?
+    demo_action(mut report, mut server, port, phase, start)?
+    phase = "reopen"
+    start = std.sys.Clock.now()
+    demo_editor(tabs, header)?
+    let withdraw = vamp_browser.element(author, DEMO_WITHDRAW)?
+    demo_action(mut report, mut server, port, phase, start)?
+
+    phase = "withdraw"
+    start = std.sys.Clock.now()
+    frame_send(author, withdraw, tabs.enhanced)?
+    let _ = vamp_browser.element(author, DEMO_PUBLISH)?
+    demo_reader_pair(tabs, false)?
+    report.withdraw_to_readers_ns = std.sys.Clock.now() - start
+    demo_action(mut report, mut server, port, phase, start, .Some(("/editor/posts/{id}/withdraw", 303)))?
+    report.server_cpu_ns = interactive_cpu(server)? - cpu
+    demo_fresh(port, false)?
+    demo_terminal(mut server, port)?
+}
+
+priv fn demo_terminal(mut server: std.sys.IoChild, port: u16)
+    needs { http.Client, std.r#test.Asserts }
+    fails { http.ClientError, std.sys.IoError, std.json.Bad } {
+    for row in interactive_requests(mut server, port)? { assert row.method != "POST" }
+}
+
+priv struct DemoHost { driver: str, host: str, directory: str }
+
+priv fn demo_trial(app: InteractiveApp, browser: DemoHost, mode: str)
+    needs { std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.r#test.Asserts, http.Client }
+    fails { std.sys.IoError, std.json.Bad, std.os.Errno, std.NotFound, std.Malformed, http.ClientError,
+            http.InvalidHeader, vamp_browser.BrowserError, sql.Error } {
+    let home = std.r#test.TempDir.new_in("/tmp", "vamp-author")?
+    defer home.close_quiet()
+    let list_home = std.r#test.TempDir.new_in("/tmp", "vamp-index")?
+    defer list_home.close_quiet()
+    let detail_home = std.r#test.TempDir.new_in("/tmp", "vamp-story")?
+    defer detail_home.close_quiet()
+    let (writer, writer_origin) = start_webkit_driver(browser.driver, home.path(), browser.directory)?
+    defer writer.abort()
+    let author = webkit_session(mut writer, writer_origin, browser.host)?
+    defer { let _ = vamp_browser.webdriver("DELETE", author) ?? .Str("") }
+    let (first, list_origin) = start_webkit_driver(browser.driver, list_home.path(), browser.directory)?
+    defer first.abort()
+    let list = webkit_session(mut first, list_origin, browser.host)?
+    defer { let _ = vamp_browser.webdriver("DELETE", list) ?? .Str("") }
+    let (second, detail_origin) = start_webkit_driver(browser.driver, detail_home.path(), browser.directory)?
+    defer second.abort()
+    let detail = webkit_session(mut second, detail_origin, browser.host)?
+    defer { let _ = vamp_browser.webdriver("DELETE", detail) ?? .Str("") }
+
+    let start = std.sys.Clock.now()
+    let server = interactive_server(app, mode)?
+    defer server.abort()
+    let port = ready_port(mut server)?
+    let report = DemoReport { mode: mode.clone(), startup_ns: std.sys.Clock.now() - start }
+    let key = token(fetch(port, "/editor/posts/new", 200)?)?
+    assert submit(port, "/editor/posts", "token=$key&title=Winter&body=Morning")? == "/editor/posts/1/edit"
+    assert submit(port, "/editor/posts/1/publish", "token=$key")? == "/editor/posts/1/edit"
+    provide { sql.sqlite.Open(app.database, .{ busy_ms: 500 }) } {
+        let _ = sql"CREATE TABLE demo_updates (published INTEGER NOT NULL)".exec()?
+        let _ = sql"CREATE TRIGGER demo_writes AFTER UPDATE ON posts
+                    BEGIN INSERT INTO demo_updates VALUES (NEW.published); END".exec()?
+    }
+    report.html_bytes = fetch(port, "/posts", 200)?.len()
+    let assets = "${app.root}/public/assets"
+    let manifest = std.json.decode<PublishedAssets>(std.sys.Fs.read_text("$assets/manifest.json")?)?
+    report.css_bytes = std.sys.Fs.read("$assets/${manifest.entries[0].file}")?.len()
+    if mode != "plain" { report.wasm_bytes = std.sys.Fs.read("$assets/${app.module}")?.len() }
+    let tabs = DemoTabs { author: author.clone(), list: list.clone(), detail: detail.clone(),
+                          port, enhanced: mode != "plain", live: mode == "live" }
+    let phase = "start"
+    try {
+        demo_journey(tabs, mut server, mut report, mut phase)?
+    } catch {
+        vamp_browser.BrowserError.Unexpected(reason) => std.r#test.fail_msg("$mode at $phase ($reason)"),
+        vamp_browser.BrowserError.Request(reason) => std.r#test.fail_msg("$mode at $phase ($reason)"),
+        http.ClientError.Request { method: _, url: _, kind: _ } => std.r#test.fail_msg("$mode at $phase (HTTP request)"),
+        http.ClientError.Response { method: _, url: _, status, headers: _, body: _, kind: _ } =>
+            std.r#test.fail_msg("$mode at $phase (HTTP response $status)"),
+        _ => ?,
+    }
+    for tab in [author.clone(), list.clone(), detail.clone()] {
+        vamp_browser.navigate(tab, "$tab/url", "{\"url\":\"about:blank\"}")?
+    }
+    stop(mut server)?
+    provide { sql.sqlite.Open(app.database, .{ busy_ms: 500 }) } {
+        assert sql"SELECT COUNT(*) FROM demo_updates".scalar<i64>()? == 3
+        assert sql"SELECT SUM(published) FROM demo_updates".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM posts".scalar<i64>()? == 1
+        assert sql"SELECT title FROM posts WHERE id=1 AND published=0".scalar<str>()? == "Aurora"
+        assert sql"SELECT body FROM posts WHERE id=1".scalar<str>()? == "Café & snow"
+    }
+    std.sys.Stdio.eprintln(std.json.encode(report))
+}
+
+
+@timeout(ms: 2_400_000)
+test "a generated Journal makes identical writes with plain HTML, visits and live updates" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        if std.sys.Env.var("VAMP_TEST_WEBKIT") != .Some("1") || std.sys.Env.var("VAMP_TEST_WASM") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_WEBKIT=1 and VAMP_TEST_WASM=1 to compare the generated Journal in three modes")
+        }
+        let driver = std.sys.which("WebKitWebDriver", .BinaryOnly) ?? ""
+        if driver.is_empty() || std.sys.Env.var("DISPLAY") is .None {
+            std.r#test.fail_msg("the generated Journal requires WebKitWebDriver and a private display")
+        }
+        let temp = std.r#test.TempDir.new_in("/tmp", "vamp-interactive")?
+        defer temp.close_quiet()
+        let host = temp.join("vamp-webkit")?
+        let empty = temp.join("plain")?
+        let extension = temp.join("enhanced")?
+        std.sys.Fs.create_dir(empty)?
+        std.sys.Fs.create_dir(extension)?
+        let cli = temp.join("vamp")?
+        build_example("vamp.main", cli, "h11-cli", 900_000_000_000)?
+        let app = interactive_app(cli, temp.path())?
+        webkit_build("vamp_webkit_host.main", host, false, "h11-host")?
+        webkit_build("vamp_host_extension.main", "$extension/libvamp.so", true, "h11-host")?
+        for mode in ["plain", "visits", "live"] {
+            let directory = if mode == "plain" { empty.clone() } else { extension.clone() }
+            app.database = temp.join("$mode.db")?
+            demo_trial(app, .{ driver: driver.clone(), host: host.clone(), directory }, mode)?
+        }
+        let browser = DemoHost { driver, host, directory: extension }
+        interactive_recovery(app, browser)?
+        interactive_fallback(app, browser)?
+        if std.sys.Env.var("VAMP_TEST_SYSTEM") == .Some("1") {
+            let command = std.sys.command(cli)
+            command.cwd = app.root.clone()
+            command.args = ["test", "system", "--json"]
+            command.timeout_ns = 900_000_000_000
+            let result = std.sys.Process.run_status(command)?
+            std.r#test.assert_eq(result.stdout, result.status, .Code(0))
+            let output = std.json.decode<SystemOutput>(result.stdout)?
+            assert output.ok && output.data.system.restarts == 1
+            assert output.data.system.subscribers == 2 && output.data.system.slow_reader
+            std.sys.Stdio.eprintln(std.json.encode(output.data.system.pages))
+        }
+    }
+}

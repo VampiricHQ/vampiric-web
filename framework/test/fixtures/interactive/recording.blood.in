@@ -1,0 +1,17 @@
+            let catalog: Vec<vamp_web.TraceRoute> = []
+            for i in 0..table.routes.len() {
+                let route = table.routes[i].info
+                catalog.push(.{ id: (i + 1).to_u32(), pattern: route.pattern.clone(),
+                                operation: route.handler.clone(), source: route.origin.clone() })
+            }
+            let stream = if table.streams.is_empty() { 0u32 } else { table.streams[0].route }
+            let logs = std.sync.Channel.new<vamp_web.Completion>(128)
+            defer logs.release()
+            scope {
+                let writer = fork { vamp_server.write_logs_until(logs) }
+                defer std.tasks.Task.cancel(move writer)
+                defer logs.close()
+                provide { vamp_web.Instrumentation.Recording(logs, catalog), vamp_server.Observed(stream) } {
+                    vamp_server.serve_observed_workers(move server, signals, pool, .Some(limits))?
+                }
+            }

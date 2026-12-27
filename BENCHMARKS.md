@@ -122,6 +122,14 @@ See the [baseline](bench/http/held-writer-before.txt) and
 
 ## Browser page observations
 
+The [generated Journal comparison](bench/http/interactive-journal.md)
+tracks server CPU, page and module sizes, request counts and time to
+visible changes in three WebKitGTK modes. Two live readers picked up
+publication in 81.2 ms and withdrawal in 83.1 ms without a manual
+refresh in one local run. The plain HTML run with immediate scripted
+reloads took 69.2 ms and 63.9 ms respectively. Typing issued zero
+requests in every mode.
+
 Run [the generated Post journey](framework/test/browser/README.md#generated-app-system-checks)
 with `vamp test system --json` in the application. After form validation,
 restart and the publish and withdraw checks pass, the driver opens a fresh
