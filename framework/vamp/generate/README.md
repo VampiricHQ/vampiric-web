@@ -228,3 +228,41 @@ per 64 distinct IDs. An empty page skips the child query.
 Generate a resource for a reference, then wire its authorized creation to
 the editor explicitly. The ordinary scaffold cannot choose a parent policy.
 The generated tests demonstrate permitted, hidden and missing links.
+
+## Read-only JSON service
+
+Start with a generated resource, scaffold or model. A separate model and
+migration work when both have the same fields. For example, from an app root
+with an empty database, run
+
+```sh
+vamp generate migration CreatePosts title:str body:str staff_note:str published:bool=false
+vamp generate model Post
+vamp generate api Post --dry-run --json
+vamp generate api Post
+vamp routes --json
+vamp api schema
+vamp check
+vamp test test/posts_api_tests.blood
+vamp db prepare
+```
+
+The API generator reads the recorded model shape and creates
+`app/api/posts.blood` and `test/posts_api_tests.blood`. It registers two
+GET routes under `/api/v1/posts` and records ownership in
+`.vamp/generators/api-post.json`. A repeat preserves identical files and
+refuses edits. The model query still denies access by default. Change the
+reader policy only with a test and review the explicit `PublicPost` projection.
+The generated representation contains the ID and any required text fields
+named `title` and `body`. Other fields, references and storage defaults stay
+private. Extend the public type and its mapper together. Check `vamp api schema`
+before shipping. A model without a migration can generate and check the service.
+Add matching storage before querying it.
+
+The generated `PostsApi.Http.Client` uses the same service as the mounted
+handler. The test sends invalid and foreign requests through the app, and
+uses a typed loopback read when the migration is registered. Run
+`vamp context --route 'GET /api/v1/posts/42' --json` to locate the policy,
+handler and test. The resource is `Post` in API-only applications and
+`PostApi` in a full-stack application so the existing HTML reader can coexist.
+Use `vamp destroy api Post --dry-run` to inspect removal of the API alone.
