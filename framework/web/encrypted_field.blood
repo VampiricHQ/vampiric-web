@@ -1,0 +1,102 @@
+namespace vamp_web
+
+@derive(Copy, Eq)
+pub enum FieldError { Unavailable, Rejected, Invalid, Conflict }
+
+/// An application must supply authenticated encryption. No plaintext fallback.
+pub service FieldProtection default FieldProtection.Disabled {
+    fn current_version() -> u64 fails { FieldError }
+    fn seal(version: u64, context: str, value: [u8]) -> Vec<u8> fails { FieldError }
+    fn open(version: u64, context: str, sealed: [u8]) -> Vec<u8> fails { FieldError }
+}
+
+pub layer FieldProtection.Disabled: FieldProtection {
+    fn current_version() -> u64 fails { FieldError } { fail .Unavailable }
+    fn seal(_version: u64, _context: str, _value: [u8]) -> Vec<u8> fails { FieldError } { fail .Unavailable }
+    fn open(_version: u64, _context: str, _sealed: [u8]) -> Vec<u8> fails { FieldError } { fail .Unavailable }
+}
+
+/// Deliberately has no display, JSON, fixture or input derivation.
+pub struct EncryptedField {
+    priv key_version: u64,
+    priv contents: Vec<u8>,
+}
+
+/// Lengths make the authenticated context unambiguous even for composite IDs.
+priv fn field_context(identity: str, purpose: str, version: u64) -> str fails { FieldError } {
+    if version == 0 || identity.trim().is_empty() || purpose.trim().is_empty() ||
+       identity.len() > 512 || purpose.len() > 128 { fail .Invalid }
+    "vamp.field.1/$version/${identity.len()}/$identity/${purpose.len()}/$purpose"
+}
+
+pub fn EncryptedField.restore(version: u64, sealed: [u8]) -> EncryptedField fails { FieldError } {
+    if version == 0 || sealed.is_empty() || sealed.len() > 1_049_600 { fail .Invalid }
+    EncryptedField { key_version: version, contents: sealed.to_vec() }
+}
+
+pub fn EncryptedField.version(field: EncryptedField) -> u64 { field.key_version }
+pub fn EncryptedField.stored(field: EncryptedField) -> Vec<u8> { field.contents.clone() }
+pub fn EncryptedField.redacted(_field: EncryptedField) -> str { "[FILTERED]" }
+
+pub fn encrypt_field(identity: str, purpose: str, value: str) -> EncryptedField
+    needs { FieldProtection } fails { FieldError } {
+    if value.len() > 1_048_576 { fail .Invalid }
+    let version = FieldProtection.current_version()?
+    let context = field_context(identity, purpose, version)?
+    let bytes = FieldProtection.seal(version, context, value)?
+    EncryptedField.restore(version, bytes)?
+}
+
+pub fn EncryptedField.reveal(field: EncryptedField, identity: str, purpose: str) -> str
+    needs { FieldProtection } fails { FieldError } {
+    let context = field_context(identity, purpose, field.key_version)?
+    let value = FieldProtection.open(field.key_version, context, field.contents)?
+    if value.len() > 1_048_576 { fail .Rejected }
+    value.to_str() ?? fail .Rejected
+}
+
+
+
+/// The cursor orders work. The revision detects updates between selection and publication.
+pub struct PendingField {
+    pub cursor: i64,
+    pub revision: i64,
+    pub identity: str,
+    pub purpose: str,
+    pub value: str,
+}
+
+@derive(Copy, Eq)
+pub struct FieldProgress {
+    pub checkpoint: i64,
+    pub applied: u64,
+}
+
+/// Compare the persisted value inside the same transaction as the checkpoint update.
+pub fn PendingField.verify(row: PendingField, field: EncryptedField) needs { FieldProtection } fails { FieldError } {
+    if field.reveal(row.identity, row.purpose)? != row.value { fail .Rejected }
+}
+
+pub service FieldArchive {
+    fn checkpoint() -> i64 fails { FieldError }
+    fn pending(after: i64) -> Option<PendingField> fails { FieldError }
+    /// Compare revision and previous cursor, write only an empty destination, read it back,
+    /// call row.verify and advance the checkpoint in the same transaction or roll back.
+    fn commit(previous: i64, row: PendingField, field: EncryptedField) fails { FieldError }
+}
+
+pub fn protect_batch(limit: u64) -> FieldProgress needs { FieldProtection, FieldArchive } fails { FieldError } {
+    if limit == 0 || limit > 100 { fail .Invalid }
+    let progress = FieldProgress { checkpoint: FieldArchive.checkpoint()?, applied: 0 }
+    if progress.checkpoint < 0 { fail .Invalid }
+    for _ in 0..limit {
+        let .Some(row) = FieldArchive.pending(progress.checkpoint)? else { break }
+        if row.cursor <= progress.checkpoint || row.revision < 0 { fail .Conflict }
+        let field = encrypt_field(row.identity, row.purpose, row.value)?
+        row.verify(field)?
+        FieldArchive.commit(progress.checkpoint, row, field)?
+        progress.checkpoint = row.cursor
+        progress.applied += 1
+    }
+    progress
+}
