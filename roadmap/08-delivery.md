@@ -103,6 +103,8 @@ Use a disposable app built by the local `vamp`. Paths start at the repo root unl
 
 ## P07 Mount an isolated engine
 
+**In progress** · [Mount contracts](../framework/web/engine_tests.blood) verify that route helpers, typed parameters and API schema paths move together. The host rejects name and route collisions. The generator and isolated host exercise remain open.
+
 **Requires** P03 W03 W04 W01
 
 **Files** `framework/web/{engine,engine_tests}.blood`, `framework/vamp/generate/engine.blood`, `framework/vamp/templates/engine/`, app-relative `config/routes.blood`

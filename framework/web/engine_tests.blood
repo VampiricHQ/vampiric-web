@@ -1,0 +1,49 @@
+namespace vamp_web
+
+priv fn reports_mount() -> EngineMount {
+    EngineMount { prefix: "/reports", scope: "reports_engine" }
+}
+
+test "changing only the mount relocates the page, API schema and typed paths while preserving helper names" {
+    let mount = reports_mount()
+    let home = named_route(2, .{ method: "GET", pattern: "/", name: "index", handler: "render_reports", origin: "app/engines/reports/routes.blood" })
+    let detail = named_route(3, .{ method: "GET", pattern: "/api/v1/items/{id}", name: "detail", handler: "show", origin: home.info.origin.clone() })
+    let schema = ApiSchema { endpoints: [.{ method: "GET", path: detail.info.pattern.clone(), operation: "detail",
+        params: [], status: 200, response: "Item", fields: [.{ name: "id", kind: "integer" }] }] }
+    let host = named_route(1, .{ method: "GET", pattern: "/library", name: "index", handler: "host", origin: "host" })
+    for prefix in ["/reports", "/internal/weekly"] {
+        mount.prefix = prefix.clone()
+        let mounted = mount.routes([host.clone()], [home.clone(), detail.clone()])?
+        assert mounted.len() == 3 && mounted[0] == host
+        assert mounted[1].info.name == "reports_engine_index" && mounted[1].path([])? == prefix
+        assert mounted[2].path([.Id(4)])? == "$prefix/api/v1/items/4"
+        let api = mount.api(schema)?
+        assert api.endpoints[0].path == mounted[2].info.pattern
+        assert api.endpoints[0].operation == "reports_engine_detail"
+        assert schema.endpoints[0].path == "/api/v1/items/{id}"
+    }
+}
+
+test "invalid prefixes, helper aliases, repeated mounts and ambiguous paths fail before routing" {
+    let mount = reports_mount()
+    let page = named_route(2, .{ method: "GET", pattern: "/", name: "index", handler: "show", origin: "engine" })
+    for bad in ["/", "//reports", "/trailing/", "/../x", "/{id}", "/a%2fb", "/a?b=1", "https://example.test", "/a#frag", "/UP"] {
+        mount.prefix = bad.clone()
+        assert (try mount.routes([], [page.clone()])) is .Err(_)
+    }
+    mount = reports_mount()
+    for bad in ["", "bad/name", "1bad", "bad__helper"] {
+        mount.scope = bad.clone()
+        assert (try mount.routes([], [page.clone()])) is .Err(_)
+    }
+    mount = reports_mount()
+    let host = named_route(1, .{ method: "GET", pattern: "/reports", name: "index", handler: "host", origin: "host" })
+    assert (try mount.routes([host.clone()], [page.clone()])) is .Err(_)
+    host.info.pattern = "/other"
+    host.info.name = "reports_engine_index"
+    assert (try mount.routes([host.clone()], [page.clone()])) is .Err(_)
+    let once = mount.routes([], [page.clone()])?
+    assert (try mount.routes(once, [page.clone()])) is .Err(_)
+    page.info.pattern = "/../private"
+    assert (try mount.routes([], [page.clone()])) is .Err(_)
+}

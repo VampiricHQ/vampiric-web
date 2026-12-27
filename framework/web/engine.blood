@@ -1,0 +1,74 @@
+namespace vamp_web
+
+/// An engine has a stable helper scope independent of its installation path.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct EngineMount {
+    pub prefix: str
+    pub scope: str
+}
+
+priv fn engine_word(value: str) -> bool {
+    if value.is_empty() || value.len() > 96 || value.ends_with("_") || value.contains("__") { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b >= 'a' && b <= 'z' { continue }
+        if i == 0 || (b != '_' && !std.text.is_ascii_digit(b)) { return false }
+    }
+    true
+}
+
+priv fn engine_path(path: str, local: bool) -> bool {
+    if path == "/" { return local }
+    if path.len() > 512 { return false }
+    let tail = path.strip_prefix("/") ?? return false
+    for segment in tail.split("/") {
+        if local && parameter(segment) && engine_word(segment[1..segment.len()-1]) { continue }
+        if !engine_word(segment) { return false }
+    }
+    true
+}
+
+pub fn EngineMount.valid(mount: EngineMount) -> bool {
+    engine_word(mount.scope) && engine_path(mount.prefix, false)
+}
+
+pub fn EngineMount.path(mount: EngineMount, relative: str) -> str fails { InvalidPath } {
+    if !mount.valid() || !engine_path(relative, true) { fail InvalidPath {} }
+    if relative == "/" { mount.prefix.clone() } else { "${mount.prefix}$relative" }
+}
+
+pub fn EngineMount.routes(mount: EngineMount, host: [NamedRoute], local: [NamedRoute])
+    -> Vec<NamedRoute> fails { RouteIssue } {
+    let invalid = RouteIssue { first: mount.scope.clone(), second: mount.prefix.clone(), reason: "invalid engine route", index: host.len() }
+    if !mount.valid() || local.is_empty() { fail invalid }
+    let combined = host.to_vec()
+    for route in local {
+        if !engine_word(route.info.name) { fail invalid }
+        let entry = route.clone()
+        entry.info.pattern = mount.path(route.info.pattern) ?? fail invalid
+        entry.info.name = "${mount.scope}_${route.info.name}"
+        combined.push(entry)
+    }
+    validate_routes(combined)?
+    combined
+}
+
+/// Keep the endpoint order, parameter locations and wire types of the service.
+pub fn EngineMount.api(mount: EngineMount, contract: ApiSchema) -> ApiSchema fails { UnsupportedApi } {
+    if !mount.valid() || contract.version != 1 || contract.endpoints.is_empty() { fail UnsupportedApi {} }
+    let result = ApiSchema {}
+    for endpoint in contract.endpoints {
+        if !engine_word(endpoint.operation) || !endpoint.path.starts_with("/api/v1/") { fail UnsupportedApi {} }
+        let mounted = endpoint.clone()
+        mounted.path = mount.path(endpoint.path) ?? fail UnsupportedApi {}
+        mounted.operation = "${mount.scope}_${endpoint.operation}"
+        for prior in result.endpoints {
+            if prior.operation == mounted.operation || (prior.path == mounted.path && prior.method == mounted.method) {
+                fail UnsupportedApi {}
+            }
+        }
+        result.endpoints.push(mounted)
+    }
+    result
+}
