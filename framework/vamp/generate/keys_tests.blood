@@ -74,3 +74,20 @@ test "composite foreign keys require the entire ordered parent prefix, validated
         assert !association_plan(args, true).body.ok
     }
 }
+
+test "scaffold reader and editor use full key segments and never accept them as form fields" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        let args: Vec<str> = ["Membership", "tenant_id:i64", "user_id:i64", "title:str", "--key", "tenant_id,user_id"]
+        let result = association_plan(args, false, "scaffold")
+        std.r#test.assert_eq(render(result), result.body.ok, true)
+        let routes = std.sys.Fs.read_text("/project/config/routes/memberships.blood")?
+        assert routes.contains("/memberships/{tenant_id}/{user_id}") && !routes.contains("/{id}")
+        let controller = std.sys.Fs.read_text("/project/app/controllers/memberships.blood")?
+        assert routes.contains("parse_membership_key(") && controller.contains("memberships_parse(req)") && !controller.contains("input.tenant_id")
+        let view = std.sys.Fs.read_text("/project/app/views/memberships.blood")?
+        assert !view.contains("form_control(\"tenant_id\"") && !view.contains("form_control(\"user_id\"")
+        assert view.contains("form_control(\"title\"") && view.contains("membership_path(key)")
+        assert association_plan(args, false, "scaffold").body.ok
+    }
+}

@@ -247,6 +247,22 @@ run `blood run tools/templates/main.blood` from the repository root. Add
 `-- --check` to detect a stale bundle. The packer takes both stylesheets
 from the journal so generated applications work without an asset build.
 
+## Generate a resource with a composite key
+
+```sh
+vamp generate resource Membership tenant_id:i64 user_id:i64 --key tenant_id,user_id
+vamp generate resource Assignment tenant_id:i64 user_id:i64 job_id:i64 title:str --key tenant_id,user_id,job_id --parent membership
+vamp generate scaffold Enrollment tenant_id:i64 user_id:i64 title:str --key tenant_id,user_id
+vamp db migrate
+vamp test
+```
+
+`--key` takes two to four distinct required `i64` fields in identity order. The generated model replaces the synthetic ID with a typed key and a primary key over all parts. Only positive decimal values are accepted. Pass the entire key and an explicit access predicate to scoped model operations. Public readers deny access until you change the policy. A linked resource requires the registered parent's complete key as its ordered prefix. Its generated joins check both scopes and its migration declares one multi-column foreign key.
+
+An Enrollment at `/enrollments/4/7` has the same identity in its links, fixture, `/editor/enrollments/4/7/new` and `/editor/enrollments/4/7/edit`. The local editor reads identity only from the path and rejects identity fields in the body. Its fixed local access policy is for development. Restrict both creation and existing-row access to the authorized tenant before exposing any editor elsewhere.
+
+Composite support is limited to generated resources and standalone HTML scaffolds. Keep `--parent` on a resource, use one immediate parent and avoid ordinary references, generated tasks, API or field generators on this model. With no `--key`, the existing single-ID convention applies.
+
 ## Reverse a generation
 
 Use `vamp destroy scaffold Post --dry-run --json` in an app before applying the same command without `--dry-run`. The CLI reconstructs the original generator output from its receipt, checks ownership and refuses changed files or shared registrations. It checks the remaining app in a temporary workspace before making any deletion. Only the newest migration can be removed and only while pending in the default development database. A preview leaves that database check for apply time. No rollback or SQL deletion occurs.
