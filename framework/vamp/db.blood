@@ -8,10 +8,10 @@ priv struct DatabaseOptions {
     db: Option<str> = .None
 }
 
-priv struct DatabaseRequest { name: str, options: DatabaseOptions }
+priv struct DatabaseRequest { name: str, options: DatabaseOptions, rollback: Option<u64> = .None, preview: bool = false }
 
 priv fn database_commands() -> Vec<Command> {
-    let entries: Vec<Command> = []
+    let entries: Vec<Command> = [rollback_command()]
     for verb in ["create", "status", "migrate", "prepare", "seed", "verify", "schema dump", "schema load"] {
         let description = match verb {
             "create" => "Create a database if absent.",
@@ -85,6 +85,7 @@ priv fn run_database(request: DatabaseRequest) -> Reply needs { std.sys.Env, std
         if std.sys.Fs.resolve(path)? != path {
             fail Diagnostic { code: "VAMP_DATABASE_PATH", message: "Use a direct database path without symbolic links." }
         }
+        if request.rollback is .Some(version) { return execute_rollback(app, path, version, request.preview)? }
         let build = build_app(app)?
         if !build.body.ok {
             build.body.command = name.clone()
