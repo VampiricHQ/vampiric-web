@@ -1,0 +1,97 @@
+namespace vamp_report
+
+priv const STARTER: str = "4ff852e8123bdfc3f1c08018b017695c576762cd"
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+priv struct Usage { input: u64, output: u64, cached: u64 }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Trial {
+    starter: str
+    model: str
+    machine: str
+    effort: str
+    budget: u64
+    timeout_ms: u64
+    runs: u64
+    passed: u64
+    failed: u64
+    attempts: u64
+    elapsed_ms: u64
+    usage: Option<Usage>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Review {
+    revision: str
+    brief: str
+    ordinary: Option<Trial> = .None
+    focused: Option<Trial> = .None
+}
+
+@derive(Show, Copy)
+priv struct Rejected {}
+
+priv fn escaped(value: str) -> str {
+    value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+priv fn label(value: str) -> bool {
+    if value.is_empty() || value.len() > 80 { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '.' && c != '-' && c != '_' { return false }
+    }
+    !value.contains("..")
+}
+
+priv fn validate(input: Review) fails { Rejected } {
+    if input.revision != STARTER || input.brief.trim().is_empty() || input.brief.len() > 800 { fail Rejected {} }
+    for item in [input.ordinary.clone(), input.focused.clone()] {
+        let row = item ?? continue
+        if !label(row.model) || !label(row.machine) || !label(row.effort) ||
+            row.runs == 0 || row.runs > 10000 || row.passed > row.runs || row.failed != row.runs - row.passed ||
+            row.attempts < row.runs || row.timeout_ms == 0 || row.budget == 0 { fail Rejected {} }
+    }
+}
+
+priv fn reviewed(raw: str) -> Review fails { Rejected } {
+    if raw.len() > 8192 { fail Rejected {} }
+    let input = std.json.decode<Review>(raw) ?? fail Rejected {}
+    validate(input)?
+    input
+}
+
+priv fn comparable(a: Trial, b: Trial) -> bool {
+    a.starter == STARTER && b.starter == STARTER && a.machine == b.machine && a.model == b.model &&
+        a.effort == b.effort && a.runs == b.runs && a.timeout_ms == b.timeout_ms && a.budget == b.budget
+}
+
+priv fn measure(title: str, run: Trial) -> str {
+    let usage = if run.usage is .Some(u) {
+        "<dt>Input tokens</dt><dd>${u.input}</dd><dt>Output</dt><dd>${u.output}</dd><dt>Cached</dt><dd>${u.cached}</dd>"
+    } else { "<dt>Token usage</dt><dd>Unknown</dd>" }
+    "<article><h3>$title</h3><dl><dt>Accepted</dt><dd>${run.passed} of ${run.runs}</dd><dt>Failed</dt><dd>${run.failed}</dd><dt>Attempts</dt><dd>${run.attempts}</dd><dt>Time in ms</dt><dd>${run.elapsed_ms}</dd>$usage</dl></article>"
+}
+
+priv fn comparison(input: Review) -> str {
+    if input.ordinary is .Some(a) && input.focused is .Some(b) && comparable(a, b) {
+        let setup = "${escaped(a.model)} · ${escaped(a.machine)} · ${escaped(a.effort)} · ${a.budget} tokens · ${a.timeout_ms} ms per trial"
+        return "<h2>Matched runs</h2><p>$setup</p><div class=\"pair\">${measure("Ordinary", a)}${measure("Focused", b)}</div>"
+    }
+    "<h2>Try both workflows</h2><p>Exercise only. No matched agent runs are available. Start twice from the same revision, once with repository search and once with focused context. Verify both repairs against the same reader assertions.</p>"
+}
+
+priv fn export_page(input: Review) -> str fails { Rejected } {
+    validate(input)?
+    let page = head()
+    page.push(walkthrough())
+    page.push("<section id=\"brief\"><h2>Copy the brief</h2><blockquote>${escaped(input.brief)}</blockquote></section>")
+    page.push("<section id=\"method\">${comparison(input)}${method()}</section>")
+    page.push(reproduction())
+    page.push("</main></body></html>")
+    page
+}

@@ -1,0 +1,62 @@
+namespace vamp_report
+
+priv fn measured() -> Trial {
+    Trial { starter: STARTER, model: "offline-fixture", machine: "test-host", effort: "fixed", budget: 10000,
+        timeout_ms: 65000, runs: 2, passed: 1, failed: 1, attempts: 3, elapsed_ms: 54000,
+        usage: .Some(Usage { input: 140, output: 40, cached: 13 }) }
+}
+
+test "missing evidence stays an exercise with no invented run or external script" {
+    let page = export_page(Review { revision: STARTER, brief: "Fix <p> & stay safe" })?
+    assert page.contains("Watch an agent fix a draft leak") && page.contains("Exercise")
+    assert page.contains("Fix &lt;p&gt; &amp; stay safe") && !page.contains("<script")
+    assert !page.contains("offline-fixture") && !page.contains("140")
+    assert page.contains("visible_posts(.Some(id))") && page.contains("11:59:59")
+    for key in ["brief", "method", "replay"] {
+        assert page.contains("id=\"$key\"") && page.contains("href=\"#$key\"")
+    }
+}
+
+test "review input rejects private or extra fields and never interpolates provider text as markup" {
+    let raw = r#"{"revision":"a","brief":"public","transcript":"secret-sentinel"}"#
+    assert (try reviewed(raw)) is .Err(_)
+    let pair = Review { revision: STARTER, brief: "test", ordinary: .Some(measured()), focused: .Some(measured()) }
+    let bad = std.json.encode(pair).replace("offline-fixture", "<svg onload=alert(1)>")
+    assert (try reviewed(bad)) is .Err(_)
+    assert (try reviewed(std.json.encode(pair).replace("test-host", "../private"))) is .Err(_)
+}
+
+test "only controlled repetitions expose totals, failures and unknown token categories" {
+    let a = measured()
+    let b = measured()
+    b.usage = .None
+    b.passed = 0
+    b.failed = 2
+    let sample = Review { revision: STARTER, brief: "test", ordinary: .Some(a.clone()), focused: .Some(b.clone()) }
+    let page = export_page(sample)?
+    for count in ["140", "40", "13", "54000", "1 of 2", "0 of 2", "Unknown", "offline-fixture"] {
+        assert page.contains(count)
+    }
+    b.starter = "other"
+    sample.focused = .Some(b.clone())
+    assert !export_page(sample)?.contains("offline-fixture")
+    b.starter = a.starter
+    b.effort = "different"
+    sample.focused = .Some(b)
+    assert !export_page(sample)?.contains("offline-fixture")
+    sample.focused = .None
+    assert !export_page(sample)?.contains("offline-fixture")
+}
+
+test "the public exercise pins the starter and includes separate evaluator setup" {
+    let input = Review { revision: STARTER, brief: "Public draft task" }
+    let page = export_page(input)?
+    assert page.contains("git archive $STARTER framework")
+    assert page.contains("framework/test/cases/agents") && page.contains("cd replay/framework")
+    let raw = std.json.encode(input)
+    let extra = raw.replace("\"revision\":", "\"transcript\":\"secret-sentinel\",\"revision\":")
+    assert extra != raw && (try reviewed(extra)) is .Err(_)
+    let pair = Review { revision: STARTER, brief: "run", ordinary: .Some(measured()), focused: .Some(measured()) }
+    let nested = std.json.encode(pair).replace("\"runs\":", "\"notes\":\"secret-sentinel\",\"runs\":")
+    assert (try reviewed(nested)) is .Err(_)
+}
