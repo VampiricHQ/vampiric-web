@@ -116,3 +116,6 @@ while the detail window stayed open. The reader cleared the detail, rejected
 late data in the focused test and returned an empty list and 404 on a fresh
 read. HTTP requests to the HTML routes agreed at all three stages. Browser
 rendering and other desktop operating systems require separate verification.
+
+See the [experimental mobile adapters](MOBILE.md) for shared lifecycle tests
+and the outstanding platform launch requirements.

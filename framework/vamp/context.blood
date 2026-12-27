@@ -144,10 +144,15 @@ priv fn reader_context(root: str, plural: str, record: str, mut stamp: str) -> s
     let reader = context_source(root, "shared/reader.blood") ?? return ""
     if !dto.contains("pub struct Public$record {") || !reader.contains("Vec<Public$record>") ||
         !rule.contains("pub fn displayable(") { return "" }
-    let view = "clients/desktop/view.blood"
-    let ui = context_source(root, view) ?? return ""
-    for source in [dto, rule, reader, ui] { stamp.push(std.enc.hex_str(std.crypto.sha256(source))) }
-    "$types · shared/public.blood · $view"
+    let summary = "$types · shared/public.blood"
+    for source in [dto, rule, reader] { stamp.push(std.enc.hex_str(std.crypto.sha256(source))) }
+    for os in ["desktop", "mobile", "ios", "android"] {
+        let view = "clients/$os/view.blood"
+        let ui = context_source(root, view) ?? continue
+        stamp.push(std.enc.hex_str(std.crypto.sha256("$view\n$ui")))
+        summary.push(" · $view")
+    }
+    summary
 }
 
 priv fn detailed_context(app: Project, req: InspectRequest, index: vamp_web.Metadata, proof: SourceProof)

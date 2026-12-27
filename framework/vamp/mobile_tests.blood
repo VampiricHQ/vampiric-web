@@ -1,0 +1,70 @@
+namespace vamp
+
+test "pinned mobile adapters report packaging separately from an available compiler" {
+    let ios = mobile_adapter("ios") ?? fail std.NotFound {}
+    let android = mobile_adapter("android") ?? fail std.NotFound {}
+    let expo = mobile_adapter("blood-native") ?? fail std.NotFound {}
+    assert ios.compiler == "0.0.24" && ios.deps == ["ui"] && ios.host.contains("BloodViewController")
+    assert ios.output == "staticlib" && ios.files.contains("clients/ios/view.blood")
+    assert android.compiler == ios.compiler && android.deps.contains("ui.android")
+    assert android.host.contains("NativeActivity") && android.output == "cdylib"
+    assert android.files.contains("clients/android/view.blood")
+    assert !ios.packaged && !android.packaged && !expo.packaged
+    assert expo.compiler == "0.0.23" && expo.runtime.contains("Node") && expo.runtime.contains("Expo")
+    assert !expo.blood_only && expo.files.is_empty()
+    assert mobile_adapter("unknown") is .None
+    let ready = linux_tools()
+    ready.ndk = true
+    let probe = target_readiness(target_fixture("android-arm64")?, ready)
+    assert probe.state == "unchecked" && probe.reason.contains("NativeActivity")
+    assert probe.reason.contains("unverified")
+}
+
+priv fn mobile_preview(preview: bool) -> Reply needs { std.sys.Fs } {
+    execute_generation("/project", generators(), .{ name: "generate mobile", args: ["Post"], dry_run: preview })
+}
+
+test "experimental mobile surfaces require an existing public reader and never overwrite edits" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        for file in bundled_app("blog") {
+            if file.path == "workspace.blood" || file.path == "package.blood" || file.path.starts_with("shared/") {
+                std.sys.Fs.make_dir_all(std.path.parent("/project/${file.path}") ?? "/project")?
+                std.sys.write_text("/project/${file.path}", file.content)?
+            }
+        }
+        assert !mobile_preview(true).body.ok
+        assert execute_generation("/project", generators(), .{
+            name: "generate scaffold", args: ["Post", "title:str", "body:str", "staff_note:str"], dry_run: false,
+        }).body.ok
+        assert generate_post_api(false).body.ok
+        assert !mobile_preview(true).body.ok
+        assert desktop_plan(false).body.ok
+        let manifest = "/project/workspace.blood"
+        let pinned = std.sys.Fs.read_text(manifest)?
+        std.sys.write_text(manifest, pinned.replace("0.0.24", "0.0.23"))?
+        assert !mobile_preview(true).body.ok
+        std.sys.write_text(manifest, pinned)?
+        let plan = mobile_preview(true)
+        std.r#test.assert_eq(render(plan), plan.body.ok, true)
+        assert !std.sys.Fs.exists("/project/clients/mobile/package.blood")?
+        let applied = mobile_preview(false)
+        assert plan.body.data.changes == applied.body.data.changes && applied.body.ok
+        assert applied.body.data.summary.contains("Experimental") && applied.body.data.summary.contains("unverified")
+        for system in ["ios", "android"] {
+            let adapter = mobile_adapter(system) ?? fail std.NotFound {}
+            for file in adapter.files {
+                let source = std.sys.Fs.read_text("/project/$file")?
+                assert !source.contains("staff_note") && !source.contains("sql.") && !source.contains("app/models")
+                assert !source.contains("vamp_server") && !source.contains("credentials")
+            }
+            let source = std.sys.Fs.read_text("/project/clients/$system/view.blood")?
+            assert source.contains("ui.$system.Surface") && source.contains("vamp_mobile")
+        }
+        let _ = registered_batch("/project", "blog", .{ kind: "mobile", record: "Post" })?
+        assert mobile_preview(false).body.ok
+        std.sys.write_text("/project/clients/ios/view.blood", "custom")?
+        assert !mobile_preview(false).body.ok
+        assert std.sys.Fs.read_text("/project/clients/ios/view.blood")? == "custom"
+    }
+}

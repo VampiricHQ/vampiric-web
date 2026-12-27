@@ -1,0 +1,46 @@
+namespace vamp_mobile
+
+@derive(Copy, Eq)
+pub enum Tap { Open(i64), All, Retry }
+
+pub fn draw(state: vamp_public.Mobile, mut view: ui.View<Tap>) {
+    if !state.active { return }
+    let colors = ui.Theme.dark()
+    let card = view.style(ui.Style { bg: .Some(colors.bg), pad: ui.Insets.all(20.0) })
+    let text = view.style(ui.Style { color: .Some(colors.text) })
+    view.col("screen", ui.Box { h: .Fill, gap: 16.0, style: card }) { mut view =>
+        view.row("toolbar", ui.Box { gap: 12.0 }) { mut view =>
+            view.button("all", "All __PLURAL__", .All)
+            view.button("refresh", if state.reader.phase == .Retry { "Retry" } else { "Refresh" }, .Retry)
+        }
+        view.scroll("records", ui.Box { h: .Fill, gap: 10.0 }) { mut view =>
+            match state.reader.phase {
+                .Loading => view.text("pending", "Loading…", text),
+                .Empty => view.text("empty", "No public __PLURAL__ yet.", text),
+                .Missing => view.text("missing", "No such __NAME__.", text),
+                .Withdrawn => view.text("withdrawn", "This __NAME__ is no longer available.", text),
+                .Retry => view.text("offline", "The reader is unavailable.", text),
+                .List => {
+                    for row in state.reader.rows {
+                        view.button_box("record_${row.id}", row.title, .Fill, .Fixed(48.0), text, .Open(row.id))
+                    }
+                },
+                .Detail => {
+                    view.text("title", state.reader.rows[0].title, text)
+                    view.text("body", state.reader.rows[0].body, text)
+                },
+                .Closed => (),
+            }
+        }
+    }
+}
+
+pub fn on(mut state: vamp_public.Mobile, move tap: Tap, move commands: ui.Cmds<Tap>) -> ui.Cmds<Tap> {
+    let id: Option<i64> = match tap {
+        .All => .None,
+        .Open(n) => .Some(n),
+        .Retry => state.reader.target,
+    }
+    let _ = state.open(id)
+    move commands
+}

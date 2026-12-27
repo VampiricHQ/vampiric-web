@@ -1,0 +1,19 @@
+namespace vamp___SYSTEM__
+
+test "__SYSTEM__ surface hands network work to the host and ignores replies after suspension" {
+    let screen = Screen.new()
+    let first = screen.resume() ?? fail std.NotFound {}
+    let list = "[{\"id\":1,\"title\":\"First\",\"body\":\"Visible\"}]"
+    screen.accept(first.ticket, 200, list)
+    assert screen.client.reader.phase == .List && screen.client.reader.rows.len() == 1
+    let _ = screen.input(.{ kind: ui.engine.EV_BLUR, mods: 0, a: 0, b: 0, t_ns: 0 })
+    screen.background()
+    screen.accept(first.ticket, 200, list)
+    assert screen.client.reader.rows.is_empty()
+    let next = screen.resume() ?? fail std.NotFound {}
+    assert next.ticket != first.ticket && screen.client.reader.phase == .Loading
+    screen.accept(next.ticket, 200, "[]")
+    assert screen.client.reader.phase == .Empty && screen.client.reader.rows.is_empty()
+    screen.sign_out()
+    assert screen.resume() is .None && screen.client.reader.phase == .Closed
+}

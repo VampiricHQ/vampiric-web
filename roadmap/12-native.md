@@ -74,6 +74,8 @@ and an empty tool search path. Physical arm64 hardware remains unverified.
 
 ## N04 Prove one mobile reader on both platforms
 
+**In progress** · [The adapter comparison](../framework/vamp/MOBILE.md) records the platform dependencies and the Blood Native pin mismatch. The [host exercise](../framework/test/mobile_reader_tests.blood) generated the iOS and Android views, ran the shared lifecycle tests and kept the combined context below 2 KiB. Both platforms still need their own packaged development build and device walkthrough. This Linux run supplied neither.
+
 **Requires** N03 A02
 
 **Files** `framework/vamp/{targets,mobile,mobile_tests}.blood`, `framework/vamp/templates/client/`, `framework/test/mobile_reader_tests.blood`, generated `clients/{ios,android}/`
