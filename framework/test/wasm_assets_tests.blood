@@ -1,0 +1,152 @@
+namespace vamp_test
+
+@derive(std.Json, Eq)
+priv struct PublishedAsset { logical: str, file: str }
+@derive(std.Json)
+priv struct PublishedAssets { version: u8, entries: Vec<PublishedAsset>, expired: Vec<PublishedAsset> }
+
+priv fn portable_app(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for member in ["client", "journal_rules"] {
+        copy_workspace_sources(member, "$root/$member")?
+    }
+    std.sys.write_text("$root/workspace.blood", """
+        Workspace {
+            members: ["app", "client", "journal_rules"]
+            toolchain: "0.0.24"
+        }
+        """)?
+    std.sys.Fs.make_dir_all("$root/app/public/assets")?
+    std.sys.write_text("$root/app/package.blood", """
+        Package {
+            name: "app"
+            entry: "app.main"
+        }
+        """)?
+    // This function exists in the enclosing workspace, outside the isolated client.
+    std.sys.write_text("$root/app/main.blood", """
+        namespace app
+        pub fn main() {}
+        pub fn private_compiler_sentinel() -> u32 { 1 }
+        """)?
+    std.sys.write_text("$root/app/public/assets/vamp.css", ".btn{}")?
+}
+
+priv fn published_module(folder: str, manifest: PublishedAssets, css: PublishedAsset) -> PublishedAsset
+    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    assert manifest.version == 1 && manifest.entries.len() == 2
+    assert manifest.entries[0] == css
+    let module = manifest.entries[1]
+    assert module.logical == "vamp.wasm"
+    let path = "$folder/${module.file}"
+    let bytes = std.sys.Fs.read(path)?
+    assert module.file == "vamp-${std.enc.hex_str(std.crypto.sha256(bytes))}.wasm"
+    assert wasm_invoke(path, "vamp_client_abi_v1", [])? == "1"
+    module.clone()
+}
+
+@timeout(ms: 1_200_000)
+test "assets build opts into isolated Wasm and retains the last good manifest until clean" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        if std.sys.Env.var("VAMP_TEST_WASM") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_WASM=1 to publish and execute a client through vamp")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "wasm-assets-cli")?
+        let root = temp.path()
+        portable_app(root)?
+        let app = "$root/app"
+        let folder = "$app/public/assets"
+        let path = "$folder/manifest.json"
+        let stage = "$folder/.vamp-stage"
+        let wasm: Vec<str> = ["assets", "build", "--wasm", "--json"]
+        let no_linker = std.sys.command(bin)
+        no_linker.cwd = app.clone()
+        no_linker.timeout_ns = 90_000_000_000
+        let env: Vec<str> = ["BLOOD_WASM_LD=$root/missing-private-linker"]
+        for name in ["PATH", "HOME", "TMPDIR", "BLOOD_HOME", "XDG_CACHE_HOME", "LD_LIBRARY_PATH", "BLOOD_CC"] {
+            if std.sys.Env.var(name) is .Some(value) { env.push("$name=$value") }
+        }
+        no_linker.env = .Some(env)
+        no_linker.args = ["assets", "build", "--json"]
+        let plain = std.sys.Process.run_status(no_linker)?
+        std.r#test.assert_eq(plain.stdout, plain.status, .Code(0))
+        let before = std.sys.Fs.read_text(path)?
+        let initial = std.json.decode<PublishedAssets>(before)?
+        assert initial.entries.len() == 1 && initial.expired.is_empty()
+        let css = initial.entries[0]
+        assert css.logical == "vamp.css" && std.sys.Fs.read_text("$folder/${css.file}")? == ".btn{}"
+        no_linker.args = wasm.clone()
+        let missing = std.sys.Process.run_status(no_linker)?
+        std.r#test.assert_eq(missing.stdout, missing.status, .Code(1))
+        assert missing.stdout.contains("VAMP_WASM_LINKER") && !missing.stdout.contains("missing-private-linker")
+        assert missing.stderr.is_empty() && std.sys.Fs.read_text(path)? == before
+
+        let _ = scaffold_ok(bin, app, wasm)?
+        let first = std.sys.Fs.read_text(path)?
+        let one = published_module(folder, std.json.decode<PublishedAssets>(first)?, css)?
+        let _ = scaffold_ok(bin, app, wasm)?
+        assert std.sys.Fs.read_text(path)? == first
+        let rule = "$root/journal_rules/title.blood"
+        let source = std.sys.Fs.read_text(rule)?
+        let altered = source.replace("title.trim().is_empty()", "title.is_empty()")
+        assert altered != source
+        std.sys.write_text(rule, altered)?
+        let _ = scaffold_ok(bin, app, wasm)?
+        let current = std.sys.Fs.read_text(path)?
+        let next = std.json.decode<PublishedAssets>(current)?
+        let two = published_module(folder, next, css)?
+        assert one.file != two.file && next.expired == [one.clone()]
+        let active = std.sys.Fs.read("$folder/${two.file}")?
+
+        let client = "$root/client/main.blood"
+        let valid = std.sys.Fs.read_text(client)?
+        let forbidden = valid.replace("main() -> u32 { 1 }", "main() -> u32 { app.private_compiler_sentinel() }")
+        assert forbidden != valid
+        std.sys.write_text(client, forbidden)?
+        let rejected = app_invoke(bin, app, wasm)?
+        std.r#test.assert_eq(rejected.stdout, rejected.status, .Code(1))
+        assert !std.json.decode<CliResponse>(rejected.stdout)?.ok && rejected.stderr.is_empty()
+        for private in ["private_compiler_sentinel", "unbound_name", "[load]", root.clone()] {
+            assert !rejected.stdout.contains(private)
+        }
+        assert std.sys.Fs.read_text(path)? == current && !std.sys.Fs.exists(stage)?
+        // The export is still named correctly and the module links. A scalar
+        // cannot be substituted for the borrowed byte slice at this boundary.
+        let wrong = valid.replace("pub fn title_utf8(data: [u8]) -> u32 {",
+            "pub fn title_utf8(value: u32) -> u32 { value }\npriv fn title_impl(data: [u8]) -> u32 {")
+        assert wrong != valid
+        std.sys.write_text(client, wrong)?
+        let mismatch = app_invoke(bin, app, wasm)?
+        std.r#test.assert_eq(mismatch.stdout, mismatch.status, .Code(1))
+        std.r#test.assert_eq(mismatch.stdout, mismatch.stdout.contains("VAMP_WASM_ABI"), true)
+        assert std.sys.Fs.read_text(path)? == current && !std.sys.Fs.exists(stage)?
+        std.sys.write_text(client, valid)?
+        let package = "$root/client/package.blood"
+        let definition = std.sys.Fs.read_text(package)?
+        std.sys.write_text(package, definition.replace("caps: []", "caps: [.Fs]"))?
+        let widened = app_invoke(bin, app, wasm)?
+        assert widened.status == .Code(1) && widened.stdout.contains("VAMP_WASM_SOURCE")
+        assert std.sys.Fs.read_text(path)? == current && !std.sys.Fs.exists(stage)?
+        std.sys.write_text(package, definition)?
+        std.sys.Fs.create_dir(stage)?
+        std.sys.write_text("$stage/owner", "another build")?
+        let interrupted = app_invoke(bin, app, wasm)?
+        assert interrupted.status == .Code(1) && std.sys.Fs.read_text(path)? == current
+        assert std.sys.Fs.read_text("$stage/owner")? == "another build"
+        assert std.sys.Fs.read("$folder/${two.file}")? == active
+        std.sys.Fs.remove_tree(stage)?
+
+        let _ = scaffold_ok(bin, app, ["assets", "build", "--json"])?
+        let retired = std.json.decode<PublishedAssets>(std.sys.Fs.read_text(path)?)?
+        assert retired.entries == [css.clone()] && retired.expired.len() == 2
+        for module in [one.clone(), two.clone()] {
+            assert retired.expired.contains(module) && std.sys.Fs.exists("$folder/${module.file}")?
+        }
+        let _ = scaffold_ok(bin, app, ["assets", "clean", "--json"])?
+        assert std.sys.Fs.read_text(path)? == before
+        assert !std.sys.Fs.exists("$folder/${one.file}")? && !std.sys.Fs.exists("$folder/${two.file}")?
+        assert std.sys.Fs.read_text("$folder/${css.file}")? == ".btn{}" && !std.sys.Fs.exists(stage)?
+    }
+}

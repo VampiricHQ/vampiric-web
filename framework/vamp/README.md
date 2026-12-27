@@ -483,6 +483,50 @@ ownership and content before removing expired files. It leaves current
 assets, unrelated files and the original stylesheet alone. Run clean
 after older application instances and cached documents are retired.
 
+### Package the Blood client
+
+`vamp assets build --wasm --json` publishes the [portable v1 client](../client/README.md)
+with the ordinary assets in one manifest. Journal already declares the
+required workspace members. The flag needs Blood 0.0.24, Clang with wasm32
+support, `wasm-ld` (or `BLOOD_WASM_LD`) and `wasm-validate` on PATH.
+`vamp doctor --browser --json` checks the compiler and linker separately.
+The ordinary build requires none of the Wasm tools.
+
+To try this in a generated full-stack app, copy `client/{package,main}.blood`
+and `journal_rules/{package,title}.blood` from `framework/` to those same
+paths under the app root. Add `"client"` and `"journal_rules"` to the
+existing `members` list in `workspace.blood` and run `blood pkg lock`.
+Keep the package files as distributed. The two source files implement
+the example's title validation. Only those four inputs are staged.
+Never put credentials or privileged providers there.
+
+Run the following inside Journal or the prepared app.
+
+```sh
+vamp assets build --wasm --json
+vamp assets build --json
+vamp assets clean --json
+```
+
+The first command builds in a private workspace without the application
+or server. It runs `wasm-validate`, then checks the seven typed exports,
+the unshared memory and the absence of imports and a start function.
+It does not execute application code. The integration test separately
+calls the version export in Wasmtime. An unavailable linker reports
+`VAMP_WASM_LINKER`. A rejected interface reports `VAMP_WASM_ABI`.
+Failure leaves the previous manifest active.
+
+The optional file takes one of the 256 entries and shares the 16 MiB
+bundle limit. Keep `vamp.wasm` out of `app/assets/manifest.json`. Only
+the fingerprinted URL serves the module. Pages still request zero Wasm
+bytes by default. Browser activation awaits [H03](../../roadmap/11-interactivity.md#h03-prove-access-to-real-html-elements-from-blood).
+The second command retires the module. The third removes unchanged
+retired files, so wait for old readers to finish before cleaning.
+
+To verify publication from `framework/`, run
+`VAMP_TEST_WASM=1 blood test --engine native test/wasm_assets_tests.blood`
+with the build tools and Wasmtime installed.
+
 ## Read-only API applications
 
 From the framework workspace, run `vamp new catalog --api` to vendor

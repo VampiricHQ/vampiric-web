@@ -68,6 +68,38 @@ test "build publishes sorted fingerprints, clean retains current and unrelated f
     }
 }
 
+test "the compiled module participates in sorting, ownership, rollback and expiry with CSS" {
+    provide { std.sys.MemFs } {
+        asset_fixture()?
+        std.sys.write_text("/app/app/assets/manifest.json", "[\"z.css\",\"vamp.css\"]")?
+        std.sys.write_text("/app/app/assets/z.css", ".z{}")?
+        let path = "/app/public/assets/manifest.json"
+        let first = update_assets("/app", false)?
+        let bytes: Vec<u8> = [0, 97, 115, 109, 1, 0, 0, 0]
+        let item = vamp_web.fingerprint(vamp_web.CLIENT_ASSET, bytes)?
+        let file = "/app/public/assets/${item.file}"
+        std.sys.Fs.write(file, bytes)?
+        assert assets_refused(false, bytes)
+        assert vamp_web.read_asset_manifest(std.sys.Fs.read_text(path)?)? == first
+        std.sys.Fs.remove(file)?
+        let published = update_assets("/app", false, bytes)?
+        assert published.entries[1] == item && published.entries[2].logical == "z.css"
+        assert published == update_assets("/app", false, bytes)?
+        let original = std.sys.Fs.read_text(path)?
+        std.sys.write_text("/app/public/assets/vamp.css", ".new{}")?
+        std.sys.write_text(file, "changed")?
+        assert assets_refused(false, bytes)
+        assert std.sys.Fs.read_text(path)? == original && std.sys.Fs.read_text(file)? == "changed"
+        assert !std.sys.Fs.exists("/app/public/assets/.vamp-stage")?
+        std.sys.Fs.write(file, bytes)?
+        let plain = update_assets("/app", false)?
+        assert plain.url(vamp_web.CLIENT_ASSET) is .None && plain.expired.contains(item)
+        assert std.sys.Fs.exists(file)?
+        let _ = update_assets("/app", true)?
+        assert !std.sys.Fs.exists(file)?
+    }
+}
+
 test "a refused declaration or interrupted build cannot replace the published manifest" {
     provide { std.sys.MemFs } {
         asset_fixture()?
@@ -105,8 +137,8 @@ test "clean refuses tampered content and cannot unlink an invented path" {
     }
 }
 
-priv fn assets_refused(clean: bool) -> bool needs { std.sys.Fs } {
-    let result: Option<vamp_web.AssetManifest> = try update_assets("/app", clean)
+priv fn assets_refused(clean: bool, client: [u8] = []) -> bool needs { std.sys.Fs } {
+    let result: Option<vamp_web.AssetManifest> = try update_assets("/app", clean, client)
     result is .None
 }
 
