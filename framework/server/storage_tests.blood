@@ -149,3 +149,39 @@ test "provider retries preserve the tombstone and a new upload cannot reuse a pu
         assert BlobStorage.read(replacement.storage_key)?.len() == 5
     }
 }
+
+/// Simulate an upload that resumes after the grace period. A separate connection
+/// attempts both reclamation and purge just before the provider creates the object.
+priv layer RacingUpload(path: str): BlobStorage needs { BlobStorage, std.sys.Clock, std.sys.Fs } {
+    fn put(key: str, bytes: [u8]) fails { vamp_web.StorageIssue } {
+        try {
+            provide { sql.sqlite.Open(path, busy_ms: 1), vamp_web.Events.Disabled } {
+                let reclaimed: Option<u64> = try reclaim_blobs(100, 10)
+                if reclaimed == .Some(1) {
+                    let id = sql"SELECT id FROM vamp_blobs WHERE state = 'deleting'".scalar<i64>()?
+                    let _ = purge_blob(id)?
+                }
+            }
+        } catch {
+            _ => fail vamp_web.StorageIssue.Provider,
+        }
+        BlobStorage.put(key, bytes)?
+    }
+    ..
+}
+
+test "a stalled writer holds its durable reservation until the provider finishes" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, BlobStorage.Memory, vamp_web.Events.Disabled } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "stalled-upload")?
+        defer temp.close_quiet()
+        let path = temp.join("objects.sqlite3")?
+        provide { sql.sqlite.Open(path, .{}) } {
+            install_blob_schema()?
+            let item = provide { RacingUpload(path), FailedRemoval } { stage_blob(sample_blob(), 1)? }
+            assert sql"SELECT COUNT(*) FROM vamp_blobs WHERE state = 'staged'".scalar<i64>()? == 1
+            assert BlobStorage.read(item.storage_key)?.len() == 5
+            assert reclaim_blobs(110, 10)? == 1 && purge_blob(item.id)?
+            assert (try BlobStorage.read(item.storage_key)) is .Err(_)
+        }
+    }
+}

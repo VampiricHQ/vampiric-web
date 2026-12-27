@@ -12,11 +12,15 @@ pub fn stage_blob(file: vamp_web.Upload, now: i64) -> StagedBlob
     let row = sql"INSERT INTO vamp_blobs(storage_key, filename, content_type, byte_size, created_at, state)
         VALUES ($key, ${file.filename}, ${file.content_type}, $size, $now, 'writing') RETURNING id".returning_opt<QueueId>()?
         ?? fail sql.Error.Transaction
-    BlobStorage.put(key, file.bytes)?
-    if sql"UPDATE vamp_blobs SET state = 'staged' WHERE id = ${row.id} AND state = 'writing'".exec()? != 1 {
-        BlobStorage.remove(key)?
-        fail .Unavailable
-    }
+    // Commit the reservation first so crashes leave a sweepable key. Lock that
+    // row before creating bytes. A sweep that wins first prevents the late put.
+    sql.tx_write(|mut tx: sql.Tx| {
+        if tx.exec(sql"UPDATE vamp_blobs SET state = 'writing' WHERE id = ${row.id}
+            AND storage_key = $key AND state = 'writing'")? != 1 { fail vamp_web.StorageIssue.Unavailable }
+        BlobStorage.put(key, file.bytes)?
+        if tx.exec(sql"UPDATE vamp_blobs SET state = 'staged' WHERE id = ${row.id}
+            AND state = 'writing'")? != 1 { fail sql.Error.Transaction }
+    })?
     StagedBlob { id: row.id, storage_key: key }
 }
 
