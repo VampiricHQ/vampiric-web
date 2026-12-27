@@ -6,6 +6,7 @@ priv enum Action { Create, Status, Migrate, Prepare, Seed, Serve }
 priv struct BootOptions {
     action: Action,
     database: str,
+    db: str = "primary",
     port: u16,
     editor: bool,
     limits: vamp_web.ServerLimits,
@@ -32,6 +33,7 @@ priv fn boot_options(args: [str]) -> BootOptions fails { Usage } {
     }
     let i: u64 = if action == .Serve { 1 } else { 2 }
     let database = ""
+    let named: Option<str> = .None
     let port: Option<u16> = .None
     let editor = false
     let workers: Option<u64> = .None
@@ -51,6 +53,8 @@ priv fn boot_options(args: [str]) -> BootOptions fails { Usage } {
         if flag == "--database" && database.is_empty() {
             if value.trim().is_empty() || value.starts_with("--") { fail Usage {} }
             database = value.clone()
+        } else if flag == "--db" && named is .None && action != .Serve {
+            named = .Some(value.clone())
         } else if flag == "--port" && action == .Serve && port is .None {
             port = try std.num.parse_u16(value)
             if port is .None { fail Usage {} }
@@ -67,6 +71,9 @@ priv fn boot_options(args: [str]) -> BootOptions fails { Usage } {
         }
     }
     if database.is_empty() { fail Usage {} }
+    let db = named ?? "primary"
+    if (try vamp_web.select_database(journal_databases(), db)) is .Err(_) { fail Usage {} }
+    if db != "primary" && (action == .Seed || database.ends_with(".pg.json")) { fail Usage {} }
     let limits = vamp_web.server_limits(workers, max_in_flight, drain_ms, realtime) ?? fail Usage {}
-    BootOptions { action, database, port: port ?? 3000, editor, limits }
+    BootOptions { action, database, db, port: port ?? 3000, editor, limits }
 }
