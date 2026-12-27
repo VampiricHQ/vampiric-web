@@ -11,7 +11,7 @@ pub extern service Sodium {
         @ptr nonce: [u8], @ptr key: [u8]) -> i32 = "crypto_aead_xchacha20poly1305_ietf_decrypt"
 }
 
-priv fn read_key(root: str, version: u64) -> std.bytes.Bytes needs { std.sys.Fs, Sodium } fails { vamp_web.FieldError } {
+priv fn read_key(root: str, version: u64) -> std.bytes.Bytes needs { std.sys.Fs, Sodium } fails { vamp_web.FieldProtectionError } {
     if root.is_empty() || version == 0 || Sodium.init() < 0 { fail .Unavailable }
     let key = std.sys.Fs.read_regular_bounded_nofollow("$root/$version.key", 32) ?? fail .Unavailable
     if key.len() != 32 { fail .Unavailable }
@@ -26,13 +26,13 @@ priv fn buffer(size: u64) -> Vec<u8> {
 
 /// Keep the active key and earlier versions in a trusted directory outside the application.
 pub layer LocalFields(root: str, active: u64): vamp_web.FieldProtection needs { std.sys.Fs, std.sys.Random, Sodium } {
-    fn current_version() -> u64 fails { vamp_web.FieldError } {
+    fn current_version() -> u64 fails { vamp_web.FieldProtectionError } {
         if active == 0 { fail .Unavailable }
         active
     }
 
     fn seal(version: u64, context: str, value: [u8]) -> Vec<u8>
-        fails { vamp_web.FieldError } {
+        fails { vamp_web.FieldProtectionError } {
         if version != active || context.is_empty() || value.len() > 1_048_576 { fail .Invalid }
         let key = read_key(root, active)?
         let nonce = std.sys.Random.bytes(24) ?? fail .Unavailable
@@ -46,7 +46,7 @@ pub layer LocalFields(root: str, active: u64): vamp_web.FieldProtection needs { 
     }
 
     fn open(version: u64, context: str, sealed: [u8]) -> Vec<u8>
-        fails { vamp_web.FieldError } {
+        fails { vamp_web.FieldProtectionError } {
         if context.is_empty() || sealed.len() < 40 || sealed.len() > 1_048_616 { fail .Rejected }
         let key = read_key(root, version)?
         let nonce = sealed[0..24]

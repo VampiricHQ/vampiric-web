@@ -3,12 +3,12 @@ namespace journal
 // Fixed test vectors for this database fixture only. Production must provide authenticated storage.
 priv layer ArchiveVectors: vamp_web.FieldProtection {
     fn current_version() -> u64 { 3 }
-    fn seal(_version: u64, _context: str, value: [u8]) -> Vec<u8> fails { vamp_web.FieldError } {
+    fn seal(_version: u64, _context: str, value: [u8]) -> Vec<u8> fails { vamp_web.FieldProtectionError } {
         if value == [111, 110, 101] { return [21] }
         if value == [116, 119, 111] { return [22] }
         fail .Rejected
     }
-    fn open(version: u64, _context: str, sealed: [u8]) -> Vec<u8> fails { vamp_web.FieldError } {
+    fn open(version: u64, _context: str, sealed: [u8]) -> Vec<u8> fails { vamp_web.FieldProtectionError } {
         if version != 3 { fail .Unavailable }
         if sealed == [21] { return [111, 110, 101] }
         if sealed == [22] { return [116, 119, 111] }
@@ -20,11 +20,11 @@ priv layer ArchiveVectors: vamp_web.FieldProtection {
 priv struct LegacyNote { id: i64, revision: i64, legacy: str }
 
 priv layer NoteArchive(conflict: bool, corrupt: bool): vamp_web.FieldArchive needs { sql.Db, vamp_web.FieldProtection } {
-    fn checkpoint() -> i64 fails { vamp_web.FieldError } {
+    fn checkpoint() -> i64 fails { vamp_web.FieldProtectionError } {
         sql"SELECT cursor FROM note_progress".scalar<i64>() ?? fail .Unavailable
     }
 
-    fn pending(after: i64) -> Option<vamp_web.PendingField> fails { vamp_web.FieldError } {
+    fn pending(after: i64) -> Option<vamp_web.PendingField> fails { vamp_web.FieldProtectionError } {
         let notes = sql"SELECT id, revision, legacy FROM old_notes WHERE id > $after ORDER BY id LIMIT 1".query_as<LegacyNote>() ?? fail .Unavailable
         if notes.is_empty() { return .None }
         let note = notes[0]
@@ -33,7 +33,7 @@ priv layer NoteArchive(conflict: bool, corrupt: bool): vamp_web.FieldArchive nee
         })
     }
 
-    fn commit(previous: i64, row: vamp_web.PendingField, field: vamp_web.EncryptedField) fails { vamp_web.FieldError } {
+    fn commit(previous: i64, row: vamp_web.PendingField, field: vamp_web.EncryptedField) fails { vamp_web.FieldProtectionError } {
         if conflict {
             let _ = sql"UPDATE old_notes SET revision = revision + 1 WHERE id = ${row.cursor}".exec() ?? fail .Unavailable
         }
