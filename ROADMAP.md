@@ -62,6 +62,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] S06 · Bounded live post stream with two real subscribers
 - [x] G05 · Nine standalone generators with checked registration and field reuse
 - [x] L03 · Bounded, redacted failures with focused reruns
+- [x] S07 · Live native readers, reconnect recovery and ordinary browser refresh links
 
 ## What to ship first
 

@@ -104,6 +104,8 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 
 ## S07 Refresh reader HTML and recover missed events
 
+- [x] Verified [two native readers](../framework/journal/test/posts_live_tests.blood) and [manual refresh in Chromium](../framework/test/browser/keyboard_tests.blood). The Blood-only DOM probe failed. Automatic browser refresh remains open under H03 and H08.
+
 **Requires** S06
 
 **Files** `framework/journal/app/views/posts.blood`, `framework/web/stream_client.blood`, `framework/journal/test/posts_live_tests.blood`
