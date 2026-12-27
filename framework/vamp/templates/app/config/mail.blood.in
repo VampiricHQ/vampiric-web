@@ -1,0 +1,17 @@
+namespace __APP__
+
+priv fn preview_mail(name: str) -> Option<vamp_web.MailEnvelope> fails { vamp_web.MailIssue } {
+    if !vamp_web.job_name(name) { fail .Header }
+    // vamp:begin mailers
+    // vamp:end mailers
+    .None
+}
+
+/// Deliberately has no database, transport, filesystem or network effect.
+priv fn dispatch_mail(args: [str]) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() != 4 || args[1] != "preview" || args[3] != "weekly" { return 2 }
+    let result = preview_mail(args[2]) ?? return 1
+    let letter = result ?? return 2
+    std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(letter)}\n")?
+    0
+}

@@ -12,7 +12,7 @@ priv struct CommandInfo {
 }
 
 @derive(Copy)
-priv enum Handler { Plugin, DocsServer, Version, Help, Commands, Docs, Tool, Generate, Server, Database, Inspect, New, Destroy, Expand, Runner, Jobs, Assets }
+priv enum Handler { Plugin, DocsServer, Version, Help, Commands, Docs, Tool, Generate, Server, Database, Inspect, New, Destroy, Expand, Runner, Jobs, Mail, Assets }
 
 priv struct Command {
     info: CommandInfo
@@ -44,6 +44,7 @@ priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
     for command in move database_commands() { entries.push(command) }
     for command in move runner_commands() { entries.push(command) }
     for command in move job_commands() { entries.push(command) }
+    entries.push(mail_command())
     for command in move inspect_commands() { entries.push(command) }
     entries.push(expand_command())
     entries.push(api_command())
@@ -105,7 +106,7 @@ priv struct HelpArgs {
 @derive(cli.Command, Copy)
 priv struct NoArgs {}
 
-priv enum Action { Plugin(PluginRequest), DocsServer, Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), Server(ServerRequest), Database(DatabaseRequest), Inspect(InspectRequest), New(NewRequest), Destroy(DestroyRequest), Expand(ExpandRequest), Runner(RunnerRequest), Jobs(JobRequest), Assets(str) }
+priv enum Action { Plugin(PluginRequest), DocsServer, Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), Server(ServerRequest), Database(DatabaseRequest), Inspect(InspectRequest), New(NewRequest), Destroy(DestroyRequest), Expand(ExpandRequest), Runner(RunnerRequest), Jobs(JobRequest), Mail(MailRequest), Assets(str) }
 priv struct Invocation { json: bool, action: Action }
 
 priv fn help_topic(entries: Vec<Command>, topic: Vec<str>) -> Reply {
@@ -153,6 +154,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
             },
             .Runner => runner_action(name, args),
             .Jobs => jobs_action(name, args),
+            .Mail => mail_action(args),
             .Expand => expand_action(cli.parse<ExpandRequest>(args)?),
             .New => parse_new(cli.parse<NewOptions>(args)?),
             .Destroy => destroy_action(cli.parse<DestroyRequest>(args)?),

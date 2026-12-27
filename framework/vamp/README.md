@@ -438,3 +438,9 @@ For multi-step local work, run `vamp generate workflow PublishPost`,
 then `vamp db migrate`. The generated
 [workflow](../web/JOBS.md#resume-a-job-in-bounded-batches) shares the
 original handler and resumes from the last committed cursor.
+
+## Preview a weekly email
+
+Run `vamp generate mailer Digest`, `vamp db migrate` and
+`vamp mail preview Digest weekly`. See the [mail guide](../web/MAIL.md)
+for the recording provider, consent checks and queue examples.

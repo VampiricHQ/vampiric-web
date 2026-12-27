@@ -1,0 +1,191 @@
+namespace vamp
+
+priv struct MailRequest { mailer: str }
+
+priv fn mail_command() -> Command {
+    Command { handler: .Mail, info: CommandInfo {
+        path: "mail preview", usage: "vamp mail preview NAME weekly",
+        description: "Render a local fictional weekly message without delivery.",
+        requires_app: true, arguments: ["NAME", "weekly"],
+        examples: ["vamp mail preview Digest weekly --json"],
+    } }
+}
+
+priv fn mail_action(args: [str]) -> Action {
+    if args.len() != 2 || args[1] != "weekly" || (try resource_names(args[0], .None)) is .Err(_) {
+        return .Print(usage_error("mail preview", code: "VAMP_MAIL_ARGUMENTS",
+            message: "Choose a registered mailer and its weekly preview.", next: "vamp help mail preview"))
+    }
+    .Mail(MailRequest { mailer: args[0].clone() })
+}
+
+priv fn mail_reply(child: ChildReport) -> Reply {
+    let command = "mail preview"
+    let invalid = Diagnostic { code: "VAMP_MAIL_REPORT", message: "Review the local preview in config/mail.blood." }
+    if child.status == 2 {
+        return usage_error(command, code: "VAMP_MAIL_MISSING", message: "Unknown mailer preview.",
+            next: "vamp help generate mailer")
+    }
+    if child.status != 0 { return failure(command, invalid) }
+    let letter = std.json.decode<vamp_web.MailEnvelope>(child.stdout) ?? return failure(command, invalid)
+    if (try vamp_web.validate_mail(letter)) is .Err(_) || !letter.recipient.ends_with(".invalid") ||
+        !letter.sender.ends_with(".invalid") { return failure(command, invalid) }
+    success(command, Data { mail: .Some(letter) })
+}
+
+priv fn execute_mail(request: MailRequest) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } {
+    try {
+        let app = locate_project(std.sys.Fs.resolve(".")?)?
+        let build = build_app(app)?
+        if !build.body.ok {
+            build.body.command = "mail preview"
+            return build
+        }
+        let binary = "${app.root}/${build.body.data.binary}"
+        mail_reply(ToolRunner.run(tool_command(app.root, binary, ["mail", "preview", request.mailer.clone(), "weekly"]))?)
+    } catch {
+        std.sys.IoError { .. } => failure("mail preview", Diagnostic { code: "VAMP_IO", message: "Cannot open the local application." }),
+        diagnostic => failure("mail preview", diagnostic),
+    }
+}
+
+priv fn mailer_generator() -> Generator {
+    Generator { info: CommandInfo {
+        path: "generate mailer", usage: "vamp generate mailer NAME [--dry-run]",
+        description: "Generate a weekly mailer, paired views, local preview and recorded job.",
+        arguments: ["NAME", "[--dry-run]"], requires_app: true, mutating: true,
+        examples: ["vamp generate mailer Digest --dry-run --json"],
+    }, plan: mailer_files }
+}
+
+priv fn mailer_source(spec: ResourceSpec, ctx: RenderContext) -> str {
+    let template = r#"namespace __APP__
+
+priv fn render___NAME__(recipient: str, title: str) -> vamp_web.MailEnvelope fails { vamp_web.MailIssue } {
+    vamp_web.mail_envelope(.{ sender: "digest@example.invalid", recipient: recipient.clone(), subject: "Weekly __RECORD__",
+        text: __NAME___weekly_text(title), html: __NAME___weekly_html(title)? })?
+}
+
+priv fn preview___NAME__() -> vamp_web.MailEnvelope fails { vamp_web.MailIssue } {
+    render___NAME__("alex@example.invalid", "Tides <east> & stars")?
+}
+
+priv fn deliver___NAME__(mut mailbox: vamp_web.RecordingMail, key: str, current: vamp_web.MailTarget)
+    -> vamp_web.MailDelivery {
+    if !current.consent || !current.visible { return .Suppressed }
+    let letter = render___NAME__(current.address, current.title) ?? return .Rejected
+    mailbox.deliver(key, current, letter)
+}
+
+priv fn enqueue___NAME___mail(tx: sql.Tx, record_id: i64, mut pending: vamp_web.PendingChanges, key: str)
+    -> i64 needs { sql.Db } fails { sql.Error, vamp_web.JobIssue } {
+    let job = vamp_web.record_job("__RECORD__Mail", record_id, queue: "mail", key: .Some(key.clone()))
+    vamp_server.enqueue_in(tx, app_jobs(), job, mut pending)?
+}
+
+@derive(sql.Row)
+priv struct __RECORD__MailSource { address: str, title: str, consent: bool, visible: bool }
+
+/// Reload the latest subscription and issue visibility inside this transaction.
+priv fn record___NAME___mail(tx: sql.Tx, job_id: i64, data: vamp_web.RecordJob, mut mailbox: vamp_web.RecordingMail)
+    -> vamp_web.JobResult needs { sql.Db } fails { sql.Error } {
+    if tx.scalar_opt<i64>(sql"SELECT record_id FROM vamp_job_effects WHERE job_id = $job_id")? == .Some(data.record_id) {
+        return .Complete
+    }
+    if tx.scalar<i64>(sql"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = '__NAME___subscriptions'")? == 0 {
+        return .Unconfigured
+    }
+    let current = tx.query_opt<__RECORD__MailSource>(sql"SELECT address, title, consent, visible
+        FROM __NAME___subscriptions WHERE id = ${data.record_id}")? ?? return .Missing
+    let target = vamp_web.MailTarget { address: current.address.clone(), title: current.title.clone(),
+        consent: current.consent, visible: current.visible }
+    match deliver___NAME__(mut mailbox, "job:$job_id", target) {
+        .Accepted => {
+            let _ = tx.exec(sql"INSERT INTO vamp_job_effects(job_id, record_id) VALUES ($job_id, ${data.record_id})")?
+            .Complete
+        },
+        .Suppressed => .Complete,
+        .Retry => .Retry,
+        .Rejected => .Unconfigured,
+    }
+}
+
+priv fn perform___NAME___mail(tx: sql.Tx, job_id: i64, data: vamp_web.RecordJob)
+    -> vamp_web.JobResult needs { sql.Db } fails { sql.Error } {
+    let mailbox = vamp_web.RecordingMail.new()
+    record___NAME___mail(tx, job_id, data, mut mailbox)?
+}
+"#
+    render_component(template, ctx, spec)
+}
+
+priv fn mailer_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
+    let name = spec.names.singular
+    let record = spec.names.record
+    let kind = "${record}Mail"
+    let files = queue_installer(ctx.app, ctx.number)
+    files.push(Proposal { path: "app/mailers/$name.blood", content: mailer_source(spec, ctx) })
+    files.push(Proposal { path: "app/views/$name/weekly_text.blood",
+        content: "namespace ${ctx.app}\n\npriv fn ${name}_weekly_text(title: str) -> str { \"$$title\\n\" }\n" })
+    files.push(Proposal { path: "app/views/$name/weekly_html.blood",
+        content: "namespace ${ctx.app}\n\npriv fn ${name}_weekly_html(title: str) -> str fails { vamp_web.MailIssue } {\n    vamp_web.mail_heading(title)?\n}\n" })
+    files.push(Proposal { path: "test/${name}_mailer_tests.blood", content: mailer_test_source(spec, ctx) })
+    files.push(Proposal { path: "config/mail.blood", registration: .Some("mailer $record"),
+        content: "    if name == \"$record\" { return .Some(preview_${name}()?) }" })
+    files.push(Proposal { path: "config/jobs.blood", registration: .Some("job $kind"),
+        content: "        vamp_web.JobKind { name: \"$kind\" }," })
+    files.push(Proposal { path: "config/jobs.blood", registration: .Some("perform $kind"),
+        content: "    if kind == \"$kind\" { return perform_${name}_mail(tx, id, data)? }" })
+    files
+}
+
+priv fn mailer_test_source(spec: ResourceSpec, ctx: RenderContext) -> str {
+    let template = r#"namespace __APP__
+
+test "the fictional __RECORD__ preview is escaped and performs no delivery" {
+    let mailbox = vamp_web.RecordingMail.new()
+    let letter = preview___NAME__()?
+    assert letter.recipient == "alex@example.invalid" && letter.sender.ends_with(".invalid")
+    assert letter.text.contains("<east> & stars") && letter.html.contains("&lt;east&gt; &amp; stars")
+    assert mailbox.messages().is_empty()
+    let current = vamp_web.MailTarget { address: letter.recipient.clone(), title: "Tides", consent: true, visible: true }
+    assert deliver___NAME__(mut mailbox, "immediate:1", current) == .Accepted
+    assert mailbox.messages().len() == 1
+}
+
+test "queued __RECORD__ delivery respects rollback and changes to consent and visibility at send time" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let _ = sql.migrate([sql.Migration { version: 1, name: "queue", up: vamp_web.job_schema(false) }])?
+        let _ = sql"CREATE TABLE __NAME___subscriptions(id INTEGER PRIMARY KEY, address TEXT, title TEXT, consent BOOLEAN, visible BOOLEAN)".exec()?
+        let _ = sql"INSERT INTO __NAME___subscriptions VALUES (7, 'reader@example.invalid', 'News', true, true)".exec()?
+        let aborted = try sql.tx_write(|mut tx: sql.Tx| -> i64 {
+            let pending = vamp_web.PendingChanges {}
+            let _ = enqueue___NAME___mail(tx, 7, mut pending, "issue:1")?
+            fail sql.Error.Transaction
+        })
+        assert aborted is .Err(sql.Error.Transaction)
+        assert sql"SELECT COUNT(*) FROM vamp_jobs".scalar<i64>()? == 0
+        let id = sql.tx_write(|mut tx: sql.Tx| -> i64 {
+            let pending = vamp_web.PendingChanges {}
+            enqueue___NAME___mail(tx, 7, mut pending, "issue:1")?
+        })?
+        let _ = sql"UPDATE __NAME___subscriptions SET consent = false WHERE id = 7".exec()?
+        let data = vamp_web.RecordJob { record_id: 7 }
+        let delivered = sql.tx_write(|mut tx: sql.Tx| -> u64 {
+            let mailbox = vamp_web.RecordingMail.new(1)
+            assert record___NAME___mail(tx, id, data, mut mailbox)? == .Complete
+            let _ = tx.exec(sql"UPDATE __NAME___subscriptions SET consent = true, visible = false WHERE id = 7")?
+            assert record___NAME___mail(tx, id, data, mut mailbox)? == .Complete
+            assert mailbox.messages().is_empty()
+            let _ = tx.exec(sql"UPDATE __NAME___subscriptions SET visible = true WHERE id = 7")?
+            assert record___NAME___mail(tx, id, data, mut mailbox)? == .Retry
+            assert record___NAME___mail(tx, id, data, mut mailbox)? == .Complete
+            assert record___NAME___mail(tx, id, data, mut mailbox)? == .Complete
+            mailbox.messages().len()
+        })?
+        assert delivered == 1 && sql"SELECT COUNT(*) FROM vamp_job_effects".scalar<i64>()? == 1
+    }
+}
+"#
+    render_component(template, ctx, spec)
+}
