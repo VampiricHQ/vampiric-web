@@ -1,0 +1,28 @@
+namespace vamp_server
+
+test "bind the entire reactor group to one ephemeral port and release every listener" {
+    provide { std.sys.Net.Live, std.tasks.PoolTasks } {
+        let group = bind_reactors(.{}, 4)?
+        let port = group.port()
+        let same = all_bound(group, port)
+        group.close()
+        assert port != 0 && same
+        let (single, handle) = bind(.{ port })?
+        single.close()
+        handle.release()
+    }
+}
+
+test "reject invalid reactor counts and occupied ports without changing the original listener" {
+    provide { std.sys.Net.Live, std.tasks.PoolTasks } {
+        let (initial, handle) = bind(.{})?
+        let port = handle.port()
+        defer handle.release()
+        defer initial.close()
+        for count in [0u64, 1u64, 4u64, 257u64] {
+            let opened = bind_reactors(.{ port }, count) ?? continue
+            opened.close()
+            assert false
+        }
+    }
+}

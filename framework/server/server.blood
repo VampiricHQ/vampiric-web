@@ -12,12 +12,18 @@ pub struct Config {
 
 pub fn bind(config: Config) -> (http.BoundServer, http.ServerHandle)
     needs { std.sys.Net } fails { std.sys.IoError } {
+    bind_listener(config, false)?
+}
+
+priv fn bind_listener(config: Config, shared_port: bool) -> (http.BoundServer, http.ServerHandle)
+    needs { std.sys.Net } fails { std.sys.IoError } {
     if config.max_connections == 0 || config.read_ms == 0 || config.write_ms == 0 {
         fail std.sys.io(.Invalid, "server limits")
     }
     http.BoundServer.bind(.{
         addr: http.LOOPBACK,
         port: config.port,
+        reuseport: shared_port,
         max_conns: config.max_connections,
         drain_ms: config.drain_ms,
         config: .{
