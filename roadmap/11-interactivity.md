@@ -180,6 +180,8 @@ Journal's [reader tests](../framework/journal/test/visit_tests.blood) verify a s
 
 ## H10 Generate a behavior and expose its wiring to agents
 
+**Verified with Blood 0.0.24 and Wasmtime on Linux** · The [generator](../framework/vamp/README.md#find-and-check-an-editor-behavior) and `vamp check` share the view binding rules. [Generated app tests](../framework/test/generated_behavior_tests.blood) check repeatability, manual edits and scoped context. The [asset integration test](../framework/test/behavior_wasm_tests.blood) compares the neutral hint with the explicit H01 rule, registers a second behavior and rejects broken registrations without replacing published assets. The v1 host can invoke only `title_feedback`.
+
 **Requires** H09 G09 L02 C07
 
 **Files** `framework/vamp/{commands,context}.blood`, `framework/vamp/generate/{behavior,behavior_tests}.blood`, `framework/vamp/templates/components/`, `framework/vamp/docs/`.
@@ -190,6 +192,8 @@ Journal's [reader tests](../framework/journal/test/visit_tests.blood) verify a s
 4. Preview twice, apply twice and try to reverse a locally modified behavior. Require deterministic plans, a no-op repeat and preservation of hand edits. Rename a target in a disposable view and require a focused check failure before serving.
 
 **Verify** Run `blood test vamp/generate/behavior_tests.blood`. In a fresh app run `vamp generate behavior TitleFeedback --resource Post --dry-run --json`, apply without preview, then run `vamp check`, `vamp test test/title_feedback_tests.blood` and `vamp context Post --explain`. Confirm one registration and no unrelated app source in the response.
+
+From `framework/`, run `VAMP_TEST_WASM=1 blood test --engine native vamp/behavior_bindings_tests.blood vamp/wasm_behavior_tests.blood test/generated_behavior_tests.blood test/behavior_wasm_tests.blood` with the [asset tools](../framework/vamp/README.md#package-the-blood-client) installed.
 
 **Stop** Reuse existing asset, stream and scaffold commands. No second CLI, separate client project or manually synchronized behavior index.
 

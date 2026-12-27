@@ -12,6 +12,18 @@ Removing the listener cleanup made this test fail. The [packaged client
 test](../framework/test/browser/packaged_client_tests.blood) also passed
 with a working, missing and incompatible module.
 
+## December 27, 2026 · Generated editor behaviors
+
+H10 passed the [disposable app checks](../framework/test/generated_behavior_tests.blood).
+The Post explanation included the view, field, hint, focused test and
+host capabilities. Removing just the field's local argument exposed a
+missing manual edit in the preview. Generation now checks the same
+binding as `vamp check`. The [Wasm trial](../framework/test/behavior_wasm_tests.blood)
+observed zero for a neutral empty title and one after binding Journal's
+shared rule. The module had seven exports and no imports. A broken
+registered behavior failed the build and preserved the last manifest.
+Only TitleFeedback has a callable v1 host entry.
+
 ## December 27, 2026 · Journal reader visits
 
 H06 raises the verified count to **92 of 98**. The [WebKitGTK runs](../tools/webkit/README.md#test-reader-visits)

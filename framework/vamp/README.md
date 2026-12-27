@@ -533,7 +533,34 @@ support, `wasm-ld` (or `BLOOD_WASM_LD`) and `wasm-validate` on PATH.
 `vamp doctor --browser --json` checks the compiler and linker separately.
 The ordinary build requires none of the Wasm tools.
 
-To try this in a generated full-stack app, copy `client/{package,main}.blood`
+When an app [registers a behavior](#find-and-check-an-editor-behavior),
+`vamp` stages the checked registry and registered declarations in an
+isolated Blood workspace. This path needs no application-owned client
+package. The server, views and unregistered files stay out of the build.
+All registered definitions must pass `blood check` without platform
+capabilities. The v1 host dispatches only `title_feedback`. Other bindings
+are checked and included in the registry, pending a host interface that
+can select a behavior.
+
+To opt into Journal's blank-title decision, copy
+`framework/journal_rules/{package,title}.blood` into `journal_rules/`
+in your app. Add `"journal_rules"` to the workspace members and
+`Dep { name: "journal_rules", caps: [] }` to the application dependencies.
+Run `blood pkg lock`. In `app/behaviors/title_feedback.blood`, replace
+the neutral hint with the shared rule.
+
+```blood
+priv fn title_feedback_hint(value: str) -> bool {
+    journal_rules.check_title(value) is .Blank
+}
+```
+
+Use the same rule for server validation and add blank and valid cases to
+`test/title_feedback_tests.blood`. Run `vamp test test/title_feedback_tests.blood`
+before publishing the client.
+
+For an app without registrations using Journal's standalone example,
+copy `client/{package,main}.blood`
 and `journal_rules/{package,title}.blood` from `framework/` to those same
 paths under the app root. Add `"client"` and `"journal_rules"` to the
 existing `members` list in `workspace.blood` and run `blood pkg lock`.
@@ -567,7 +594,7 @@ The second command retires the module. The third removes unchanged
 retired files, so wait for old readers to finish before cleaning.
 
 To verify publication from `framework/`, run
-`VAMP_TEST_WASM=1 blood test --engine native test/wasm_assets_tests.blood`
+`VAMP_TEST_WASM=1 blood test --engine native test/wasm_assets_tests.blood test/behavior_wasm_tests.blood`
 with the build tools and Wasmtime installed.
 
 ## Read-only API applications

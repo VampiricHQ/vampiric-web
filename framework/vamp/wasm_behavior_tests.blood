@@ -1,0 +1,47 @@
+namespace vamp
+
+test "the Wasm stage contains only the registered app behavior sources and a fixed manifest" {
+    provide { std.sys.MemFs } {
+        behavior_root()?
+        assert generate_component("scaffold", "Page", false).body.ok
+        assert plan_behavior("PageHint", "Page", false).body.ok
+        std.sys.write_text("/project/workspace.blood", "members: [\".\", \"server\"]\ntoolchain: \"0.0.24\"\n")?
+        let app = locate_project("/project")?
+        std.sys.write_text("/project/app/behaviors/title_feedback.blood", "unregistered")?
+        std.sys.Fs.create_dir("/stage")?
+        stage_registered_client(app, "/stage", behavior_bindings(app.root)?)?
+        let package = std.sys.Fs.read_text("/stage/client/package.blood")?
+        assert package.contains("caps: []") && !package.contains("vamp_server")
+        assert !std.sys.Fs.read_text("/stage/workspace.blood")?.contains("server")
+        assert !std.sys.Fs.exists("/stage/client/binding_title_feedback.blood")?
+        assert !std.sys.Fs.read_text("/stage/client/main.blood")?.contains("title_feedback_input(")
+        assert std.sys.Fs.read_text("/stage/client/binding_page_hint.blood")? ==
+            std.sys.Fs.read_text("/project/app/behaviors/page_hint.blood")?
+        assert std.sys.Fs.read_text("/stage/client/registry.blood")? ==
+            std.sys.Fs.read_text("/project/config/behaviors.blood")?
+        assert std.sys.Fs.list("/stage/client")?.len() == 4
+    }
+}
+
+test "a registered app cannot grant capabilities to a shared title rule" {
+    provide { std.sys.MemFs } {
+        behavior_root()?
+        assert generate_component("scaffold", "Post", false).body.ok
+        assert plan_behavior("TitleFeedback", "Post", false).body.ok
+        std.sys.write_text("/project/workspace.blood", "members: [\".\", \"journal_rules\"]\ntoolchain: \"0.0.24\"\n")?
+        std.sys.Fs.create_dir("/project/journal_rules")?
+        std.sys.write_text("/project/journal_rules/package.blood", RULES_PACKAGE.replace("caps: []", "caps: [.Fs]"))?
+        std.sys.Fs.create_dir("/stage")?
+        let app = locate_project("/project")?
+        let bindings = behavior_bindings(app.root)?
+        let rejected = try {
+            stage_registered_client(app, "/stage", bindings)?
+            false
+        } catch {
+            Diagnostic { code, .. } => code == "VAMP_WASM_SOURCE",
+            _ => ?,
+        }
+        assert rejected
+        assert !std.sys.Fs.exists("/stage/journal_rules/title.blood")?
+    }
+}
