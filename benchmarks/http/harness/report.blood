@@ -441,16 +441,16 @@ pub fn build_report(data: ResultFile) -> () needs { std.sys.Fs } fails { std.sys
     std.sys.write_text("../report/index.html", render_report(data))?
 }
 
-pub fn write_summary_csv(data: ResultFile) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all("../results")?
+pub fn summary_csv(data: ResultFile) -> str {
     let csv = "target,framework,concurrency,samples,median_rps,median_p50_ms,median_p95_ms,median_p99_ms,errors\n"
     for target in test_names() {
-        for framework in framework_ids() {
+        for mode in data.frameworks {
+            let framework = mode.id
             for concurrency in connections() {
                 let agg = aggregate(data, framework, target, concurrency)
                 csv.push("$target,$framework,$concurrency,${agg.samples},${f2(agg.rps)},${f2(agg.p50_ms)},${f2(agg.p95_ms)},${f2(agg.p99_ms)},${agg.errors}\n")
             }
         }
     }
-    std.sys.write_text("../results/summary.csv", csv)?
+    csv
 }

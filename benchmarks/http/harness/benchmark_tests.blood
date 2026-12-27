@@ -114,3 +114,30 @@ test "Vampiric's launch settings agree with the direct reactor description" {
     assert info.server.contains("6 reactors") && info.server.contains("256 connections per reactor")
     assert cmd.args[cmd.args.len()-1] == "6"
 }
+
+test "dispatch comparison holds CPU mask, executable and port constant and names each mode" {
+    let modes = dispatch_modes()
+    assert modes.len() == 3
+    for mode in modes {
+        let cmd = launch_command(mode.id, port_for(mode.id))
+        assert cmd.args[2] == SERVER_CPUS && cmd.args[3] == "../apps/vampiric_bench/vampiric_bench"
+        assert cmd.args[5] == "4101" && !mode.server.is_empty()
+        if mode.id == "offload" {
+            assert cmd.args[6] == "--workers" && cmd.args[7] == "8"
+            assert cmd.args[8] == "--max-in-flight" && cmd.args[9] == "256"
+        } else {
+            assert mode.id == "single" || mode.id == "vampiric"
+            assert cmd.args[6] == "--reactors"
+            assert (mode.id == "single" && cmd.args[7] == "1") || (mode.id == "vampiric" && cmd.args[7] == "6")
+        }
+    }
+}
+
+test "dispatch summary selects only its own configurations and never replaces the comparison" {
+    let data = sample_data()
+    data.frameworks = dispatch_modes()
+    let csv = summary_csv(data)
+    assert csv.contains("json,offload,10,") && csv.contains("html,single,200,")
+    assert !csv.contains(",express,") && !csv.contains(",rails,")
+    assert result_dir(true) == "../results/dispatch" && result_dir(false) == "../results"
+}
