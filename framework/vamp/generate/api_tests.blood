@@ -1,0 +1,76 @@
+namespace vamp
+
+priv fn generate_post_api(preview: bool) -> Reply needs { std.sys.Fs } {
+    execute_generation("/project", generators(), .{ name: "generate api", args: ["Post"], dry_run: preview })
+}
+
+test "the API generator previews, reuses the private model and guards the projection" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        assert dispatch(["generate", "api", "Post", "--dry-run"]).action is .Generate(_)
+        assert !generate_post_api(true).body.ok
+        let result = execute_generation("/project", generators(), .{
+            name: "generate resource", args: ["Post", "title:str", "body:str", "staff_note:str", "published:bool=false"], dry_run: false,
+        })
+        assert result.body.ok
+        let preview = generate_post_api(true)
+        std.r#test.assert_eq(render(preview), preview.body.ok, true)
+        assert !std.sys.Fs.exists("/project/app/api/posts.blood")?
+        assert generate_post_api(false).body.data == preview.body.data
+        let source = std.sys.Fs.read_text("/project/app/api/posts.blood")?
+        for needle in ["service PostsApi", "PublicPost", "pub title: str", "pub body: str", "page_visible_posts(",
+                       "visible_posts(.Some(id))", "PostsApi.Http.contract()", "vamp_server.api_guard"] {
+            assert source.contains(needle)
+        }
+        assert !source.contains("published") && !source.contains("staff_note")
+        let config = std.sys.Fs.read_text("/project/config/routes.blood")?
+        assert config.count("resources.push(posts_api_routes())") == 1
+        assert config.count("return posts_api_handle(") == 1
+        assert std.sys.Fs.exists("/project/test/posts_api_tests.blood")?
+        let repeat = generate_post_api(false)
+        assert repeat.body.ok
+        for change in repeat.body.data.changes { assert change.operation == "unchanged" }
+        std.sys.write_text("/project/app/api/posts.blood", "edited")?
+        assert !generate_post_api(false).body.ok
+    }
+}
+
+test "API-only mode refuses HTML generators before writing" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        std.sys.write_text("/project/config/api_only.blood", "namespace blog\npriv const API_ONLY: bool = true\n")?
+        for kind in ["view", "route", "scaffold"] { assert !generate_component(kind, "Post", false).body.ok }
+        assert !std.sys.Fs.exists("/project/app/views")?
+        assert generate_component("model", "Post", false).body.ok
+        assert generate_post_api(false).body.ok
+        assert !execute_generation("/project", generators(), .{
+            name: "generate api", args: ["Post", "published:bool"], dry_run: true,
+        }).body.ok
+    }
+}
+
+test "command context connects the API planner to its public source and focused test" {
+    provide { std.sys.SystemFs } {
+        let result = command_focus(std.sys.Fs.resolve(".")?, "generate api")?
+        let wire = std.json.encode(result.body)
+        assert wire.contains("api_files") && wire.contains("api_source") && wire.contains("api_test_source")
+        assert wire.contains("vamp/generate/api_tests.blood") && wire.len() <= 2048
+    }
+}
+
+test "API registration is reversible without touching an existing reader or its policy" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        assert generate_component("scaffold", "Post", false).body.ok
+        let path = "/project/config/routes.blood"
+        let before = std.sys.Fs.read_text(path)?
+        assert generate_post_api(false).body.ok
+        assert std.sys.Fs.read_text(path)?.contains("handler PostApi")
+        let batch = registered_batch("/project", "blog", .{ kind: "api", record: "Post" })?
+        let removal = inverse_batch("/project", batch)?
+        apply_plan("/project", removal)?
+        assert std.sys.Fs.read_text(path)? == before
+        assert !std.sys.Fs.exists("/project/app/api/posts.blood")?
+        assert std.sys.Fs.exists("/project/app/models/post.blood")?
+    }
+}

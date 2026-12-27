@@ -25,10 +25,15 @@ priv struct DefinitionText { name: str, file: str, text: str }
 @derive(std.Json)
 priv struct DefinitionSet { ok: bool, items: Vec<DefinitionText> }
 
+priv fn model_symbol(resource: vamp_web.ResourceInfo) -> str {
+    if resource.record.is_empty() { resource.name.clone() } else { resource.record.clone() }
+}
+
 /// Do not serialize the source text, compiler caches or private field values.
 priv fn verify_source(app: Project, resource: vamp_web.ResourceInfo, response: str) -> SourceProof {
     let proof = SourceProof {}
     let result = std.json.decode<DefinitionSet>(response) ?? return proof
+    let record = model_symbol(resource)
     if !result.ok { return proof }
     for item in result.items {
         let path = item.file.strip_prefix("${app.member}/") ?? item.file
@@ -41,7 +46,7 @@ priv fn verify_source(app: Project, resource: vamp_web.ResourceInfo, response: s
                 }
             }
         }
-        if item.name == "${app.name}.${resource.name}" {
+        if item.name == "${app.name}.$record" {
             for line in item.text.lines() {
                 if (try line.trim().split_once(":")) is .Ok(pair) && valid_identifier(pair.before) {
                     proof.fields.push(pair.before.clone())
@@ -97,10 +102,11 @@ priv fn source_points(path: str, source: str, resource: vamp_web.ResourceInfo, r
                       proof: SourceProof, mut details: Focus) {
     let lines = source.lines()
     let in_record = false
+    let declaration = "struct ${model_symbol(resource)} {"
     for i in 0..lines.len() {
         let text = lines[i].trim()
         if text.starts_with("//") { continue }
-        if text.contains("struct ${resource.name} {") { in_record = true }
+        if text.contains(declaration) { in_record = true }
         if text == "}" { in_record = false }
         if req.field is .Some(field) {
             if !has_field(text, field) { continue }
@@ -143,6 +149,7 @@ priv fn detailed_context(app: Project, req: InspectRequest, index: vamp_web.Meta
     if req.explain { details.effects = proof.effects.clone() }
     let missing = !proof.reader
     for path in paths {
+        if path.is_empty() && path == resource.view && !resource.record.is_empty() { continue }
         let .Some(source) = context_source(app.root, path) else {
             missing = true
             continue
@@ -210,8 +217,9 @@ priv fn focus_reply(app: Project, req: InspectRequest, index: vamp_web.Metadata)
     let selected = inspect_reply(req, index)
     let .Some(resource) = selected.body.data.resource else { return selected }
     let proof = SourceProof {}
-    if valid_identifier(resource.reader) && safe_token(resource.name) {
-        let args: Vec<str> = ["show", "${app.name}.${resource.reader}", "${app.name}.${resource.name}"]
+    let record = model_symbol(resource)
+    if valid_identifier(resource.reader) && safe_token(record) {
+        let args: Vec<str> = ["show", "${app.name}.${resource.reader}", "${app.name}.$record"]
         let report = run_blood(app, args)?
         if report.status == 0 { proof = verify_source(app, resource, report.stdout) }
     }
