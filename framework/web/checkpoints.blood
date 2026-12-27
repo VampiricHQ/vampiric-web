@@ -1,0 +1,88 @@
+namespace vamp_web
+
+@derive(Copy, Eq)
+pub enum WorkflowIssue { Version, Step, Bounds, Done }
+
+pub struct WorkflowStep { pub name: str, pub batch_size: i64 }
+pub struct Workflow { pub version: i64, pub steps: Vec<WorkflowStep> }
+
+/// Durable data only. The workflow definition remains in the application.
+@derive(Eq)
+pub struct JobCheckpoint {
+    pub version: i64
+    pub position: u64
+    pub step: str
+    pub cursor: i64
+    pub complete: bool
+}
+
+@derive(Eq)
+pub struct JobBatch {
+    pub version: i64
+    pub position: u64
+    pub step: str
+    pub cursor: i64
+    pub limit: i64
+}
+
+/// Stable across retry and lease replacement. Use with a provider that supports deduplication.
+pub fn JobBatch.key(batch: JobBatch, id: i64) -> str {
+    "job:$id:v${batch.version}:${batch.step}:${batch.cursor}"
+}
+
+pub fn Workflow.batch(flow: Workflow, saved: Option<JobCheckpoint>) -> JobBatch fails { WorkflowIssue } {
+    if flow.version < 1 { fail .Version }
+    if flow.steps.is_empty() { fail .Step }
+    let names: Vec<str> = []
+    for step in flow.steps {
+        if !job_name(step.name) || names.contains(step.name) { fail .Step }
+        if step.batch_size < 1 || step.batch_size > 1000 { fail .Bounds }
+        names.push(step.name.clone())
+    }
+    let position = 0u64
+    let cursor = 0i64
+    if saved is .Some(record) {
+        if record.version != flow.version { fail .Version }
+        if record.position >= flow.steps.len() || flow.steps[record.position].name != record.step { fail .Step }
+        if record.cursor < 0 { fail .Bounds }
+        if record.complete {
+            if record.position + 1 != flow.steps.len() { fail .Step }
+            fail .Done
+        }
+        position = record.position
+        cursor = record.cursor
+    }
+    let step = flow.steps[position]
+    JobBatch { version: flow.version, position, step: step.name.clone(), cursor, limit: step.batch_size }
+}
+
+pub fn Workflow.after(flow: Workflow, batch: JobBatch, processed: i64, end_of_step: bool)
+    -> JobCheckpoint fails { WorkflowIssue } {
+    let record = JobCheckpoint { version: batch.version, position: batch.position,
+        step: batch.step.clone(), cursor: batch.cursor, complete: false }
+    if flow.batch(.Some(record.clone()))? != batch { fail .Bounds }
+    if processed < 0 || processed > batch.limit || (!end_of_step && processed == 0) ||
+        processed > 9223372036854775807 - batch.cursor { fail .Bounds }
+    record.cursor += processed
+    if end_of_step {
+        if record.position + 1 == flow.steps.len() {
+            record.complete = true
+        } else {
+            record.position += 1
+            record.step = flow.steps[record.position].name.clone()
+            record.cursor = 0
+        }
+    }
+    record
+}
+
+pub fn checkpoint_schema() -> str {
+    "CREATE TABLE vamp_checkpoints (
+        job_id BIGINT PRIMARY KEY REFERENCES vamp_jobs(id),
+        workflow_version BIGINT NOT NULL CHECK (workflow_version > 0),
+        step_position BIGINT NOT NULL CHECK (step_position >= 0),
+        step_name TEXT NOT NULL,
+        cursor BIGINT NOT NULL CHECK (cursor >= 0),
+        complete BIGINT NOT NULL CHECK (complete IN (0, 1))
+    )"
+}

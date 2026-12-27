@@ -53,6 +53,8 @@ Build one card at a time. Paths start at the repository root. Run `vamp` example
 
 ## B04 Resume a multi-step job
 
+**In progress** · [Checkpoint tests](../framework/server/checkpoints_tests.blood) cover interruptions on both sides of a commit, stale leases and incompatible steps. The generated installer and fresh-app rehearsal remain open.
+
 **Requires** B02
 
 **Files** `framework/web/checkpoints.blood`, `framework/web/checkpoints_tests.blood`, `framework/vamp/job_generator.blood`
