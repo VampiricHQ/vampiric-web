@@ -1,0 +1,88 @@
+namespace journal
+
+// Lower-level writes collect notifications without sending during a transaction.
+priv fn post_change(op: Query) -> (Records, vamp_web.PendingChanges) needs { sql.Db } fails { sql.Error } {
+    let id: Option<i64> = match op {
+        .SavePost { id, .. } => id,
+        .Publish(key) => .Some(key),
+        .Withdraw(key) => .Some(key),
+        _ => fail sql.Error.Usage,
+    }
+    let before: Vec<Post> = if id is .Some { visible_posts(id)? } else { [] }
+    let result: Records = match op {
+        .SavePost { id, draft } => try {
+            Records.Post(save_draft(id, draft)?)
+        } catch {
+            DraftError.BlankTitle => .BlankTitle,
+            _ => ?,
+        },
+        .Publish(key) => .Post(publish_post(key)?),
+        .Withdraw(key) => .Post(withdraw_post(key)?),
+        _ => fail sql.Error.Usage,
+    }
+    let changes = vamp_web.PendingChanges {}
+    if result is .Post(row) && before != visible_posts(.Some(row.id))? { changes.record("posts") }
+    (result, changes)
+}
+
+priv fn write_post(op: Query) -> Records needs { sql.Db, vamp_web.Events } fails { sql.Error } {
+    if op is .SavePost { draft, .. } && (try validate_draft(draft)) is .Err(_) { return .BlankTitle }
+    let (result, pending) = sql.tx_write(|mut tx: sql.Tx| -> (Records, vamp_web.PendingChanges) {
+        provide { sql.InTx(tx.id()) } { post_change(op)? }
+    })?
+    pending.dispatch()
+    result
+}
+
+// Call inside an outer InTx. Savepoint errors skip the merge, leaving its owner in control.
+priv fn savepoint_posts(ops: [Query], mut parent: vamp_web.PendingChanges) needs { sql.Db } fails { sql.Error } {
+    let inner = sql.savepoint(|| -> vamp_web.PendingChanges {
+        let updates = vamp_web.PendingChanges {}
+        for op in ops {
+            let (result, pending) = post_change(op)?
+            if result is .BlankTitle { fail sql.Error.Usage }
+            updates.merge(move pending)
+        }
+        updates
+    })?
+    parent.merge(move inner)
+}
+
+priv fn write_page(op: Query) -> Records needs { sql.Db, std.sys.Clock, vamp_web.Events } fails { sql.Error } {
+    if op is .SavePage { input, .. } && (try validate_page(input)) is .Err(_) { return .BlankTitle }
+    let (result, pending) = sql.tx_write(|mut tx: sql.Tx| -> (Records, vamp_web.PendingChanges) {
+        provide { sql.InTx(tx.id()) } {
+            let id: Option<i64> = match op {
+                .SavePage { id, .. } => id,
+                .Archive(key) => .Some(key),
+                _ => fail sql.Error.Usage,
+            }
+            let before: Vec<Page> = if id is .Some { visible_pages(id)? } else { [] }
+            let result: Records = match op {
+                .SavePage { id, input } => try {
+                    Records.Page(save_page(id, input)?)
+                } catch {
+                    PageError.BlankTitle => .BlankTitle,
+                    _ => ?,
+                },
+                .Archive(key) => .Page(archive_page(key)?),
+                _ => fail sql.Error.Usage,
+            }
+            let changes = vamp_web.PendingChanges {}
+            if result is .Page(row) && before != visible_pages(.Some(row.id))? { changes.record("pages") }
+            (result, changes)
+        }
+    })?
+    pending.dispatch()
+    result
+}
+
+/// Use only when one known unique constraint can fail for this write.
+/// Keep an unknown constraint or an unrelated storage error as a database failure.
+priv fn unique_write(result: std.Result<Records, sql.Error>, field: str) -> Records fails { vamp_web.FieldError, sql.Error } {
+    match result {
+        .Ok(row) => row.clone(),
+        .Err(.UniqueViolation) => fail vamp_web.FieldError.Taken(field.clone()),
+        .Err(err) => fail err,
+    }
+}

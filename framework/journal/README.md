@@ -74,3 +74,20 @@ From `framework/`, run `blood test --engine native journal/test/sse_tests.blood`
 The [native Blood reader](config/post_reader.blood) connects to the public stream and fetches only `/posts` or a numeric post URL. It refreshes on the first connection, after reconnecting and on a `posts_changed` hint. The [refresh state](../web/stream_client.blood) coalesces bursts, ignores stale responses and revalidates every 30 seconds as the stream receives heartbeats. Connection retry delays grow from 500 ms to 8 seconds. Run `blood test --engine native journal/test/posts_live_tests.blood` for two real readers, including a missed withdrawal.
 
 In a browser, use the **Refresh** link on a list or detail page. Automatic browser refresh remains disabled. The [Chromium host probe](../probes/wasm/README.md#chromium-host-probe) could not start the Blood module directly, and no Blood-only DOM and EventSource integration has been verified. The [browser suite](../test/browser/README.md) verifies ordinary links with scripts disabled.
+
+## Ordered queries and transaction boundaries
+
+`page_visible_posts(.None, vamp_web.reader_window("-title", "title", 20)?)`
+orders a reader page by descending title and breaks ties by ID. Counts and
+detail lookups share the same publication or archive rule. Direct page sizes
+outside 1 through 100 fail before a query runs.
+
+[Store transactions](config/transactions.blood) collect changes in the
+transaction that owns the write. Savepoints merge only completed changes.
+Notify observers once after the outer commit. Map a uniqueness failure with
+`unique_write` only when the write can hit exactly one known unique constraint.
+Journal permits duplicate titles. The conflict test creates a temporary index.
+
+Run `blood test journal/test/query_tests.blood journal/test/transaction_tests.blood journal/test/events_tests.blood`
+from the framework workspace to cover ordering, concurrent writes, failed
+savepoints, commit failure and post-commit delivery.
