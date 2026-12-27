@@ -1,0 +1,39 @@
+namespace vamp
+
+test "a preview takes a bounded snapshot of targets and generator state" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project/config")?
+        std.sys.Fs.make_dir_all("/project/db/migrate")?
+        std.sys.Fs.make_dir_all("/project/.vamp/generators")?
+        std.sys.write_text("/project/config/routes.blood", "private route source")?
+        std.sys.write_text("/project/db/migrate/007_people.blood", "migration")?
+        std.sys.write_text("/project/.vamp/generators/scaffold-person.json", "{}")?
+        let state = snapshot("/project", ["config/routes.blood", "app/models/post.blood", "config/routes.blood"])?
+        assert state.files.len() == 3
+        assert original(state, "config/routes.blood")? == .Some("private route source")
+        assert original(state, "app/models/post.blood")? == .None
+        assert original(state, ".vamp/generators/scaffold-person.json")? == .Some("{}")
+        assert (try original(state, "missing")) is .Err(_)
+        assert state.migrations == ["007_people.blood"]
+        assert !std.sys.Fs.exists("/project/app")?
+    }
+}
+
+test "preview refuses ambiguous targets, aliases, links and non-directory parents" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project/config")?
+        std.sys.write_text("/project/config/routes.blood", "untouched")?
+        for path in ["", "/escape", "../bad", "a/../bad", "app//file", "./app", "a\\b", ".git/config",
+                     "C:/file", "Config/routes.blood", "config/Routes.blood", "config/routes.blood/more", "config"] {
+            assert (try snapshot("/project", [path.clone()])) is .Err(_)
+        }
+        assert (try snapshot("/project", ["app/models/a", "App/models/b"])) is .Err(_)
+        assert (try snapshot("/project", ["app/models", "app/models/b"])) is .Err(_)
+        assert (try snapshot("/project", ["app/x", "app/X"])) is .Err(_)
+        std.sys.Fs.symlink("/project/config", "/project/link")?
+        std.sys.Fs.symlink("nothing", "/project/dangling")?
+        assert (try snapshot("/project", ["link/routes.blood"])) is .Err(_)
+        assert (try snapshot("/project", ["dangling"])) is .Err(_)
+        assert (try snapshot("/project/link", ["routes.blood"])) is .Err(_)
+    }
+}
