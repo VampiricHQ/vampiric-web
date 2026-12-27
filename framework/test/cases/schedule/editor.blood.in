@@ -1,9 +1,14 @@
-        if action == "posts_publish" && pairs.len() > 1 {
-            let inputs = vamp_web.checked_fields(pairs, ["token", "publish_at"]) ?? return http.Response.status(400)
+    if action == "posts_publish" {
+        let publish_text = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? return http.Response.status(400)
+        let publish_pairs = http.parse_query_pairs(publish_text) ?? return http.Response.status(400)
+        if publish_pairs.len() > 1 {
+            let key = vamp_web.positive_id(req.param(0) ?? "") ?? return http.Response.status(404)
+            let inputs = vamp_web.checked_fields(publish_pairs, ["token", "publish_at"]) ?? return http.Response.status(400)
             if inputs[0] != local.token { return http.Response.status(403) }
             let date = inputs[1]
             if date.len() != 16 { return http.Response.status(422) }
             let at = std.time.parse_rfc3339("${date}:00Z") ?? return http.Response.status(422)
-            let _ = schedule_post(id, at.ns / 1_000_000_000) ?? return http.Response.status(404)
-            return http.Response.status(303).with_header("Location", "/editor/posts/$id/edit")
+            let _ = schedule_post(key, at.ns / 1_000_000_000) ?? return http.Response.status(404)
+            return http.Response.status(303).with_header("Location", "/editor/posts/$key/edit")
         }
+    }

@@ -40,11 +40,15 @@ priv fn add_schedule(root: str) needs { std.sys.Fs, std.r#test.Asserts }
     for file in [controller.clone(), route.clone(), "$root/test/fixtures/posts_tests.blood"] {
         let prior = std.sys.Fs.read_text(file)?
         std.sys.write_text(file, prior.replace("needs { sql.Db }", "needs { sql.Db, std.sys.Clock }")
-            .replace("needs { sql.Db, vamp_web.AssetUrls }", "needs { sql.Db, std.sys.Clock, vamp_web.AssetUrls }"))?
+            .replace("needs { sql.Db, vamp_web.AssetUrls, vamp_web.Events }", "needs { sql.Db, std.sys.Clock, vamp_web.AssetUrls, vamp_web.Events }"))?
     }
+    let registry = "$root/test/fixtures/registry_tests.blood"
+    let registry_prior = std.sys.Fs.read_text(registry)?
+    std.sys.write_text(registry, registry_prior.replace("needs { sql.Db, vamp_web.Events }", "needs { sql.Db, std.sys.Clock, vamp_web.Events }")
+        .replace("needs { sql.Db, FixtureEffects, vamp_web.Events }", "needs { sql.Db, std.sys.Clock, FixtureEffects, vamp_web.Events }"))?
     change_once(route, "migration_path(create_posts_001())", "migration_path(create_posts_001()), migration_path(add_publish_at_003())")?
-    let check = "        let _ = vamp_web.checked_fields(pairs, [\"token\"])"
-    change_once(controller, check, "${schedule_fixture("editor")?}$check")?
+    let transition = "    if action == \"posts_publish\" || action == \"posts_withdraw\" {"
+    change_once(controller, transition, "${schedule_fixture("editor")?}$transition")?
     let view = "$root/app/views/posts.blood"
     let form = "    let form = html"
     change_once(view, form, "${schedule_fixture("form")?}$form")?

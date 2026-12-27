@@ -48,9 +48,11 @@ priv layer FixtureRecorder: FixtureEffects, vamp_web.Events {
 }
 
 priv fn load_fixture(label: str, saved: [FixtureId]) -> Option<i64>
-    needs { sql.Db, FixtureEffects, vamp_web.Events } fails { sql.Error } {
+    needs { sql.Db, vamp_web.Events } fails { sql.Error } {
     // vamp:begin fixture_loaders
     // vamp:end fixture_loaders
+    vamp_web.Events.record_miss()
+    if !schema_ready()? { fail .Usage }
     fail .Usage
 }
 
@@ -69,7 +71,8 @@ priv fn load_fixture_rows(entries: [vamp_web.FixtureInfo], order: [u64]) -> vamp
             labels
         }
     })? } catch {
-        _ => {
+        issue => {
+            let _ = issue
             let index = FixtureEffects.selected()
             let failed = if index < entries.len() { entries[index].origin.clone() } else { FIXTURE_ORIGIN.clone() }
             return vamp_web.FixtureReport { labels: [], failed }
@@ -94,12 +97,16 @@ priv fn run_fixtures(directory: str) -> vamp_web.FixtureReport
             load_fixture_rows(entries, order)
         }
     } catch {
-        _ => vamp_web.FixtureReport { labels: [], failed: FIXTURE_ORIGIN.clone() },
+        issue => {
+            let _ = issue
+            vamp_web.FixtureReport { labels: [], failed: FIXTURE_ORIGIN.clone() }
+        },
     }
 }
 
 test "load the app fixture registry in disposable test storage" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        for entry in fixture_entries() { assert !entry.label.is_empty() && !entry.origin.is_empty() }
         if std.sys.Env.var("VAMP_FIXTURE_DIRECTORY") is .Some(directory) {
             assert vamp_web.fixture_directory(std.sys.Fs.resolve(".")?, directory)
             let report = run_fixtures(directory)?
