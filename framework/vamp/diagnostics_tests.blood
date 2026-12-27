@@ -119,3 +119,13 @@ test "stale field reads and initializers name the offending field and keep compi
         assert render(reply).contains("blood check")
     }
 }
+
+test "derive refusal keeps only the offending field and the app-relative declaration" {
+    let line = "[expand] rejected derive_attr: title: FormFields expects writable str, i64 or bool fields (FormFields_for_PostInput) (in journal/main.blood:3:1)\n  hint: private-sentinel"
+    let issue = compiler_issue(diagnostics_app(), line, true)
+    assert issue.field == "title" && issue.compiler_code == "derive_attr"
+    assert issue.path == .Some("main.blood") && issue.line == .Some(3) && issue.column == .Some(1)
+    assert compiler_command(issue) == "blood check main.blood"
+    assert !std.json.encode(issue).contains("private-sentinel")
+    assert compiler_issue(diagnostics_app(), line.replace("journal/main.blood", "../../main.blood")).path is .None
+}
