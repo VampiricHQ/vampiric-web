@@ -1,0 +1,118 @@
+namespace vamp
+
+priv struct Batch {
+    name: str
+    resource: ResourceSpec
+    migration: Option<u64> = .None
+    proposals: Vec<Proposal>
+}
+
+priv struct Prepared {
+    state: Snapshot
+    plan: Plan
+    receipt: str
+}
+
+@derive(std.Json, Eq)
+priv struct OutputDigest {
+    path: str
+    key: Option<str>
+    digest: str
+}
+
+@derive(std.Json, Eq)
+priv struct Receipt {
+    version: u64 = 1
+    template: u64 = 1
+    generator: str
+    model: str
+    plural: str
+    fields: Vec<str>
+    migration: Option<u64>
+    outputs: Vec<OutputDigest>
+}
+
+priv fn receipt_path(name: str, resource: ResourceSpec) -> str fails { Diagnostic } {
+    let generator = name.strip_prefix("generate ") ?? fail plan_problem(name, "Expected a generator name")
+    if !valid_identifier(generator) { fail plan_problem(name, "Invalid generator name") }
+    ".vamp/generators/$generator-${resource.names.singular}.json"
+}
+
+priv fn normalized_fields(resource: ResourceSpec) -> Vec<str> {
+    let fields: Vec<str> = []
+    for field in resource.fields {
+        let kind = match field.kind { .Text => "str", .Integer => "i64", .Boolean => "bool" }
+        let default_text = match field.initial {
+            .Some(value) => "=${blood_literal(value)}",
+            .None => "",
+        }
+        fields.push("${field.name}:$kind$default_text")
+    }
+    fields
+}
+
+priv fn owned_text(proposal: Proposal) -> str {
+    match proposal.registration {
+        .Some(key) => fragment(key, proposal.content),
+        .None => proposal.content.clone(),
+    }
+}
+
+priv fn receipt_for(batch: Batch) -> Receipt {
+    let outputs: Vec<OutputDigest> = []
+    for proposal in batch.proposals {
+        let bytes = owned_text(proposal)
+        let digest = std.enc.hex_str(std.crypto.sha256(bytes))
+        let item = OutputDigest { path: proposal.path.clone(), key: proposal.registration.clone(), digest }
+        if !outputs.contains(item) { outputs.push(item) }
+    }
+    Receipt { generator: batch.name.clone(), model: batch.resource.names.record.clone(),
+              plural: batch.resource.names.plural.clone(), fields: normalized_fields(batch.resource),
+              migration: batch.migration, outputs }
+}
+
+priv fn verify_owned(file: str, proposal: Proposal) fails { Diagnostic } {
+    let path = proposal.path
+    let invalid = plan_problem(path, "Review the edited or missing generated output before retrying")
+    if proposal.registration is .Some(key) {
+        let text = owned_text(proposal)
+        if file.count(text) != 1 { fail invalid }
+        let block = registration_block(path)?
+        let pair = file.split_once(text) ?? fail invalid
+        if !pair.before.contains("// vamp:begin $block\n") || !pair.after.contains("// vamp:end $block") { fail invalid }
+        // Revalidate the block and ensure there is no second registration with this key.
+        let _ = insert_fragment(proposal, file.replace(text, ""), key)?
+    } else if file != proposal.content { fail invalid }
+}
+
+priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails { Diagnostic } {
+    let receipt = receipt_path(batch.name, batch.resource)?
+    let expected = receipt_for(batch)
+    let proposals = batch.proposals.clone()
+    proposals.push(Proposal { path: receipt.clone(), content: "${std.json.encode(expected)}\n" })
+    let paths = proposal_paths(proposals)
+    let state = snapshot(root, paths)?
+    if original(state, receipt)? is .Some(saved) {
+        let prior = std.json.decode<Receipt>(saved) ?? fail plan_problem(receipt, "Review the invalid generation receipt")
+        if prior != expected { fail plan_problem(receipt, "Request or template has changed. Review the existing receipt") }
+        let plan = Plan {}
+        for path in paths {
+            let bytes = original(state, path)? ?? fail plan_problem(path, "Restore missing generated file or review the receipt")
+            for item in batch.proposals {
+                if item.path == path { verify_owned(bytes, item)? }
+            }
+            plan.edits.push(Edit {
+                change: Change { path: path.clone(), operation: "unchanged", reason: "matches receipt" },
+                before: .Some(bytes.clone()), after: .Some(bytes.clone())
+            })
+        }
+        return Prepared { state, plan, receipt }
+    }
+    let plan = make_plan(state, proposals)
+    // The receipt is always the last change published, regardless of display order.
+    let edits: Vec<Edit> = []
+    for edit in plan.edits { if edit.change.path != receipt { edits.push(edit.clone()) } }
+    for edit in plan.edits { if edit.change.path == receipt { edits.push(edit.clone()) } }
+    plan.edits = edits
+    Prepared { state, plan, receipt }
+}
