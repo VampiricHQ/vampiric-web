@@ -94,7 +94,7 @@ priv fn poll_logged(mut child: std.sys.IoChild, expected: str) -> bool fails { s
 priv fn crossed_events(bin: str, config: str, mut stage: str) -> bool
     needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Tls, http.HostLookup,
             http.Client, sql.Db, vamp_web.Events }
-    fails { sql.Error, std.sys.IoError, std.os.Errno, std.json.Bad, FeedError, http.ClientError, http.InvalidHeader } {
+    fails { sql.Error, std.sys.IoError, std.os.Errno, std.json.Bad, vamp_server.FeedError, http.ClientError, http.InvalidHeader } {
     let _ = sql.migrate(migrations_for(.Postgres))?
     stage = "polling budget"
     let disabled = journal_settings(config)?
@@ -134,11 +134,11 @@ priv fn crossed_events(bin: str, config: str, mut stage: str) -> bool
     let received = {
         let local = open_events(a)?
         defer local.close()
-        let stream = connect_reader(mut client, b)?
+        let stream = client.connect(b)?
         defer stream.close()
         if client.view.html is .Some { return false }
         if request(a, "/editor/posts/1/publish", "token=$token")?.status != 303 { return false }
-        if !receive_reader(mut client, mut stream, b)? { return false }
+        if !client.receive(mut stream, b)? { return false }
         let page = request(b, "/posts/1")?
         if !page.body.contains("Bluebird") || client.view.html != .Some(page.body) { return false }
 
@@ -156,7 +156,7 @@ priv fn crossed_events(bin: str, config: str, mut stage: str) -> bool
         let _ = sql"ALTER TABLE paused_revisions RENAME TO topic_revisions".exec()?
         stage = "reconciliation"
         nested_edits([.Withdraw(1), .Publish(1), .Withdraw(1)], false)?
-        if topic_revision("posts")? != 4 || !receive_reader(mut client, mut stream, b)? { return false }
+        if topic_revision("posts")? != 4 || !client.receive(mut stream, b)? { return false }
         if !poll_logged(mut reader, "\"state\":\"tracking\"")? { return false }
         client.view.html is .None && request(b, "/posts/1")?.status == 404
     }
@@ -171,7 +171,7 @@ priv fn crossed_events(bin: str, config: str, mut stage: str) -> bool
     let c = polled_port(mut next)?
     stage = "reader resume"
     let reconciled = {
-        let resumed = connect_reader(mut client, c)?
+        let resumed = client.connect(c)?
         defer resumed.close()
         let current = request(c, "/posts/1")?
         current.status == 200 && client.view.html == .Some(current.body)
