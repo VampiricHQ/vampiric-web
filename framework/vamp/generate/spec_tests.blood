@@ -30,3 +30,51 @@ test "bad defaults and names identify the offending argument" {
         assert problem == token
     }
 }
+
+priv fn sample_plan(resource: ResourceSpec) -> Vec<Proposal> {
+    [Proposal { path: resource.names.model.clone(), content: "namespace sample\n" }]
+}
+
+priv fn sample_generators() -> Vec<Generator> {
+    [Generator {
+        info: CommandInfo {
+            path: "generate sample", usage: "vamp generate sample MODEL [FIELD:TYPE ...]",
+            description: "Test the generator interface.", requires_app: true, mutating: true,
+            examples: ["vamp generate sample Post title:str"],
+        },
+        plan: sample_plan,
+    }]
+}
+
+test "generator discovery and planning read the same definition" {
+    let registry = sample_generators()
+    let info = generator_help(registry)
+    assert info.len() == 1 && info[0].path == "generate sample"
+    let planned = propose(registry, info[0].path, ["BlogPost", "title:str"])?
+    assert planned.len() == 1
+    assert planned[0].path == "app/models/blog_post.blood"
+    assert planned[0].content == "namespace sample\n"
+}
+
+test "invalid generator input produces a focused CLI error before planning" {
+    let error = try {
+        let _ = propose(sample_generators(), "generate sample", ["Post", "cost:decimal"])?
+        ""
+    } catch {
+        SpecError { argument, hint } => render(spec_error("generate sample", argument, hint))
+    }
+    assert error.contains("cost:decimal") && error.contains("i64")
+    assert error.contains("vamp help generate sample")
+}
+
+test "new requires exactly one portable app name" {
+    assert parse_app_name(["my_blog"])? == "my_blog"
+    let bad: Vec<Vec<str>> = [["../bad"], ["new-app"], ["Blog"], ["a", "b"], ["fn"], []]
+    for args in bad {
+        let refused = try {
+            let _ = parse_app_name(args)?
+            false
+        } catch { SpecError { .. } => true }
+        assert refused
+    }
+}

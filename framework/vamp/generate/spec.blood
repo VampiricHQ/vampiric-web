@@ -117,3 +117,43 @@ priv fn blood_literal(value: FieldDefault) -> str {
         .Flag(b) => "$b",
     }
 }
+
+/// The planner receives typed arguments only. Disk reads and writes belong to the caller.
+priv struct Proposal {
+    path: str
+    content: str
+    registration: Option<str> = .None
+}
+
+priv struct Generator {
+    info: CommandInfo
+    plan: fn(ResourceSpec) -> Vec<Proposal>
+}
+
+priv fn generator_help(generators: Vec<Generator>) -> Vec<CommandInfo> {
+    let entries: Vec<CommandInfo> = []
+    for generator in generators { entries.push(generator.info.clone()) }
+    entries.sort_by { a, b => a.path.cmp(b.path) }
+    entries
+}
+
+priv fn propose(generators: Vec<Generator>, path: str, args: Vec<str>) -> Vec<Proposal> fails { SpecError } {
+    for generator in generators {
+        if generator.info.path == path {
+            let build = generator.plan
+            return build(parse_resource(args)?).clone()
+        }
+    }
+    fail bad_field(path, "Choose an installed generator from vamp generate")
+}
+
+priv fn spec_error(path: str, argument: str, hint: str) -> Reply {
+    usage_error(path, code: "VAMP_GENERATOR_INPUT", message: "${std.json.encode(argument)}  $hint", next: "vamp help $path")
+}
+
+priv fn parse_app_name(args: Vec<str>) -> str fails { SpecError } {
+    if args.len() != 1 || !valid_identifier(args[0]) {
+        fail bad_field(std.text.join(args, " "), "Use one snake_case application name such as my_blog")
+    }
+    args[0].clone()
+}
