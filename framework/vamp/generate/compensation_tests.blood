@@ -77,3 +77,15 @@ test "an index compensation rechecks its exact precondition and preserves the un
         assert sql"SELECT title FROM posts".scalar<str>()? == "title"
     }
 }
+
+test "rollback advertises a preview and rejects arbitrary environments or malformed versions" {
+    assert immediate(["help", "db", "rollback"]).body.data.commands[0].mutating
+    let preview = dispatch(["db", "rollback", "2", "--dry-run", "--json"])
+    assert preview.json && preview.action is .Database(_)
+    if preview.action is .Database(request) { assert request.preview && request.rollback == .Some(2) }
+    for value in ["0", "-1", "02", "anything", "9223372036854775807"] {
+        assert exit_code(immediate(["db", "rollback", value.clone()]).status) == 2
+    }
+    assert exit_code(immediate(["db", "rollback", "2", "--environment", "test"]).status) == 2
+    assert exit_code(immediate(["db", "rollback", "2", "--db", "another"]).status) == 2
+}
