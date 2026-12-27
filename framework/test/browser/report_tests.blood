@@ -1,0 +1,77 @@
+namespace vamp_test
+
+priv fn offline_walkthrough(session: str, path: str)
+    needs { http.Client } fails { BrowserError, http.ClientError } {
+    let address = std.json.encode("file://$path")
+    let _ = webdriver("POST", "$session/url", "{\"url\":$address}")?
+    let size = r#"{"cmd":"Emulation.setDeviceMetricsOverride","params":{"width":390,"height":844,"deviceScaleFactor":1,"mobile":false}}"#
+    let _ = webdriver("POST", "$session/goog/cdp/execute", size)?
+    let missing = BrowserError.Unexpected("Missing or overflowing evidence at phone width")
+    for selector in ["h1", "nav", "#brief", "blockquote", "article pre", ".plot", "#replay pre", "#replay .meta"] {
+        let id = element(session, selector)?
+        let box = webdriver("GET", "$session/element/$id/rect")?
+        let x = (box.get("x") ?? fail missing).as_f64() ?? fail missing
+        let w = (box.get("width") ?? fail missing).as_f64() ?? fail missing
+        if x < 0.0 || w <= 0.0 || x + w > 390.0 { fail missing }
+    }
+    let body = element(session, "body")?
+    let _ = webdriver("POST", "$session/element/$body/value", "{\"text\":\"\\uE004\"}")?
+    for id in ["brief", "method", "replay"] {
+        let target = element(session, "nav a[href='#$id']")?
+        let _ = element(session, "#$id")?
+        if element_id(webdriver("GET", "$session/element/active")?)? != target {
+            fail BrowserError.Unexpected("Unexpected tab order at $id")
+        }
+        let _ = webdriver("POST", "$session/element/$target/value", "{\"text\":\"\\uE004\"}")?
+    }
+    let toggle = element(session, "details:not([open]) summary")?
+    if element_id(webdriver("GET", "$session/element/active")?)? != toggle {
+        fail BrowserError.Unexpected("Keyboard cannot reach scheduling")
+    }
+    let _ = webdriver("POST", "$session/element/$toggle/value", "{\"text\":\"\\uE007\"}")?
+    let _ = element(session, "details[open] pre")?
+    let _ = webdriver("POST", "$session/element/$toggle/value", "{\"text\":\" \"}")?
+    let _ = element(session, "details:not([open]) summary")?
+    for link in ["../fixtures/draft.json", "../../agents/README.md", "../../agents/observations/guide-scale.json"] {
+        let item = element(session, "a[href='$link']")?
+        let target = webdriver("GET", "$session/element/$item/property/href")?
+        if !(target.as_str() ?? "").starts_with("file://") { fail BrowserError.Unexpected("Non-local evidence") }
+    }
+}
+
+@timeout(ms: 90_000)
+test "the offline walkthrough supports keyboard-only replay on a phone-width screen" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        if std.sys.Env.var("VAMP_TEST_REPORT") != .Some("1") {
+            std.r#test.skip("run blood run in bench/report then enable VAMP_TEST_REPORT=1 with Chromium and ChromeDriver")
+        }
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? ""
+        let binary = std.sys.which("chromedriver", .BinaryOnly) ?? ""
+        assert !binary.is_empty() && !browser.is_empty()
+        let directory = "../bench/report/tmp"
+        for resource in ["index.html", "../fixtures/draft.json", "../../agents/README.md", "../../agents/observations/guide-scale.json"] {
+            assert std.sys.Fs.exists("$directory/$resource")?
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let driver = start_driver(binary)?
+        defer driver.abort()
+        let session = open_session(mut driver, browser, temp.join("profile")?, false)?
+        let message = try {
+            offline_walkthrough(session, std.sys.Fs.resolve("$directory/index.html")?)?
+            ""
+        } catch {
+            BrowserError.Startup => "Browser session failed",
+            BrowserError.Request(reason) => "WebDriver request failed $reason",
+            BrowserError.Unexpected(reason) => reason,
+            _ => ?,
+        }
+        let _ = webdriver("DELETE", session)?
+        if !message.is_empty() { std.r#test.fail_msg(message) }
+    }
+}
