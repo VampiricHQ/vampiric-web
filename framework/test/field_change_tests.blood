@@ -1,0 +1,42 @@
+namespace vamp_test
+
+@timeout(ms: 1_800_000)
+test "field preview is repeatable and the migration preserves populated rows and the public scope" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "add-column", 600_000_000_000)?
+        let root = temp.join("tiny_journal")?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "tiny_journal", "--local", web.clone()])?
+        let _ = scaffold_ok(bin, root, ["generate", "scaffold", "Post", "title:str", "body:str", "published:bool=false"])?
+        let model = "$root/app/models/post.blood"
+        let hidden = std.sys.Fs.read_text(model)?
+        let published = hidden.replace("sql\"1 = 0\"", "sql\"published = 1\"")
+        assert published != hidden
+        std.sys.write_text(model, published)?
+        let paths: Vec<str> = ["app/models/post.blood", "app/controllers/posts.blood", "app/views/posts.blood",
+            "test/posts_tests.blood", "test/fixtures/posts_tests.blood", "db/migrate/001_create_posts.blood"]
+        let originals: Vec<str> = []
+        for path in paths { originals.push(std.sys.Fs.read_text("$root/$path")?) }
+        let invalid = app_invoke(bin, root, ["generate", "field", "Post", "summary:str", "--dry-run", "--json"])?
+        assert invalid.status == .Code(2) && invalid.stdout.contains("default")
+        let preview: Vec<str> = ["generate", "field", "Post", "summary:str=Pending", "--dry-run", "--json"]
+        let plan = scaffold_ok(bin, root, preview)?
+        assert plan == scaffold_ok(bin, root, preview)?
+        assert plan.contains("app_edits") && plan.contains("validate_post")
+        assert std.sys.Fs.list("$root/db/migrate")?.len() == 1
+        assert !std.sys.Fs.exists("$root/.vamp/generators/field-post-summary.json")?
+        let args: Vec<str> = ["generate", "field", "Post", "summary:str=Pending", "--json"]
+        assert scaffold_ok(bin, root, args)? == plan
+        assert scaffold_ok(bin, root, args)?.contains("unchanged")
+        assert std.sys.Fs.list("$root/db/migrate")?.len() == 2
+        assert std.sys.Fs.read_text("$root/db/migrations.blood")?.count("add_summary_to_posts_002(),") == 1
+        assert std.sys.Fs.exists("$root/.vamp/generators/field-post-summary.json")?
+        for i in 0..paths.len() { assert std.sys.Fs.read_text("$root/${paths[i]}")? == originals[i] }
+        let source = std.sys.Fs.read_text("test/cases/field/existing.blood.in")?
+        std.sys.write_text("$root/test/existing_tests.blood", source)?
+        let _ = scaffold_ok(bin, root, ["test"])?
+    }
+}
