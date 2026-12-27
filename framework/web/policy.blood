@@ -1,0 +1,24 @@
+namespace vamp_web
+
+@derive(Copy, Eq)
+pub enum Access { Read, Write, Download, Subscribe, Deliver, Command }
+
+pub shareable service AccessPolicy default AccessPolicy.Deny {
+    fn allows(actor: u64, owner: u64, operation: Access) -> bool
+}
+
+pub layer AccessPolicy.Deny: AccessPolicy {
+    fn allows(_actor: u64, _owner: u64, _operation: Access) -> bool { false }
+}
+
+/// Use the returned owner as a bound predicate before looking up a private record.
+pub fn owner_scope(handle: str, operation: Access) -> Option<u64> needs { Sessions, Identities, AccessPolicy } {
+    let actor = actor_for(handle) ?? return .None
+    if AccessPolicy.allows(actor, actor, operation) { .Some(actor) } else { .None }
+}
+
+/// Evaluate again at delivery time. Never retain a previous true decision.
+pub fn permitted(handle: str, owner: u64, operation: Access) -> bool needs { Sessions, Identities, AccessPolicy } {
+    let actor = actor_for(handle) ?? return false
+    owner > 0 && AccessPolicy.allows(actor, owner, operation)
+}

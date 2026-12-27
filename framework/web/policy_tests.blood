@@ -1,0 +1,110 @@
+namespace vamp_web
+
+priv layer ExampleIdentities: Identities {
+    let used: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+
+    fn authenticate(subject: str, proof: str) -> Option<u64> {
+        if proof != "fixture" { return .None }
+        if subject == "owner" { return .Some(7) }
+        if subject == "other" { return .Some(8) }
+        .None
+    }
+    fn active(actor: u64) -> bool { actor == 7 || actor == 8 }
+    fn request_recovery(_subject: str) {}
+    fn redeem(ticket: str) -> Option<Recovery> {
+        if ticket == "expired" { return .Some(.{ actor: 7, expires_ms: 1000 }) }
+        if ticket != "ticket" || used.swap(true, .AcqRel) { return .None }
+        .Some(.{ actor: 7, expires_ms: 2000 })
+    }
+}
+
+priv layer RevokedIdentity: Identities needs { Identities } {
+    fn active(_actor: u64) -> bool { false }
+    ..
+}
+
+priv layer OwnDrafts: AccessPolicy {
+    fn allows(actor: u64, owner: u64, operation: Access) -> bool {
+        actor == owner && operation != .Download
+    }
+}
+
+test "anonymous, missing provider and exhausted attempts all fail closed" {
+    provide { Identities.Disabled, Attempts.Disabled, Sessions.Disabled, AccessPolicy.Deny, TestTime } {
+        assert (try sign_in("unknown", "owner", "fixture")) is .Err(.Denied)
+        assert actor_for("unknown") is .None
+        assert owner_scope("unknown", .Read) is .None
+        assert !permitted("unknown", 7, .Subscribe)
+        assert (try recover_session("unknown", "ticket")) is .Err(.Denied)
+    }
+    provide { TestSessions, TestTime, Sessions.Memory(.{}), ExampleIdentities, Attempts.Window(2, 1000) } {
+        let form = Sessions.create()?
+        assert (try sign_in(form.handle, "missing", "fixture")) is .Err(.Denied)
+        assert (try sign_in(form.handle, "owner", "bad")) is .Err(.Denied)
+        assert (try sign_in(form.handle, "owner", "fixture")) is .Err(.Denied)
+        assert actor_for(form.handle) is .None
+    }
+}
+
+test "authentication rotates the cookie, access must be explicit, logout revokes the next lookup" {
+    provide { TestSessions, TestTime, Sessions.Memory(.{}), ExampleIdentities, Attempts.Window(10, 1000) } {
+        let guest = Sessions.create()?
+        let owner = sign_in(guest.handle, "owner", "fixture")?
+        let other = sign_in(Sessions.create()?.handle, "other", "fixture")?
+        assert owner.handle != guest.handle && owner.form_token != guest.form_token
+        assert actor_for(guest.handle) is .None
+        Sessions.flash(owner.handle, "Welcome")?
+        assert actor_for(owner.handle) == .Some(7)
+        assert Sessions.visit(owner.handle, .None)?.flash == .Some("Welcome")
+        provide { AccessPolicy.Deny } {
+            assert !permitted(owner.handle, 7, .Read)
+            assert owner_scope(owner.handle, .Write) is .None
+        }
+        provide { OwnDrafts } {
+            assert owner_scope(owner.handle, .Read) == .Some(7)
+            assert owner_scope(other.handle, .Read) == .Some(8)
+            for action in [Access.Read, Access.Write, Access.Subscribe, Access.Deliver, Access.Command] {
+                assert permitted(owner.handle, 7, action)
+                assert !permitted(other.handle, 7, action)
+            }
+            assert !permitted(owner.handle, 7, .Download)
+            provide { RevokedIdentity } {
+                assert actor_for(owner.handle) is .None
+                assert !permitted(owner.handle, 7, .Deliver)
+            }
+            sign_out(owner.handle)?
+            assert !permitted(owner.handle, 7, .Deliver)
+            assert !permitted(owner.handle, 7, .Subscribe)
+            assert permitted(other.handle, 8, .Read)
+        }
+    }
+}
+
+test "a provider's single-use recovery can only issue one fresh session" {
+    provide { TestSessions, TestTime, Sessions.Memory(.{}), ExampleIdentities, Attempts.Window(6, 1000) } {
+        let start = Sessions.create()?
+        request_recovery("owner")
+        request_recovery("missing")
+        assert (try recover_session(start.handle, "expired")) is .Err(.Denied)
+        let login = recover_session(start.handle, "ticket")?
+        assert actor_for(login.handle) == .Some(7)
+        assert actor_for(start.handle) is .None
+        let another = Sessions.create()?
+        assert (try recover_session(another.handle, "ticket")) is .Err(.Denied)
+        assert actor_for(another.handle) is .None
+    }
+}
+
+test "attempt windows reset and repeated background checks never keep a session alive" {
+    provide { TickTime, Attempts.Window(1, 2_000) } {
+        assert Attempts.claim()
+        assert !Attempts.claim()
+        assert Attempts.claim()
+    }
+    provide { TestSessions, TickTime, ExampleIdentities, Sessions.Memory(.{ idle_ms: 2_000 }) } {
+        let form = Sessions.create()?
+        let owner = Sessions.rotate(form.handle, .Some(7))?
+        assert actor_for(owner.handle) == .Some(7)
+        assert actor_for(owner.handle) is .None
+    }
+}
