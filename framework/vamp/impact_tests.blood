@@ -1,0 +1,36 @@
+namespace vamp
+
+test "selectors are exclusive and an option is never interpreted as a revision" {
+    let ok: Vec<Vec<str>> = [
+        ["test", "--changed", "--list", "--json"], ["check", "--changed", "--base", "main"],
+        ["test", "--route", "GET /posts/2"], ["test", "--changed", "--base", "HEAD~1"],
+    ]
+    for args in ok { assert dispatch(args).action is .Tool(_) }
+    let bad: Vec<Vec<str>> = [
+        ["test", "--route", "GET /posts/3", "--changed"], ["test", "--changed", "-k", "draft"],
+        ["test", "--changed", "test/"], ["test", "--changed", "--failed"],
+        ["test", "--base", "main"], ["test", "--route", "/posts/1"],
+        ["lint", "--changed"], ["check", "--base", "main"], ["test", "--changed", "--base=--output=x"],
+    ]
+    for args in bad { assert immediate(args).status is .Usage }
+}
+
+test "normalizing NUL records preserves spaces and maps focused suites in stable order" {
+    let changes = changed_paths("app/views/posts.blood\0test/extra tests.blood\0", "test/extra tests.blood\0")
+    assert changes == ["app/views/posts.blood", "test/extra tests.blood"]
+    let focus = select_suites(sample_index(), changes, .None)
+    assert focus.fallback.is_empty() && focus.suites.len() == 2
+    assert focus.suites[0].path == "test/extra tests.blood" && focus.suites[1].path == "test/posts_tests.blood"
+    assert !std.json.encode(focus).contains("pages_tests")
+    let route = select_suites(sample_index(), [], .Some("Post"))
+    assert route.suites.len() == 1 && route.suites[0].path == "test/posts_tests.blood"
+}
+
+test "uncertain coverage widens even if one changed path has a known test" {
+    for file in ["app/views/layout.blood", "config/routes.blood", "workspace.blood", "db/migrate/002.blood",
+                 "app/api/posts.blood", "app/channels/posts.blood", "test/helper.blood"] {
+        let coverage = select_suites(sample_index(), ["app/models/post.blood", file.clone()], .None)
+        assert coverage.suites.is_empty() && !coverage.fallback.is_empty()
+    }
+    assert !select_suites(sample_index(), [], .None).fallback.is_empty()
+}

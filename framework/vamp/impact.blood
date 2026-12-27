@@ -1,0 +1,194 @@
+namespace vamp
+
+@derive(std.Json, Eq)
+priv struct Suite { path: str, reason: str }
+
+@derive(std.Json, Eq)
+priv struct Impact {
+    paths: Vec<str> = []
+    suites: Vec<Suite> = []
+    @std.Json(omit_empty) fallback: str = ""
+}
+
+priv fn valid_base(base: str) -> bool {
+    if base.is_empty() || base.len() > 180 || base.starts_with("-") { return false }
+    for i in 0..base.len() {
+        let c = base.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '_' && c != '-' && c != '.' && c != '/' && c != '~' && c != '^' { return false }
+    }
+    true
+}
+
+priv fn changed_paths(first: str, second: str) -> Vec<str> {
+    let paths: Vec<str> = []
+    for records in [first.clone(), second.clone()] {
+        for path in records.split("\0") {
+            if !path.is_empty() && !paths.contains(path) { paths.push(path.clone()) }
+        }
+    }
+    paths.sort_by { a, b => a.cmp(b) }
+    paths
+}
+
+priv fn add_suite(mut plan: Impact, path: str, reason: str) {
+    for entry in plan.suites { if entry.path == path { return } }
+    plan.suites.push(Suite { path: path.clone(), reason: reason.clone() })
+}
+
+priv fn select_suites(index: vamp_web.Metadata, paths: Vec<str>, resource: Option<str>) -> Impact {
+    let plan = Impact { paths: paths.clone() }
+    if resource is .Some(name) {
+        for row in index.resources {
+            if row.name == name { add_suite(mut plan, row.request_test, "route for $name") }
+        }
+    } else {
+        for path in paths {
+            if path.starts_with("test/") && path.ends_with("tests.blood") {
+                add_suite(mut plan, path, "changed test")
+                continue
+            }
+            let found = false
+            for row in index.resources {
+                if row.model == path || row.controller == path || row.view == path || row.request_test == path {
+                    found = true
+                    add_suite(mut plan, row.request_test, "changed ${row.name}")
+                }
+            }
+            if !found { return Impact { paths: paths.clone(), fallback: "shared or unrecognized change" } }
+        }
+    }
+    if plan.suites.is_empty() { plan.fallback = "no focused tests identified" }
+    plan.suites.sort_by { a, b => a.path.cmp(b.path) }
+    plan
+}
+
+priv fn git_paths(app: Project, args: Vec<str>) -> str needs { ToolRunner, std.sys.Env } fails { Diagnostic } {
+    let report = ToolRunner.run(tool_command(app.root, "git", args.clone()))?
+    if report.status != 0 { fail Diagnostic { code: "VAMP_DIFF", message: "Cannot read the Git change set." } }
+    report.stdout
+}
+
+priv fn git_changes(app: Project, base: Option<str>) -> Impact
+    needs { ToolRunner, std.sys.Env, std.sys.Fs } fails { Diagnostic } {
+    let refname = base ?? "HEAD"
+    let oid = git_paths(app, ["rev-parse", "--verify", "--end-of-options", "${refname}^{commit}"])?.trim()
+    if !valid_base(oid) { fail Diagnostic { code: "VAMP_DIFF", message: "Invalid Git revision." } }
+    let staged = git_paths(app, ["diff", "--no-ext-diff", "--no-renames", "--cached", "--name-only", "-z", oid.clone(), "--"])?
+    let unstaged = git_paths(app, ["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", "--"])?
+    let extra = git_paths(app, ["ls-files", "--others", "--exclude-standard", "--full-name", "-z"])?
+    let prefix = git_paths(app, ["rev-parse", "--show-prefix"])?.trim()
+    let raw = changed_paths(staged, "${unstaged}${extra}")
+    let result = Impact {}
+    for record in raw {
+        let path = record.strip_prefix(prefix) ?? record
+        if !prefix.is_empty() && !record.starts_with(prefix) { result.fallback = "change outside the app" }
+        if !staged.is_empty() && staged.split("\0").contains(record) && unstaged.split("\0").contains(record) {
+            result.fallback = "different staged and working copies"
+        }
+        if !path.ends_with(".blood") && path != "package.lock" && !path.starts_with("config/") &&
+           !path.starts_with("app/") && !path.starts_with("test/") && !path.starts_with("db/") { continue }
+        result.paths.push(path.clone())
+        let full = std.path.join(app.root, path)
+        if (std.sys.Fs.resolve(full) ?? "") != full || !(std.sys.Fs.exists(full) ?? false) {
+            result.fallback = "deleted or indirect path"
+        }
+    }
+    result
+}
+
+@derive(cli.Command)
+priv struct CheckOptions {
+    changed: bool = false
+    base: Option<str> = .None
+    limit: Option<u64> = .None
+    verbose: bool = false
+}
+
+priv fn valid_selection(opts: TestOptions) -> bool {
+    if opts.base is .Some(base) && (!opts.changed || !valid_base(base)) { return false }
+    if opts.route is .Some(route) {
+        let parts = route.split(" ")
+        if opts.changed || parts.len() != 2 || parts[0].is_empty() || !parts[1].starts_with("/") { return false }
+    }
+    if opts.changed || opts.route is .Some {
+        return !opts.failed && opts.filter is .None && opts.path is .None
+    }
+    true
+}
+
+priv fn diff_selection(app: Project, opts: TestOptions) -> Impact
+    needs { ToolRunner, std.sys.Env, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let changes = Impact {}
+    if opts.changed {
+        changes = git_changes(app, opts.base) ?? Impact { fallback: "Git or revision unavailable" }
+        if !changes.fallback.is_empty() { return changes }
+        if changes.paths.is_empty() { return Impact { fallback: "no changed source files" } }
+    }
+    let build = build_app(app)?
+    if !build.body.ok { return Impact { paths: changes.paths, fallback: "app metadata could not be built" } }
+    let args: Vec<str> = ["metadata"]
+    if opts.route is .Some(route) {
+        args.push("--route")
+        args.push(route.clone())
+    }
+    let cmd = tool_command(app.root, "${app.root}/${build.body.data.binary}", move args)
+    let response = ToolRunner.run(cmd)?
+    let index = std.json.decode<vamp_web.Metadata>(response.stdout) ?? vamp_web.Metadata { resources: [], routes: [] }
+    if opts.route is .Some {
+        if response.status != 0 || index.routes.len() != 1 {
+            fail Diagnostic { code: "VAMP_UNKNOWN_ROUTE", message: "Cannot resolve route.", hint: .Some("Try vamp routes") }
+        }
+        return select_suites(index, [], .Some(index.routes[0].resource.clone()))
+    }
+    if response.status != 0 || index.resources.is_empty() {
+        return Impact { paths: changes.paths, fallback: "registered resources unavailable" }
+    }
+    let selected = select_suites(index, changes.paths, .None)
+    if selected.suites.is_empty() { return selected }
+    for file in ["app/api", "app/channels", "app/jobs", "app/mailers"] {
+        let path = std.path.join(app.root, file)
+        if (std.sys.Fs.exists(path) ?? false) && !(std.sys.Fs.list(path) ?? []).is_empty() {
+            return Impact { paths: changes.paths, fallback: "additional resource consumers" }
+        }
+    }
+    for suite in selected.suites {
+        if !(std.sys.Fs.exists(std.path.join(app.root, suite.path)) ?? false) {
+            return Impact { paths: changes.paths, fallback: "missing registered tests" }
+        }
+    }
+    selected
+}
+
+priv fn run_selection(app: Project, tool: ToolRequest, opts: ReportOptions) -> Reply
+    needs { ToolRunner, std.sys.Env, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if tool.name == "check" {
+        let changes = git_changes(app, tool.options.base) ?? Impact { fallback: "Git or revision unavailable" }
+        if changes.fallback.is_empty() { changes.fallback = "full type and ownership check" }
+        let child = run_blood(app, ["check", app.member.clone()])?
+        let checked = adapt_report(app, tool.name, child, opts)
+        checked.body.data.impact = .Some(changes)
+        return checked
+    }
+    let selected = diff_selection(app, tool.options)?
+    let args: Vec<str> = ["test"]
+    if !selected.fallback.is_empty() {
+        args.push(app.member.clone())
+    } else {
+        for suite in selected.suites { args.push(target_path(app, suite.path)?) }
+        // Include tests that Blood identifies as reaching changed declarations.
+        for path in selected.paths {
+            if path.starts_with("app/") { args.push(target_path(app, path)?) }
+        }
+    }
+    if tool.options.list { args.push("--list") }
+    let result = adapt_report(app, "test", run_blood(app, args)?, opts)
+    for suite in selected.suites {
+        if !result.body.ok && suite.path.ends_with(".blood") {
+            let path = std.path.join(app.root, suite.path)
+            let text: Option<str> = try manifest_text(path)
+            if text is .Some(source) { attach_test_locations(app, suite.path, source, mut result) }
+        }
+    }
+    result.body.data.impact = .Some(selected)
+    result
+}
