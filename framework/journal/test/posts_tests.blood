@@ -419,3 +419,18 @@ test "the Edit link is local and a frame hint cannot put an editor on a reader r
         assert missing.body == .Text(reader("/posts/999", 404))
     }
 }
+
+test "invalid title summary links to one described input with escaped, preserved values" {
+    provide { TestDatabase, Journal(editor_fixture()) } {
+        let _ = sql.migrate(migrations())?
+        let response = editor_post("/editor/posts", "token=test-token&title=++&body=%3Ctag%3E%26%22", 422)
+        let page = editor_text(move response)
+        assert page.contains("role=\"alert\"")
+        assert page.contains("href=\"#title\"")
+        assert page.count("id=\"title\"") == 1 && page.count("for=\"title\"") == 1
+        assert page.count("id=\"title-error\"") == 1
+        assert page.contains("aria-describedby=\"title-error\"")
+        assert page.count("&lt;tag&gt;") == 1 && !page.contains("&amp;lt;tag")
+        let _ = editor_post("/editor/posts", "token=test-token&title=title&body[]=a", 400)
+    }
+}
