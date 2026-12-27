@@ -122,6 +122,8 @@ Keep the editable rules in `app/models/`. Build on Blood's [SQL layers](https://
 
 ## D08 Plan an explicit compensating migration
 
+- [x] [Index compensation](../framework/vamp/README.md) verified in a populated app. Version 3 stayed pending until explicit migrate. Replay passed and membership (4,7) survived.
+
 **Requires** D04
 
 **Files** `framework/web/migrate.blood`, `framework/vamp/{commands,db}.blood`, `framework/vamp/generate/{compensation,compensation_tests}.blood`

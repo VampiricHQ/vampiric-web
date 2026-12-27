@@ -95,6 +95,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] D06 · Composite resource, association and scaffold generation carries the complete ordered key.
 - [x] D07 · Opt-in protected fields, explicit access and verified resumable backfills.
 - [x] P03 · Local plugins expose a typed command and a reversible namespaced report generator.
+- [x] D08 · Plan and apply a new forward migration to reverse an index change.
 
 ## What to ship first
 
