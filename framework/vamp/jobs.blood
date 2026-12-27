@@ -22,6 +22,12 @@ priv struct JobRequest {
 priv fn job_commands() -> Vec<Command> {
     [
         Command { handler: .Jobs, info: CommandInfo {
+            path: "jobs tick", usage: "vamp jobs tick [--environment NAME] [--database PATH]",
+            description: "Enqueue the latest due slot of each registered schedule once.",
+            requires_app: true, mutating: true, arguments: ["[--environment development|test]", "[--database PATH]"],
+            examples: ["vamp jobs tick --json"],
+        } },
+        Command { handler: .Jobs, info: CommandInfo {
             path: "jobs work", usage: "vamp jobs work [--once] [--queue NAME] [--environment NAME] [--database PATH]",
             description: "Process due work separately from HTTP requests. Use --once for one attempt.",
             requires_app: true, mutating: true, arguments: ["[--once]", "[--queue NAME]", "[--environment development|test]", "[--database PATH]"],
@@ -48,6 +54,7 @@ priv fn jobs_action(name: str, args: Vec<str>) -> Action {
     if options.environment != "development" && options.environment != "test" { return .Print(invalid) }
     if options.database is .Some(path) && path.contains("://") { return .Print(invalid) }
     let queue = options.queue.clone() ?? "default"
+    if name == "jobs tick" && options.queue is .Some { return .Print(invalid) }
     if !vamp_web.job_name(queue) || (options.once && name != "jobs work") { return .Print(invalid) }
     let db = DatabaseOptions { environment: options.environment.clone(), database: options.database.clone() }
     let operation = if options.once { "once" } else { name.strip_prefix("jobs ") ?? return .Print(invalid) }
@@ -68,6 +75,7 @@ priv fn job_reply(name: str, child: ChildReport) -> Reply {
         if code == "not_parked" { return failure(name, Diagnostic { code: "VAMP_JOB_NOT_PARKED", message: "Only a parked job can be retried." }) }
         if code == "prepare" { return failure(name, Diagnostic { code: "VAMP_DATABASE", message: "Run vamp db prepare in the selected environment." }) }
         if code == "lost" { return failure(name, Diagnostic { code: "VAMP_JOB_LEASE", message: "The worker lost its lease before completion." }) }
+        if code == "schedule" { return failure(name, Diagnostic { code: "VAMP_SCHEDULE", message: "Check unique schedule names, UTC intervals and registered jobs in config/schedules.blood." }) }
         return failure(name, bad)
     }
     let report = std.json.decode<vamp_web.JobReport>(child.stdout) ?? return failure(name, bad)
@@ -79,6 +87,7 @@ priv fn job_reply(name: str, child: ChildReport) -> Reply {
         }
     }
     let summary = if name == "jobs list" { "${report.jobs.len()} jobs" }
+        else if name == "jobs tick" { "${report.enqueued} enqueued, ${report.skipped} missed slots skipped" }
         else if name == "jobs retry" { "${report.retried} returned to queue" }
         else { "${report.attempted} attempted" }
     success(name, Data { summary, jobs: .Some(report) })

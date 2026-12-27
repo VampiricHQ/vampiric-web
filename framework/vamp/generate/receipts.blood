@@ -136,9 +136,20 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
     let paths = proposal_paths(proposals)
     let observed = paths.clone()
     if batch.reader_template is .Some { observed.push(READER_OVERRIDE.clone()) }
-    let shared: Vec<Proposal> = if batch.name == "generate job" && batch.migration is .None {
-        shared_queue(root)?
-    } else { [] }
+    let shared: Vec<Proposal> = []
+    if job_migration(batch.name) is .Some(migration) {
+        if batch.migration is .None { shared = shared_queue(root, migration)? }
+        if migration != QUEUE_MIGRATION {
+            for item in move shared_queue(root, QUEUE_MIGRATION)? { shared.push(item) }
+            // Keep handler bodies editable. Verify the two registry fragments and observe
+            // their source file so an interleaved destroy cannot leave a dangling schedule.
+            let app = locate_project(root)?
+            for item in move job_files(batch.resource, RenderContext { app: app.name.clone() }) {
+                if item.path == "config/jobs.blood" { shared.push(item) }
+            }
+            observed.push("app/jobs/${batch.resource.names.singular}.blood")
+        }
+    }
     for item in shared { observed.push(item.path.clone()) }
     if batch.name.contains("/") { observed.push(PLUGIN_REGISTRY.clone()) }
     if batch.name == "generate field" { observed.push(batch.resource.names.model.clone()) }
@@ -172,8 +183,12 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
     if batch.reader_template is .Some(selected) && template_use(original(state, READER_OVERRIDE)?)? != selected {
         fail plan_problem(READER_OVERRIDE, "Reader template changed during preview. Retry the preview")
     }
+    if job_migration(batch.name) is .Some(migration) && migration != QUEUE_MIGRATION {
+        let path = "app/jobs/${batch.resource.names.singular}.blood"
+        if original(state, path)? is .None { fail plan_problem(path, "Generate the job before extending it") }
+    }
     for item in shared {
-        let text = original(state, item.path)? ?? fail plan_problem(item.path, "Restore the shared queue migration")
+        let text = original(state, item.path)? ?? fail plan_problem(item.path, "Restore the shared job registration")
         verify_owned(text, item)?
     }
     if std.sys.Fs.exists(std.path.join(root, ".vamp-apply")) ?? true { fail recovery_error() }

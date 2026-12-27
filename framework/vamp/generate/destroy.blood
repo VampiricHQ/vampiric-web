@@ -31,8 +31,13 @@ priv fn reject_overlap(state: Snapshot, receipt: str, expected: Receipt) fails {
             continue
         }
         let other = std.json.decode<Receipt>(saved) ?? fail invalid
-        if expected.generator == "generate job" && expected.migration is .Some && other.generator == "generate job" {
-            fail plan_problem(file.path, "Remove dependent jobs before removing the shared queue")
+        if job_migration(expected.generator) is .Some && job_migration(other.generator) is .Some {
+            if expected.migration is .Some && expected.generator == other.generator {
+                fail plan_problem(file.path, "Remove dependent generators before removing a shared migration")
+            }
+            if expected.generator == "generate job" && other.model == expected.model {
+                fail plan_problem(file.path, "Remove this job's dependent registrations first")
+            }
         }
         if expected.generator == "generate plugin" {
             let plugin = resource_names(expected.model, .None) ?? fail invalid
@@ -42,7 +47,8 @@ priv fn reject_overlap(state: Snapshot, receipt: str, expected: Receipt) fails {
         // A field receipt is independent of the model's own receipt: only a
         // competing owner of the same migration number blocks its removal.
         if expected.migration is .Some(n) &&
-            (other.migration == .Some(n) || (expected.generator != "generate field" && other.model == expected.model)) {
+            (other.migration == .Some(n) || (expected.generator != "generate field" && job_migration(expected.generator) is .None &&
+                                             other.model == expected.model)) {
             fail invalid
         }
         for output in expected.outputs {
@@ -171,7 +177,7 @@ priv fn registered_batch(root: str, app: str, req: DestroyRequest) -> Batch need
         fail plan_problem(path, "Generator template changed. Use the matching vamp version or review the recorded files manually")
     }
     if prior.version != 1 || prior.generator != generator || prior.model != requested.names.record ||
-        (generator != "generate job" && needs_migration(generator) != (prior.migration is .Some(_))) { fail invalid }
+        (job_migration(generator) is .None && needs_migration(generator) != (prior.migration is .Some(_))) { fail invalid }
     let resource = resolve_associations(root, generator, existing_spec(prior, path)?)?
     let ctx = if generator == "generate route" || generator == "generate test" || generator == "generate api" {
         context_for(root, generator, resource)?
@@ -317,7 +323,7 @@ priv fn apply_inverse(app: Project, batch: Batch, work: Prepared)
         if !status.body.ok { fail unsafe }
         let report = status.body.data.database ?? fail unsafe
         if report.migrations.len() != work.state.migrations.len() { fail unsafe }
-        let name = if batch.name == "generate job" { QUEUE_MIGRATION.clone() } else { "create_${batch.resource.names.plural}" }
+        let name = job_migration(batch.name) ?? "create_${batch.resource.names.plural}"
         if !pending_migration(report.migrations, version, name) { fail unsafe }
         publish_inverse(app, work)?
         return

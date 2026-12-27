@@ -11,46 +11,56 @@ priv fn job_generator() -> Generator {
 
 priv const QUEUE_MIGRATION: str = "create_vamp_jobs"
 
+priv fn job_migration(name: str) -> Option<str> {
+    match name {
+        "generate job" => .Some(QUEUE_MIGRATION.clone()),
+        "generate schedule" => .Some(SCHEDULE_MIGRATION.clone()),
+        _ => .None,
+    }
+}
+
 /// Store literal SQL in the migration so future framework changes cannot alter an applied checksum.
-priv fn queue_migration_source(app: str, number: str) -> str {
+priv fn queue_migration_source(app: str, number: str, migration: str) -> str {
     let source = "namespace $app\n"
     let version = number.parse_i64() ?? 0
+    let pg_name = migration.replace("create_", "create_pg_")
     for pg in [false, true] {
-        let function = if pg { "create_pg_vamp_jobs" } else { "create_vamp_jobs" }
+        let function = if pg { pg_name } else { migration }
+        let ddl = if migration == SCHEDULE_MIGRATION { vamp_web.schedule_schema() } else { vamp_web.job_schema(pg) }
         source.push("\npriv fn ${function}_$number() -> sql.Migration {\n")
-        source.push("    sql.Migration {\n        version: $version, name: \"$QUEUE_MIGRATION\",\n")
-        source.push("        up: ${blood_literal(.Text(vamp_web.job_schema(pg)))},\n    }\n}\n")
+        source.push("    sql.Migration {\n        version: $version, name: \"$migration\",\n")
+        source.push("        up: ${blood_literal(.Text(ddl))},\n    }\n}\n")
     }
     source
 }
 
-priv fn queue_installer(app: str, number: str) -> Vec<Proposal> {
+priv fn queue_installer(app: str, number: str, migration: str = QUEUE_MIGRATION) -> Vec<Proposal> {
     if number.is_empty() { return [] }
     [
-        Proposal { path: "db/migrate/${number}_$QUEUE_MIGRATION.blood", content: queue_migration_source(app, number) },
+        Proposal { path: "db/migrate/${number}_$migration.blood", content: queue_migration_source(app, number, migration) },
         Proposal { path: "db/migrations.blood", registration: .Some("migration $number"),
-                   content: "        ${QUEUE_MIGRATION}_$number()," },
+                   content: "        ${migration}_$number()," },
     ]
 }
 
-priv fn queue_number(files: [str]) -> Option<str> fails { Diagnostic } {
+priv fn queue_number(files: [str], migration: str) -> Option<str> fails { Diagnostic } {
     let number: Option<str> = .None
     for file in files {
-        if !file.ends_with("_$QUEUE_MIGRATION.blood") { continue }
-        if number is .Some { fail plan_problem("db/migrate", "Keep one application queue migration") }
+        if !file.ends_with("_$migration.blood") { continue }
+        if number is .Some { fail plan_problem("db/migrate", "Keep one $migration migration") }
         number = .Some((file.split_once("_") ?? fail plan_problem(file, "Invalid queue migration name")).before)
     }
     number
 }
 
 /// Later jobs observe the shared migration and its registration without claiming ownership.
-priv fn shared_queue(root: str) -> Vec<Proposal> needs { std.sys.Fs } fails { Diagnostic } {
+priv fn shared_queue(root: str, migration: str) -> Vec<Proposal> needs { std.sys.Fs } fails { Diagnostic } {
     let app = locate_project(root)?
     let state = snapshot(root, ["db/migrations.blood"])?
     let source = original(state, "db/migrations.blood")? ?? fail plan_problem("db/migrations.blood", "Missing migration registry")
     let _ = migration_number(state.migrations, source, .None)?
-    let number = queue_number(state.migrations)? ?? fail plan_problem("db/migrate", "Restore the shared queue migration")
-    queue_installer(app.name, number)
+    let number = queue_number(state.migrations, migration)? ?? fail plan_problem("db/migrate", "Restore the shared $migration migration")
+    queue_installer(app.name, number, migration)
 }
 
 priv fn job_source(ctx: RenderContext, spec: ResourceSpec) -> str {
