@@ -1,0 +1,61 @@
+namespace vamp_web
+
+@derive(Copy)
+pub struct WorkerPolicy {
+    pub attempts: i64 = 5
+    pub lease_seconds: i64 = 60
+}
+
+pub fn WorkerPolicy.valid(policy: WorkerPolicy) -> bool {
+    policy.attempts >= 1 && policy.attempts <= 100 && policy.lease_seconds >= 1 && policy.lease_seconds <= 3600
+}
+
+pub fn retry_delay(attempt: i64) -> i64 {
+    let seconds = 5i64
+    let count = 1i64
+    while count < attempt && seconds < 3600 {
+        seconds *= 2
+        count += 1
+    }
+    std.num.min<i64>(3600, seconds)
+}
+
+pub fn next_job_state(result: JobResult, attempt: i64, limit: i64) -> str {
+    match result {
+        .Complete => "done",
+        .Retry => if attempt < limit { "ready" } else { "parked" },
+        .Missing | .Unconfigured => "parked",
+    }
+}
+
+pub fn job_error_code(result: JobResult) -> Option<str> {
+    match result {
+        .Complete => .None,
+        .Retry => .Some("retryable"),
+        .Missing => .Some("record_missing"),
+        .Unconfigured => .Some("unconfigured"),
+    }
+}
+
+/// Only this bounded projection crosses the application process boundary.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct JobInfo {
+    pub id: i64
+    pub kind: str
+    pub version: i64
+    pub state: str
+    pub queue: str
+    pub due_at: i64
+    pub attempts: i64
+    pub lease_expires_at: Option<i64> = .None
+    pub last_error_code: Option<str> = .None
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct JobReport {
+    pub jobs: Vec<JobInfo> = []
+    pub attempted: u64 = 0
+    pub retried: u64 = 0
+}

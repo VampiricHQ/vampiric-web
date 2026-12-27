@@ -1,0 +1,20 @@
+namespace vamp_web
+
+test "retry delay doubles and stops at its cap even when attempts are untrusted" {
+    assert retry_delay(1) == 5
+    assert retry_delay(2) == 10
+    assert retry_delay(3) == 20
+    assert retry_delay(1000000) == 3600
+    assert next_job_state(.Retry, 1, 5) == "ready"
+    assert next_job_state(.Retry, 5, 5) == "parked"
+    assert next_job_state(.Missing, 1, 5) == "parked"
+    assert next_job_state(.Unconfigured, 1, 5) == "parked"
+    assert next_job_state(.Complete, 5, 5) == "done"
+}
+
+test "worker reports have a bounded metadata projection and no retry key or arguments" {
+    let row = JobInfo { id: 1, kind: "PublishPost", version: 1, state: "ready", queue: "default", attempts: 1, due_at: 50 }
+    let output = std.json.encode(JobReport { jobs: [row] })
+    assert output.contains("PublishPost") && output.contains("\"attempts\":1")
+    for field in ["payload", "record_id", "lease_token", "dedup", "backtrace"] { assert !output.contains(field) }
+}

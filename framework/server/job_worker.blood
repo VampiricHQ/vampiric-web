@@ -1,0 +1,117 @@
+namespace vamp_server
+
+/// Neither the private payload nor the volatile lease token belongs in a diagnostic.
+pub struct JobLease {
+    pub id: i64
+    pub kind: str
+    pub attempts: i64
+    token: str
+    policy: vamp_web.WorkerPolicy
+    job: vamp_web.Job
+}
+
+pub fn JobLease.record(lease: JobLease, registry: [vamp_web.JobKind]) -> vamp_web.RecordJob
+    fails { vamp_web.JobIssue } {
+    vamp_web.validate_job(registry, lease.job)?
+}
+
+@derive(sql.Row)
+priv struct ClaimedJob {
+    id: i64
+    kind: str
+    version: i64
+    payload: str
+    queue: str
+    attempts: i64
+}
+
+priv fn checked_time(now: i64) fails { sql.Error } {
+    if now < 0 || now > 9223372036854772207 { fail .Usage }
+}
+
+/// The conditional update and its claim commit before any handler runs. Polling is authoritative.
+pub fn claim_job(queue: str, now: i64, policy: vamp_web.WorkerPolicy = .{}) -> Option<JobLease>
+    needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    checked_time(now)?
+    if !vamp_web.job_name(queue) || !policy.valid() { fail .Usage }
+    let token = std.enc.hex_str(std.sys.Random.bytes(24) ?? fail sql.Error.Usage)
+    let expiry = now + policy.lease_seconds
+    let limit = policy.attempts
+    let claimed = sql.tx_write(|mut tx: sql.Tx| -> Option<ClaimedJob> {
+        // A lower budget also applies to previously queued retries. Leave live claims alone.
+        let _ = tx.exec(sql"UPDATE vamp_jobs SET state = 'parked',
+            last_error_code = CASE WHEN state = 'running' THEN 'lease_expired' ELSE 'attempts_exhausted' END,
+            lease_token = NULL, lease_expires_at = NULL
+            WHERE id IN (SELECT id FROM vamp_jobs WHERE queue = $queue AND attempts >= $limit
+                AND (state = 'ready' OR (state = 'running' AND lease_expires_at <= $now)) ORDER BY id LIMIT 64)
+            AND attempts >= $limit AND (state = 'ready' OR (state = 'running' AND lease_expires_at <= $now))")?
+        tx.returning_opt<ClaimedJob>(sql"UPDATE vamp_jobs SET state = 'running', attempts = attempts + 1,
+            lease_token = $token, lease_expires_at = $expiry
+            WHERE id = (SELECT id FROM vamp_jobs WHERE queue = $queue AND attempts < $limit AND
+                ((state = 'ready' AND due_at <= $now) OR (state = 'running' AND lease_expires_at <= $now))
+                ORDER BY due_at, id LIMIT 1)
+            AND queue = $queue AND attempts < $limit AND
+                ((state = 'ready' AND due_at <= $now) OR (state = 'running' AND lease_expires_at <= $now))
+            RETURNING id, kind, version, payload, queue, attempts")?
+    })?
+    let row = claimed ?? return .None
+    let job = vamp_web.Job { kind: row.kind.clone(), version: row.version, payload: row.payload.clone(), queue: row.queue.clone() }
+    .Some(JobLease { id: row.id, kind: row.kind.clone(), attempts: row.attempts, token, policy, job })
+}
+
+pub fn renew_job(lease: JobLease, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    checked_time(now)?
+    let expiry = now + lease.policy.lease_seconds
+    sql"UPDATE vamp_jobs SET lease_expires_at = $expiry WHERE id = ${lease.id} AND state = 'running'
+        AND lease_token = ${lease.token} AND lease_expires_at > $now AND lease_expires_at <= $expiry".exec()? == 1
+}
+
+/// Check ownership while holding the row for a local batch or handler transaction.
+pub fn owns_job(tx: sql.Tx, lease: JobLease, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    checked_time(now)?
+    tx.exec(sql"UPDATE vamp_jobs SET attempts = attempts WHERE id = ${lease.id} AND state = 'running'
+        AND lease_token = ${lease.token} AND lease_expires_at > $now")? == 1
+}
+
+pub fn finish_job(lease: JobLease, result: vamp_web.JobResult, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    checked_time(now)?
+    let state = vamp_web.next_job_state(result, lease.attempts, lease.policy.attempts)
+    let code = vamp_web.job_error_code(result)
+    let due = if state == "ready" { now + vamp_web.retry_delay(lease.attempts) } else { now }
+    sql"UPDATE vamp_jobs SET state = $state, due_at = $due, last_error_code = $code,
+        lease_token = NULL, lease_expires_at = NULL
+        WHERE id = ${lease.id} AND state = 'running' AND lease_token = ${lease.token} AND lease_expires_at > $now".exec()? == 1
+}
+
+pub fn retry_job(id: i64, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    checked_time(now)?
+    sql"UPDATE vamp_jobs SET state = 'ready', due_at = $now, attempts = 0,
+        lease_token = NULL, lease_expires_at = NULL, last_error_code = NULL WHERE id = $id AND state = 'parked'".exec()? == 1
+}
+
+@derive(sql.Row)
+priv struct WorkRow {
+    id: i64
+    kind: str
+    version: i64
+    queue: str
+    state: str
+    due_at: i64
+    attempts: i64
+    lease_expires_at: Option<i64>
+    last_error_code: Option<str>
+}
+
+pub fn list_jobs(queue: str) -> Vec<vamp_web.JobInfo> needs { sql.Db } fails { sql.Error } {
+    if !vamp_web.job_name(queue) { fail .Usage }
+    let rows = sql"SELECT id, kind, version, queue, state, due_at, attempts, lease_expires_at, last_error_code
+        FROM vamp_jobs WHERE queue = $queue ORDER BY id DESC LIMIT 50".query_as<WorkRow>()?
+    let result: Vec<vamp_web.JobInfo> = []
+    for row in rows {
+        if !vamp_web.job_name(row.kind) || (row.last_error_code is .Some(code) && !vamp_web.job_name(code)) { fail .Usage }
+        result.push(.{ id: row.id, kind: row.kind.clone(), version: row.version, queue: row.queue.clone(),
+            state: row.state.clone(), due_at: row.due_at, attempts: row.attempts, lease_expires_at: row.lease_expires_at,
+            last_error_code: row.last_error_code.clone() })
+    }
+    result
+}

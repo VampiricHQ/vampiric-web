@@ -21,6 +21,8 @@ Build one card at a time. Paths start at the repository root. Run `vamp` example
 
 ## B02 Claim, retry and finish work
 
+**In progress** · [Worker lease tests](../framework/server/job_worker_tests.blood) verify one winner on disk, expiry, rejected late acknowledgements, exhaustion and manual retry. The generated worker and its CLI still need a complete smoke test.
+
 **Requires** B01
 
 **Files** `framework/web/job_worker.blood`, `framework/web/job_worker_tests.blood`, `framework/vamp/jobs.blood`, `framework/vamp/commands.blood`

@@ -1,0 +1,114 @@
+namespace vamp_server
+
+priv fn race_claim(path: str) -> Option<JobLease> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    provide { sql.sqlite.Open(path, busy_ms: 5000) } {
+        claim_job("default", 100)?
+    }
+}
+
+test "two SQLite workers race on disk, an expired lease is replaced and late completion is rejected" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks, vamp_web.Events.Disabled } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "job-race")?
+        defer temp.close_quiet()
+        let path = temp.join("jobs.sqlite3")?
+        provide { sql.sqlite.Open(path, .{}) } {
+            install_test_jobs()?
+            let _ = enqueue(test_job_kinds(), test_job())?
+        }
+        scope {
+            let a = fork { try race_claim(path) }
+            let b = fork { try race_claim(path) }
+            let result_a = std.tasks.Task.join_ok(move a)
+            let result_b = std.tasks.Task.join_ok(move b)
+            let .Ok(left) = result_a else { fail sql.Error.Busy }
+            let .Ok(right) = result_b else { fail sql.Error.Busy }
+            assert (left is .Some) != (right is .Some)
+            let won = left ?? right ?? fail sql.Error.NotFound
+            provide { sql.sqlite.Open(path, .{}) } {
+                assert claim_job("default", 105)? is .None
+                assert renew_job(won, 120)?
+                assert claim_job("default", 160)? is .None
+                let next = claim_job("default", 180)? ?? fail sql.Error.NotFound
+                assert next.id == won.id && next.attempts == 2 && next.token != won.token
+                assert !renew_job(won, 181)?
+                assert !finish_job(won, .Complete, 181)?
+                assert !finish_job(won, .Retry, 181)?
+                assert finish_job(next, .Complete, 181)?
+                assert !finish_job(next, .Complete, 182)?
+            }
+        }
+    }
+}
+
+test "due times, retry, exhaustion and manual retry preserve ID and dedup identity" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+        install_test_jobs()?
+        let id = enqueue(test_job_kinds(), test_job())?
+        assert claim_job("default", 99)? is .None
+        assert claim_job("other", 100)? is .None
+        assert !retry_job(id, 100)?
+        let first = claim_job("default", 100, attempts: 2)? ?? fail sql.Error.NotFound
+        assert finish_job(first, .Retry, 101)?
+        assert claim_job("default", 105)? is .None
+        let second = claim_job("default", 106, attempts: 2)? ?? fail sql.Error.NotFound
+        assert finish_job(second, .Retry, 106)?
+        assert claim_job("default", 500)? is .None
+        let parked = list_jobs("default")?
+        assert parked.len() == 1 && parked[0].state == "parked" && parked[0].attempts == 2
+        assert retry_job(id, 501)? && !retry_job(id, 501)?
+        assert enqueue(test_job_kinds(), test_job())? == id
+        let manual = claim_job("default", 501)? ?? fail sql.Error.NotFound
+        assert manual.id == id && manual.attempts == 1
+        assert finish_job(manual, .Missing, 501)?
+        assert list_jobs("default")?[0].state == "parked"
+    }
+}
+
+test "repeated worker crashes consume attempts and expired tokens cannot renew even before reclaim" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+        install_test_jobs()?
+        let _ = enqueue(test_job_kinds(), test_job())?
+        let first = claim_job("default", 100, attempts: 2)? ?? fail sql.Error.NotFound
+        assert !renew_job(first, 160)? && !finish_job(first, .Complete, 160)?
+        let second = claim_job("default", 160, attempts: 2)? ?? fail sql.Error.NotFound
+        assert !finish_job(second, .Complete, 220)?
+        assert claim_job("default", 220, attempts: 2)? is .None
+        let rows = list_jobs("default")?
+        assert rows[0].state == "parked" && rows[0].last_error_code == .Some("lease_expired")
+    }
+}
+
+test "queue lists cap history at fifty newest metadata rows and omit all arguments and keys" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+        install_test_jobs()?
+        let kinds = test_job_kinds()
+        let pending = sql.tx_write(|mut tx: sql.Tx| -> vamp_web.PendingChanges {
+            let changes = vamp_web.PendingChanges {}
+            for i in 0..55u64 {
+                let job = vamp_web.record_job("PublishPost", 420000, key: .Some("private:$i"))
+                let _ = enqueue_in(tx, kinds, job, mut changes)?
+            }
+            changes
+        })?
+        pending.dispatch()
+        let rows = list_jobs("default")?
+        assert rows.len() == 50 && rows[0].id == 55 && rows[49].id == 6
+        let encoded = std.json.encode(rows)
+        assert !encoded.contains("private") && !encoded.contains("420000") && !encoded.contains("lease_token")
+    }
+}
+
+test "lowering a worker's budget parks a retry that would otherwise remain ready forever" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+        install_test_jobs()?
+        let id = enqueue(test_job_kinds(), test_job())?
+        let first = claim_job("default", 100)? ?? fail sql.Error.NotFound
+        assert finish_job(first, .Retry, 101)?
+        assert claim_job("default", 106, attempts: 1)? is .None
+        let rows = list_jobs("default")?
+        assert rows[0].state == "parked" && rows[0].last_error_code == .Some("attempts_exhausted")
+        assert retry_job(id, 107)?
+        let reset = claim_job("default", 107, attempts: 1)? ?? fail sql.Error.NotFound
+        assert reset.id == id && reset.attempts == 1
+    }
+}
