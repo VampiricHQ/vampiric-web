@@ -1,0 +1,59 @@
+namespace vamp
+
+test "database names are distinct from path overrides and the default primary file stays compatible" {
+    let app = Project { root: "/repo/news", workspace: "/repo", member: "news", name: "news", entry: "news.main", pin: "0.0.24" }
+    let primary = DatabaseOptions { environment: "development", database: .None, db: .Some("primary") }
+    let archive = DatabaseOptions { environment: "test", database: .None, db: .Some("archive") }
+    assert database_target(app, primary)? == "/repo/news/tmp/development.sqlite3"
+    assert database_target(app, archive)? == "/repo/news/tmp/archive_test.sqlite3"
+    let actions: Vec<Vec<str>> = [["db", "prepare"], ["db", "verify"], ["db", "schema", "dump"], ["db", "schema", "load"]]
+    for words in actions {
+        let argv = words.clone()
+        argv.push("--db")
+        argv.push("archive")
+        let plan = dispatch(argv)
+        assert plan.action is .Database(req) && req.options.db == .Some("archive")
+        argv.push("--database")
+        argv.push("other.sqlite3")
+        assert exit_code(immediate(argv).status) == 2
+    }
+    for name in ["../archive", "a/b", "a b", "a.json", ""] {
+        let plan = immediate(["db", "status", "--db", name.clone()])
+        assert exit_code(plan.status) == 2
+    }
+}
+
+priv layer ToolRunner.Databases: ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport {
+        if cmd.args != ["metadata", "databases"] { return ChildReport { status: 2, stdout: "" } }
+        let live = vamp_web.database_group("primary", 2)
+        live.replicas = [vamp_web.DatabaseEndpoint { name: "reader", connections: 1 }]
+        let groups: Vec<vamp_web.DatabaseGroup> = [live, vamp_web.database_group("archive", 1)]
+        ChildReport { status: 0, stdout: std.json.encode(groups) }
+    }
+}
+
+test "database operations reject replica and unknown names before dispatch and use a single writer registry for every replay" {
+    provide { std.sys.Env.Test, std.sys.MemFs, ToolRunner.Databases } {
+        let app = Project { root: "/repo/news", workspace: "/repo", member: "news", name: "news", entry: "news.main", pin: "0.0.24" }
+        let group = database_group_for(app, "/repo/news/bin", "archive")?
+        assert group.name == "archive" && group.snapshot == "db/archive_schema.json"
+        let replica: Option<vamp_web.DatabaseGroup> = try database_group_for(app, "/repo/news/bin", "reader")
+        let missing: Option<vamp_web.DatabaseGroup> = try database_group_for(app, "/repo/news/bin", "scratch")
+        assert replica is .None && missing is .None
+        let opts = database_args("migrate", "/tmp/replay.sqlite3", group)
+        assert opts == ["db", "migrate", "--database", "/tmp/replay.sqlite3", "--db", "archive"]
+        assert database_args("status", "/tmp/db", vamp_web.database_group("primary", 1)) == ["db", "status", "--database", "/tmp/db"]
+    }
+}
+
+test "writer results include a name and point back to the selected snapshot and registry" {
+    let receipt = database_result("archive", success("db status", Data { summary: "Pending" }))
+    assert receipt.body.data.db == "archive" && render(receipt).contains("archive")
+    for path in ["db/migrations.blood", "db/migrate/001_create_posts.blood", "db/schema.json"] {
+        let issue = database_result("archive", failure("db verify", schema_error("Drift", path)))
+        let expected = path.replace("db/", "db/archive_")
+        assert issue.body.data.db == "archive"
+        assert issue.body.errors[0].path == .Some(expected.clone()) && render(issue).contains(expected)
+    }
+}
