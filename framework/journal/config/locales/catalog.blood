@@ -1,0 +1,26 @@
+namespace journal
+
+priv fn post_catalog() -> vamp_web.LocaleCatalog needs { vamp_web.CurrentLocale } {
+    match vamp_web.CurrentLocale.active() { .En => english_posts(), .Fr => french_posts() }
+}
+
+priv fn label(catalog: vamp_web.LocaleCatalog, key: str) -> str {
+    catalog.translate(key) ?? english_posts().translate(key) ?? key.clone()
+}
+
+priv fn locale_review() -> vamp_web.LocaleReview {
+    let posts = "app/views/posts.blood"
+    let keys: Vec<vamp_web.LocaleUse> = [
+        .{ key: "posts.one", view: posts.clone(), tokens: ["count"] },
+        .{ key: "posts.other", view: posts.clone(), tokens: ["count"] },
+        .{ key: "editor.today", view: posts.clone(), tokens: ["year", "month", "day"] },
+    ]
+    for key in ["posts.title", "posts.empty", "posts.refresh", "posts.back", "posts.edit",
+                "editor.new", "editor.edit", "editor.content", "editor.save", "editor.withdraw", "editor.publish"] {
+        keys.push(.{ key: key.clone(), view: "app/views/posts.blood" })
+    }
+    for key in ["form.title", "form.body", "form.blank", "form.check", "form.toggle"] {
+        keys.push(.{ key: key.clone(), view: "app/views/journal.blood" })
+    }
+    vamp_web.check_locales(keys, [english_posts(), french_posts()])
+}

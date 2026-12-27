@@ -1,0 +1,33 @@
+namespace vamp
+
+priv fn locales_command() -> Command {
+    Command { handler: .Inspect, info: CommandInfo {
+        path: "locales check", usage: "vamp locales check",
+        description: "Validate translated keys and placeholders against the declaring view.",
+        requires_app: true, examples: ["vamp locales check", "vamp locales check --json"],
+    } }
+}
+
+priv fn locales_reply(review: Option<vamp_web.LocaleReview>) -> Reply {
+    let name = "locales check"
+    let .Some(info) = review else {
+        return success(name, Data { count: .Some(0), summary: "No locale catalogs declared." })
+    }
+    let languages = std.text.join(info.locales, ", ")
+    let reply = success(name, Data { count: .Some(info.keys), summary: "${info.keys} locale keys checked ($languages)." })
+    if info.issues.is_empty() { return reply }
+    reply.status = .Failed
+    reply.body.ok = false
+    reply.body.data.failed = .Some(info.issues.len())
+    for issue in info.issues {
+        if reply.body.errors.len() == 12 {
+            reply.body.data.truncated = .Some(info.issues.len() - 12)
+            break
+        }
+        reply.body.errors.push(Diagnostic {
+            code: "VAMP_LOCALE", path: .Some(issue.view.clone()),
+            message: "${issue.view}  ${issue.locale}  ${issue.key}  ${issue.issue}",
+        })
+    }
+    reply
+}

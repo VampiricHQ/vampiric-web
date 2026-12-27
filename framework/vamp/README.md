@@ -324,3 +324,18 @@ versions, byte sizes and SHA-256 digests. Failed builds leave earlier directorie
 intact. The image plan records a pinned runtime, UID, library and volume
 requirements. Container rehearsal belongs to P06. Only native Linux x64 has
 passed the moved-bundle exercise. The image plan does not deploy anything.
+
+## Check translations
+
+Run `vamp locales check` inside the journal app. The command reads the
+compiled app metadata without opening the database. It checks declared
+view keys, duplicates and placeholders in the English and French catalogs.
+A failure reports `VAMP_LOCALE`, the source view, stable key, language and
+issue. Use `vamp locales check --json` for the same result and a key count.
+An application with no registered catalogs reports that explicitly.
+
+Declare the view keys in `config/locales/catalog.blood`, translate each key
+in the language files and return `vamp_web.check_locales(keys, catalogs)`
+as the optional `locales` field of `vamp_web.Metadata`. Read
+[locales and civil time](../web/LOCALES.md) for placeholder and timezone
+handling.
