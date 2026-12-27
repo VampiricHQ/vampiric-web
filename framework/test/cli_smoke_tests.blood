@@ -148,6 +148,7 @@ test "vamp serves the journal through its app command and rebuilds only after a 
         build_example("vamp.main", cli, "cli-server")?
         exercise_dev(cli)?
         let path = temp.join("cli journal.db")?
+        exercise_inspection(cli)?
         exercise_database(cli, path)?
         let editor = launch(cli, path, true)?
         defer editor.abort()
@@ -250,5 +251,40 @@ priv fn exercise_database(cli: str, path: str)
         }
         if i == 3 { assert std.json.encode(report.get("applied")?) == "0" }
         if i == actions.len() - 1 { assert !result.stdout.contains("pending") && result.stdout.contains("create_posts") }
+    }
+}
+
+priv fn exercise_inspection(cli: str)
+    needs { std.sys.Process, std.sys.Env, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let cases: Vec<Vec<str>> = [
+        ["context", "Post"], ["context", "--route", "GET /posts/42"], ["routes", "--resource", "Page", "--limit", "1"],
+        ["stats"], ["about"],
+    ]
+    let env: Vec<str> = ["VAMP_SECRET=must-not-appear-in-context"]
+    for key in ["PATH", "HOME", "TMPDIR", "XDG_CACHE_HOME", "BLOOD_HOME"] {
+        if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
+    }
+    for args in cases {
+        let cmd = journal_command(cli, args)
+        cmd.args.push("--json")
+        cmd.env = .Some(env.clone())
+        cmd.timeout_ns = 150_000_000_000
+        let result = std.sys.Process.run_status(cmd)?
+        std.r#test.assert_eq(result.stdout, result.status, .Code(0))
+        assert !result.stdout.contains("must-not-appear-in-context") && !result.stderr.contains("must-not-appear-in-context")
+        let response = std.json.decode<CliResponse>(result.stdout)?
+        assert response.command == args[0] && response.ok
+        if args[0] == "context" {
+            assert result.stdout.len() <= 2048
+            let item = response.data.get("resource")?
+            assert item.get("reader")? == .Str("visible_posts")
+            assert item.get("request_test")? == .Str("test/posts_tests.blood")
+            assert response.next == ["vamp test test/posts_tests.blood"]
+            assert result.stdout.contains("/posts/{id}") && !result.stdout.contains("Page")
+            if args[1] == "--route" { assert !result.stdout.contains("posts_index") }
+        }
+        if args[0] == "routes" { assert result.stdout.contains("truncated") && !result.stdout.contains("Post") }
+        if args[0] == "stats" { assert result.stdout.contains("resources") }
+        if args[0] == "about" { assert result.stdout.contains("journal") }
     }
 }

@@ -53,6 +53,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] G03 · Exclusive generation, rollback and versioned receipts
 - [x] H04 · Server-rendered frames with full-page and keyboard fallbacks
 - [x] S03 · HTTP workers with a bounded SQLite owner and retryable overload
+- [x] C05 · Focused resource and route context, stats and about
 
 ## What to ship first
 

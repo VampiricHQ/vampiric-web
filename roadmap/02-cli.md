@@ -79,6 +79,8 @@ The executable is `vamp`. Start command parsing as soon as F01 passes. Add comma
 
 ## C05 Answer a focused question about the app
 
+- [x] Verified [context and inspection](../framework/vamp/README.md#find-the-code-behind-a-request) against the app router. Post context stays within 2 KiB and suggests its focused test.
+
 **Requires** C02 J05
 
 **Files** `framework/web/metadata.blood`, `framework/journal/{main,config/routes,db/migrations}.blood`, `framework/vamp/{commands,inspect,inspect_tests}.blood`, `framework/test/cli_smoke_tests.blood`.

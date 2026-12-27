@@ -12,7 +12,7 @@ priv struct CommandInfo {
 }
 
 @derive(Copy)
-priv enum Handler { Version, Help, Commands, Tool, Generate, Server, Database }
+priv enum Handler { Version, Help, Commands, Tool, Generate, Server, Database, Inspect }
 
 priv struct Command {
     info: CommandInfo
@@ -41,6 +41,7 @@ priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
     for command in move tool_commands() { entries.push(command) }
     for command in move server_commands() { entries.push(command) }
     for command in move database_commands() { entries.push(command) }
+    for command in move inspect_commands() { entries.push(command) }
     for info in move generator_help(available) { entries.push(Command { info, handler: .Generate }) }
     entries
 }
@@ -93,7 +94,7 @@ priv struct HelpArgs {
 @derive(cli.Command, Copy)
 priv struct NoArgs {}
 
-priv enum Action { Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), Server(ServerRequest), Database(DatabaseRequest) }
+priv enum Action { Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), Server(ServerRequest), Database(DatabaseRequest), Inspect(InspectRequest) }
 priv struct Invocation { json: bool, action: Action }
 
 priv fn help_topic(entries: Vec<Command>, topic: Vec<str>) -> Reply {
@@ -117,6 +118,22 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
             .Generate => parse_generation(name, args),
             .Server => .Server(ServerRequest { name: name.clone(), options: cli.parse<ServerOptions>(args)? }),
             .Database => parse_database(name, cli.parse<DatabaseOptions>(args)?),
+            .Inspect => {
+                let req = InspectRequest { name: name.clone() }
+                if name == "context" {
+                    let options = cli.parse<ContextOptions>(args)?
+                    req.resource = options.resource
+                    req.route = options.route
+                    req.limit = options.limit
+                } else if name == "routes" {
+                    let options = cli.parse<RoutesOptions>(args)?
+                    req.resource = options.resource
+                    req.limit = options.limit
+                } else {
+                    let _ = cli.parse<NoArgs>(args)?
+                }
+                inspect_action(move req)
+            },
             .Help => .Print(help_topic(entries, cli.parse<HelpArgs>(args)?.command)),
             .Version => {
                 let _ = cli.parse<NoArgs>(args)?

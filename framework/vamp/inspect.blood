@@ -1,0 +1,162 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct ContextOptions {
+    @cli.Command(positional: true)
+    resource: Option<str>
+    route: Option<str>
+    @cli.Command(default: "25")
+    limit: u64
+}
+
+@derive(cli.Command)
+priv struct RoutesOptions {
+    resource: Option<str>
+    @cli.Command(default: "25")
+    limit: u64
+}
+
+priv struct InspectRequest {
+    name: str
+    resource: Option<str> = .None
+    route: Option<str> = .None
+    limit: u64 = 25
+}
+
+@derive(std.Json, Eq, Copy)
+priv struct AppStats { resources: u64, routes: u64 }
+
+priv fn inspect_commands() -> Vec<Command> {
+    [
+        Command { handler: .Inspect, info: CommandInfo {
+            path: "context", usage: "vamp context RESOURCE | --route 'METHOD /path' [--limit N]",
+            description: "Locate the reader rule, routes and focused test.", requires_app: true,
+            arguments: ["RESOURCE", "--route METHOD_PATH", "[--limit N]"],
+            examples: ["vamp context Post --json", "vamp context --route 'GET /posts/42'"],
+        } },
+        Command { handler: .Inspect, info: CommandInfo {
+            path: "routes", usage: "vamp routes [--resource NAME] [--limit N]",
+            description: "List registered app routes.", requires_app: true,
+            arguments: ["[--resource NAME]", "[--limit N]"], examples: ["vamp routes --resource Post"],
+        } },
+        Command { handler: .Inspect, info: CommandInfo {
+            path: "about", usage: "vamp about", description: "Identify the app and pinned versions.",
+            requires_app: true, examples: ["vamp about --json"],
+        } },
+        Command { handler: .Inspect, info: CommandInfo {
+            path: "stats", usage: "vamp stats", description: "Count registered routes and resources.",
+            requires_app: true, examples: ["vamp stats --json"],
+        } },
+    ]
+}
+
+priv fn inspect_action(move req: InspectRequest) -> Action {
+    let invalid = req.limit < 1 || req.limit > 100
+    if req.name == "context" {
+        if (req.route is .Some(_)) == (req.resource is .Some(_)) { invalid = true }
+        if req.route is .Some(target) {
+            let parts = target.split(" ")
+            if parts.len() != 2 || parts[0].is_empty() || !parts[1].starts_with("/") { invalid = true }
+        }
+    }
+    if invalid {
+        return .Print(usage_error(req.name, code: "VAMP_INVALID_ARGUMENT",
+            message: "Choose one selector and a limit from 1 to 100.", next: "vamp help ${req.name}"))
+    }
+    .Inspect(req)
+}
+
+priv fn unknown_resource(req: InspectRequest, resources: [vamp_web.ResourceInfo], name: str) -> Reply {
+    let distance = 3u64
+    let next = "vamp routes"
+    for item in resources {
+        if std.text.damerau_levenshtein(name, item.name, 2) is .Some(cost) && cost < distance {
+            next = "vamp context ${item.name}"
+            distance = cost
+        }
+    }
+    let reply = failure(req.name, Diagnostic { code: "VAMP_UNKNOWN_RESOURCE", message: "Unknown resource.", hint: .Some("Try $next") })
+    reply.body.next = [next]
+    reply
+}
+
+priv fn inspect_reply(req: InspectRequest, index: vamp_web.Metadata) -> Reply {
+    if req.name == "stats" {
+        let stats = AppStats { resources: index.resources.len(), routes: index.routes.len() }
+        return success(req.name, Data { summary: "${stats.resources} resources  ${stats.routes} routes", stats: .Some(stats) })
+    }
+    let resource = req.resource.clone()
+    if req.route is .Some(_) {
+        if index.routes.len() != 1 {
+            return failure(req.name, Diagnostic { code: "VAMP_UNKNOWN_ROUTE", message: "No matching route.", hint: .Some("Try vamp routes") })
+        }
+        if !index.routes[0].resource.is_empty() { resource = .Some(index.routes[0].resource.clone()) }
+    }
+    let result = success(req.name, Data {})
+    if resource is .Some(name) {
+        let found = false
+        for item in index.resources {
+            if std.text.eq_ignore_ascii_case(item.name, name) {
+                found = true
+                if req.name == "context" {
+                    result.body.data.resource = .Some(item.clone())
+                    result.body.next = ["vamp test ${item.request_test}"]
+                }
+                break
+            }
+        }
+        if !found { return unknown_resource(req, index.resources, name) }
+    }
+    let total = 0u64
+    for row in index.routes {
+        if resource is .Some(name) && !std.text.eq_ignore_ascii_case(row.resource, name) { continue }
+        total += 1
+        if total <= req.limit { result.body.data.routes.push(row.clone()) }
+    }
+    if total > req.limit { result.body.data.truncated = .Some(total - req.limit) }
+    if req.name == "context" && std.json.encode(result.body).len() + 1 > 2048 {
+        result.body.data.routes = []
+        result.body.data.truncated = .Some(total)
+        result.body.data.summary = "Context exceeded 2 KiB. Use vamp routes with a smaller limit."
+    }
+    result
+}
+
+/// An unsuccessful compiler result cannot authorize executing an older binary.
+priv fn incomplete_context(app: Project, req: InspectRequest, move result: Reply) -> Reply needs { std.sys.Fs } {
+    result.body.command = req.name.clone()
+    result.body.data.incomplete = .Some(true)
+    result.body.data.summary = "Incomplete. Check the app before inspecting routes."
+    result.body.next = ["vamp check --json"]
+    if req.resource is .Some(record) && (try resource_names(record, .None)) is .Ok(names) {
+        for file in resource_paths(names) {
+            if std.sys.Fs.exists(std.path.join(app.root, file)) ?? false { result.body.data.files.push(file.clone()) }
+        }
+    }
+    result
+}
+
+priv fn execute_inspect(req: InspectRequest) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } {
+    try {
+        let app = locate_project(std.sys.Fs.resolve(".")?)?
+        if req.name == "about" {
+            return success(req.name, Data { version: vamp_web.version(), summary: "${app.name}  Blood ${app.pin}" })
+        }
+        let build = build_app(app)?
+        if !build.body.ok { return incomplete_context(app, req, move build) }
+        let args: Vec<str> = ["metadata"]
+        if req.route is .Some(query) {
+            args.push("--route")
+            args.push(query.clone())
+        }
+        let cmd = tool_command(app.root, "${app.root}/${build.body.data.binary}", move args)
+        let child = ToolRunner.run(cmd)?
+        let invalid = Diagnostic { code: "VAMP_METADATA", message: "Could not read the app route declarations." }
+        if child.status != 0 { return failure(req.name, invalid) }
+        let index = std.json.decode<vamp_web.Metadata>(child.stdout) ?? return failure(req.name, invalid)
+        inspect_reply(req, index)
+    } catch {
+        std.sys.IoError { path, .. } => failure(req.name, Diagnostic { code: "VAMP_IO", message: "Could not access $path." }),
+        diagnostic => failure(req.name, diagnostic),
+    }
+}

@@ -1,0 +1,80 @@
+namespace vamp
+
+priv fn sample_index() -> vamp_web.Metadata {
+    vamp_web.Metadata {
+        resources: [
+            vamp_web.ResourceInfo {
+                name: "Post", model: "app/models/post.blood", reader: "visible_posts",
+                controller: "app/controllers/posts.blood", view: "app/views/posts.blood",
+                migrations: ["db/migrate/001_create_posts.blood"], request_test: "test/posts_tests.blood",
+            },
+            vamp_web.ResourceInfo {
+                name: "Page", model: "app/models/page.blood", reader: "visible_pages",
+                controller: "app/controllers/pages.blood", view: "app/views/pages.blood",
+                migrations: ["db/migrate/002_create_pages.blood"], request_test: "test/pages_tests.blood",
+            },
+        ],
+        routes: [
+            vamp_web.RouteInfo {
+                method: "GET", pattern: "/posts/{id}", name: "posts_show", handler: "posts_show",
+                resource: "Post", origin: "config/routes.blood",
+            },
+        ],
+    }
+}
+
+test "focused Post answers stay stable as unrelated resources grow" {
+    let index = sample_index()
+    let req = InspectRequest { name: "context", resource: .Some("post") }
+    let small = inspect_reply(req, index)
+    for i in 0..100 {
+        index.routes.push(vamp_web.RouteInfo {
+            method: "GET", pattern: "/pages/$i", name: "other_$i", handler: "pages_show",
+            resource: "Page", origin: "config/routes.blood",
+        })
+    }
+    let response = inspect_reply(req, index)
+    response.json = true
+    assert response.body == small.body
+    let text = render(response)
+    assert text.len() <= 2048 && !text.contains("Page")
+    assert text.contains("visible_posts") && text.contains("test/posts_tests.blood")
+    assert response.body.next == ["vamp test test/posts_tests.blood"]
+    let sliced = inspect_reply(InspectRequest { name: "routes", limit: 3 }, index)
+    assert sliced.body.data.routes.len() == 3 && sliced.body.data.truncated == .Some(98)
+    let typo = inspect_reply(InspectRequest { name: "context", resource: .Some("Psot") }, index)
+    assert !typo.body.ok && typo.body.next == ["vamp context Post"]
+    assert !render(typo).contains("Page")
+}
+
+test "context declines invalid combinations before looking for an app" {
+    let cases: Vec<Vec<str>> = [
+        ["context"], ["context", "Post", "--route", "GET /posts/42"], ["context", "--route", "bad"],
+        ["routes", "--limit", "0"], ["routes", "--limit", "101"], ["about", "Post"], ["stats", "--bad"],
+    ]
+    for words in cases {
+        let error = immediate(words)
+        assert exit_code(error.status) == 2
+    }
+    let query = dispatch(["context", "--route", "GET /posts/42", "--json"])
+    assert query.json && query.action is .Inspect(_)
+    let filter = dispatch(["routes", "--resource", "Post", "--limit", "3"])
+    assert filter.action is .Inspect(_)
+}
+
+test "compile failures keep diagnostics and only known, existing paths" {
+    provide { std.sys.MemFs } {
+        let app = Project { root: "/news", workspace: "/news", member: ".", name: "news", entry: "news.main", pin: "0.0.24" }
+        std.sys.Fs.make_dir_all("/news/app/models")?
+        std.sys.write_text("/news/app/models/post.blood", "private source")?
+        let issue = Diagnostic { code: "VAMP_COMPILER", message: "invalid", path: .Some("app/models/post.blood"), line: .Some(3) }
+        let broken = failure("build", move issue)
+        let req = InspectRequest { name: "context", resource: .Some("Post") }
+        let fallback = incomplete_context(app, req, move broken)
+        assert !fallback.body.ok && fallback.body.data.incomplete == .Some(true)
+        assert fallback.body.errors[0].line == .Some(3)
+        assert fallback.body.data.files == ["app/models/post.blood"]
+        assert fallback.body.data.routes.is_empty() && fallback.body.next == ["vamp check --json"]
+        assert !render(fallback).contains("private source")
+    }
+}

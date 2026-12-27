@@ -36,6 +36,12 @@ priv struct Data {
     @std.Json(omit_empty) environment: str = ""
     @std.Json(omit_empty) database_path: str = ""
     @std.Json(omit_empty) database: Option<vamp_web.DatabaseReport> = .None
+    @std.Json(omit_empty) resource: Option<vamp_web.ResourceInfo> = .None
+    @std.Json(omit_empty) routes: Vec<vamp_web.RouteInfo> = []
+    @std.Json(omit_empty) files: Vec<str> = []
+    @std.Json(omit_empty) incomplete: Option<bool> = .None
+    @std.Json(omit_empty) truncated: Option<u64> = .None
+    @std.Json(omit_empty) stats: Option<AppStats> = .None
 }
 
 @derive(std.Json, Eq)
@@ -81,6 +87,16 @@ priv fn render(reply: Reply) -> str {
     if body.data.database is .Some(report) {
         for row in report.migrations { text.push("${row.id}  ${row.state}  ${row.name}\n") }
     }
+    if body.data.resource is .Some(item) {
+        text.push("${item.name}  ${item.model}  ${item.reader}\n${item.controller}\n${item.view}\n")
+        for file in item.migrations { text.push("$file\n") }
+        text.push("vamp test ${item.request_test}\n")
+    }
+    for file in body.data.files { text.push("$file\n") }
+    for route in body.data.routes {
+        text.push("${route.method}  ${route.pattern}  ${route.name}  ${route.handler}  ${route.origin}\n")
+    }
+    if body.data.truncated is .Some(count) { text.push("$count additional routes omitted.\n") }
     for change in body.data.changes {
         text.push("${change.operation}  ${change.path}  ${change.reason}\n")
     }
