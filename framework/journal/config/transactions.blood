@@ -8,6 +8,7 @@ priv fn post_change(op: Query) -> (Records, vamp_web.PendingChanges) needs { sql
         .Withdraw(key) => .Some(key),
         _ => fail sql.Error.Usage,
     }
+    lock_topic("posts")?
     let before: Vec<Post> = if id is .Some { visible_posts(id)? } else { [] }
     let result: Records = match op {
         .SavePost { id, draft } => try {
@@ -21,7 +22,7 @@ priv fn post_change(op: Query) -> (Records, vamp_web.PendingChanges) needs { sql
         _ => fail sql.Error.Usage,
     }
     let changes = vamp_web.PendingChanges {}
-    if result is .Post(row) && before != visible_posts(.Some(row.id))? { changes.record("posts") }
+    if result is .Post(row) && before != visible_posts(.Some(row.id))? { mark_changed("posts", mut changes)? }
     (result, changes)
 }
 
@@ -57,6 +58,7 @@ priv fn write_page(op: Query) -> Records needs { sql.Db, std.sys.Clock, vamp_web
                 .Archive(key) => .Some(key),
                 _ => fail sql.Error.Usage,
             }
+            lock_topic("pages")?
             let before: Vec<Page> = if id is .Some { visible_pages(id)? } else { [] }
             let result: Records = match op {
                 .SavePage { id, input } => try {
@@ -69,7 +71,7 @@ priv fn write_page(op: Query) -> Records needs { sql.Db, std.sys.Clock, vamp_web
                 _ => fail sql.Error.Usage,
             }
             let changes = vamp_web.PendingChanges {}
-            if result is .Page(row) && before != visible_pages(.Some(row.id))? { changes.record("pages") }
+            if result is .Page(row) && before != visible_pages(.Some(row.id))? { mark_changed("pages", mut changes)? }
             (result, changes)
         }
     })?

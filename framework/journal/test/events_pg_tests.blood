@@ -1,0 +1,39 @@
+namespace journal
+
+priv fn exercise_revisions() -> bool needs { sql.Db, std.sys.Clock, vamp_web.Events } fails { sql.Error } {
+    let entries = migrations_for(.Postgres)
+    if sql.migrate(entries)? != 3 || sql.migrate(entries)? != 0 || !schema_ready()? { return false }
+    if topic_revision("posts")? != 0 || topic_revision("pages")? != 0 { return false }
+    let draft = Draft { title: "First snow", body: "By morning" }
+    let .Post(post) = write_post(.SavePost { id: .None, draft: draft.clone() })? else { return false }
+    let id = post.id
+    if topic_revision("posts")? != 0 { return false }
+    if !((try nested_edits([.Publish(id)], true)) is .Err(.Transaction)) { return false }
+    if topic_revision("posts")? != 0 || count_visible_posts()? != 0 { return false }
+    let _ = write_post(.Publish(id))?
+    let _ = write_post(.Publish(id))?
+    if topic_revision("posts")? != 1 || count_visible_posts()? != 1 { return false }
+    let _ = write_post(.SavePost { id: .Some(id), draft: draft.clone() })?
+    let _ = write_post(.SavePost { id: .Some(id), draft })?
+    if topic_revision("posts")? != 2 || count_visible_posts()? != 0 { return false }
+    let _ = write_page(.SavePage { id: .None, input: .{ title: "About", body: "Read me" } })?
+    topic_revision("pages")? == 1 && topic_revision("posts")? == 2
+}
+
+@timeout(ms: 150_000)
+test "PostgreSQL revisions change only inside successful public projection transactions" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live } {
+        if std.sys.Env.var("VAMP_TEST_PG") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_PG=1 with initdb, pg_ctl and createdb on PATH")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let fixture = vamp_test.start_pg(temp.join("pg")?)?
+        defer fixture.stop_quiet()
+        let pool = journal_pool(fixture.config_path)?
+        let passed = provide { sql.pg.Open(pool), vamp_web.Events.Disabled } { exercise_revisions()? }
+        fixture.stop()?
+        assert passed
+    }
+}
