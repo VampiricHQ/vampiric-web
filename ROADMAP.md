@@ -90,6 +90,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] L05 · Defaulted column plans and an independently tested maintainer handoff
 - [x] W03 · Typed JSON services, clients and a generated API-only profile
 - [x] T06 · Optional app skill and read-only Blood MCP documentation
+- [x] L06 · Constant-size app guidance and a 100-resource inspection exercise
 
 ## What to ship first
 

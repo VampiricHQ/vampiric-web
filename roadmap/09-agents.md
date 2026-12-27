@@ -91,6 +91,8 @@ These work items make [the conventions](CONVENTIONS.md) executable. Treat the tw
 
 ## L06 Keep generated projects small as the app grows
 
+- [x] [One local run](../bench/agents/README.md#how-much-context-does-a-growing-application-return) held the guide at 26 lines and returned an identical 1,215-byte Post response with one and 100 resources. Seven native scale and inspection checks passed, including missing guides, custom additions and registration repair.
+
 **Requires** C07 L04 L05
 
 **Files** `framework/vamp/templates/app/AGENTS.md`, `framework/vamp/{docs,inspect}.blood`, `framework/test/generated_guide_tests.blood`, `framework/test/fixtures/conventions.json`.

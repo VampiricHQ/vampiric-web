@@ -68,3 +68,29 @@ The scorer never adds those counts a second time. Import repetitions for
 each condition in a separate `--records` file. A mixed integration batch
 fails. Compare the four condition totals only with matching controls and
 sample sizes. These synthetic totals do not measure agent productivity.
+
+## How much context does a growing application return?
+
+The [native scale test](../../framework/test/generated_guide_tests.blood) builds a CLI,
+creates garden, boots it without the guide, skill or receipts, restores them,
+then scaffolds Post and 99 more resources. It also breaks an HTML registration,
+checks the two repair paths, restores it and confirms a maintainer's local guide
+addition survives the next generation.
+
+| Scaffolds | App files | Guide lines | Guide bytes | Post JSON bytes |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 21 | 26 | 1,588 | Unavailable |
+| 1 | 29 | 26 | 1,588 | 1,215 |
+| 100 | 821 | 26 | 1,588 | 1,215 |
+
+[Raw measurements](observations/guide-scale.json) from one local Linux x64 run
+with Blood 0.0.24, the 1ae0273 app templates and the new L06 inspection entry.
+Files include app-owned source, tests, assets, manifests, guides and receipts.
+The count excludes vendor, compiler state and tmp. The normal Post response
+including its trailing newline was byte-identical between one and 100 resources.
+The guide was byte-identical throughout. Subsequent template changes can alter
+the baseline. These counts describe context size only. No model ran in the test.
+
+Reproduce on the current templates from `framework/` with
+`VAMP_GUIDE_REPORT=1 blood test --engine native test/generated_guide_tests.blood`.
+Read `tmp/guide-report.json` and remove the local report afterward.
