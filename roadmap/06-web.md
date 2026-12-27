@@ -121,7 +121,7 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 ## A02 Generate authentication and authorize every access path
 
-**In progress** · [Identity](../framework/web/identity.blood) and [access decisions](../framework/web/policy_tests.blood) landed in PR 191. [Authentication generation](../framework/web/IDENTITIES.md) now adds a disabled live provider, typed session routes and a default-deny policy. The independent generated-app check remains open.
+- [x] [Generated authentication](../framework/web/IDENTITIES.md) passed the [fresh app exercise](../framework/test/authentication_smoke_tests.blood). Preview, repeat, database preparation, owner isolation, recovery replay, revoked access and the editor guard passed. Both Identity and session route context locate editable source. Only tests supply identities.
 
 **Requires** A01 D01 G06
 
