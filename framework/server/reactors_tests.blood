@@ -26,3 +26,33 @@ test "reject invalid reactor counts and occupied ports without changing the orig
         }
     }
 }
+
+test "invalid reactor counts are rejected even when a port is free" {
+    provide { std.sys.Net.Live, std.tasks.PoolTasks } {
+        for count in [0u64, 257u64, std.tasks.Tasks.carrier_limit()] {
+            match (try bind_reactors(.{}, count)) {
+                .Ok(group) => {
+                    group.close()
+                    std.r#test.fail_msg("invalid reactor count accepted")
+                },
+                .Err(problem) => { assert problem.kind == .Invalid },
+            }
+        }
+    }
+}
+
+@timeout(ms: 10_000)
+test "route compilation failure releases the whole group without emitting a ready event" {
+    provide { Runtime, Conflicting } {
+        let signals = std.sys.Signals.open([.Usr1])?
+        defer { let _ = try signals.close() }
+        let group = bind_reactors(.{}, 4)?
+        let port = group.port()
+        let served: Option<()> = try group.serve(signals)
+        assert served is .None
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        let (server, handle) = bind(.{ port })?
+        server.close()
+        handle.release()
+    }
+}
