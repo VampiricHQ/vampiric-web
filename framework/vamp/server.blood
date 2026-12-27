@@ -256,6 +256,25 @@ priv fn development_command(move cmd: std.sys.Command) -> std.sys.Command {
     cmd
 }
 
+/// Preflight a completely fresh runtime environment while the old process serves.
+/// A removed declaration file in a profiled app must not select the legacy path.
+priv fn refresh_development(app: Project, options: ServerOptions, mut current: std.sys.Command)
+    needs { std.sys.Fs, std.sys.Env } fails { Diagnostic } {
+    let candidate = server_command(app, options)?
+    let profiled = false
+    for item in candidate.env ?? [] {
+        if item.starts_with("VAMP_PROFILE=") { profiled = true }
+    }
+    if !profiled {
+        for item in current.env ?? [] {
+            if item.starts_with("VAMP_PROFILE=") {
+                fail Diagnostic { code: "VAMP_CREDENTIALS_CONFIG", message: "Restore config/credentials.json or declare an empty array." }
+            }
+        }
+    }
+    current = development_command(move candidate)
+}
+
 priv fn supervise(app: Project, request: ServerRequest, json: bool, signals: std.sys.SignalWatcher) -> Reply
     needs { std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Diagnostic } {
     let watching = request.name == "dev"
@@ -299,6 +318,14 @@ priv fn supervise(app: Project, request: ServerRequest, json: bool, signals: std
             if !rebuilt.body.ok {
                 std.sys.Stdio.eprintln("Rebuild failed. Serving the previous build.\n${render(rebuilt)}")
                 continue
+            }
+            try {
+                refresh_development(app, request.options, mut cmd)?
+            } catch {
+                issue => {
+                    std.sys.Stdio.eprintln("Restart refused. Serving the previous build.\n${issue.message}")
+                    continue
+                },
             }
             let status = drain(mut child, .Term, request.limits.drain_ms)?
             if status != .Code(0) { return server_exit(request.name, status) }
