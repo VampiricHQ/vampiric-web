@@ -1,0 +1,63 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct ListenerInfo {
+    event: str
+    port: u16
+    reactors: Option<u64> = .None
+    connections_per_reactor: Option<u64> = .None
+    workers: Option<u64> = .None
+}
+
+priv fn read_listeners(mut child: std.sys.IoChild) -> ListenerInfo
+    needs { std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 512 {
+        if child.read_stdout_within(mut bytes, 5_000_000_000)? == 0 { break }
+        if bytes.view_of()[bytes.len() - 1] == 10 { break }
+    }
+    let info = std.json.decode_bytes<ListenerInfo>(bytes.view_of())?
+    assert info.port > 0 && info.event == "ready"
+    info
+}
+
+@timeout(ms: 900_000)
+test "parallel listeners preserve exact response bodies, worker mode, shutdown and port reuse" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+        std.sys.Clock.Live, std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live,
+        http.DnsLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("http_bench")?
+        build_example("http_bench.main", bin, "parallel-http-test")?
+        let cmd = std.sys.command(bin)
+        cmd.timeout_ns = 15_000_000_000
+        let port = 0u16
+        for mode in ["--reactors", "--workers", "--reactors"] {
+            cmd.args = [mode.clone(), "4", "--port", "$port"]
+            let child = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+            defer child.abort()
+            let info = read_listeners(mut child)?
+            if port != 0 { assert port == info.port }
+            port = info.port
+            if mode == "--reactors" {
+                assert info.reactors == .Some(4) && info.connections_per_reactor == .Some(256) && info.workers is .None
+            } else { assert info.workers == .Some(4) && info.reactors is .None }
+            for _ in 0..12 {
+                assert fetch(port, "/json", 200)? == "{\"message\":\"Hello, World!\"}"
+                assert fetch(port, "/html", 200)? == "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Hello</title></head><body><h1>Hello, World!</h1></body></html>"
+            }
+            let _ = fetch(port, "/missing", 404)?
+            stop(mut child)?
+        }
+        let invalid: Vec<Vec<str>> = [["--reactors", "0"], ["--reactors", "2", "--workers", "2"],
+            ["--reactors", "not-a-number"], ["--port", "65536"], ["--reactors", "2", "--max-in-flight", "2"]]
+        for args in invalid {
+            cmd.args = args.clone()
+            let refused = std.sys.Process.run_status(cmd)?
+            assert refused.status == .Code(2) && refused.stdout.is_empty()
+        }
+    }
+}

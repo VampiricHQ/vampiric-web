@@ -118,11 +118,18 @@ systemd-run --user --scope \
 | --- | --- | --- | --- | --- |
 | Runtime | Blood 0.0.24 native release | Node.js 26.13.1 | Elixir 1.20.5 / OTP 29 JIT | Ruby 4.0.10 |
 | Framework / server | `vamp_server` + `vamp_web` 0.0.1 | Express 5.3.0 | Phoenix 1.8.19, Bandit 1.16.0 | Rails 8.1.4.1, Puma 8.2.1 |
-| Parallelism | 1 reactor + 8 worker tasks, 256 in-flight slots, 256 connections | cluster: 8 workers | release node with `+S 8:8` | cluster: 8 workers × 4 threads |
+| Parallelism | 6 listener tasks, 256 connections per listener | cluster: 8 workers | release node with `+S 8:8` | cluster: 8 workers × 4 threads |
 | JSON handler | typed struct + `http.Response.json` | `res.json({ message })` | `Phoenix.Controller.json` (Jason) | `render json:` (ActiveSupport) |
 | HTML handler | `html"..."` literal | constant string via `res.type("html").send` | HEEx template via `BenchHTML` | ERB template |
 | Production/logging | release binary, no per-request logs | `NODE_ENV=production`, ETag and `X-Powered-By` disabled | no per-request logs, loopback HTTP, force SSL disabled | `RAILS_ENV=production`, logger to null, force SSL disabled |
-| Pipeline/middleware | router + worker offload only | Express default stack | router accepts pipeline; endpoint request id, telemetry, parsers, method override, head | Rails default production stack |
+| Pipeline/middleware | router + inline handlers | Express default stack | router accepts pipeline; endpoint request id, telemetry, parsers, method override, head | Rails default production stack |
+
+The [Vampiric probe](../../framework/probes/http_bench/README.md) runs short
+handlers directly on six Blood reactors sharing one loopback port. Linux
+distributes new sockets, so a keep-alive connection stays on one reactor.
+The sweep peaks at 200 clients, below even one listener's connection limit.
+The original `--workers 8 --max-in-flight 256` configuration remains available
+as a control. Generated database apps still offload blocking actions.
 
 Deliberate reductions: no sessions, CSRF, cookies, static file serving, asset pipeline or error-page rendering on the timed paths. Rails and Phoenix still serialize JSON and render a template per request; Express and Vampiric send compile-time constant HTML.
 
