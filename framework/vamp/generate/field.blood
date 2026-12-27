@@ -5,7 +5,7 @@ priv struct AppEdit { path: str, symbol: str, reason: str }
 
 /// Resolve the table from its registered migration. A fresh plan must not
 /// claim a field already present in the original schema or the edited model.
-priv fn field_target(root: str, input: ResourceSpec) -> ResourceSpec needs { std.sys.Fs } fails { Diagnostic } {
+priv fn field_target(root: str, input: ResourceSpec, rich: bool = false) -> ResourceSpec needs { std.sys.Fs } fails { Diagnostic } {
     let (parent, _) = registered_parent(root, input.names.singular)?
     let spec = ResourceSpec { names: parent.names.clone(), fields: input.fields.clone() }
     let field = spec.fields[0].name
@@ -18,8 +18,13 @@ priv fn field_target(root: str, input: ResourceSpec) -> ResourceSpec needs { std
         if item.name == field { fail conflict }
     }
     let receipt = receipt_path("generate field", spec)?
-    let state = snapshot(root, [path.clone(), receipt.clone()])?
-    if original(state, receipt)? is .Some(_) { return spec }
+    let document = receipt_path("generate rich_text", spec)?
+    let state = snapshot(root, [path.clone(), receipt.clone(), document.clone()])?
+    if original(state, document)? is .Some && !rich { fail conflict }
+    if original(state, receipt)? is .Some {
+        if rich { fail conflict }
+        return spec
+    }
     let source = original(state, path)? ?? fail conflict
     for line in source.lines() {
         if line.trim().starts_with("${field}:") { fail conflict }
