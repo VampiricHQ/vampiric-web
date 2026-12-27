@@ -28,6 +28,10 @@ priv fn android_prebuilt(root: str) -> bool needs { std.sys.Fs } {
 }
 
 priv fn android_ndk_ready() -> bool needs { std.sys.Env, std.sys.Fs } {
+    // The pinned compiler resolves BLOOD_CC relative to its own working
+    // directory or PATH, follows symlinks and looks for a sibling linker.
+    // An explicit selection must reach the actual build and ELF inspection.
+    if std.sys.Env.var("BLOOD_CC") is .Some(cc) && !cc.trim().is_empty() { return true }
     let tag = match std.os.target() {
         .Linux => "linux-x86_64", .MacOs => "darwin-x86_64", .Windows => "windows-x86_64", .Wasm => return false,
     }
