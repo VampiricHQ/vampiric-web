@@ -147,6 +147,11 @@ priv fn doctor(app: Project) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunne
         failure("doctor", Diagnostic { code: "VAMP_TOOLCHAIN", message: "Install Blood ${app.pin} and Clang on PATH." })
     }
     result.body.data.doctor = .Some(Doctor { root: app.root.clone(), pin: app.pin.clone(), compiler, clang, lockfile })
+    if ok && route_issue(app.root) is .Some(issue) {
+        let broken = failure("doctor", issue)
+        broken.body.data.doctor = result.body.data.doctor
+        return broken
+    }
     result
 }
 

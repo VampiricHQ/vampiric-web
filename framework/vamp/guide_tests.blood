@@ -1,0 +1,34 @@
+namespace vamp
+
+test "recipes resolve diagnostic codes, files, success criteria and a recovery action" {
+    for pair in [("change-field", "VAMP_STALE_FIELD"), ("visibility", "VAMP_REQUEST_STATUS"), ("test-selection", "VAMP_NO_TESTS")] {
+        let topic = doc_result(["docs", pair.0.clone()])
+        assert topic.body.ok
+        assert topic.body.data.topics.len() == 1 && topic.body.data.topics[0].name == pair.0
+        assert render(topic).contains(".blood") && render(topic).contains("If ") && render(topic).contains("vamp ")
+        let found = doc_result(["docs", "--search", pair.1.clone()])
+        assert found.body.ok && found.body.data.topics[0].name == pair.0
+    }
+}
+
+test "a route registration check names its declaration and registry without repairing either" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        assert route_issue("/project") is .None
+        assert generate_component("scaffold", "Post", false).body.ok
+        assert route_issue("/project") is .None
+        let path = "/project/config/routes.blood"
+        let before = std.sys.Fs.read_text(path)?
+        let broken = before.replace("resources.push(posts_routes())", "resources.push(stale_routes())")
+        assert before != broken
+        std.sys.write_text(path, broken)?
+        let issue = route_issue("/project") ?? plan_problem("", "")
+        assert issue.code == "VAMP_REGISTRATION_CONFLICT"
+        assert issue.path == .Some("config/routes.blood") && issue.message.contains("config/routes/posts.blood")
+        assert (issue.hint ?? "").contains("posts_routes()")
+        assert std.sys.Fs.read_text(path)? == broken
+        std.sys.write_text(path, before)?
+        std.sys.Fs.remove("/project/config/routes/posts.blood")?
+        assert route_issue("/project") is .Some(_)
+    }
+}

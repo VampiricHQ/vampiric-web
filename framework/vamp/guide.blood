@@ -1,0 +1,34 @@
+namespace vamp
+
+/// Compare generated HTML route declarations to their registry even if a
+/// maintainer temporarily removes the receipts. Never compile or edit an app.
+priv fn route_issue(root: str) -> Option<Diagnostic> needs { std.sys.Fs } {
+    let registry = "config/routes.blood"
+    let source = context_source(root, registry) ?? ""
+    let files = state_entries(root, "config/routes", ".blood") ?? return .Some(plan_problem("config/routes", "Check local route declarations"))
+    let names: Vec<str> = []
+    for file in files {
+        let plural = file.strip_suffix(".blood") ?? continue
+        if !valid_identifier(plural) { continue }
+        let text = context_source(root, "config/routes/$file") ?? ""
+        if text.contains("fn ${plural}_routes() -> ResourceRoutes") { names.push(plural.clone()) }
+    }
+    for line in source.lines() {
+        let key = line.trim().strip_prefix("// vamp:key GET /") ?? continue
+        if valid_identifier(key) && !names.contains(key) { names.push(key.clone()) }
+    }
+    for plural in names {
+        let path = "config/routes/$plural.blood"
+        let content = context_source(root, path) ?? ""
+        let call = "resources.push(${plural}_routes())"
+        if source.count(call) != 1 || content.count("fn ${plural}_routes() -> ResourceRoutes") != 1 ||
+            source.count("${plural}_handle(req, action, config)") != 1 || !content.contains("fn ${plural}_handle(") {
+            return .Some(Diagnostic {
+                code: "VAMP_REGISTRATION_CONFLICT", path: .Some(registry.clone()),
+                message: "Registration in $registry disagrees with $path.",
+                hint: .Some("Restore one $call and its ${plural}_handle dispatch from $path. Run vamp doctor again."),
+            })
+        }
+    }
+    .None
+}
