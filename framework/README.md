@@ -7,6 +7,11 @@ Use Blood 0.0.24 and Clang 16 or later. Work from this directory. The workspace 
 
 Run `blood check`, `blood lint`, `blood test --list` and `blood test`. Use `blood test --engine native` for native coverage.
 
+Several integration cases compile fresh applications. On a shared host use
+`BLOOD_JOBS=2 blood test` to limit simultaneous test work. The CLI also passes
+a positive `BLOOD_JOBS` to Blood. Native app builds have a four-minute deadline.
+Ordinary subprocess commands retain the two-minute limit.
+
 Two opt-in checks need extra tools. The [keyboard test](test/browser/README.md) drives Chromium with scripts disabled. The [Wasm probe](probes/wasm/README.md) compares the shared title rule in native Blood and Wasmtime. The ordinary suite reports each disabled check as skipped.
 
 ## Run the executables
