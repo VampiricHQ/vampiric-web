@@ -91,6 +91,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] W03 · Typed JSON services, clients and a generated API-only profile
 - [x] T06 · Optional app skill and read-only Blood MCP documentation
 - [x] L06 · Constant-size app guidance and a 100-resource inspection exercise
+- [x] W06 · English and French presentation stays local to each request. The CLI checks typed substitutions.
 
 ## What to ship first
 
