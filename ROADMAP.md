@@ -80,6 +80,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] L04 · Changed and route test selection with explicit full-suite fallbacks
 - [x] T01 · Independent HTTP acceptance and frozen app CI with bounded workers
 - [x] W02 · Fingerprinting and scriptless HTML navigation with browser history
+- [x] T02 · Clock-driven scheduled publication and an independent maintainer trial
 
 ## What to ship first
 
