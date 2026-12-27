@@ -63,6 +63,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] S05 · Public invalidations after the outer transaction commits
 - [x] N01 · Target discovery, isolated builds and host execution checks
 - [x] N02 · One locked app ran from separate Linux x64 and emulated arm64 bundles.
+- [x] N03 · A generated Blood UI reader follows HTML and JSON through publication and withdrawal.
 - [x] S06 · Bounded live post stream with two real subscribers
 - [x] G05 · Nine standalone generators with checked registration and field reuse
 - [x] L03 · Bounded, redacted failures with focused reruns
