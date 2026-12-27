@@ -153,6 +153,8 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 
 ## S10 Prototype authorized WebSocket channels
 
+**In progress** · The [bounded protocol tests](../framework/web/websocket_tests.blood) cover authenticated subscriptions and delivery rules. Socket handoff and drain acceptance follow in the Journal exercise.
+
 **Requires** S07 A02
 
 **Files** `framework/web/websocket.blood`, `framework/journal/app/channels/posts.blood`, `framework/journal/config/routes.blood`, `framework/journal/test/channel_tests.blood`

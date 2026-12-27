@@ -1,0 +1,47 @@
+namespace vamp_web
+
+pub const CHANNEL_MAX_BYTES: u64 = 512
+
+@derive(Eq, Copy)
+pub enum ChannelCommand { Subscribe, Refresh }
+
+/// Accept exactly one command field. The application chooses the topic.
+pub fn channel_command(payload: [u8]) -> Option<ChannelCommand> {
+    if payload.len() > CHANNEL_MAX_BYTES { return .None }
+    let value = api_object("application/json", payload, ["action"]) ?? return .None
+    let action = value.get("action") ?? return .None
+    match (action.as_str() ?? return .None) {
+        "subscribe" => .Some(.Subscribe),
+        "refresh" => .Some(.Refresh),
+        _ => .None,
+    }
+}
+
+/// Session handles never appear in frames, diagnostics or the topic name.
+pub struct ChannelSession {
+    priv handle: str
+    priv owner: u64
+    priv subscribed: bool = false
+}
+
+pub fn channel_open(handle: str) -> Option<ChannelSession> needs { Sessions, Identities, AccessPolicy } {
+    let owner = owner_scope(handle, .Subscribe) ?? return .None
+    .Some(ChannelSession { handle: handle.clone(), owner })
+}
+
+pub fn ChannelSession.authorize(mut channel: ChannelSession, command: ChannelCommand) -> bool
+    needs { Sessions, Identities, AccessPolicy } {
+    let action: Access = match command { .Subscribe => .Subscribe, .Refresh => .Command }
+    if command == .Refresh && !channel.subscribed { return false }
+    if !permitted(channel.handle, channel.owner, action) { return false }
+    channel.subscribed = true
+    true
+}
+
+pub fn ChannelSession.delivery(channel: ChannelSession) -> bool needs { Sessions, Identities, AccessPolicy } {
+    channel.subscribed && permitted(channel.handle, channel.owner, .Deliver)
+}
+
+pub fn ChannelSession.active(channel: ChannelSession) -> bool needs { Sessions, Identities, AccessPolicy } {
+    permitted(channel.handle, channel.owner, .Subscribe)
+}

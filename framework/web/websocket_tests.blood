@@ -1,0 +1,42 @@
+namespace vamp_web
+
+test "channels accept typed commands and never take a topic from the wire" {
+    assert channel_command("{\"action\":\"subscribe\"}") == .Some(.Subscribe)
+    assert channel_command("{\"action\":\"refresh\"}") == .Some(.Refresh)
+    for bad in ["{}", "{\"action\":\"subscribe\",\"topic\":\"posts:1\"}",
+                "{\"action\":\"refresh\",\"action\":\"subscribe\"}", "\"refresh\"",
+                "{\"action\":\"destroy\"}", "{\"action\":3}"] {
+        assert channel_command(bad) is .None
+    }
+    assert channel_command(std.text.repeat(" ", CHANNEL_MAX_BYTES + 1)) is .None
+}
+
+priv layer SocketUsers: Identities {
+    fn authenticate(_name: str, _proof: str) -> Option<u64> { .Some(7) }
+    fn active(id: u64) -> bool { id == 7 }
+    fn request_recovery(_subject: str) {}
+    fn redeem(_ticket: str) -> Option<Recovery> { .None }
+}
+
+priv layer SocketAccess: AccessPolicy {
+    fn allows(actor: u64, owner: u64, op: Access) -> bool {
+        actor == owner && (op == .Subscribe || op == .Command || op == .Deliver)
+    }
+}
+
+test "a channel reauthorizes each command and every delivery" {
+    provide { TestSessions, TestTime, Sessions.Memory(.{}), Attempts.Window(5, 1000), SocketUsers, SocketAccess } {
+        let guest = Sessions.create()?
+        assert channel_open(guest.handle) is .None
+        let member = sign_in(guest.handle, "member", "test")?
+        let channel = channel_open(member.handle) ?? fail std.NotFound {}
+        assert !channel.authorize(.Refresh)
+        assert channel.authorize(.Subscribe) && channel.delivery()
+        assert channel.authorize(.Refresh)
+        provide { AccessPolicy.Deny } {
+            assert !channel.delivery() && !channel.authorize(.Refresh)
+        }
+        Sessions.revoke(member.handle)?
+        assert !channel.delivery() && !channel.authorize(.Refresh)
+    }
+}
