@@ -1,0 +1,22 @@
+namespace __APP__
+
+test "the command parser requires a database and supports an assigned loopback port" {
+    let options = boot_options(["server", "--database", "tmp/test.sqlite3", "--port", "0"])?
+    assert options.action == .Serve && options.port == 0 && !options.editor
+    assert (try boot_options(["server", "--port", "0"])) is .Err(_)
+    assert boot_options(["db", "prepare", "--database", "tmp/test.sqlite3"])?.action == .Prepare
+}
+
+test "the stylesheet and app declarations compile without connecting to storage" {
+    let info = app_metadata(.Some("GET /assets/vamp.css"))?
+    assert info.routes.len() == 1 && info.routes[0].name == "stylesheet"
+    assert app_metadata(.Some("GET /__missing__"))?.routes.is_empty()
+}
+
+test "registered migrations can run twice in a fresh in-memory database" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        assert sql.migrate(migrations())? == migrations().len()
+        assert sql.migrate(migrations())? == 0
+        assert schema_ready()?
+    }
+}
