@@ -31,6 +31,9 @@ priv fn reject_overlap(state: Snapshot, receipt: str, expected: Receipt) fails {
             continue
         }
         let other = std.json.decode<Receipt>(saved) ?? fail invalid
+        if expected.generator == "generate storage" && other.generator == "generate mailbox" {
+            fail plan_problem(file.path, "Remove dependent mailboxes before private storage")
+        }
         if installs_queue(expected) && (job_migration(other.generator) is .Some || other.generator == "generate storage") {
             fail plan_problem(file.path, "Remove queue dependents before the shared queue")
         }
