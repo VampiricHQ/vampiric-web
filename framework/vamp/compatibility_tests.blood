@@ -1,0 +1,42 @@
+namespace vamp
+
+test "compatibility reports the failing component and a local correction" {
+    provide { std.sys.MemFs } {
+        let app = Project { root: "/garden", workspace: "/garden", member: ".", name: "garden", entry: "garden.main", pin: "0.0.24" }
+        for member in ["web", "server"] {
+            let path = "/garden/vendor/vamp_$member"
+            std.sys.Fs.make_dir_all(path)?
+            std.sys.write_text("$path/package.blood", "Package {\n name: \"vamp_$member\"\n version: \"${vamp_web.version()}\"\n}\n")?
+        }
+        std.sys.Fs.make_dir_all("/garden/.vamp/generators")?
+        let path = "/garden/.vamp/generators/new.json"
+        let record = std.json.encode(AppReceipt { app: "garden", outputs: [] })
+        std.sys.write_text(path, record)?
+        assert compatibility_issue(app) is .None
+        std.sys.write_text(path, record.replace("\"template\":1", "\"template\":2"))?
+        let why = compatibility_issue(app) ?? fail invalid_manifest(path, "template")
+        assert why.code == "VAMP_COMPAT_TEMPLATE" && why.path == .Some(".vamp/generators/new.json")
+        std.sys.write_text(path, record.replace("\"version\":1", "\"version\":8"))?
+        assert (compatibility_issue(app) ?? fail invalid_manifest(path, "receipt")).code == "VAMP_COMPAT_RECEIPT"
+        std.sys.write_text(path, record)?
+        let vendor = "vendor/vamp_server/package.blood"
+        std.sys.write_text("/garden/$vendor", "Package {\n name: \"vamp_server\"\n version: \"9.9.9\"\n}")?
+        let issue = compatibility_issue(app) ?? fail invalid_manifest(path, "server")
+        assert issue.code == "VAMP_COMPAT_LIBRARY" && issue.path == .Some(vendor) && issue.hint is .Some(_)
+        app.pin = "0.0.23"
+        assert (compatibility_issue(app) ?? fail invalid_manifest(path, "toolchain")).code == "VAMP_COMPAT_BLOOD"
+        let help = render(immediate(["docs", "compatibility"]))
+        assert help.contains("0.0.24") && help.contains("receipt") && help.contains("plugin")
+    }
+}
+
+test "an API-only marker alone cannot disable the HTML release guard" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/config")?
+        std.sys.Fs.make_dir_all("/stage")?
+        std.sys.write_text("/app/main.blood", "namespace garden\npriv const RELEASE_BUILD: bool = false\n")?
+        std.sys.write_text("/app/config/api_only.blood", "namespace garden\npriv const API_ONLY: bool = true\n")?
+        let copied: Option<()> = try stage_sources("/app", "/stage", "", true)
+        assert copied is .None
+    }
+}
