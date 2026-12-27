@@ -1,0 +1,70 @@
+namespace vamp_web
+
+pub struct SessionRequest {
+    pub method: str
+    /// Set by the application from trusted configuration.
+    pub site: str
+    pub origin: Option<str> = .None
+    pub cookie: str = ""
+    pub form_token: Option<str> = .None
+    pub method_override: Option<str> = .None
+}
+
+priv fn valid_session_value(value: str) -> bool {
+    if value.len() < 32 || value.len() > 128 { return false }
+    for i in 0..value.len() {
+        let ch = value.byte(i)
+        if (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch == 45 || ch == 95 { continue }
+        return false
+    }
+    true
+}
+
+pub fn session_handle(cookies: str) -> Option<str> fails { SessionError } {
+    if cookies.len() > 8192 || cookies.contains("\r") || cookies.contains("\n") { fail .Denied }
+    let handle: Option<str> = .None
+    for part in cookies.split(";") {
+        let crumb = part.trim()
+        if crumb == "vamp_session" { fail .Denied }
+        let pair = crumb.split_once("=") ?? continue
+        if pair.before.trim() != "vamp_session" { continue }
+        if pair.before != "vamp_session" || handle is .Some || !valid_session_value(pair.after) { fail .Denied }
+        handle = .Some(pair.after.clone())
+    }
+    handle
+}
+
+priv fn cookie_attributes(seconds: u64, secure: bool) -> str {
+    let https = if secure { "; Secure" } else { "" }
+    "Path=/; HttpOnly; SameSite=Strict; Max-Age=$seconds$https"
+}
+
+pub fn session_cookie(handle: str, policy: SessionPolicy) -> str fails { SessionError } {
+    if !valid_session_value(handle) || policy.absolute_ms < 1000 { fail .Denied }
+    let options = cookie_attributes(policy.absolute_ms / 1000, policy.secure)
+    "vamp_session=$handle; $options"
+}
+
+pub fn clear_session_cookie(policy: SessionPolicy) -> str {
+    let options = cookie_attributes(0, policy.secure)
+    "vamp_session=; $options"
+}
+
+priv fn mutation(method: str) -> bool {
+    method == "POST" || method == "PATCH" || method == "PUT" || method == "DELETE"
+}
+
+/// Verify both the transport method and any override before dispatch.
+pub fn session_request(req: SessionRequest) -> SessionVisit needs { Sessions } fails { SessionError } {
+    let cookie = session_handle(req.cookie)?
+    if req.method_override is .Some(method) && (req.method != "POST" || !mutation(method)) { fail .Denied }
+    if req.method == "GET" || req.method == "HEAD" {
+        if cookie is .Some(handle) { return Sessions.visit(handle, .None)? }
+        return Sessions.create()?
+    }
+    if !mutation(req.method) || req.site.is_empty() || req.origin != .Some(req.site.clone()) { fail .Denied }
+    let handle = cookie ?? fail SessionError.Denied
+    let token = req.form_token ?? fail SessionError.Denied
+    if !valid_session_value(token) { fail .Denied }
+    Sessions.visit(handle, .Some(token.clone()))?
+}
