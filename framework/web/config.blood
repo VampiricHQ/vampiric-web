@@ -1,0 +1,198 @@
+namespace vamp_web
+
+@derive(Copy, Eq)
+pub enum Environment { Development, Test, Release }
+
+@derive(Copy, Eq, Show)
+pub enum ConfigError { Invalid, Missing }
+
+/// These settings are public. Do not place secrets or provider responses in this type.
+pub struct Profile {
+    pub environment: Environment
+    pub hosts: Vec<str> = ["localhost", "127.0.0.1"]
+    pub trusted_proxies: Vec<str> = []
+    pub editor: bool = false
+    pub max_bytes: u64 = MAX_FORM_BYTES
+    pub requests_per_minute: u64 = 60_000
+    pub frame_policy: str = "DENY"
+    pub referrer_policy: str = "same-origin"
+}
+
+priv fn valid_host_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 253 { return false }
+    for part in name.split(".") {
+        if part.is_empty() || part.len() > 63 || part.starts_with("-") || part.ends_with("-") { return false }
+        for i in 0..part.len() {
+            let c = part.byte(i)
+            if !(std.text.is_ascii_alpha(c) || std.text.is_ascii_digit(c) || c == '-') { return false }
+        }
+    }
+    true
+}
+
+priv fn valid_proxy(value: str) -> bool {
+    let parts = value.split(".")
+    if parts.len() != 4 { return false }
+    for item in parts {
+        let number = item.parse_u64() ?? return false
+        if number > 255 || item != "$number" { return false }
+    }
+    value != "0.0.0.0"
+}
+
+priv fn settings_list(value: str, proxy: bool) -> Vec<str> fails { ConfigError } {
+    if value.is_empty() || value.len() > 4096 { fail .Invalid }
+    let parts = value.split(",")
+    if parts.len() > 32 { fail .Invalid }
+    let names: Vec<str> = []
+    for name in parts {
+        if (proxy && !valid_proxy(name)) || (!proxy && !valid_host_name(name)) || names.contains(name) { fail .Invalid }
+        names.push(name.clone())
+    }
+    names
+}
+
+priv fn positive_setting(value: str, upper: u64) -> u64 fails { ConfigError } {
+    let number = value.parse_u64() ?? fail ConfigError.Invalid
+    if number == 0 || number > upper || value != "$number" { fail .Invalid }
+    number
+}
+
+priv fn apply_settings(mut settings: Profile, values: [(str, str)], cli: bool) fails { ConfigError } {
+    let seen: Vec<str> = []
+    for row in values {
+        let key = row.0
+        let value = row.1
+        if seen.contains(key) { fail .Invalid }
+        seen.push(key.clone())
+        match key {
+            "hosts" => { settings.hosts = settings_list(value, false)? },
+            "trusted_proxies" => { settings.trusted_proxies = settings_list(value, true)? },
+            "max_bytes" => { settings.max_bytes = positive_setting(value, MAX_FORM_BYTES)? },
+            "requests_per_minute" => { settings.requests_per_minute = positive_setting(value, 1_000_000)? },
+            "editor" => {
+                if !cli || settings.environment != .Development || (value != "true" && value != "false") {
+                    fail .Invalid
+                }
+                settings.editor = value == "true"
+            },
+            _ => fail .Invalid,
+        }
+    }
+}
+
+pub fn profile_keys() -> Vec<(str, str)> {
+    [("VAMP_HOSTS", "hosts"), ("VAMP_TRUSTED_PROXIES", "trusted_proxies"),
+     ("VAMP_MAX_REQUEST_BYTES", "max_bytes"), ("VAMP_REQUESTS_PER_MINUTE", "requests_per_minute")]
+}
+
+/// A release build can only select its release profile.
+pub fn configure_profile(name: str, release_build: bool, environment: [(str, str)], flags: [(str, str)]) -> Profile
+    fails { ConfigError } {
+    if release_build && name != "release" { fail .Invalid }
+    let profile = match name {
+        "development" => Profile { environment: .Development },
+        "test" => Profile { environment: .Test, requests_per_minute: 100_000 },
+        "release" => Profile { environment: .Release, requests_per_minute: 6000 },
+        _ => fail ConfigError.Invalid,
+    }
+    apply_settings(mut profile, environment, false)?
+    apply_settings(mut profile, flags, true)?
+    profile
+}
+
+pub fn Profile.accepts_host(settings: Profile, authority: str) -> bool {
+    let name = authority.clone()
+    if (try authority.split_once(":")) is .Ok(parts) {
+        let _ = positive_setting(parts.after, 65535) ?? return false
+        name = parts.before.clone()
+    }
+    for host in settings.hosts { if name.eq_ignore_ascii_case(host) { return true } }
+    false
+}
+
+pub fn Profile.trusts_proxy(settings: Profile, peer: str) -> bool {
+    settings.trusted_proxies.contains(peer)
+}
+
+@derive(Copy)
+pub struct TrafficWindow {
+    priv start_ms: u64 = 0
+    priv count: u64 = 0
+}
+
+pub fn TrafficWindow.new() -> TrafficWindow { TrafficWindow {} }
+
+/// A bounded process budget. Never key in-memory state from a request header.
+pub fn Profile.admit(settings: Profile, mut window: TrafficWindow, authority: str, bytes: u64, now_ms: u64) -> Option<u16> {
+    if !settings.accepts_host(authority) { return .Some(400) }
+    if bytes > settings.max_bytes { return .Some(413) }
+    if now_ms < window.start_ms { return .Some(429) }
+    if window.count == 0 || now_ms - window.start_ms >= 60_000 {
+        window.start_ms = now_ms
+        window.count = 0
+    }
+    if window.count >= settings.requests_per_minute { return .Some(429) }
+    window.count += 1
+    .None
+}
+
+pub service Secrets {
+    fn resolve(name: str) -> Option<str>
+}
+
+pub layer Secrets.Memory(entries: Vec<(str, str)>): Secrets {
+    fn resolve(name: str) -> Option<str> {
+        for row in entries { if row.0 == name { return .Some(row.1.clone()) } }
+        .None
+    }
+}
+
+pub layer Secrets.Process: Secrets needs { std.sys.Env } {
+    fn resolve(name: str) -> Option<str> {
+        if !valid_secret_name(name) { return .None }
+        std.sys.Env.var(name)
+    }
+}
+
+pub fn valid_secret_name(name: str) -> bool {
+    let suffix = name.strip_prefix("VAMP_SECRET_") ?? return false
+    if suffix.is_empty() || name.len() > 96 { return false }
+    for i in 0..suffix.len() {
+        let c = suffix.byte(i)
+        if !(c >= 'A' && c <= 'Z') && !(i > 0 && (std.text.is_ascii_digit(c) || c == '_')) { return false }
+    }
+    true
+}
+
+pub fn secret(name: str) -> str needs { Secrets } fails { ConfigError } {
+    if !valid_secret_name(name) { fail .Invalid }
+    let value = Secrets.resolve(name) ?? fail ConfigError.Missing
+    if value.trim().is_empty() { fail .Missing }
+    value
+}
+
+priv fn validate_names(names: [str]) fails { ConfigError } {
+    if names.len() > 128 { fail .Invalid }
+    let checked: Vec<str> = []
+    for name in names {
+        if !valid_secret_name(name) || checked.contains(name) { fail .Invalid }
+        checked.push(name.clone())
+    }
+}
+
+pub fn credential_names(text: str) -> Vec<str> fails { ConfigError } {
+    if text.len() > 16_384 { fail .Invalid }
+    let names = std.json.decode<Vec<str>>(text) ?? fail ConfigError.Invalid
+    validate_names(names)?
+    names
+}
+
+pub fn missing_secrets(names: [str]) -> Vec<str> needs { Secrets } fails { ConfigError } {
+    validate_names(names)?
+    let missing: Vec<str> = []
+    for name in names {
+        if (try secret(name)) is .Err(_) { missing.push(name.clone()) }
+    }
+    missing
+}

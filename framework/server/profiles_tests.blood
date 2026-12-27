@@ -1,0 +1,40 @@
+namespace vamp_server
+
+test "the exchange applies browser headers to successful and rejected responses" {
+    let profile = vamp_web.configure_profile("release", true, [], [])?
+    provide { SampleExchange, Guarded(profile) } {
+        let meta = http.RequestMeta { route_id: 2, conn_id: .{ slot: 1, gen: 1 } }
+        for status in [200u16, 400u16, 429u16, 503u16] {
+            let head = http.ResponseHead.ok()
+            head.status = status
+            http.Exchange.on_send(meta, mut head)
+            assert head.status == status
+            assert head.headers.get("X-Frame-Options") == .Some("DENY")
+            assert head.headers.get("Referrer-Policy") == .Some("same-origin")
+            assert head.headers.get("X-Content-Type-Options") == .Some("nosniff")
+        }
+    }
+}
+
+priv layer RequestProbe: http.App needs { http.Exchange } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Post, "/record", 2)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        let meta = http.RequestMeta { route_id: 2, conn_id: .{ slot: 1, gen: 1 } }
+        let result = http.Exchange.check_head(meta, req)
+        if result is .Reply(response) { return response }
+        http.Response.status(200)
+    }
+}
+
+test "the head gate rejects bad hosts before admission and applies a bounded listener budget" {
+    let profile = vamp_web.configure_profile("test", false, [("requests_per_minute", "1"), ("max_bytes", "4")], [])?
+    provide { SampleExchange, Guarded(profile), RequestProbe } {
+        let ok = "Host: localhost:3210\r\n"
+        assert http.call(.Post, "/record", "Host: foreign.example\r\n", "").status == 400
+        assert http.call(.Post, "/record", ok, "oversize").status == 413
+        assert http.call(.Post, "/record", ok, "ok").status == 200
+        assert http.call(.Post, "/record", ok, "ok").status == 429
+    }
+}

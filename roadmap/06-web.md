@@ -138,6 +138,8 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 ## A03 Configure environments and credentials without leaking values
 
+**In progress** · [Configuration parsing](../framework/web/config_tests.blood) and [request policy tests](../framework/server/profiles_tests.blood) cover profile precedence, redaction, host filtering and finite request budgets. The CLI, app templates and packaged boot still need a combined test.
+
 **Requires** C05 A01
 
 **Files** `framework/web/{config,config_tests}.blood`, `framework/vamp/{commands,credentials,credentials_tests}.blood`, generated `config/app.blood`, `config/environments/`, `.gitignore`.
