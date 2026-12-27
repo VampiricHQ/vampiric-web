@@ -59,6 +59,16 @@ priv fn app_routes(editor: bool) -> RouteTable {
                 method: "GET", pattern: "/assets/{file}", name: "fingerprint",
                 handler: "vamp_server.asset_response", origin: "config/routes.blood",
             },
+        }, Route {
+            method: .Get, info: vamp_web.RouteInfo {
+                method: "GET", pattern: "/up", name: "up",
+                handler: "app_response", origin: "config/routes.blood",
+            },
+        }, Route {
+            method: .Get, info: vamp_web.RouteInfo {
+                method: "GET", pattern: "/ready", name: "ready",
+                handler: "app_response", origin: "config/routes.blood",
+            },
         }],
     }
     for resource in registered_resources() {
@@ -140,6 +150,8 @@ priv fn app_response(req: http.Request, config: AppConfig, table: RouteTable) ->
     let id = req.route_id.to_u64()
     if id == 0 || id > table.routes.len() { return http.Response.status(404) }
     let info = table.routes[id - 1].info
+    if info.name == "up" { return http.Response.empty(200) }
+    if info.name == "ready" { return http.Response.empty(if schema_ready() ?? false { 200 } else { 503 }) }
     if info.name == "fingerprint" { return vamp_server.asset_response(config.assets, req.param(0) ?? "") }
     if info.name == "stylesheet" {
         return http.Response.text(200, config.css.clone()).with_header("Content-Type", "text/css; charset=utf-8")

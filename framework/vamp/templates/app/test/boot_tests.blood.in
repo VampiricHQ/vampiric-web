@@ -1,5 +1,15 @@
 namespace __APP__
 
+test "readiness reflects pending migrations and liveness stays independent" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        assert http.call(.Get, "/up").status == 200
+        if !migrations().is_empty() { assert http.call(.Get, "/ready").status == 503 }
+        let _ = sql.migrate(migrations())?
+        assert http.call(.Get, "/ready").status == 200
+        assert http.call(.Get, "/editor/posts/new").status == 404
+    }
+}
+
 test "the command parser requires a database and supports an assigned loopback port" {
     let options = boot_options(["server", "--database", "tmp/test.sqlite3", "--port", "0"])?
     assert options.action == .Serve && options.port == 0 && !options.editor

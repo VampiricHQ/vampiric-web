@@ -1,4 +1,5 @@
 namespace __APP__
+priv const RELEASE_BUILD: bool = false
 
 priv fn report(status: u8, message: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_err_bytes_no_sigpipe("$message\n")?
@@ -20,6 +21,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
     } catch {
         Usage {} => return report(2, "usage: __APP__ db create|status|migrate|prepare|seed --database PATH | server --database PATH [--port N] [--editor]")?,
     }
+    if RELEASE_BUILD && options.editor { return report(2, "local editing is disabled in releases")? }
     provide { std.sys.SystemFs, std.sys.Clock.Live } {
         if options.action != .Serve { return dispatch_database(options)? }
         let pending = "database missing or stale, run vamp db prepare with the same database path"
@@ -29,7 +31,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
         try {
             provide { sql.sqlite.Open(options.database, .{}) } {
                 if !schema_ready()? { return report(1, pending)? }
-                let assets = vamp_server.load_assets(".", std.sys.Env.var("VAMP_ASSET_SOURCE") == .Some("1"))
+                let assets = vamp_server.load_assets(".", !RELEASE_BUILD && std.sys.Env.var("VAMP_ASSET_SOURCE") == .Some("1"))
                     ?? return report(1, "invalid static assets. Check public/assets or run vamp assets build")?
                 provide { std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.Random.Live } {
                     let signals = std.sys.Signals.open([.Int, .Term])?
