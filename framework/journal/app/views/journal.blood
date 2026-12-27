@@ -1,15 +1,16 @@
 namespace journal
 
-priv enum FrameLayout { Native, Reader, ReaderWithEditor(html.Html), Editor(str) }
+priv enum FrameLayout { Native, Reader(bool, Option<html.Html>), Editor(str) }
 
 priv fn framed_page(title: str, target: vamp_web.Frame, hint: Option<str>, content: html.Html, status: u16,
                     locale: Option<vamp_web.Locale> = .None, layout: FrameLayout = .Native) -> http.Response needs { vamp_web.AssetUrls } {
     let attrs = html.Attrs.new().set("id", target.id()).flag("data-vamp-frame")
+    if layout is .Reader(true, _) { attrs = attrs.data("vamp-stream", "/posts/events") }
     if layout is .Editor(path) { attrs = attrs.data("vamp-read", path) }
     let fragment = html"<section $attrs>$content</section>"
     let body = if target.matches(hint) {
         move fragment
-    } else if layout is .ReaderWithEditor(mount) {
+    } else if layout is .Reader(_, .Some(mount)) {
         // Refreshing the reader must never replace unsaved input.
         journal_page(title, html"$fragment$mount", locale ?? .En, true)
     } else {

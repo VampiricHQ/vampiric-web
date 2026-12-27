@@ -75,7 +75,30 @@ test "a reused socket slot never inherits the disconnected request or a stale da
             return
         }
         assert row.request_id == 3 && row.method == "GET" && row.spans.is_empty()
+        assert !std.json.encode(row).contains("open_streams")
         assert row.error == "" && row.operation == "" && row.source == ""
         assert logs.try_recv() is .Err(_)
+    }
+}
+
+test "optional open stream counts include the accepted stream and report zero after its close" {
+    let logs = std.sync.Channel.new<Completion>(2)
+    defer logs.release()
+    let catalog: Vec<TraceRoute> = [
+        .{ id: 1, pattern: "/posts/events", operation: "stream", source: "events.blood", report_streams: true },
+        .{ id: 2, pattern: "/pages", operation: "pages", source: "pages.blood", report_streams: true },
+    ]
+    provide { Instrumentation.Recording(logs, catalog) } {
+        let opened = RequestKey { slot: 1, id: 1 }
+        let checkpoint = RequestKey { slot: 1, id: 2 }
+        Instrumentation.begin(opened, 1, "GET", .None, 1)
+        Instrumentation.sent(opened, 200, 2, true)
+        Instrumentation.close_stream(opened)
+        Instrumentation.begin(checkpoint, 2, "GET", .None, 3)
+        Instrumentation.sent(checkpoint, 200, 4, false)
+        let .Ok(first) = logs.try_recv() else { assert false; return }
+        let .Ok(last) = logs.try_recv() else { assert false; return }
+        assert std.json.encode(first).contains("\"open_streams\":1")
+        assert std.json.encode(last).contains("\"open_streams\":0")
     }
 }

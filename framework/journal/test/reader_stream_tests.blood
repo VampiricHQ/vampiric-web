@@ -1,0 +1,76 @@
+namespace journal
+
+priv fn check_reader_stream(page: str, frame: str, path: str, live: bool) needs { std.r#test.Asserts } {
+    let tag = "<section id=\"$frame\" data-vamp-frame"
+    if live {
+        assert page.count("data-vamp-stream") == 1
+        assert page.contains("$tag data-vamp-stream=\"/posts/events\">")
+    } else {
+        assert !page.contains("data-vamp-stream") && !page.contains("/posts/events")
+        assert page.contains("$tag>")
+    }
+    assert page.contains("href=\"$path\">Refresh</a>")
+    assert !page.contains("Second draft")
+    assert_reader_only(page)
+}
+
+test "reader pages and frame replies never reuse another listener's stream setting or ETag" {
+    for initial in [false, true] {
+        provide { TestDatabase } {
+            seed_posts(false)?
+            let _ = write_post(.Publish(42))?
+            let tag = ""
+            for live in [initial, !initial, initial] {
+                let config = AppConfig {}
+                if live { config.events = .Some(.{}) }
+                provide { Journal(config) } {
+                    let response = http.call(.Get, "/posts", "If-None-Match: $tag\r\n")
+                    assert response.status == 200
+                    let next = response.header("ETag") ?? ""
+                    assert !next.is_empty() && next != tag
+                    tag = next.clone()
+                    assert http.call(.Get, "/posts", "If-None-Match: $tag\r\n").status == 304
+                    for (path, frame) in [("/posts", "posts"), ("/posts/42", "post_42")] {
+                        let whole = reader(path, 200)
+                        let fragment = reader_frame(path, frame, 200)
+                        check_reader_stream(whole, frame, path, live)
+                        check_reader_stream(fragment, frame, path, live)
+                        assert whole.contains(fragment) && !fragment.contains("<main")
+                    }
+                }
+            }
+            assert sql"SELECT count(*) FROM fragment_cache".scalar<i64>()? == 8
+        }
+    }
+}
+
+test "the live reader owns one signal even when empty and excludes editor state and denied pages" {
+    let config = editor_fixture()
+    config.events = .Some(.{})
+    provide { TestDatabase, Journal(config) } {
+        seed_posts(false)?
+        check_reader_stream(reader("/posts", 200), "posts", "/posts", true)
+        let _ = write_post(.Publish(42))?
+        let local = http.call(.Get, "/posts/42", LOCAL_HOST)
+        assert local.status == 200 && local.header("Cache-Control") == .Some("no-store")
+        let page = std.bytes.to_str(local.body.as_bytes())?
+        check_reader_stream(page, "post_42", "/posts/42", true)
+        let split = page.split_once("</section>")?
+        assert !split.before.contains("data-vamp-editor")
+        assert split.after.contains("<div id=\"post_editor\" data-vamp-editor")
+        let part = http.call(.Get, "/posts/42", "${LOCAL_HOST}Vamp-Frame: post_42\r\n")
+        let fragment = std.bytes.to_str(part.body.as_bytes())?
+        check_reader_stream(fragment, "post_42", "/posts/42", true)
+        assert !fragment.contains("data-vamp-editor") && page.contains(fragment)
+        assert sql"SELECT count(*) FROM fragment_cache WHERE target = 'posts/42'".scalar<i64>()? == 0
+        for path in ["/editor/posts/new", "/editor/posts/42/edit", "/pages"] {
+            let response = http.call(.Get, path, LOCAL_HOST)
+            assert response.status == 200
+            assert !std.bytes.to_str(response.body.as_bytes())?.contains("data-vamp-stream")
+        }
+        let _ = write_post(.Withdraw(42))?
+        let hidden = reader_frame("/posts/42", "post_42", 404)
+        assert !hidden.contains("First snow") && !hidden.contains("data-vamp-stream")
+        check_reader_stream(reader("/posts", 200), "posts", "/posts", true)
+    }
+}
