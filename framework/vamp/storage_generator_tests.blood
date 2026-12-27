@@ -1,0 +1,51 @@
+namespace vamp
+
+priv fn storage_install(preview: bool) -> Reply needs { std.sys.Fs } {
+    execute_generation("/project", generators(), .{ name: "generate storage", args: [], dry_run: preview })
+}
+
+priv fn storage_fixture() needs { std.sys.Fs } fails { std.sys.IoError } {
+    job_root()?
+    for file in bundled_app("blog") {
+        if file.path == "main.blood" || file.path == "config/jobs.blood" {
+            std.sys.write_text("/project/${file.path}", file.content)?
+        }
+    }
+}
+
+test "storage installs a private route and one shared queue in a fresh app or after job generation" {
+    for prior in [true, false] {
+        provide { std.sys.MemFs } {
+            storage_fixture()?
+            if prior { assert generate_job("ArchivePost", false).body.ok }
+            let preview = storage_install(true)
+            std.r#test.assert_eq(render(preview), preview.body.ok, true)
+            assert !std.sys.Fs.exists("/project/config/storage.blood")?
+            let result = storage_install(false)
+            assert result.body.ok && result.body.data == preview.body.data
+            let rerun = storage_install(false)
+            std.r#test.assert_eq(render(rerun), rerun.body.ok, true)
+            for row in rerun.body.data.changes { assert row.operation == "unchanged" }
+            assert generate_job("PublishPost", false).body.ok
+            let registry = std.sys.Fs.read_text("/project/db/migrations.blood")?
+            assert registry.count("create_vamp_jobs") == 1 && registry.count("create_vamp_storage") == 1
+            assert std.sys.Fs.exists("/project/db/migrate/002_create_vamp_storage.blood")?
+            assert std.sys.Fs.read_text("/project/config/jobs.blood")?.contains("run_blob_purge(lease, data)")
+            let batch = registered_batch("/project", "blog", .{ kind: "storage", record: "Blob" })?
+            if !prior { assert (try inverse_batch("/project", batch)) is .Err(_) }
+        }
+    }
+}
+
+test "a fresh unmodified storage installer may remove both pending migrations" {
+    provide { std.sys.MemFs } {
+        storage_fixture()?
+        assert storage_install(false).body.ok
+        let batch = registered_batch("/project", "blog", .{ kind: "storage", record: "Blob" })?
+        let inverse = inverse_batch("/project", batch)?
+        apply_plan("/project", inverse)?
+        assert !std.sys.Fs.exists("/project/config/storage.blood")?
+        assert !std.sys.Fs.exists("/project/db/migrate/001_create_vamp_jobs.blood")?
+        assert !std.sys.Fs.exists("/project/db/migrate/002_create_vamp_storage.blood")?
+    }
+}
