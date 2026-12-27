@@ -74,6 +74,8 @@ Keep the editable rules in `app/models/`. Build on Blood's [SQL layers](https://
 
 ## D05 Route requests to named databases
 
+- [x] All 24 focused checks passed, including [three PostgreSQL fixtures](../framework/web/databases_tests.blood) and the [native Journal round trip](../framework/test/cli_smoke_tests.blood). The Journal archive uses SQLite. The replica tests use an isolated database and read-only role.
+
 **Requires** D03 D04
 
 **Files** `framework/web/{databases,databases_tests}.blood`, `framework/vamp/db.blood`, `framework/journal/config/databases.blood`, `framework/journal/db/migrations.blood`, `framework/test/cli_smoke_tests.blood`

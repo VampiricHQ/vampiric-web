@@ -85,6 +85,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] D04 · SQLite migration verification and data-free schema snapshots
 - [x] T03 · Independent agent exercises and offline, paired scoring
 - [x] P02 · Frozen Linux x64 packages with a movable executable and verified assets
+- [x] D05 · Named primary, replica and independent archive connections
 
 ## What to ship first
 
