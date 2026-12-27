@@ -53,3 +53,34 @@ The default database is `tmp/development.sqlite3`. Use `--environment test` for 
 Use `vamp context Post --json` or `vamp context --route 'GET /posts/42' --json` to find the reader rule, view, migrations and one focused test. Follow the suggested test command in `next`. The route selector uses the app router and returns the pattern without concrete parameters. The app reports all declared routes, including optional local editor routes marked with `editor`.
 
 Use `vamp routes --resource Page --limit 5` to narrow a list, `vamp stats` for counts and `vamp about` for versions. The default route limit is 25. Choose 1 through 100. `truncated` counts omitted routes. A failed build returns its diagnostic and marks the result incomplete. The CLI includes only conventional paths it can find and skips the old binary.
+
+## Create an independent app
+
+Build `vamp` as above. From the parent of a new app directory, use the
+absolute paths to the executable and the web package. For example, with
+`vamp` on PATH and `WEB` pointing to this checkout's `framework/web`, run
+
+```sh
+vamp new garden --local "$WEB" --dry-run --json
+vamp new garden --local "$WEB"
+cd garden
+vamp check
+vamp test
+vamp build
+vamp db prepare
+vamp server --port 0
+```
+
+The starter has an empty route registry plus `/assets/vamp.css`. It includes
+Tailwind and daisyUI, a short AGENTS.md and a project-local Vampiric skill.
+The CLI copies the web and sibling server packages into `vendor/` as independent
+Blood workspace members. It locks dependencies, checks the staged project and
+runs the boot tests before publishing. Track package.lock and generator receipts.
+No database is created by the generator.
+
+Use a new destination. Preview never invokes Blood or creates the directory.
+Generation requires a local source checkout until a release dependency is pinned.
+For template maintenance, edit `templates/app/*.in` or its subdirectories and
+run `blood run tools/templates/main.blood` from the repository root. Add
+`-- --check` to detect a stale bundle. The packer takes both stylesheets
+from the journal so generated applications work without an asset build.

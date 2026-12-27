@@ -57,6 +57,8 @@ These are future checks. Run framework tests from `framework/`. Build the CLI th
 
 ## G04 Bootstrap an independent application
 
+- [x] Verified [local app generation](../framework/vamp/README.md#create-an-independent-app) outside the checkout. The root member and vendored web and server members work. Release fetching remains gated on publication.
+
 **Requires** G03 C02 C03 C04 C05 J05
 
 **Files** `framework/vamp/generate/new.blood`, `framework/vamp/templates/app/`, `framework/vamp/generate/new_tests.blood`
