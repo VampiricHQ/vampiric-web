@@ -104,6 +104,8 @@ Build the smallest useful framework around Night Journal. The independent exampl
 
 ## J05 Find the shared pieces with a second hand-built resource
 
+- [x] Verified [two resource conventions](../framework/README.md#compare-the-two-hand-built-resources). Removing the Page predicate broke four tests while all Post request tests passed.
+
 **Requires** J04
 
 **Files** In `framework/journal/` add `app/models/page.blood`, `app/{controllers,views}/pages.blood`, `db/migrate/002_create_pages.blood`, `test/pages_tests.blood`, update the migration registry and routes. Extend `framework/README.md`.

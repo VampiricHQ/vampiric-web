@@ -1,0 +1,119 @@
+namespace journal
+
+priv fn journal_page(title: str, content: html.Html) -> html.Html {
+    html"""
+        <!doctype html>
+        <html lang="en">
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>$title · Night Journal</title>
+          <link rel="stylesheet" href="/assets/vamp.css">
+        </head>
+        <body>
+          <div class="mx-auto max-w-2xl px-5 py-10 sm:px-8 sm:py-16">
+            <header class="border-b border-base-300 pb-5 text-sm font-semibold tracking-widest uppercase text-base-content/70">Night Journal</header>
+            <main class="mt-8 wrap-anywhere">$content</main>
+          </div>
+        </body>
+        </html>
+        """
+}
+
+priv fn journal_link(path: str, title: str) -> html.Html {
+    html"""
+        <li class="list-row px-0 py-5">
+          <a class="link list-col-grow min-w-0 font-serif text-xl underline-offset-4 sm:text-2xl" href="$path">$title</a>
+        </li>
+        """
+}
+
+priv fn journal_list(heading: str, empty: str, rows: [html.Html]) -> html.Html {
+    let entries = if rows.is_empty() {
+        html"<p>$empty</p>"
+    } else {
+        html"<ul class=\"list\">${html.Html.concat(rows)}</ul>"
+    }
+    journal_page(heading, html"""
+        <h1 class="mb-6 font-serif text-4xl leading-tight tracking-tight sm:text-5xl">$heading</h1>
+        $entries
+        """)
+}
+
+priv struct BackLink { href: str, label: str }
+
+priv fn journal_article(title: str, body: str, back: BackLink) -> html.Html {
+    journal_page(title, html"""
+        <article>
+          <h1 class="mb-6 font-serif text-4xl leading-tight tracking-tight sm:text-5xl">$title</h1>
+          <p class="font-serif text-xl leading-relaxed whitespace-pre-wrap">$body</p>
+        </article>
+        <nav class="mt-8 border-t border-base-300 pt-6"><a class="link underline-offset-4" href="${back.href}">${back.label}</a></nav>
+        """)
+}
+
+priv fn error_page(status: u16) -> http.Response {
+    let title = vamp_web.error_title(status)
+    let page = journal_page(title, html"""
+        <h1 class="mb-6 font-serif text-4xl leading-tight tracking-tight sm:text-5xl">$title</h1>
+        <a class="link underline-offset-4" href="/posts">All posts</a>
+        <a class="link underline-offset-4" href="/pages">All pages</a>
+        """)
+    http.Response.html(status, move page)
+}
+
+priv struct TextForm {
+    heading: str,
+    legend: str,
+    action: str,
+    submit: str,
+    back: str,
+    back_label: str,
+    transition: Option<(str, str)>,
+}
+
+priv fn text_form(form: TextForm, title: str, body: str, token: str, invalid: bool) -> http.Response {
+    let token_input = html"""
+        <input type="hidden" name="token" value="$token">
+        """
+    let title_input = if invalid {
+        html"""
+            <input id="title" name="title" class="input input-error w-full" value="$title"
+              aria-invalid="true" aria-describedby="title-error" autofocus>
+            <p class="text-error" id="title-error">Enter a title.</p>
+            """
+    } else {
+        html"""
+            <input id="title" name="title" class="input w-full" value="$title">
+            """
+    }
+    let controls = if !invalid && form.transition is .Some(change) {
+        html"""
+            <form method="post" action="${change.0}" class="mt-4">
+              $token_input
+              <button class="btn" type="submit">${change.1}</button>
+            </form>
+            """
+    } else {
+        html.Html.empty()
+    }
+    let page = journal_page(form.heading, html"""
+        <h1 class="mb-6 font-serif text-4xl leading-tight tracking-tight sm:text-5xl">${form.heading}</h1>
+        <form method="post" action="${form.action}">
+          $token_input
+          <fieldset class="fieldset">
+            <legend class="fieldset-legend">${form.legend}</legend>
+            <label for="title" class="text-sm font-semibold">Title</label>
+            $title_input
+            <label for="body" class="mt-4 text-sm font-semibold">Body</label>
+            <textarea id="body" name="body" class="textarea min-h-48 w-full">$body</textarea>
+          </fieldset>
+          <div class="mt-6 flex flex-wrap gap-3 sm:gap-4">
+            <button class="btn" type="submit">${form.submit}</button>
+            <a class="btn btn-ghost" href="${form.back}">${form.back_label}</a>
+          </div>
+        </form>
+        $controls
+        """)
+    http.Response.html(if invalid { 422 } else { 200 }, move page)
+}

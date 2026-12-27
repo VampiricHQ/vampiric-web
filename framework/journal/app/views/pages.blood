@@ -1,0 +1,35 @@
+namespace journal
+
+priv fn render_pages(pages: [Page]) -> html.Html {
+    let rows: Vec<html.Html> = []
+    for page in pages {
+        rows.push(journal_link("/pages/${page.id}", page.title))
+    }
+    journal_list("Pages", "No pages yet.", rows)
+}
+
+priv fn render_page(page: Page) -> html.Html {
+    journal_article(page.title, page.body, href: "/pages", label: "All pages")
+}
+
+priv fn page_form(id: Option<i64>, input: PageInput, token: str, invalid: bool) -> http.Response {
+    let action = match id {
+        .None => "/editor/pages",
+        .Some(key) => "/editor/pages/$key",
+    }
+    let transition: Option<(str, str)> = if id is .Some {
+        .Some(("$action/archive", "Archive page"))
+    } else {
+        .None
+    }
+    let form = TextForm {
+        heading: if id is .Some { "Edit page" } else { "New page" },
+        legend: "Page content",
+        action,
+        submit: "Save public page",
+        back: "/pages",
+        back_label: "All pages",
+        transition,
+    }
+    text_form(form, input.title, input.body, token, invalid)
+}

@@ -35,3 +35,23 @@ Migrate explicitly. A second run reports `{"applied":0}`. Server startup refuses
 Use the reported port at `http://127.0.0.1:43210/posts`. The local editor at `/editor/posts/new` is available only with `--editor`. Ctrl-C or SIGTERM stops accepting requests and allows up to five seconds for active requests to drain. Restart with the same `"$db"` to keep posts.
 
 From `framework/`, run `blood test --engine native test/journal_smoke_tests.blood` for the complete save, restart, publish and withdraw sequence on a temporary database.
+
+## Compare the two hand-built resources
+
+Open `/posts` or `/pages` in a running journal. With `--editor`, add a post at `/editor/posts/new` or a page at `/editor/pages/new`. Both forms require a title and retain rejected text. **Saving a page makes it public immediately.** Saving a post keeps it private until the editor publishes it.
+
+| Surface | Post | Page |
+| --- | --- | --- |
+| Reader GET | `/posts`, `/posts/{id}` | `/pages`, `/pages/{id}` |
+| Editor GET | `/editor/posts/new`, `/editor/posts/{id}/edit` | `/editor/pages/new`, `/editor/pages/{id}/edit` |
+| Save POST | `/editor/posts`, `/editor/posts/{id}` | `/editor/pages`, `/editor/pages/{id}` |
+| Transition POST | `/editor/posts/{id}/publish`, `/editor/posts/{id}/withdraw` | `/editor/pages/{id}/archive` |
+| Reader query | `visible_posts(id: Option<i64>) -> Vec<Post>` | `visible_pages(id: Option<i64>) -> Vec<Page>` |
+| Save | `save_draft(id: Option<i64>, draft: Draft) -> Post` | `save_page(id: Option<i64>, input: PageInput) -> Page` |
+| Transition | `publish_post(id: i64) -> Post`, `withdraw_post(id: i64) -> Post` | `archive_page(id: i64) -> Page` |
+
+All model operations need `sql.Db` and may return `sql.Error`. Save operations also report `DraftError.BlankTitle` or `PageError.BlankTitle`. Archiving needs `std.sys.Clock` and stores UTC nanoseconds. The editor loads drafts with `post_for_editor(id: i64) -> Post`. Archived pages no longer open in the editor.
+
+For future template tests, compare the [routes](journal/config/routes.blood), [editor checks](journal/app/controllers/editor.blood) and [shared HTML](journal/app/views/journal.blood). Both resources use a bound optional ID, typed row decoding, the same form limits and an escaped error beside the rejected field. Names, keys, typed inputs and route registrations vary predictably. Keep the publication predicate in [Post](journal/app/models/post.blood) and the archive predicate in [Page](journal/app/models/page.blood). A generator cannot infer either rule from column types.
+
+Run `blood test journal/test/pages_tests.blood journal/test/posts_tests.blood` for both route sets and `blood test journal/test/migrations_tests.blood` for the on-disk upgrade from the first version.
