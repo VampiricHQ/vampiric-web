@@ -31,6 +31,9 @@ priv fn reject_overlap(state: Snapshot, receipt: str, expected: Receipt) fails {
             continue
         }
         let other = std.json.decode<Receipt>(saved) ?? fail invalid
+        if installs_queue(expected) && (job_migration(other.generator) is .Some || other.generator == "generate storage") {
+            fail plan_problem(file.path, "Remove queue dependents before the shared queue")
+        }
         if job_migration(expected.generator) is .Some && job_migration(other.generator) is .Some {
             if expected.migration is .Some && job_migration(expected.generator) == job_migration(other.generator) {
                 fail plan_problem(file.path, "Remove dependent generators before removing a shared migration")
@@ -128,6 +131,7 @@ priv fn destroy_command() -> Command {
 }
 
 priv fn destroy_resource(name: str, record: str) -> ResourceSpec fails { SpecError } {
+    if name == "generate storage" && record == "Blob" { return component_resource(name, [])? }
     if name == "generate authentication" && record == "Identity" { return component_resource(name, [])? }
     component_resource(name, [record.clone()])?
 }
@@ -206,7 +210,8 @@ priv fn registered_batch(root: str, app: str, req: DestroyRequest) -> Batch need
             }
             for number in numbers {
                 for api_only in modes {
-                    candidates.push(RenderContext { api_only, app: ctx.app.clone(), number: number.clone(), reader_heading: ctx.reader_heading.clone() })
+                    candidates.push(RenderContext { api_only, app: ctx.app.clone(), number: number.clone(),
+                        install_queue: generator == "generate storage" && installs_queue(prior), reader_heading: ctx.reader_heading.clone() })
                 }
             }
             for candidate in candidates {
@@ -226,7 +231,7 @@ priv fn destroy_sources(root: str) -> Vec<str> needs { std.sys.Fs } fails { Diag
     while !dirs.is_empty() {
         let directory = dirs.pop() ?? break
         for item in std.sys.Fs.list(directory)? {
-            if item.name.starts_with(".") || item.name == "tmp" { continue }
+            if item.name.starts_with(".") || item.name == "tmp" || (directory == root && item.name == "storage") { continue }
             let path = std.path.join(directory, item.name)
             if item.kind == .Dir {
                 dirs.push(path)
@@ -323,8 +328,16 @@ priv fn apply_inverse(app: Project, batch: Batch, work: Prepared)
         if !status.body.ok { fail unsafe }
         let report = status.body.data.database ?? fail unsafe
         if report.migrations.len() != work.state.migrations.len() { fail unsafe }
-        let name = job_migration(batch.name) ?? "create_${batch.resource.names.plural}"
+        let name = if batch.name == "generate storage" { "create_vamp_storage" } else {
+            job_migration(batch.name) ?? "create_${batch.resource.names.plural}"
+        }
         if !pending_migration(report.migrations, version, name) { fail unsafe }
+        if batch.name == "generate storage" && installs_queue(receipt_for(batch)) {
+            if version < 2 || report.migrations.len() < 2 ||
+                !pending_migration(report.migrations.slice(0, report.migrations.len() - 1), version - 1, QUEUE_MIGRATION) {
+                fail unsafe
+            }
+        }
         publish_inverse(app, work)?
         return
     }

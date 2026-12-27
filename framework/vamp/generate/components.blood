@@ -50,6 +50,7 @@ priv fn component_generators() -> Vec<Generator> {
         api_generator(),
         stream_generator(),
         authentication_generator(),
+        storage_generator(),
         job_generator(),
         schedule_generator(),
         workflow_generator(),
@@ -75,7 +76,7 @@ priv fn component_generators() -> Vec<Generator> {
 
 priv fn needs_migration(name: str) -> bool {
     name == "generate migration" || name == "generate resource" || name == "generate scaffold" || name == "generate field" ||
-        job_migration(name) is .Some || name == "generate authentication"
+        name == "generate authentication" || name == "generate storage" || job_migration(name) is .Some
 }
 
 priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
@@ -128,8 +129,15 @@ priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
         if original(state, receipt)? is .Some(bytes) {
             let previous = std.json.decode<Receipt>(bytes) ?? fail plan_problem(receipt, "Cannot read migration receipt")
             number = previous.migration
+            if name == "generate storage" { ctx.install_queue = installs_queue(previous) }
         }
-        ctx.number = migration_digits(migration_number(state.migrations, source, number)?)
+        let next = migration_number(state.migrations, source, number)?
+        if name == "generate storage" && number is .None && queue_number(state.migrations, QUEUE_MIGRATION)? is .None {
+            if next >= 9223372036854775806 { fail plan_problem("db/migrate", "Two migration numbers are needed") }
+            ctx.install_queue = true
+            next += 1
+        }
+        ctx.number = migration_digits(next)
         if job_migration(name) is .Some(migration) && number is .None && queue_number(state.migrations, migration)? is .Some {
             ctx.number = ""
         }

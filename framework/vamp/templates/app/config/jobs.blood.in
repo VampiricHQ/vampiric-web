@@ -23,8 +23,14 @@ priv fn job_now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_0
 priv struct JobRollback { result: vamp_web.JobResult }
 
 priv fn run_job_handler(lease: vamp_server.JobLease) -> vamp_web.JobResult
-    needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    needs {
+        // vamp:begin handler_needs
+        // vamp:end handler_needs
+        sql.Db, std.sys.Clock } fails { sql.Error } {
     let data = lease.record(app_jobs()) ?? return .Unconfigured
+    // External handlers recheck ownership and use their own short transactions.
+    // vamp:begin external_jobs
+    // vamp:end external_jobs
     try {
         sql.tx_write(|mut tx: sql.Tx| -> vamp_web.JobResult {
             if !vamp_server.owns_job(tx, lease, job_now())? { fail sql.Error.Transaction }
@@ -43,7 +49,10 @@ priv fn run_job_handler(lease: vamp_server.JobLease) -> vamp_web.JobResult
 priv struct LostJob {}
 
 priv fn work_once(queue: str) -> bool
-    needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, LostJob } {
+    needs {
+        // vamp:begin once_needs
+        // vamp:end once_needs
+        sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, LostJob } {
     if app_jobs().is_empty() { return false }
     let lease = vamp_server.claim_job(queue, job_now())? ?? return false
     let result = vamp_web.JobResult.Retry
@@ -58,7 +67,10 @@ priv fn work_once(queue: str) -> bool
 }
 
 priv fn run_jobs(queue: str) -> vamp_web.JobReport
-    needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Signals } fails { sql.Error, LostJob, std.sys.IoError } {
+    needs {
+        // vamp:begin work_needs
+        // vamp:end work_needs
+        sql.Db, std.sys.Clock, std.sys.Random, std.sys.Signals } fails { sql.Error, LostJob, std.sys.IoError } {
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer { let _ = try signals.close() }
     let attempted = 0u64
@@ -71,7 +83,10 @@ priv fn run_jobs(queue: str) -> vamp_web.JobReport
 }
 
 priv fn dispatch_jobs(args: [str]) -> u8
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Signals } fails { std.sys.IoError } {
+    needs {
+        // vamp:begin dispatch_needs
+        // vamp:end dispatch_needs
+        std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Signals } fails { std.sys.IoError } {
     if args.len() != 5 || !vamp_web.job_name(args[3]) { return task_error(2, "usage")? }
     let operation = args[1]
     let path = args[2]
