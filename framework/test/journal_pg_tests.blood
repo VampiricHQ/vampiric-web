@@ -1,0 +1,38 @@
+namespace vamp_test
+
+@timeout(ms: 720_000)
+test "Journal boot selects PostgreSQL without exposing credentials and serves migrated content" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        if std.sys.Env.var("VAMP_TEST_PG") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_PG=1 with initdb, pg_ctl and createdb on PATH")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("journal")?
+        build_example("journal.main", bin, "journal-pg", 600_000_000_000)?
+        let bad = temp.join("bad.pg.json")?
+        std.sys.write_text(bad, "{\"password\":\"private-marker\"}")?
+        let rejected = std.sys.Process.run_status(journal_command(bin, ["db", "prepare", "--database", bad]))?
+        assert rejected.status == .Code(1)
+        assert !rejected.stderr.contains("private-marker") && !rejected.stdout.contains("private-marker")
+        let fixture = start_pg(temp.join("local")?)?
+        defer fixture.stop_quiet()
+        let path = fixture.config_path
+        let cmd = journal_command(bin, ["db", "migrate", "--database", path.clone()])
+        let first = std.sys.Process.run_status(cmd)?
+        assert first.status == .Code(0) && first.stdout == "{\"applied\":2}\n"
+        assert std.sys.Process.run_status(cmd)?.stdout == "{\"applied\":0}\n"
+        let server = launch(bin, path, false)?
+        defer server.abort()
+        let port = ready_port(mut server)?
+        let _ = fetch(port, "/posts", 200)?
+        let _ = fetch(port, "/pages", 200)?
+        stop(mut server)?
+        fixture.stop()?
+    }
+}
