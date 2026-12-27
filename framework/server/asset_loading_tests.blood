@@ -1,0 +1,40 @@
+namespace vamp_server
+
+test "source loading refuses linked assets and the compiled stylesheet recipe" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/public/assets")?
+        std.sys.Fs.make_dir_all("/app/app/assets")?
+        std.sys.write_text("/app/app/assets/vamp.css", "@import \"tailwindcss\";")?
+        std.sys.write_text("/app/public/assets/vamp.css", ".compiled{}")?
+        let fallback = load_assets("/app", false)?
+        assert fallback.stylesheet == ".compiled{}"
+        assert fallback.manifest.url("vamp.css") is .None
+        let development = load_assets("/app", true)?
+        assert development.manifest.url("vamp.css") is .Some(_)
+        let css = asset_response(development, development.manifest.entries[0].file)
+        assert css.content_type == "text/css; charset=utf-8"
+        assert css.headers.contains("no-store") && !css.headers.contains("immutable")
+        std.sys.write_text("/app/app/assets/manifest.json", "[\"vamp.css\",\"icons/logo.png\"]")?
+        std.sys.Fs.make_dir_all("/app/files")?
+        std.sys.write_text("/app/files/logo.png", "hidden")?
+        std.sys.Fs.symlink("/app/files", "/app/app/assets/icons")?
+        assert (try load_assets("/app", true)) is .Err(_)
+    }
+}
+
+test "never trust a manifest supplied by an app when its digest or path disagrees" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/public/assets")?
+        let css = vamp_web.fingerprint("vamp.css", "old")?
+        let manifest = vamp_web.AssetManifest { entries: [css.clone()] }
+        std.sys.write_text("/app/public/assets/manifest.json", std.json.encode(manifest))?
+        assert (try load_assets("/app", false)) is .Err(_)
+        std.sys.write_text("/app/public/assets/${css.file}", "changed")?
+        assert (try load_assets("/app", false)) is .Err(_)
+        std.sys.write_text("/app/public/assets/${css.file}", "old")?
+        let assets = load_assets("/app", false)?
+        assert assets.stylesheet == "old"
+        assert asset_response(assets, "vamp.css").status == 404
+        assert asset_response(assets, "../../vamp.css").status == 404
+    }
+}

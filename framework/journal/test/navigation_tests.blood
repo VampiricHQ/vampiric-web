@@ -1,0 +1,94 @@
+namespace journal
+
+test "only an explicit same origin target can replace a frame" {
+    let frame = vamp_web.Frame.Named("post_editor")
+    let edit = vamp_web.Navigation { target: .Some(frame.id()), path: "/editor/posts/1/edit" }
+    assert edit.frame_hint() == .Some("post_editor")
+    for path in ["//elsewhere.test/editor", "https://elsewhere.test/editor", "/\\other", "javascript:x", "#title"] {
+        edit.path = path.clone()
+        assert edit.frame_hint() is .None
+    }
+    edit.path = "/editor/posts/1/edit"
+    edit.modified = true
+    assert edit.frame_hint() is .None
+    edit.modified = false
+    edit.history = true
+    assert edit.frame_hint() is .None
+    edit.history = false
+    edit.target = .None
+    assert edit.frame_hint() is .None
+    edit.target = .Some("bad id")
+    assert edit.frame_hint() is .None
+}
+
+test "redirects, non HTML, invalid focus targets and mismatches leave navigation to the browser" {
+    let request = vamp_web.Navigation { target: .Some("post_editor"), path: "/editor/posts/1" }
+    let reply = vamp_web.FrameReply { status: 200, target: "post_editor", media: vamp_web.HTML_CONTENT_TYPE }
+    assert request.decide(reply) == .Replace("post_editor")
+    reply.status = 422
+    assert request.decide(reply) == .Browser
+    reply.invalid = .Some("title")
+    assert request.decide(reply) == .Correct("post_editor", "title")
+    reply.invalid = .Some("#bad")
+    assert request.decide(reply) == .Browser
+    for status in [301u16, 302u16, 303u16, 307u16, 308u16, 404u16, 500u16] {
+        reply.status = status
+        assert request.decide(reply) == .Browser
+    }
+    reply.status = 200
+    reply.target = "posts"
+    assert request.decide(reply) == .Browser
+    reply.target = "post_editor"
+    reply.media = "application/json"
+    assert request.decide(reply) == .Browser
+    reply.media = vamp_web.HTML_CONTENT_TYPE
+    reply.stale = true
+    assert request.decide(reply) == .Ignore
+}
+
+test "a manifest resolves bounded bytes outside templates and executable files stay private" {
+    provide { std.sys.MemFs, TestDatabase } {
+        std.sys.Fs.make_dir_all("/demo/public/assets")?
+        std.sys.Fs.make_dir_all("/demo/app/assets")?
+        std.sys.write_text("/demo/app/assets/manifest.json", "[\"cover.png\",\"vamp.css\"]")?
+        std.sys.write_text("/demo/app/assets/cover.png", "changed")?
+        std.sys.write_text("/demo/public/assets/vamp.css", "current")?
+        let image = vamp_web.fingerprint("cover.png", "before")?
+        let css = vamp_web.fingerprint("vamp.css", ".btn{}")?
+        let manifest = vamp_web.AssetManifest { entries: [image.clone(), css.clone()] }
+        let base = "/demo/public/assets"
+        std.sys.write_text("$base/${image.file}", "before")?
+        std.sys.write_text("$base/${css.file}", ".btn{}")?
+        std.sys.write_text("$base/manifest.json", std.json.encode(manifest))?
+        let live = vamp_server.load_assets("/demo", true)?
+        assert live.manifest.url("cover.png") != manifest.url("cover.png")
+        let config = editor_fixture()
+        config.assets = vamp_server.load_assets("/demo", false)?
+        config.css = "current"
+        provide { Journal(config) } {
+            let _ = sql.migrate(migrations())?
+            let list = reader("/posts", 200)
+            assert list.contains("href=\"/assets/${css.file}\"")
+            let style = http.call(.Get, "/assets/${css.file}")
+            assert style.status == 200 && style.content_type == "text/css; charset=utf-8"
+            assert style.headers.contains("immutable")
+            let photo = http.call(.Get, "/assets/${image.file}")
+            assert photo.status == 200 && photo.content_type == "image/png"
+            assert photo.headers.contains("X-Content-Type-Options: nosniff")
+            assert photo.body == .Bytes([98, 101, 102, 111, 114, 101])
+            assert http.call(.Get, "/assets/manifest.json").status == 404
+            assert http.call(.Get, "/assets/cover.png").status == 404
+            assert http.call(.Get, "/assets/unknown.css").status == 404
+            let created = editor_post("/editor/posts", "title=Day&body=One&token=test-token", 303)
+            assert created.headers.contains("Location: /editor/posts/1/edit")
+            let broken = editor_post("/editor/posts/1", "title=++&body=Noon&token=test-token", 422)
+            let form = editor_text(move broken)
+            assert form.contains("href=\"/assets/${css.file}\"")
+            assert form.contains("action=\"/editor/posts/1\"") && form.contains("aria-invalid=\"true\"")
+            assert form.contains("id=\"post_editor\"") && form.contains("href=\"#title\"")
+            assert form.contains("Noon")
+        }
+        std.sys.write_text("$base/${css.file}", "tampered")?
+        assert (try vamp_server.load_assets("/demo", false)) is .Err(_)
+    }
+}
