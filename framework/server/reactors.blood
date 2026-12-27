@@ -1,0 +1,113 @@
+namespace vamp_server
+
+/// One bounded listener per task. Routes run directly on a reactor, so reserve
+/// this path for short, nonblocking exchanges without reactor-local shared state.
+pub struct ReactorGroup {
+    priv listeners: Vec<http.BoundServer>
+    priv address: u16
+    priv slots: u64
+}
+
+pub fn ReactorGroup.port(group: ReactorGroup) -> u16 { group.address }
+
+priv fn all_bound(group: ReactorGroup, port: u16) -> bool {
+    for server in group.listeners { if server.port() != port { return false } }
+    !group.listeners.is_empty()
+}
+
+pub fn ReactorGroup.close(move group: ReactorGroup) needs { std.sys.Net } {
+    for server in move group.listeners { server.close() }
+}
+
+/// Bind before forking so partial startup cannot advertise a working service.
+/// The first bind resolves port zero. Later binds must use that exact port.
+pub fn bind_reactors(config: Config, count: u64) -> ReactorGroup
+    needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
+    if count == 0 || count > 256 || count >= std.tasks.Tasks.carrier_limit() {
+        fail std.sys.io(.Invalid, "reserve a scheduler carrier for reactor supervision")
+    }
+    let settings = config
+    let listeners = Vec.new_linear<http.BoundServer>()
+    for _ in 0..count {
+        let (server, handle) = try {
+            bind_listener(settings, count > 1)?
+        } catch {
+            problem => {
+                for listener in move listeners { listener.close() }
+                fail problem
+            },
+        }
+        settings.port = handle.port()
+        handle.release()
+        listeners.push_linear(move server)
+    }
+    ReactorGroup { listeners, address: settings.port, slots: settings.max_connections }
+}
+
+@derive(std.Json)
+priv struct ReactorReady { event: str, port: u16, reactors: u64, connections_per_reactor: u64 }
+
+priv fn coordinate(handles: [http.ServerHandle], signals: std.sys.SignalWatcher, port: u16, slots: u64)
+    needs { std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    let announced = false
+    loop {
+        let ready = true
+        for handle in handles {
+            if handle.is_done() || handle.is_stopping() { fail std.sys.io(.Invalid, "reactor stopped") }
+            if !handle.is_ready() { ready = false }
+        }
+        if !announced && ready {
+            let event = ReactorReady { event: "ready", port, reactors: handles.len(), connections_per_reactor: slots }
+            std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(event)}\n")?
+            announced = true
+        }
+        let pause = if announced { 100_000_000u64 } else { 1_000_000u64 }
+        if std.sys.Signals.wait(signals, .Some(pause))? is .Some { return }
+    }
+}
+
+priv fn run_listener(inbox: std.sync.Channel<http.BoundServer>) -> bool
+    needs { http.Exchange, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let listener = inbox.recv() ?? return false
+    provide { http.Ticker.None, http.SseHub.None, http.PipeLane.None, http.WorkerLane.None } {
+        let result: Option<()> = try listener.run()
+        result is .Some
+    }
+}
+
+/// Use one signal watcher. Start all drains before joining any of the tasks.
+pub fn ReactorGroup.serve(move group: ReactorGroup, signals: std.sys.SignalWatcher)
+    needs { http.Exchange, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    let port = group.address
+    let slots = group.slots
+    let inbox = std.sync.Channel.new<http.BoundServer>(group.listeners.len())
+    defer { for remaining in move inbox.into_vec() { remaining.close() } }
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<bool, std.tasks.NoError>>()
+        let handles = Vec.new_linear<http.ServerHandle>()
+        for listener in move group.listeners {
+            let handle = listener.handle()
+            handles.push_linear(move handle)
+            match inbox.try_send(move listener) {
+                .Ok(_) => (),
+                .Err(.Closed { item }) => item.close(),
+                .Err(.Full { item }) => item.close(),
+            }
+            let job = fork { run_listener(inbox) }
+            tasks.push_linear(move job)
+        }
+        inbox.close()
+        let supervision = try coordinate(handles, signals, port, slots)
+        for handle in move handles {
+            handle.shutdown()
+            handle.release()
+        }
+        let clean = true
+        for task in move tasks {
+            if !std.tasks.Task.join_ok(move task) { clean = false }
+        }
+        if supervision is .Err(err) { fail err }
+        if !clean { fail std.sys.io(.Invalid, "reactor failed") }
+    }
+}

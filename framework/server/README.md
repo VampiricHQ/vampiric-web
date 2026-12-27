@@ -17,6 +17,46 @@ From the framework workspace run `blood test --engine native server/server_tests
 The suite exercises invalid routes, early stop, bounded bodies and graceful and
 forced shutdown on real sockets. The journal smoke test covers app-level restart.
 
+## Parallel listeners for short requests
+
+Use `bind_reactors` for a stateless, nonblocking `http.Exchange`. A listener
+task parses, routes, handles and writes each request on the same reactor. This
+removes the worker queue and reply handoff on every request. On Linux the
+kernel distributes **new connections** across listeners with `SO_REUSEPORT`.
+Requests on one keep-alive connection stay on its listener. A few busy clients
+can therefore leave the load uneven.
+
+Inside the application's runtime and signal scope, with `Routes` providing
+`http.Exchange`, serve an ephemeral loopback port like this.
+
+```blood
+let group = vamp_server.bind_reactors(.{ port: 0, max_connections: 128 }, 4)?
+provide { Routes } { group.serve(signals)? }
+```
+
+- Pick a count from 1 through 256 below the Blood task carrier limit. Reserve
+  one carrier for supervision. A single listener uses an exclusive bind. Use
+  a dedicated port for a group since another reuse-port service could join it.
+- The connection limit is **per listener**. The example admits at most 512
+  connections across four tasks. Budget memory accordingly. Body limits,
+  deadlines and drain time use the same `Config` as `bind`.
+- All sockets bind before any fork. Port zero resolves once. On setup failure
+  previously bound sockets close. Call `group.close()` to abandon a successful
+  bind before serving. Otherwise `serve` consumes it. Each scoped task takes
+  ownership of one listener through a startup channel.
+- Watch stdout for one line such as
+  `{"event":"ready","port":4101,"reactors":4,"connections_per_reactor":128}`.
+  All reactors must have accepted the routes. A single signal watcher starts
+  all drains before joining the tasks. A failed reactor stops its peers.
+
+Keep database access, filesystem calls, expensive computations and streaming
+on the worker or stream paths. A slow inline handler stalls every connection
+assigned to its reactor. The group supplies no worker, pipe, ticker or SSE
+lane. Generated database apps keep their existing worker pools.
+
+Run `blood test --engine native server/reactors_tests.blood` from
+`framework/` to check port selection, cleanup and limits.
+
 ## Read-only JSON services
 
 Use a separate public struct with `@derive(std.Json, std.JsonSchema)`. Map each
