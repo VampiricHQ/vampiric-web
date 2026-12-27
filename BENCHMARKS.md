@@ -138,8 +138,13 @@ network event yields `null`. CSS and other subresources are excluded.
 The [negative test](framework/browser/measurement_tests.blood) deliberately
 supplies a wrong post body. A failed assertion publishes no timing report.
 
-These paired observations describe one local browser session. Keep them
-separate from the server throughput samples and model token counts.
+In [one recorded session](bench/http/browser-sample.json) on December 27,
+2026, Chromium and ChromeDriver 159.0.8154.112 read the visible title and
+body in **482.7 ms cold** and **252.5 ms warm**. Both document responses
+contained 854 bytes of HTML and transferred 1,088 bytes. Other builds ran
+on the host during this exercise. Two observations do not establish a
+cache speedup. These timings include the driver and are separate from
+server throughput, browser paint metrics and model token counts.
 
 ## AI efficiency and accuracy
 

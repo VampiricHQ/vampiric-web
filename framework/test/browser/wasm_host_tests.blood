@@ -119,9 +119,11 @@ test "a browser without a script bridge updates the title before submitting" {
             let module = std.sys.Fs.read(path)?
             assert module.len() > 8 && module[0] == 0 && module[1] == 97 && module[2] == 115 && module[3] == 109
             let css = std.sys.Fs.read_text("journal/public/assets/vamp.css")?
-            let (driver, endpoint) = vamp_browser.start_driver(driver_path)?
+            let home = std.r#test.TempDir.new_in("/tmp", "vamp-browser")?
+            defer home.close_quiet()
+            let (driver, endpoint) = vamp_browser.start_driver(driver_path, home.path())?
             defer driver.abort()
-            let session = vamp_browser.open_session(endpoint, browser, temp.join("profile")?, .Scripts)?
+            let session = vamp_browser.open_session(endpoint, browser, home.join("profile")?, .Scripts)?
             let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
             defer handle.release()
             let port = handle.port()

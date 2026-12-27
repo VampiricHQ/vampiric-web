@@ -83,12 +83,12 @@ priv fn refresh_links(session: str, port: u16)
     if text != .Str("Page not found") { fail vamp_browser.BrowserError.Unexpected("withdrawn post remained visible") }
 }
 
-priv fn keyboard_check(browser: str, driver_path: str, profile: str, port: u16)
+priv fn keyboard_check(browser: str, driver_path: str, home: str, port: u16)
     needs { http.Client, std.sys.Process, std.sys.Clock, std.r#test.Asserts }
     fails { std.sys.IoError, vamp_browser.BrowserError, http.ClientError, http.InvalidHeader } {
-    let (driver, endpoint) = vamp_browser.start_driver(driver_path)?
+    let (driver, endpoint) = vamp_browser.start_driver(driver_path, home)?
     defer driver.abort()
-    let session = vamp_browser.open_session(endpoint, browser, profile, .Html)?
+    let session = vamp_browser.open_session(endpoint, browser, "$home/profile", .Html)?
     let light = exercise_editor(session, port, "light")?
     let dark = exercise_editor(session, port, "dark")?
     refresh_links(session, port)?
@@ -124,8 +124,11 @@ test "keyboard disclosure, title focus and ordinary reader refresh without scrip
             let server = launch(bin, path, true)?
             defer server.abort()
             let port = ready_port(mut server)?
+            // Chromium profile sockets must fit even under a long test workspace.
+            let home = std.r#test.TempDir.new_in("/tmp", "vamp-browser")?
+            defer home.close_quiet()
             let message = try {
-                keyboard_check(browser, driver, temp.join("profile")?, port)?
+                keyboard_check(browser, driver, home.path(), port)?
                 ""
             } catch {
                 vamp_browser.BrowserError.Startup => "ChromeDriver did not report a usable port or session",
