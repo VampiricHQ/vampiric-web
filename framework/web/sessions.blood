@@ -1,0 +1,162 @@
+namespace vamp_web
+
+@derive(Copy, Eq, Show)
+pub enum SessionError { Denied, Unavailable, Full }
+
+@derive(Copy)
+pub struct SessionPolicy {
+    pub secure: bool = true
+    pub idle_ms: u64 = 900_000
+    pub absolute_ms: u64 = 28_800_000
+    pub capacity: u64 = 128
+}
+
+/// Never derive display or serialization for session material.
+pub struct SessionVisit {
+    pub handle: str
+    pub form_token: str
+    pub actor: Option<u64> = .None
+    pub flash: Option<str> = .None
+}
+
+pub shareable service SessionTokens default SessionTokens.Disabled {
+    fn issue() -> str fails { SessionError }
+    fn matches(stored: str, supplied: str) -> bool
+}
+
+pub layer SessionTokens.Disabled: SessionTokens {
+    fn issue() -> str fails { SessionError } { fail .Unavailable }
+    fn matches(_stored: str, _supplied: str) -> bool { false }
+}
+
+pub shareable service SessionClock { fn now_ms() -> u64 }
+
+pub shareable service Sessions default Sessions.Disabled {
+    fn create() -> SessionVisit fails { SessionError }
+    fn visit(handle: str, form_token: Option<str>) -> SessionVisit fails { SessionError }
+    fn rotate(handle: str, actor: Option<u64>) -> SessionVisit fails { SessionError }
+    fn flash(handle: str, message: str) fails { SessionError }
+    fn revoke(handle: str) fails { SessionError }
+}
+
+pub layer Sessions.Disabled: Sessions {
+    fn create() -> SessionVisit fails { SessionError } { fail .Unavailable }
+    fn visit(_handle: str, _form_token: Option<str>) -> SessionVisit fails { SessionError } { fail .Unavailable }
+    fn rotate(_handle: str, _actor: Option<u64>) -> SessionVisit fails { SessionError } { fail .Unavailable }
+    fn flash(_handle: str, _message: str) fails { SessionError } { fail .Unavailable }
+    fn revoke(_handle: str) fails { SessionError } { fail .Unavailable }
+}
+
+priv struct SessionEntry {
+    data: SessionVisit
+    created: u64
+    touched: u64
+}
+
+priv struct SessionBook { rows: Vec<SessionEntry> = [] }
+
+priv fn active(row: SessionEntry, now: u64, policy: SessionPolicy) -> bool {
+    now >= row.touched && now - row.touched < policy.idle_ms && now - row.created < policy.absolute_ms
+}
+
+priv fn session_index(book: SessionBook, handle: str) -> u64 needs { SessionTokens } fails { SessionError } {
+    if valid_session_value(handle) {
+        for i in 0..book.rows.len() {
+            if SessionTokens.matches(book.rows[i].data.handle, handle) { return i }
+        }
+    }
+    fail .Denied
+}
+
+priv fn new_visit(actor: Option<u64>) -> SessionVisit needs { SessionTokens } fails { SessionError } {
+    let handle = SessionTokens.issue()?
+    let form_token = SessionTokens.issue()?
+    if !valid_session_value(handle) || !valid_session_value(form_token) || SessionTokens.matches(handle, form_token) {
+        fail .Unavailable
+    }
+    SessionVisit { handle, form_token, actor }
+}
+
+priv fn store_visit(mut book: SessionBook, data: SessionVisit, now: u64, policy: SessionPolicy, old: Option<str>)
+    needs { SessionTokens } fails { SessionError } {
+    if policy.capacity == 0 || policy.idle_ms == 0 || policy.absolute_ms < 1000 { fail .Unavailable }
+    book.rows.retain(|row| active(row, now, policy))
+    for row in book.rows {
+        for value in [row.data.handle.clone(), row.data.form_token.clone()] {
+            if SessionTokens.matches(value, data.handle) || SessionTokens.matches(value, data.form_token) { fail .Unavailable }
+        }
+    }
+    let entry = SessionEntry { data: data.clone(), created: now, touched: now }
+    if old is .Some(handle) {
+        let i = session_index(book, handle)?
+        book.rows[i] = entry
+    } else {
+        if book.rows.len() >= policy.capacity { fail .Full }
+        book.rows.push(entry)
+    }
+}
+
+priv fn drop_sessions(move state: std.sync.Mutex<SessionBook>) {
+    let _ = std.sync.Mutex.into_inner<SessionBook>(move state)
+}
+
+/// Process-local only. A replacement and its revocation share one critical section.
+pub layer Sessions.Memory(policy: SessionPolicy): Sessions needs { SessionTokens, SessionClock } {
+    let state: std.sync.Mutex<SessionBook> = std.sync.Mutex.new(SessionBook {})
+    defer drop_sessions(move state)
+
+    fn create() -> SessionVisit fails { SessionError } {
+        let data = new_visit(.None)?
+        std.sync.Mutex.with<SessionBook, std.Result<(), SessionError>>(state, |mut book: SessionBook| {
+            try store_visit(mut book, data, SessionClock.now_ms(), policy, .None)
+        })?
+        data
+    }
+
+    fn visit(handle: str, form_token: Option<str>) -> SessionVisit fails { SessionError } {
+        std.sync.Mutex.with<SessionBook, std.Result<SessionVisit, SessionError>>(state, |mut book: SessionBook| {
+            try {
+                let now = SessionClock.now_ms()
+                let i = session_index(book, handle)?
+                if !active(book.rows[i], now, policy) {
+                    let _ = book.rows.swap_remove(i) ?? fail SessionError.Denied
+                    fail SessionError.Denied
+                }
+                if form_token is .Some(token) && !SessionTokens.matches(book.rows[i].data.form_token, token) {
+                    fail SessionError.Denied
+                }
+                let visit = book.rows[i].data.clone()
+                book.rows[i].data.flash = .None
+                book.rows[i].touched = now
+                visit
+            }
+        })?
+    }
+
+    fn rotate(handle: str, actor: Option<u64>) -> SessionVisit fails { SessionError } {
+        let data = new_visit(actor)?
+        std.sync.Mutex.with<SessionBook, std.Result<(), SessionError>>(state, |mut book: SessionBook| {
+            try store_visit(mut book, data, SessionClock.now_ms(), policy, .Some(handle.clone()))
+        })?
+        data
+    }
+
+    fn flash(handle: str, message: str) fails { SessionError } {
+        std.sync.Mutex.with<SessionBook, std.Result<(), SessionError>>(state, |mut book: SessionBook| {
+            try {
+                let i = session_index(book, handle)?
+                if !active(book.rows[i], SessionClock.now_ms(), policy) || message.len() > 4096 { fail SessionError.Denied }
+                book.rows[i].data.flash = .Some(message.clone())
+            }
+        })?
+    }
+
+    fn revoke(handle: str) fails { SessionError } {
+        std.sync.Mutex.with<SessionBook, std.Result<(), SessionError>>(state, |mut book: SessionBook| {
+            try {
+                let i = session_index(book, handle)?
+                let _ = book.rows.swap_remove(i) ?? fail SessionError.Denied
+            }
+        })?
+    }
+}

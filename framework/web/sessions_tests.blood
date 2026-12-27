@@ -1,0 +1,118 @@
+namespace vamp_web
+
+priv layer TestSessions: SessionTokens {
+    let next: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(1)
+
+    fn issue() -> str fails { SessionError } {
+        let id = next.fetch_add(1, .AcqRel)
+        "fixture_000000000000000000000000000000000000_$id"
+    }
+    fn matches(stored: str, supplied: str) -> bool { stored == supplied }
+}
+
+priv layer TestTime: SessionClock { fn now_ms() -> u64 { 1000 } }
+
+priv layer TickTime: SessionClock {
+    let now: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn now_ms() -> u64 { now.fetch_add(1000, .AcqRel) }
+}
+
+test "normal builds have no session token provider or implicit active store" {
+    provide { SessionTokens.Disabled, Sessions.Disabled } {
+        assert (try SessionTokens.issue()) is .Err(.Unavailable)
+        assert (try Sessions.create()) is .Err(.Unavailable)
+        assert (try Sessions.visit("unknown", .None)) is .Err(.Unavailable)
+    }
+    provide { SessionTokens.Disabled, TestTime, Sessions.Memory(.{}) } {
+        assert (try Sessions.create()) is .Err(.Unavailable)
+    }
+}
+
+priv layer BrokenTokens: SessionTokens {
+    fn issue() -> str fails { SessionError } { "fixture_00000000000000000000000000000000" }
+    fn matches(stored: str, supplied: str) -> bool { stored == supplied }
+}
+
+test "a broken provider cannot issue the same value as both cookie and form token" {
+    provide { BrokenTokens, TestTime, Sessions.Memory(.{}) } {
+        assert (try Sessions.create()) is .Err(.Unavailable)
+    }
+}
+
+test "session cookies carry one opaque handle and all attributes are server-controlled" {
+    let rules = SessionPolicy {}
+    provide { TestSessions, TestTime, Sessions.Memory(rules) } {
+        let visit = Sessions.create()?
+        let cookie = session_cookie(visit.handle, rules)?
+        assert cookie.starts_with("vamp_session=${visit.handle}; Path=/; ")
+        assert cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict") && cookie.contains("Secure")
+        assert cookie.contains("Max-Age=") && !cookie.contains(visit.form_token)
+        assert !session_cookie(visit.handle, .{ secure: false })?.contains("Secure")
+        assert clear_session_cookie(rules).contains("Max-Age=0")
+        let key = "vamp_session=${visit.handle}"
+        assert session_handle("another=x; $key; last=1")? == .Some(visit.handle.clone())
+        assert session_handle("other=x")? is .None
+        assert (try session_handle("$key; $key")) is .Err(.Denied)
+        assert (try session_handle("vamp_session=")) is .Err(.Denied)
+        assert (try session_handle("vamp_session")) is .Err(.Denied)
+        assert (try session_handle("vamp_session=short")) is .Err(.Denied)
+        assert (try session_cookie("bad\r\nheader", rules)) is .Err(.Denied)
+    }
+}
+
+test "rotation and logout revoke old handles and flash belongs to one successful visit" {
+    provide { TestSessions, TestTime, Sessions.Memory(.{}) } {
+        let first = Sessions.create()?
+        let other = Sessions.create()?
+        assert first.actor is .None && first.handle != other.handle && first.form_token != other.form_token
+        let active = Sessions.rotate(first.handle, .Some(9))?
+        assert active.actor == .Some(9) && active.form_token != first.form_token && active.handle != first.handle
+        assert (try Sessions.visit(first.handle, .None)) is .Err(.Denied)
+        Sessions.flash(active.handle, "Saved")?
+        assert (try Sessions.visit(active.handle, .Some(other.form_token.clone()))) is .Err(.Denied)
+        assert Sessions.visit(active.handle, .Some(active.form_token.clone()))?.flash == .Some("Saved")
+        assert Sessions.visit(active.handle, .None)?.flash is .None
+        Sessions.revoke(active.handle)?
+        assert (try Sessions.visit(active.handle, .Some(active.form_token))) is .Err(.Denied)
+        assert Sessions.visit(other.handle, .None)?.actor is .None
+    }
+}
+
+test "the isolated store bounds concurrent sessions, idle time and total lifetime" {
+    provide { TestSessions, TickTime, Sessions.Memory(.{ idle_ms: 2_000, absolute_ms: 5_000, capacity: 1 }) } {
+        let first = Sessions.create()?
+        assert (try Sessions.create()) is .Err(.Full)
+        assert (try Sessions.visit(first.handle, .None)) is .Err(.Denied)
+        let next = Sessions.create()?
+        for _ in 0..4 {
+            assert Sessions.visit(next.handle, .None)?.actor is .None
+        }
+        assert (try Sessions.visit(next.handle, .None)) is .Err(.Denied)
+    }
+}
+
+test "unsafe requests require exact origin and the current form token even when a method is overridden" {
+    let site = "https://local.test"
+    provide { TestSessions, TestTime, Sessions.Memory(.{}) } {
+        let first = session_request(.{ method: "GET", site: site.clone() })?
+        let other = session_request(.{ method: "GET", site: site.clone() })?
+        let input = SessionRequest { method: "POST", site: site.clone(), cookie: "vamp_session=${first.handle}" }
+        assert (try session_request(input)) is .Err(.Denied)
+        input.origin = .Some("https://local.test.evil.invalid")
+        input.form_token = .Some(first.form_token.clone())
+        assert (try session_request(input)) is .Err(.Denied)
+        input.origin = .Some(site.clone())
+        input.form_token = .None
+        assert (try session_request(input)) is .Err(.Denied)
+        input.form_token = .Some(other.form_token)
+        assert (try session_request(input)) is .Err(.Denied)
+        input.form_token = .Some(first.form_token)
+        input.method_override = .Some("PATCH")
+        assert session_request(input)?.handle == first.handle
+        input.method_override = .Some("GET")
+        assert (try session_request(input)) is .Err(.Denied)
+        input.method = "GET"
+        input.method_override = .Some("DELETE")
+        assert (try session_request(input)) is .Err(.Denied)
+    }
+}
