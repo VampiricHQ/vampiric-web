@@ -87,3 +87,39 @@ test "standalone reader ownership includes the exact template and detects late t
         assert std.sys.Fs.exists("/project/lib/templates/vamp/reader.index.json")?
     }
 }
+
+priv layer ToolRunner.CheckedTemplate: ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport {
+        ChildReport { status: 0, stdout: r#"{"ok":true}"# }
+    }
+}
+
+test "destroy preserves existing and absent template observations through the staged compiler check" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, ToolRunner.CheckedTemplate } {
+        for present in [true, false] {
+            let dir = std.r#test.TempDir.new()?
+            defer dir.close_quiet()
+            let root = dir.path()
+            std.sys.write_text("$root/package.blood", "Package {\n name: \"blog\"\n entry: \"blog.main\"\n toolchain: \"0.0.24\"\n}")?
+            let path = "$root/lib/templates/vamp/reader.index.json"
+            std.sys.Fs.make_dir_all("$root/lib/templates/vamp")?
+            let original_text = r#"{"version":1,"heading":"Read {{record}}"}"#
+            if present { std.sys.write_text(path, original_text)? }
+            let app = locate_project(root)?
+            let spec = parse_resource(["Post", "title:str"])?
+            let ctx = RenderContext { app: "blog" }
+            let choice = reader_template(root, "generate view", spec, mut ctx)?
+            let batch = Batch { name: "generate view", resource: spec.clone(), proposals: view_files(spec, ctx), reader_template: choice }
+            apply_plan(root, prepare(root, batch)?)?
+            let removal = registered_batch(root, app.name, DestroyRequest { kind: "view", record: "Post", dry_run: false })?
+            let work = inverse_batch(root, removal)?
+            check_inverse(app, mut work)?
+            std.sys.write_text(path, original_text.replace("Read", "Later"))?
+            let changed: Option<()> = try publish_inverse(app, work)
+            assert changed is .None && std.sys.Fs.exists("$root/app/views/posts.blood")?
+            if present { std.sys.write_text(path, original_text)? } else { std.sys.Fs.remove(path)? }
+            publish_inverse(app, work)?
+            assert !std.sys.Fs.exists("$root/app/views/posts.blood")? && std.sys.Fs.exists(path)? == present
+        }
+    }
+}
