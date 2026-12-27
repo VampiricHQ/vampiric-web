@@ -45,3 +45,29 @@ WebKitWebDriver 2.54.5. An inert input callback failed on the first space.
 The result depends on the native Blood extension. It grants no capability
 to an ordinary browser visiting a Vampiric site. Keep the separate
 [Chromium observation](../../framework/probes/wasm/README.md#chromium-host-probe).
+
+## Observed browser operations
+
+The command above exercised these operations on December 27, 2026 in
+WebKitGTK 2.54.3 on Linux x86-64 with WebKitWebDriver 2.54.5. The driver
+read the resulting document and server counters. The extension supplied
+the behavior. Each test used a disposable session.
+
+| Operation | Observed result |
+| --- | --- |
+| Startup and fallback | The linked H02 module ran. A second page received a module 404 and still submitted. |
+| Input binding and removal | Three removals silenced input. Two reconnect clicks per cycle restored exactly one handler. |
+| DOM reads and writes | A space displayed `Enter a title.` before submit. An accented letter cleared it. Typing issued no HTTP requests. |
+| Forms | The submit event identified the clicked button. Each page issued one ordinary GET to the form action. |
+| Focus and scrolling | The title input became the active control. The root scroll offset reached 96 CSS pixels. |
+| History | After push and replace, Back, Forward and Back restored the expected URL and event state each time. |
+| Page lifecycle | The next page consumed a one-use session marker written by `pagehide` after one submit. Leaving an extra submit observer attached failed this check. |
+| HTML parsing | A detached document returned `Day & night` from an entity and nested markup. Only text reached the fixture. |
+| SSE | One `posts_changed` event carried `refresh`. The extension closed the EventSource before reading the page again. |
+| Same-origin fetch | A single GET to the fixed `/fresh` route yielded `Fresh reader.` after HTML parsing. Event data never selected a URL. |
+| Cancellation | The host aborted a second body read after the server sent headers. The browser reported `AbortError` and both server subscriber counts returned to zero. |
+
+See the [page callbacks](extension/page_ops.blood), [network callbacks](extension/network.blood)
+and [WebDriver checks](../../framework/test/browser/page_ops_tests.blood).
+These fixtures do not install click interception or automatic refresh
+in generated applications.

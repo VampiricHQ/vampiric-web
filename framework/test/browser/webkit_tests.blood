@@ -82,7 +82,7 @@ priv fn webkit_feedback(output: str, expected: str, calls: u32)
 }
 
 priv fn webkit_page(session: str, port: u16, requests: std.sync.Channel<u32>, blocked: bool)
-    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    needs { http.Client, std.sys.Clock, http.SseHub } fails { http.ClientError, vamp_browser.BrowserError } {
     let path = if blocked { "vamp-unavailable" } else { "vamp-host" }
     let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"http://127.0.0.1:$port/$path\"}")?
     let field = vamp_browser.element(session, "#title")?
@@ -101,6 +101,27 @@ priv fn webkit_page(session: str, port: u16, requests: std.sync.Channel<u32>, bl
     let expected: Vec<u32> = if blocked { [WEBKIT_FALLBACK, WEBKIT_MISSING] } else { [WEBKIT_VISIT, MODULE] }
     if !saw_only(requests, expected) { fail vamp_browser.BrowserError.Unexpected("unexpected module requests at $path") }
     webkit_feedback(output, "", 0)?
+    if blocked { webkit_ops_after(session)? } else {
+        webkit_ops(session)?
+        let button = vamp_browser.element(session, "#network")?
+        let marker = "$session/element/$button"
+        let _ = vamp_browser.webdriver("POST", "$marker/click")?
+        let started = std.sys.Clock.now()
+        loop {
+            let event = vamp_browser.webdriver("GET", "$marker/attribute/data-event")?
+            let fresh = vamp_browser.webdriver("GET", "$marker/attribute/data-read")?
+            let aborted = vamp_browser.webdriver("GET", "$marker/attribute/data-abort")?
+            if event == .Str("refresh") && fresh == .Str("Fresh reader.") && aborted == .Str("AbortError") &&
+               http.SseHub.subscriber_count("posts") == 0 && http.SseHub.subscriber_count("waiting") == 0 { break }
+            if std.sys.Clock.now() - started > 4_000_000_000 {
+                fail vamp_browser.BrowserError.Unexpected("Expected SSE, fresh GET and cancellation. Received ${std.json.encode(event)}, ${std.json.encode(fresh)}, ${std.json.encode(aborted)}")
+            }
+            std.sys.Clock.sleep(std.time.millis(40))
+        }
+        if !saw_only(requests, [WATCH, FRESH, HELD]) {
+            fail vamp_browser.BrowserError.Unexpected("expected one subscription, one authorized read and one cancelled read")
+        }
+    }
     let input = "$session/element/$field/value"
     let space = "{\"text\":\" \"}"
     let _ = vamp_browser.webdriver("POST", input, space)?
@@ -140,7 +161,8 @@ test "WebKit loads the journal Wasm with local Blood bindings and unbinds cleanl
         std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
         std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
         std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup, std.tasks.PoolTasks,
-        http.WorkerLane.None, http.Ticker.None, http.PipeLane.None, http.SseHub.None,
+        http.WorkerLane.None, http.Ticker.None, http.PipeLane.None,
+        http.SseHub.Memory(.{ max_pending_per_conn: 2, max_topics: 2, max_topics_per_conn: 1 }),
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
     } {
         if std.sys.Env.var("VAMP_TEST_WEBKIT") != .Some("1") {

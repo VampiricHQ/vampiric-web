@@ -1,0 +1,141 @@
+namespace vamp_host_extension
+
+priv extern service Network {
+    fn object(ctx: u64, instance: u64, class_id: u64) -> u64 = "jsc_value_new_object"
+    @c_symbol("vamp_hook_watch") fn watch_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_hook_refresh") fn refresh_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_hook_response") fn response_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_hook_markup") fn markup_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_hook_aborted") fn aborted_cb() -> std.ffi.CFn<u64>
+}
+
+priv fn construct(ctx: u64, name: std.ffi.CStr, args: [u64]) -> u64 needs { Dom, WasmApi, Page } {
+    let constructor = Dom.global(ctx, name)
+    if constructor == 0 { return 0 }
+    defer WasmApi.unref(constructor)
+    let value = Page.construct(constructor, args.len().to_u32(), args)
+    if !wasm_ok(ctx) { wasm_unref(value); return 0 }
+    value
+}
+
+priv fn bind_network(ctx: u64) needs { Dom, WasmApi, Network } {
+    let marker = element(ctx, c"network")
+    let cb = callback(ctx, Network.watch_cb())
+    defer wasm_unref(marker)
+    defer wasm_unref(cb)
+    let _ = listen(marker, c"click", cb, true)
+}
+
+@c_fn("vamp_hook_watch")
+priv fn watch(event: u64, _tag: u64) needs { Dom, WasmApi, Network, Page } {
+    let ctx = WasmApi.context(event)
+    let path = Dom.string(ctx, c"/watch")
+    if path == 0 { return }
+    defer WasmApi.unref(path)
+    let source = construct(ctx, c"EventSource", [path])
+    let cb = callback(ctx, Network.refresh_cb())
+    defer wasm_unref(source)
+    defer wasm_unref(cb)
+    if !listen(source, c"posts_changed", cb, true) { wasm_unref(method(source, c"close", [])) }
+}
+
+// An event triggers a fixed read. No event data is used as markup or as a URL.
+@c_fn("vamp_hook_refresh")
+priv fn refresh(event: u64, _tag: u64) needs { Dom, WasmApi, Network } {
+    let source = wasm_object(event, c"currentTarget")
+    defer wasm_unref(source)
+    wasm_unref(method(source, c"close", []))
+    if source == 0 || wasm_scalar(WasmApi.property(source, c"readyState")) != .Some(2) { return }
+    let data = WasmApi.property(event, c"data")
+    if data == 0 { return }
+    defer WasmApi.unref(data)
+    let ctx = WasmApi.context(event)
+    let marker = element(ctx, c"network")
+    let window = Dom.global(ctx, c"window")
+    let path = Dom.string(ctx, c"/fresh")
+    defer wasm_unref(marker)
+    defer wasm_unref(window)
+    defer wasm_unref(path)
+    attribute(marker, c"data-event", data)
+    let fetch = method(window, c"fetch", [path])
+    let cb = callback(ctx, Network.response_cb())
+    defer wasm_unref(fetch)
+    defer wasm_unref(cb)
+    wasm_unref(method(fetch, c"then", [cb]))
+}
+
+@c_fn("vamp_hook_response")
+priv fn received(response: u64, held: u64) needs { Dom, WasmApi, Network } {
+    if wasm_scalar(WasmApi.property(response, c"status")) != .Some(200) { return }
+    let ctx = WasmApi.context(response)
+    let text = method(response, c"text", [])
+    defer wasm_unref(text)
+    if held == 0 {
+        let body = callback(ctx, Network.markup_cb())
+        defer wasm_unref(body)
+        wasm_unref(method(text, c"then", [body]))
+        return
+    }
+    // The second request has received its headers but the body is still
+    // streaming. Require a rejected read and a closed server subscription.
+    let failure = callback(ctx, Network.aborted_cb())
+    defer wasm_unref(failure)
+    wasm_unref(method(text, c"catch", [failure]))
+    let marker = element(ctx, c"network")
+    let controller = wasm_object(marker, c"vampController")
+    defer wasm_unref(marker)
+    defer wasm_unref(controller)
+    wasm_unref(method(controller, c"abort", []))
+}
+
+@c_fn("vamp_hook_markup")
+priv fn read_markup(html: u64, _tag: u64) needs { Dom, WasmApi, Network, Page } {
+    let ctx = WasmApi.context(html)
+    let marker = element(ctx, c"network")
+    if marker == 0 { return }
+    defer WasmApi.unref(marker)
+    let parser = construct(ctx, c"DOMParser", [])
+    let mime = Dom.string(ctx, c"text/html")
+    let document = method(parser, c"parseFromString", [html, mime])
+    let body = wasm_object(document, c"body")
+    defer wasm_unref(parser)
+    defer wasm_unref(mime)
+    defer wasm_unref(document)
+    defer wasm_unref(body)
+    if body == 0 { return }
+    let text = WasmApi.property(body, c"textContent")
+    defer wasm_unref(text)
+    attribute(marker, c"data-read", text)
+
+    let controller = construct(ctx, c"AbortController", [])
+    let signal = wasm_object(controller, c"signal")
+    let options = Network.object(ctx, 0, 0)
+    defer wasm_unref(controller)
+    defer wasm_unref(signal)
+    defer wasm_unref(options)
+    if signal == 0 || options == 0 { return }
+    Dom.set(options, c"signal", signal)
+    Dom.set(marker, c"vampController", controller)
+    let window = Dom.global(ctx, c"window")
+    let path = Dom.string(ctx, c"/held")
+    let cb = callback(ctx, Network.response_cb(), 1)
+    defer wasm_unref(window)
+    defer wasm_unref(path)
+    defer wasm_unref(cb)
+    let fetch = method(window, c"fetch", [path, options])
+    defer wasm_unref(fetch)
+    wasm_unref(method(fetch, c"then", [cb]))
+}
+
+@c_fn("vamp_hook_aborted")
+priv fn aborted(error: u64, _tag: u64) needs { Dom, WasmApi } {
+    let marker = element(WasmApi.context(error), c"network")
+    let name = WasmApi.property(error, c"name")
+    defer wasm_unref(marker)
+    defer wasm_unref(name)
+    attribute(marker, c"data-abort", name)
+}
+
+priv fn network_roots() needs { Dom, WasmApi, Network, Page } {
+    watch(0, 0); refresh(0, 0); received(0, 0); read_markup(0, 0); aborted(0, 0)
+}

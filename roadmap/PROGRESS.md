@@ -2,6 +2,17 @@
 
 The [verified checklist](../ROADMAP.md#verified-work) tracks complete tasks. The dated entries here record intermediate work too. To pick up one task, run `blood run tools/roadmap/main.blood -- --next` at the repository root, then replace `--next` with the chosen ID. Run the listed evidence checks from their package directories.
 
+## December 27, 2026 · Dedicated browser host
+
+H03 raises the verified count to **90 of 98**. The [Blood host for
+WebKitGTK](../tools/webkit/README.md#observed-browser-operations) passed
+the browser checks including real history traversal, one form submission
+per page, a live event, a fresh read and cancellation with zero subscribers
+left. The combined browser run passed four cases and skipped Chromium's
+unsupported direct module startup. Ordinary Chromium forms still worked.
+H06's [visit decisions](../framework/client/VISITS.md) passed in isolation.
+Browser interception stays off until a packaged client passes real visits.
+
 ## December 27, 2026 · Browser and mobile follow-up
 
 - **H03** · The host test now counts the module requests and ordinary

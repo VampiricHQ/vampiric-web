@@ -104,7 +104,7 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 
 ## S07 Refresh reader HTML and recover missed events
 
-- [x] Verified [two native readers](../framework/journal/test/posts_live_tests.blood) and [manual refresh in Chromium](../framework/test/browser/keyboard_tests.blood). The Blood-only DOM probe failed. Automatic browser refresh remains open under H03 and H08.
+- [x] Verified [two native readers](../framework/journal/test/posts_live_tests.blood) and [manual refresh in Chromium](../framework/test/browser/keyboard_tests.blood). The [H03 WebKitGTK host](../tools/webkit/README.md#observed-browser-operations) received a fixed SSE signal and read fresh HTML. H08 still needs two live tabs, reconciliation and reconnect tests.
 
 **Requires** S06
 

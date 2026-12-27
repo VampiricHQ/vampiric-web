@@ -51,7 +51,7 @@ Blood renders ordinary HTML elements styled by Tailwind and daisyUI. The same UR
 
 ## H03 Prove access to real HTML elements from Blood
 
-**In progress** · On December 27 the [WebKitGTK host](../tools/webkit/README.md) instantiated the linked H02 module through WebKit's native APIs. WebDriver verified title feedback before submit, removal and repeated attachment, accented input and ordinary form fallback on a module 404. The native host and extension are written in Blood. Additional browser operations need independent evidence.
+- [x] Verified on Linux x86-64 with WebKitGTK 2.54.3, WebKitWebDriver 2.54.5 and the dedicated [Blood host and extension](../tools/webkit/README.md#observed-browser-operations). The real H02 module responded before submit. Separate checks covered removal, remount, navigation, focus, scroll, page exit, forms, SSE, same-origin reads, HTML parsing and cancellation. This result is specific to the opt-in host.
 
 The [Chromium host probe](../framework/probes/wasm/README.md#chromium-host-probe) repeated with Chromium and ChromeDriver 159.0.8154.112. The server counted one module request, then zero in the blocked pass, with one ordinary submission per pass. Blocking an unrelated URL failed the check. Chromium rejected the module script. Ordinary web pages keep the HTML fallback.
 
@@ -64,7 +64,7 @@ The [Chromium host probe](../framework/probes/wasm/README.md#chromium-host-probe
 3. Record separate results for startup, event binding and removal, DOM reads and writes, same-origin fetch and cancellation, HTML parsing, forms, focus, history, scroll, page lifecycle and SSE. Save browser version, command and observed result. Reuse S07's stream probe when available.
 4. Give S07 and W02 the same evidence. If startup fails, record the missing host operation and mark untested operations unknown. Keep native client tests independent.
 
-**Verify** Run `blood test --engine native test/browser/wasm_host_tests.blood`. A keystroke must change the validation message before any form request. Block the module and verify the form remains usable. Repeat attachment and removal and check handlers never multiply.
+**Verify** Follow the [WebKitGTK setup](../tools/webkit/README.md) and run `VAMP_TEST_WEBKIT=1 xvfb-run -a dbus-run-session -- blood test --engine native test/browser/webkit_tests.blood`. A keystroke must change the validation message before any form request. Block the module and verify the form remains usable. Repeat attachment and removal and check handlers never multiply. Run `VAMP_TEST_WASM_BROWSER=1 blood test --engine native test/browser/wasm_host_tests.blood` separately for Chromium.
 
 **Stop** Record negative results honestly. Keep affected browser work open until it passes. A download, a standalone Wasm runtime or a test driver writing the message cannot establish DOM support.
 

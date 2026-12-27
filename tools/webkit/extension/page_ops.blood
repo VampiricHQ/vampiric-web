@@ -1,0 +1,168 @@
+namespace vamp_host_extension
+
+priv extern service Page {
+    fn construct(constructor: u64, count: u32, @ptr args: [u64]) -> u64 = "jsc_value_constructor_callv"
+    @c_symbol("vamp_hook_exercise") fn exercise_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_hook_traverse") fn traverse_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_hook_submit") fn submit_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_hook_hide") fn hide_cb() -> std.ffi.CFn<u64>
+}
+
+// Read one inert, detached element. Only its decoded text enters the fixture.
+priv fn parse_fragment(ctx: u64, marker: u64) needs { Dom, WasmApi, Page } {
+    let constructor = Dom.global(ctx, c"DOMParser")
+    if constructor == 0 { return }
+    defer WasmApi.unref(constructor)
+    let parser = Page.construct(constructor, 0, [])
+    defer wasm_unref(parser)
+    if !wasm_ok(ctx) || parser == 0 { return }
+    let html = Dom.string(ctx, c"<main id='story'>Day &amp; <em>night</em></main>")
+    let mime = Dom.string(ctx, c"text/html")
+    defer wasm_unref(html)
+    defer wasm_unref(mime)
+    let document = method(parser, c"parseFromString", [html, mime])
+    let key = Dom.string(ctx, c"story")
+    defer wasm_unref(document)
+    defer wasm_unref(key)
+    let story = method(document, c"getElementById", [key])
+    defer wasm_unref(story)
+    if story == 0 || WasmApi.is_object(story) == 0 { return }
+    let text = WasmApi.property(story, c"textContent")
+    defer wasm_unref(text)
+    attribute(marker, c"data-parsed", text)
+}
+
+priv fn position_page(ctx: u64) needs { Dom, WasmApi } {
+    let field = element(ctx, c"title")
+    let window = Dom.global(ctx, c"window")
+    let document = Dom.global(ctx, c"document")
+    defer wasm_unref(field)
+    defer wasm_unref(window)
+    defer wasm_unref(document)
+    let body = wasm_object(document, c"body")
+    let style = wasm_object(body, c"style")
+    let size = Dom.string(ctx, c"200vh")
+    let inset = Dom.string(ctx, c"160px")
+    defer wasm_unref(body)
+    defer wasm_unref(style)
+    defer wasm_unref(size)
+    defer wasm_unref(inset)
+    if style == 0 || size == 0 || inset == 0 { return }
+    Dom.set(style, c"minHeight", size)
+    // Keep the focused control visible even after the viewport moves.
+    Dom.set(style, c"paddingTop", inset)
+    wasm_unref(method(field, c"focus", []))
+    let x = WasmApi.number(ctx, 0.0)
+    let y = WasmApi.number(ctx, 96.0)
+    defer wasm_unref(x)
+    defer wasm_unref(y)
+    wasm_unref(method(window, c"scrollTo", [x, y]))
+}
+
+priv fn change_history(history: u64, op: std.ffi.CStr, state: std.ffi.CStr, url: std.ffi.CStr)
+    needs { Dom, WasmApi } {
+    let ctx = WasmApi.context(history)
+    let name = Dom.string(ctx, state)
+    let empty = Dom.string(ctx, c"")
+    let path = Dom.string(ctx, url)
+    defer wasm_unref(name)
+    defer wasm_unref(empty)
+    defer wasm_unref(path)
+    wasm_unref(method(history, op, [name, empty, path]))
+}
+
+@c_fn("vamp_hook_traverse")
+priv fn traverse(event: u64, _tag: u64) needs { Dom, WasmApi } {
+    let marker = element(WasmApi.context(event), c"exercise")
+    let state = WasmApi.property(event, c"state")
+    defer wasm_unref(marker)
+    defer wasm_unref(state)
+    attribute(marker, c"data-popstate", state)
+}
+
+// Count only real submit events on this form. Never inspect the values or
+// cancel navigation. The removed observer must not increment this count.
+@c_fn("vamp_hook_submit")
+priv fn submitted(event: u64, _tag: u64) needs { Dom, WasmApi } {
+    let ctx = WasmApi.context(event)
+    let submitter = wasm_object(event, c"submitter")
+    defer wasm_unref(submitter)
+    let marker = element(ctx, c"exercise")
+    defer wasm_unref(marker)
+    if submitter == 0 || marker == 0 { return }
+    let n = wasm_scalar(WasmApi.property(marker, c"vampSubmits")) ?? 0
+    let count = WasmApi.number(ctx, n.to_f64() + 1.0)
+    defer wasm_unref(count)
+    if count != 0 { Dom.set(marker, c"vampSubmits", count) }
+}
+
+@c_fn("vamp_hook_hide")
+priv fn page_hidden(event: u64, _tag: u64) needs { Dom, WasmApi } {
+    let ctx = WasmApi.context(event)
+    let marker = element(ctx, c"exercise")
+    defer wasm_unref(marker)
+    if marker == 0 || wasm_scalar(WasmApi.property(marker, c"vampSubmits")) != .Some(1) { return }
+    let storage = Dom.global(ctx, c"sessionStorage")
+    let key = Dom.string(ctx, c"vamp-exit")
+    let value = Dom.string(ctx, c"submitted-and-hidden")
+    defer wasm_unref(storage)
+    defer wasm_unref(key)
+    defer wasm_unref(value)
+    wasm_unref(method(storage, c"setItem", [key, value]))
+}
+
+@c_fn("vamp_hook_exercise")
+priv fn exercise_page(event: u64, _tag: u64) needs { Dom, WasmApi, Page } {
+    let ctx = WasmApi.context(event)
+    let marker = wasm_object(event, c"currentTarget")
+    defer wasm_unref(marker)
+    let field = element(ctx, c"title")
+    let form = wasm_object(field, c"form")
+    let window = Dom.global(ctx, c"window")
+    let history = Dom.global(ctx, c"history")
+    defer wasm_unref(field)
+    defer wasm_unref(form)
+    defer wasm_unref(window)
+    defer wasm_unref(history)
+    if marker == 0 || form == 0 || history == 0 { return }
+
+    let removed = callback(ctx, Page.submit_cb())
+    let observer = callback(ctx, Page.submit_cb())
+    let leave = callback(ctx, Page.hide_cb())
+    let pop = callback(ctx, Page.traverse_cb())
+    defer wasm_unref(removed)
+    defer wasm_unref(observer)
+    defer wasm_unref(leave)
+    defer wasm_unref(pop)
+    if !listen(form, c"submit", removed, true) || !listen(form, c"submit", removed, false) ||
+       !listen(form, c"submit", observer, true) || !listen(window, c"pagehide", leave, true) ||
+       !listen(window, c"popstate", pop, true) { return }
+    parse_fragment(ctx, marker)
+    change_history(history, c"replaceState", c"original", c"/vamp-host")
+    change_history(history, c"pushState", c"pushed", c"#pushed")
+    change_history(history, c"replaceState", c"replaced", c"#replaced")
+    position_page(ctx)
+}
+
+// Only this disposable browser session sees the marker. Consume it once
+// when the driver loads the second page, without adding a probe request.
+priv fn bind_page_ops(ctx: u64) needs { Dom, WasmApi, Page } {
+    let marker = element(ctx, c"exercise")
+    defer wasm_unref(marker)
+    if marker == 0 { return }
+    let storage = Dom.global(ctx, c"sessionStorage")
+    let key = Dom.string(ctx, c"vamp-exit")
+    defer wasm_unref(storage)
+    defer wasm_unref(key)
+    let exit = method(storage, c"getItem", [key])
+    defer wasm_unref(exit)
+    wasm_unref(method(storage, c"removeItem", [key]))
+    attribute(marker, c"data-exit", exit)
+    let handler = callback(ctx, Page.exercise_cb())
+    defer wasm_unref(handler)
+    let _ = listen(marker, c"click", handler, true)
+}
+
+priv fn page_ops_roots() needs { Dom, WasmApi, Page } {
+    exercise_page(0, 0); traverse(0, 0); submitted(0, 0); page_hidden(0, 0)
+}
