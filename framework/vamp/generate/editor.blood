@@ -11,13 +11,13 @@ priv fn editor_source(app: str, spec: ResourceSpec) -> str {
     let bindings = ""
     let plural = spec.names.plural
     for field in spec.fields {
-        if field.initial is .Some(_) || field.reference is .Some { continue }
+        if field.initial is .Some(_) || field.reference is .Some || spec.key.contains(field.name) { continue }
         if field.kind == .Boolean { checkboxes.push(form_key(field)) }
         let index = blank.len()
         let name = field.name
         blank.push(if field.kind == .Boolean { "false" } else { "" })
         edited.push(if field.kind == .Text { "row.$name.clone()" } else { "\"$${row.$name}\"" })
-        let invalid = "return ${plural}_form(id, values, local.token, \"$name\")"
+        let invalid = if !spec.key.is_empty() { "return ${plural}_form(key, creating, values, local.token, \"$name\")" } else { "return ${plural}_form(id, values, local.token, \"$name\")" }
         let value = match field.kind {
             .Text => "values[$index].clone()",
             .Integer => "values[$index].parse_i64() ?? $invalid",
@@ -25,7 +25,7 @@ priv fn editor_source(app: str, spec: ResourceSpec) -> str {
         }
         bindings.push("        $name: $value,\n")
     }
-    let source = r#"
+    let source = if !spec.key.is_empty() { key_editor() } else { r#"
 priv fn __PLURAL___editor_error(reason: sql.Error) -> http.Response {
     if reason is .NotFound { http.Response.status(404) } else { http.Response.status(500) }
 }
@@ -69,7 +69,7 @@ __BINDINGS__    }
     }
     http.Response.status(303).with_header("Location", "/editor/__PLURAL__/${saved.id}/edit")
 }
-"#
+"# }
     source.replace("__PLURAL__", plural).replace("__NAME__", spec.names.singular)
         .replace("__RECORD__", spec.names.record).replace("__BLANK__", std.json.encode(blank).replace(",", ", "))
         .replace("__EDITED__", std.text.join(edited, ", "))

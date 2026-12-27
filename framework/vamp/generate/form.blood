@@ -6,7 +6,7 @@ priv fn form_source(app: str, spec: ResourceSpec) -> str {
     let controls = ""
     let index = 0u64
     for field in spec.fields {
-        if field.initial is .Some(_) || field.reference is .Some { continue }
+        if field.initial is .Some(_) || field.reference is .Some || spec.key.contains(field.name) { continue }
         let kind = match field.kind {
             .Text => "Text",
             .Integer => "Integer",
@@ -15,11 +15,21 @@ priv fn form_source(app: str, spec: ResourceSpec) -> str {
         controls.push("        vamp_web.form_control(\"${field.name}\", .$kind, values[$index], invalid == \"${field.name}\") ?? return http.Response.status(500),\n")
         index += 1
     }
-    let source = r#"
+    let header = if spec.key.is_empty() {
+        r#"
 priv fn __PLURAL___form(id: Option<i64>, values: [str], token: str, invalid: str) -> http.Response needs { vamp_web.AssetUrls } {
     let action = match id { .None => "/editor/__PLURAL__", .Some(key) => "/editor/__PLURAL__/$key" }
     let heading = if id is .Some(_) { "Edit __RECORD__" } else { "New __RECORD__" }
-    let fields: Vec<html.Html> = [
+"#
+    } else {
+        r#"
+priv fn __PLURAL___form(key: __RECORD__Key, creating: bool, values: [str], token: str, invalid: str) -> http.Response needs { vamp_web.AssetUrls } {
+    let path = "/editor/__PLURAL__/${__NAME___path(key)}"
+    let action = if creating { "$path/create" } else { path }
+    let heading = if creating { "New __RECORD__" } else { "Edit __RECORD__" }
+"#
+    }
+    let source = r#"__HEADER__    let fields: Vec<html.Html> = [
 __CONTROLS__    ]
     let summary = if invalid.is_empty() { html.Html.empty() } else {
         vamp_web.error_summary(invalid, invalid.replace("_", " ")) ?? return http.Response.status(500)
@@ -43,5 +53,5 @@ __CONTROLS__    ]
     http.Response.html(if invalid.is_empty() { 200 } else { 422 }, move page)
 }
 "#
-    render_component(source.replace("__CONTROLS__", controls), .{ app: app.clone() }, spec)
+    render_component(source.replace("__HEADER__", header).replace("__CONTROLS__", controls), .{ app: app.clone() }, spec)
 }
