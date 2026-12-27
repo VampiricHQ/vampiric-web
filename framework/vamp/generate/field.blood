@@ -23,6 +23,9 @@ priv fn field_target(root: str, input: ResourceSpec) -> ResourceSpec needs { std
     let source = original(state, path)? ?? fail conflict
     for line in source.lines() {
         if line.trim().starts_with("${field}:") { fail conflict }
+        // A handwritten row mapping may store the column under a different
+        // field name: @sql.Row(column: "summary") blurb: str.
+        if line.contains("column:") && line.contains("\"$field\"") { fail conflict }
     }
     for file in state.migrations {
         if file.ends_with("_add_${field}_to_${spec.names.plural}.blood") { fail conflict }

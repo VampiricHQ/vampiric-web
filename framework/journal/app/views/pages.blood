@@ -1,11 +1,19 @@
 namespace journal
 
-priv fn render_pages(pages: [Page]) -> html.Html needs { vamp_web.AssetUrls } {
+priv fn render_pages(pages: [Page], offset: i64) -> html.Html needs { vamp_web.AssetUrls } {
     let rows: Vec<html.Html> = []
     for page in pages {
         rows.push(journal_link("/pages/${page.id}", page.title, .Record("page", page.id)))
     }
-    journal_page("Pages", journal_list("Pages", "No pages yet.", rows))
+    let list = journal_list("Pages", "No pages yet.", rows)
+    if pages.len() < 100 { return journal_page("Pages", list) }
+    let next = html"""
+        <p class="mb-6"><a class="link underline-offset-4" href="/pages?offset=${offset + 100}">Next page</a></p>
+        """
+    journal_page("Pages", html"""
+        $list
+        $next
+        """)
 }
 
 priv fn render_page(page: Page) -> html.Html needs { vamp_web.AssetUrls } {

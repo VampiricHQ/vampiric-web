@@ -38,6 +38,21 @@ test "a burst coalesces, a stale result cannot overwrite the latest page, and a 
     assert view.html is .None
 }
 
+test "a poll becoming due during a slow fetch does not discard its response" {
+    let view = vamp_web.Refresh.new()
+    view.opened(0)
+    let first = view.begin() ?? 0
+    view.tick(30_000)
+    view.finish(first, 200, "slow but current")
+    assert view.html == .Some("slow but current")
+    // The ticked poll still schedules one prompt refetch.
+    let second = view.begin() ?? 0
+    assert second > first
+    view.finish(second, 200, "slow but current")
+    assert view.html == .Some("slow but current")
+    assert view.begin() is .None
+}
+
 test "reconnect backs off, refetches on open and ignores replies after disposal" {
     let view = vamp_web.Refresh.new()
     view.opened(0)

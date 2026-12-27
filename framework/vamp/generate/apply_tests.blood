@@ -152,6 +152,24 @@ test "two concurrent invocations publish only one complete generation" {
     }
 }
 
+test "oversized proposed output is rejected before anything is published" {
+    provide { std.sys.MemFs } {
+        demo_files()?
+        let batch = demo_batch()?
+        let big = ""
+        for _ in 0u64..4_194_305u64 { big.push("x") }
+        batch.proposals[0].content = big
+        let state = prepare("/root", batch)?
+        let refused = try {
+            apply_plan("/root", state)?
+            false
+        } catch { Diagnostic { code, .. } => code == "VAMP_PLAN_CONFLICT" }
+        assert refused
+        assert !std.sys.Fs.exists("/root/app/models/post.blood")?
+        assert !std.sys.Fs.exists("/root/.vamp-apply")?
+    }
+}
+
 test "the CLI preview lists its receipt and apply reruns without a second registration" {
     provide { std.sys.MemFs } {
         demo_files()?

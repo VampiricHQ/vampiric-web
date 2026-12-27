@@ -213,11 +213,13 @@ priv fn association_examples(ctx: RenderContext, spec: ResourceSpec) -> str {
             assert sql.QueryBudgetCtrl.used() == 1
         }
         provide { sql.QueryBudget(2) } {
-            let groups = __PARENTS___with___PLURAL__(sql"1 = 1", sql"1 = 1")?
-            assert groups.len() == 1 && groups[0].children == [row]
+            // Scope to the created parent: nested fixtures may also have
+            // created ancestor rows, which must not count as this group.
+            let groups = __PARENTS___with___PLURAL__(sql"\"id\" = ${parent___KEY__.id}", sql"1 = 1")?
+            assert groups.len() == 1 && groups[0].parent.id == parent___KEY__.id && groups[0].children == [row]
             assert sql.QueryBudgetCtrl.used() == 2
         }
-        assert __PARENTS___with___PLURAL__(sql"1 = 1", sql"1 = 0")?[0].children.is_empty()
+        assert __PARENTS___with___PLURAL__(sql"\"id\" = ${parent___KEY__.id}", sql"1 = 0")?[0].children.is_empty()
         assert (try sql"DELETE FROM \"__PARENTS__\" WHERE id = ${parent___KEY__.id}".exec()) is .Err(_)
 "#
             assertions.push(example.replace("__KEY__", link.key).replace("__PARENTS__", parent.plural))

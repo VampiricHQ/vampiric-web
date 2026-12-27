@@ -67,7 +67,9 @@ test "ordered middleware and startup metadata are available without opening a da
     assert index.initializers[0].source == "main.blood"
     provide { TestDatabase, Journal(.{}) } {
         let _ = sql.migrate(migrations())?
-        for path in ["/posts", "/posts/999"] {
+        // Dispatched and early (probes, unmatched, assets) responses alike
+        // carry the middleware headers on the in-memory path.
+        for path in ["/posts", "/posts/999", "/up", "/ready", "/missing", "/assets/vamp.css"] {
             let result = http.call(.Get, path)
             assert result.headers.contains("X-Content-Type-Options: nosniff")
             assert result.headers.contains("X-Request-ID:")

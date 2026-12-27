@@ -50,8 +50,35 @@ priv struct TargetTools {
     inspect: bool
     linker: bool
     wasm_ld: bool = false
+    lld_link: bool = false
     ndk: bool = false
+    // Entries are "name=version" when the probe could read a version, or a
+    // bare name when only presence was detectable. Bare names never satisfy
+    // a minimum-version requirement.
     apple_sdks: Vec<str> = []
+}
+
+/// Dotted-numeric version comparison: found >= minimum, missing parts are 0.
+priv fn sdk_version_at_least(found: str, minimum: str) -> bool {
+    let found_parts = found.split(".")
+    let minimum_parts = minimum.split(".")
+    let count = if found_parts.len() > minimum_parts.len() { found_parts.len() } else { minimum_parts.len() }
+    for i in 0..count {
+        let have = if i < found_parts.len() { found_parts[i].parse_u64() ?? 0 } else { 0 }
+        let want = if i < minimum_parts.len() { minimum_parts[i].parse_u64() ?? 0 } else { 0 }
+        if have != want { return have > want }
+    }
+    true
+}
+
+priv fn apple_sdk_ready(spec: BuildTarget, tools: TargetTools) -> bool {
+    for entry in tools.apple_sdks {
+        if (try entry.split_once("=")) is .Ok(parts) && parts.before == spec.apple_sdk &&
+            sdk_version_at_least(parts.after, spec.sdk) {
+            return true
+        }
+    }
+    false
 }
 
 @derive(std.Json, Eq)
@@ -82,7 +109,7 @@ priv fn target_readiness(spec: BuildTarget, tools: TargetTools) -> TargetReport 
     if spec.capabilities.contains("ndk") && !tools.ndk {
         return target_report(spec, "missing_sdk", "Configure an Android NDK for API ${spec.sdk} or newer.")
     }
-    if spec.capabilities.contains("xcrun") && !tools.apple_sdks.contains(spec.apple_sdk) {
+    if spec.capabilities.contains("xcrun") && !apple_sdk_ready(spec, tools) {
         return target_report(spec, "missing_sdk", "Requires ${spec.apple_sdk} SDK ${spec.sdk} or newer.", "xcodebuild -showsdks")
     }
     if spec.capabilities.contains("wasm-ld") && !tools.wasm_ld {
@@ -90,6 +117,9 @@ priv fn target_readiness(spec: BuildTarget, tools: TargetTools) -> TargetReport 
     }
     if spec.capabilities.contains("ld") && !tools.linker {
         return target_report(spec, "missing_linker", "A Linux linker is required.", "ld --version")
+    }
+    if spec.capabilities.contains("lld-link") && !tools.lld_link {
+        return target_report(spec, "missing_linker", "A Windows linker (lld-link) is required.", "lld-link --version")
     }
     target_report(spec, "unchecked", "Build and verify a small ${spec.output} probe.")
 }

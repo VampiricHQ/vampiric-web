@@ -26,6 +26,21 @@ test "resource creates one private receipt per model and names the policy and te
     }
 }
 
+test "a component generated after a resource inherits the recorded fields" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        assert generate_component("resource", "Post", false).body.ok
+        // No fields on the command line: the view must still render the
+        // resource receipt's schema, not an ID-only placeholder.
+        let view = execute_generation("/project", generators(), GenerationRequest {
+            name: "generate view", args: ["Post"], dry_run: false,
+        })
+        assert view.body.ok
+        let source = std.sys.Fs.read_text("/project/app/views/posts.blood")?
+        assert source.contains("title") && source.contains("rank")
+    }
+}
+
 test "a conflicted resource never leaves a pending migration" {
     provide { std.sys.MemFs } {
         component_root()?

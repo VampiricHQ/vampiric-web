@@ -39,7 +39,10 @@ priv fn reject_overlap(state: Snapshot, receipt: str, expected: Receipt) fails {
             if other.generator.starts_with("generate ${plugin.singular}/") { fail invalid }
         }
         if other.version != expected.version || other.template != generator_template(other.generator) { fail invalid }
-        if expected.migration is .Some(n) && (other.model == expected.model || other.migration == .Some(n)) {
+        // A field receipt is independent of the model's own receipt: only a
+        // competing owner of the same migration number blocks its removal.
+        if expected.migration is .Some(n) &&
+            (other.migration == .Some(n) || (expected.generator != "generate field" && other.model == expected.model)) {
             fail invalid
         }
         for output in expected.outputs {
@@ -104,20 +107,31 @@ priv struct DestroyRequest {
     kind: str
     @cli.Command(positional: true)
     record: str
+    @cli.Command(positional: true)
+    field: Option<str> = .None
     dry_run: bool = false
 }
 
 priv fn destroy_command() -> Command {
     Command { handler: .Destroy, info: CommandInfo {
-        path: "destroy", usage: "vamp destroy GENERATOR MODEL [--dry-run]",
-        description: "Reverse one unedited generation by its receipt.",
-        arguments: ["GENERATOR", "MODEL", "[--dry-run]"], requires_app: true, mutating: true,
-        examples: ["vamp destroy model Post --dry-run --json"],
+        path: "destroy", usage: "vamp destroy GENERATOR MODEL [FIELD] [--dry-run]",
+        description: "Reverse one unedited generation by its receipt. FIELD selects a generate field receipt.",
+        arguments: ["GENERATOR", "MODEL", "[FIELD]", "[--dry-run]"], requires_app: true, mutating: true,
+        examples: ["vamp destroy model Post --dry-run --json", "vamp destroy field Post summary --dry-run --json"],
     } }
 }
 
 priv fn destroy_action(move req: DestroyRequest) -> Action {
     let name = "generate ${req.kind}"
+    if req.kind == "field" {
+        // Field receipts are per-field (field-<model>-<field>.json), so the
+        // field name selects the receipt the typed generator recorded.
+        if req.field is .Some(selector) && valid_identifier(selector) { return .Destroy(req) }
+        return .Print(spec_error("destroy field", req.record, "Use vamp destroy field Post summary"))
+    }
+    if req.field is .Some(_) {
+        return .Print(spec_error("destroy", req.field ?? "", "A field selector only applies to vamp destroy field"))
+    }
     if (try recipe_key(req.kind)) is .Ok(_) && (try component_resource(name, [req.record.clone()])) is .Ok(_) {
         return .Destroy(req)
     }
@@ -132,7 +146,17 @@ priv fn destroy_action(move req: DestroyRequest) -> Action {
 
 priv fn registered_batch(root: str, app: str, req: DestroyRequest) -> Batch needs { std.sys.Fs } fails { Diagnostic } {
     let generator = "generate ${req.kind}"
-    let requested = component_resource(generator, [req.record.clone()]) ?? fail plan_problem(".", "Invalid resource name")
+    let requested = if generator == "generate field" {
+        let selector = req.field ?? fail plan_problem(".", "Use vamp destroy field Post summary")
+        if !valid_identifier(selector) { fail plan_problem(".", "Invalid field name") }
+        // The receipt path only needs the field name; the recorded receipt
+        // supplies the declared type and default via existing_spec below.
+        let placeholder = parse_resource([req.record.clone()]) ?? fail plan_problem(".", "Invalid resource name")
+        placeholder.fields = [FieldSpec { name: selector.clone(), kind: .Text, initial: .Some(.Text("")) }]
+        placeholder
+    } else {
+        component_resource(generator, [req.record.clone()]) ?? fail plan_problem(".", "Invalid resource name")
+    }
     let path = receipt_path(generator, requested)?
     let invalid = plan_problem(path, "Expected the unedited receipt for this generator and model")
     let snapshot_before = snapshot(root, [path.clone()])?
@@ -157,10 +181,28 @@ priv fn registered_batch(root: str, app: str, req: DestroyRequest) -> Batch need
     for entry in generators() {
         if entry.info.path == generator {
             let render = entry.plan
-            let proposals = render(resource, ctx).clone()
-            let batch = Batch { name: generator.clone(), resource: resource.clone(), migration: prior.migration, proposals }
-            if batch.proposals.is_empty() || receipt_for(batch) != prior { fail invalid }
-            return batch
+            // Route, test and API rendering embeds the migration registered
+            // at generation time. A migration added afterwards must not make
+            // the unchanged output impossible to destroy, so try the
+            // recorded-context candidates and keep the one the receipt proves.
+            let candidates: Vec<RenderContext> = []
+            let numbers: Vec<str> = [ctx.number.clone()]
+            if !ctx.number.is_empty() { numbers.push("") }
+            let modes: Vec<bool> = [ctx.api_only]
+            if generator == "generate route" || generator == "generate test" || generator == "generate api" {
+                modes.push(!ctx.api_only)
+            }
+            for number in numbers {
+                for api_only in modes {
+                    candidates.push(RenderContext { api_only, app: ctx.app.clone(), number: number.clone() })
+                }
+            }
+            for candidate in candidates {
+                let proposals = render(resource, candidate).clone()
+                let batch = Batch { name: generator.clone(), resource: resource.clone(), migration: prior.migration, proposals }
+                if !batch.proposals.is_empty() && receipt_for(batch) == prior { return batch }
+            }
+            fail invalid
         }
     }
     fail invalid
@@ -193,15 +235,38 @@ priv fn check_inverse(app: Project, mut work: Prepared)
     let paths = destroy_sources(app.root)?
     let complete = snapshot(app.root, paths)?
     for file in work.state.files {
-        if file.content != original(complete, file.path)? { fail plan_problem(file.path, "Source changed since preview") }
+        // Observed-but-absent paths (for example config/api_only.blood in a
+        // full-stack app) are not part of the complete source snapshot;
+        // absence there still matches an absent observation.
+        let current: Option<str> = try { original(complete, file.path)? } catch {
+            Diagnostic { .. } => .None,
+        }
+        if file.content != current { fail plan_problem(file.path, "Source changed since preview") }
     }
     if complete.migrations != work.state.migrations { fail plan_problem("db/migrate", "Migration list changed since preview") }
+    // Stage the enclosing workspace for member apps: their toolchain and
+    // sibling dependencies live outside the app root, so staging the app
+    // alone cannot even be located, let alone typechecked.
+    let member = app.member.clone()
+    let staged_paths: Vec<str> = []
+    let staged_snapshot: Option<Snapshot> = .None
+    if member == "." {
+        staged_paths = paths.clone()
+    } else {
+        staged_paths = destroy_sources(app.workspace)?
+        staged_snapshot = .Some(snapshot(app.workspace, staged_paths)?)
+    }
     let stage = std.r#test.TempDir.new()?
     defer stage.close_quiet()
-    for path in paths {
-        let bytes = original(complete, path)?
+    for path in staged_paths {
+        let bytes = if member == "." {
+            original(complete, path)?
+        } else {
+            original(staged_snapshot ?? fail plan_problem(path, "Missing staged workspace snapshot"), path)?
+        }
         for edit in work.plan.edits {
-            if edit.change.path == path { bytes = edit.after.clone() }
+            let staged_edit = if member == "." { edit.change.path.clone() } else { "$member/${edit.change.path}" }
+            if staged_edit == path { bytes = edit.after.clone() }
         }
         if bytes is .Some(content) {
             let target = stage.join(path)?
@@ -209,7 +274,7 @@ priv fn check_inverse(app: Project, mut work: Prepared)
             exclusive(target, content)?
         }
     }
-    let candidate = locate_project(stage.path())?
+    let candidate = locate_project(if member == "." { stage.path() } else { stage.join(member)? })?
     let checked = adapt_report(candidate, "check", run_blood(candidate, ["check"])?)
     if !checked.body.ok {
         let file = if checked.body.errors.is_empty() { "package.blood" } else { checked.body.errors[0].path.clone() ?? "package.blood" }

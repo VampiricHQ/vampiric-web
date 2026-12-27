@@ -144,3 +144,27 @@ test "a rejected edit leaves the row intact and a valid title is stored verbatim
         }
     }
 }
+
+test "reader indexes page beyond the first hundred records" {
+    provide { TestDatabase, Journal(.{}) } {
+        let _ = sql.migrate(migrations())?
+        for i in 1..102 {
+            let title = "Post $i"
+            let body = "Body $i"
+            let _ = sql"INSERT INTO posts (title, body, published) VALUES ($title, $body, TRUE)".exec()?
+        }
+        let first_page = http.call(.Get, "/posts")
+        let first = std.bytes.to_str(first_page.body.as_bytes())?
+        assert !first.contains("Post 101")
+        assert first.contains("/posts?offset=100")
+        let second_page = http.call(.Get, "/posts?offset=100")
+        let second = std.bytes.to_str(second_page.body.as_bytes())?
+        assert second.contains("Post 101")
+        assert !second.contains("/posts?offset=200")
+        assert http.call(.Get, "/posts?offset=abc").status == 400
+        assert http.call(.Get, "/posts?offset=-5").status == 400
+        let pages_page = http.call(.Get, "/pages")
+        let pages_first = std.bytes.to_str(pages_page.body.as_bytes())?
+        assert !pages_first.contains("/pages?offset=100")
+    }
+}

@@ -29,8 +29,12 @@ priv fn start_journal(options: BootOptions, move assets: vamp_server.AssetBundle
     let logs = std.sync.Channel.new<vamp_web.Completion>(64)
     defer logs.release()
     scope {
-        let writer = fork { vamp_server.write_logs(logs) }
-        defer std.tasks.Task.join_ok(move writer)
+        // Bounded shutdown: cancel the writer's token and drop its handle
+        // instead of joining it. The writer polls the token between items,
+        // so shutdown never waits for it to drain the channel or for a
+        // completion whose stderr write already failed.
+        let writer = fork { vamp_server.write_logs_until(logs) }
+        defer std.tasks.Task.cancel(move writer)
         defer logs.close()
         provide { http.Ticker.None, http.WorkerLane.None, http.PipeLane.None,
                   vamp_web.Instrumentation.Recording(logs, trace_catalog(config)) } {

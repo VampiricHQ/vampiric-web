@@ -25,6 +25,38 @@ test "field plans refuse absent targets, unsafe defaults, duplicates and ambiguo
     }
 }
 
+test "field plans refuse a column already mapped by a handwritten row declaration" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        assert generate_component("scaffold", "Post", false).body.ok
+        let model = std.sys.Fs.read_text("/project/app/models/post.blood")?
+        std.sys.write_text("/project/app/models/post.blood", "$model\n@sql.Row(column: \"summary\") blurb: str,\n")?
+        assert !add_column(["Post", "summary:str=Pending"]).body.ok
+        assert std.sys.Fs.list("/project/db/migrate")?.len() == 1
+    }
+}
+
+test "an untouched field generation can be destroyed by field name" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        assert generate_component("scaffold", "Post", false).body.ok
+        assert add_column(["Post", "summary:str=Pending"]).body.ok
+        assert std.sys.Fs.exists("/project/db/migrate/002_add_summary_to_posts.blood")?
+        assert std.sys.Fs.exists("/project/.vamp/generators/field-post-summary.json")?
+        assert dispatch(["destroy", "field", "Post", "summary", "--dry-run", "--json"]).action is .Destroy(_)
+        assert exit_code(immediate(["destroy", "field", "Post"]).status) == 2
+        assert exit_code(immediate(["destroy", "model", "Post", "summary"]).status) == 2
+        let req = DestroyRequest { kind: "field", record: "Post", field: .Some("summary"), dry_run: true }
+        let batch = registered_batch("/project", "blog", req)?
+        let work = inverse_batch("/project", batch)?
+        apply_plan("/project", work)?
+        assert !std.sys.Fs.exists("/project/db/migrate/002_add_summary_to_posts.blood")?
+        assert !std.sys.Fs.exists("/project/.vamp/generators/field-post-summary.json")?
+        assert !std.sys.Fs.read_text("/project/db/migrations.blood")?.contains("add_summary_to_posts")
+        assert std.sys.Fs.exists("/project/db/migrate/001_create_posts.blood")?
+    }
+}
+
 test "field changes reuse the registered plural and publish only storage with an ordered edit guide" {
     provide { std.sys.MemFs } {
         component_root()?

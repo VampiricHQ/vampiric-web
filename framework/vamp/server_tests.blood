@@ -130,3 +130,17 @@ test "dev watches all supported asset sources and declarations, excluding finger
         assert env.env == .Some(["HOME=/home", "VAMP_ASSET_SOURCE=1"])
     }
 }
+
+test "child stdout written after readiness is forwarded to stderr" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Stdio.Capture } {
+        if std.sys.which("sh", .BinaryOnly) is .None { return }
+        let cmd = std.sys.command("sh")
+        cmd.args = ["-c", "echo child-log-after-ready; sleep 2"]
+        cmd.timeout_ns = 30_000_000_000
+        let child = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
+        defer child.abort()
+        forward_child_stdout(mut child, 5_000_000_000)?
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("child-log-after-ready")
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
