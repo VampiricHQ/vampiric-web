@@ -32,20 +32,16 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
     let options = try {
         boot_options(args)?
     } catch {
-        Usage {} => return report(2, "usage: journal db migrate --database PATH | server --database PATH [--port N] [--editor]")?,
+        Usage {} => return report(2, "usage: journal db create|status|migrate|prepare|seed --database PATH | server --database PATH [--port N] [--editor]")?,
     }
     provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        if options.action != .Serve { return dispatch_database(options)? }
         let pending = "database missing or stale, run journal db migrate --database PATH"
-        if options.action == .Serve && !std.sys.Fs.exists(options.database)? {
+        if !std.sys.Fs.exists(options.database)? {
             return report(1, pending)?
         }
         try {
             provide { sql.sqlite.Open(options.database, .{}) } {
-                if options.action == .Migrate {
-                    let applied = sql.migrate(migrations())?
-                    std.sys.Stdio.write_out_no_sigpipe("{\"applied\":$applied}\n")?
-                    return 0
-                }
                 if !schema_ready()? { return report(1, pending)? }
                 let css = std.sys.Fs.read_text("public/assets/vamp.css") ?? return report(1, "missing public/assets/vamp.css in journal directory")?
                 provide { std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.Random.Live } {
