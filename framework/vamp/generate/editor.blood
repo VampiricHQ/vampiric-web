@@ -7,14 +7,12 @@ priv fn form_key(field: FieldSpec) -> str {
 priv fn editor_source(app: str, spec: ResourceSpec) -> str {
     let blank: Vec<str> = []
     let edited: Vec<str> = []
-    let keys: Vec<str> = ["token"]
     let bindings = ""
     let plural = spec.names.plural
     for field in spec.fields {
         if field.initial is .Some(_) { continue }
         let index = blank.len()
         let name = field.name
-        keys.push(form_key(field))
         blank.push(if field.kind == .Boolean { "false" } else { "" })
         edited.push(if field.kind == .Text { "row.$name.clone()" } else { "\"$${row.$name}\"" })
         let invalid = "return ${plural}_form(id, values, local.token, \"$name\")"
@@ -53,7 +51,9 @@ priv fn __PLURAL___editor(req: http.Request, action: str, config: AppConfig) -> 
     if action != "__PLURAL___create" && action != "__PLURAL___update" { return http.Response.status(404) }
     let text = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? return http.Response.status(400)
     let pairs = http.parse_query_pairs(text) ?? return http.Response.status(400)
-    let fields = vamp_web.checked_fields(pairs, __KEYS__) ?? return http.Response.status(400)
+    let keys: Vec<str> = ["token"]
+    for key in move __RECORD__Input.form_fields() { keys.push(key) }
+    let fields = vamp_web.checked_fields(pairs, keys) ?? return http.Response.status(400)
     if fields[0] != local.token { return http.Response.status(403) }
     let values = fields.slice(1, fields.len())
     let input = __RECORD__Input {
@@ -70,7 +70,7 @@ __BINDINGS__    }
 "#
     source.replace("__PLURAL__", plural).replace("__NAME__", spec.names.singular)
         .replace("__RECORD__", spec.names.record).replace("__BLANK__", std.json.encode(blank).replace(",", ", "))
-        .replace("__EDITED__", std.text.join(edited, ", ")).replace("__KEYS__", std.json.encode(keys).replace(",", ", "))
+        .replace("__EDITED__", std.text.join(edited, ", "))
         .replace("__BINDINGS__", bindings)
         .replace("__ROW__", if edited.is_empty() { "_row" } else { "row" })
 }

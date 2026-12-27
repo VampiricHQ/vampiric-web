@@ -1,0 +1,24 @@
+namespace vamp_web
+
+@derive(FormFields)
+priv struct PostEntry { title: str, body: str }
+
+@derive(FormFields, Copy)
+priv struct PageEntry { rank: i64, listed: bool }
+
+@derive(FormFields, Copy)
+priv struct EmptyEntry {}
+
+test "derived names follow the declaration and match the explicit request allowlist" {
+    assert PostEntry.form_fields() == ["title", "body"]
+    assert PageEntry.form_fields() == ["rank", "listed"]
+    assert EmptyEntry.form_fields().is_empty()
+    let pairs = [("listed", "true"), ("rank", "3")]
+    assert checked_fields(pairs, PageEntry.form_fields())? == ["3", "true"]
+}
+
+test "invalid field shapes and duplicate wire names identify the declaration" {
+    assert (try check_form_field("rank", .Scalar { kind: .U64 }, [])) is .Err(_)
+    assert (try check_form_field("body", .Str, ["body"])) is .Err(_)
+    assert check_form_field("token", .Str, [])? == "field[token]"
+}
