@@ -61,3 +61,40 @@ Never commit the transaction directory. It can contain application source.
 
 Run `blood test --engine native vamp/generate/apply_tests.blood` for competing
 writers, rejected reruns and recovery after injected failures.
+
+## Build one component at a time
+
+Start in an empty app created by `vamp new`. Run each command with
+`--dry-run --json` first to review the affected paths. These steps add a
+private Post model, read-only routes and tests. The migration stays pending
+until you explicitly run `vamp db migrate`.
+
+```sh
+vamp generate migration CreatePosts title:str rank:i64=0 published:bool=false
+vamp db status
+vamp generate model Post
+vamp generate controller Post
+vamp generate view Post
+vamp generate route Post
+vamp generate helper Post
+vamp generate fixture Post
+vamp generate test Post
+vamp generate policy Post
+vamp check
+vamp lint
+vamp test
+vamp context Post --json
+```
+
+The model can read its field list from the migration receipt. Later commands
+use the model receipt. Explicit fields must match. A standalone model without
+a matching migration needs explicit fields. The route checks for the model,
+controller and view before writing either registration. The test requires the
+create-table migration. The helper and denial policy are optional. Generating
+a policy leaves the reader query untouched. Edit `visible_posts` in
+`app/models/post.blood` to specify your app's reader rule.
+
+The [component tests](components_tests.blood) cover registration conflicts,
+numbering and edited outputs. Run
+`blood test --engine native test/component_smoke_tests.blood` from the
+framework workspace to compile and exercise a fresh app.

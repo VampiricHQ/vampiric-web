@@ -75,6 +75,8 @@ These are future checks. Run framework tests from `framework/`. Build the CLI th
 
 ## G05 Generate individual components and registrations
 
+- [x] Verified all nine [component generators](../framework/vamp/generate/README.md) with [a disposable app](../framework/test/component_smoke_tests.blood), pending migration, independent check, lint, tests, scoped context, repeat runs and an edited view.
+
 **Requires** G04
 
 **Files** `framework/vamp/generate/components.blood`, `framework/vamp/generate/register.blood`, `framework/vamp/templates/components/`, `framework/vamp/generate/components_tests.blood`
