@@ -12,7 +12,7 @@ priv struct CommandInfo {
 }
 
 @derive(Copy)
-priv enum Handler { Plugin, DocsServer, Version, Help, Commands, Docs, Tool, Generate, Server, Database, Inspect, New, Destroy, Expand, Runner, Jobs, Mail, Assets }
+priv enum Handler { Plugin, DocsServer, Version, Help, Commands, Docs, Tool, Generate, Server, Database, Inspect, New, Destroy, Expand, Runner, Jobs, Mail, Assets, Credentials }
 
 priv struct Command {
     info: CommandInfo
@@ -41,6 +41,7 @@ priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
     for command in move tool_commands() { entries.push(command) }
     for command in move server_commands() { entries.push(command) }
     for command in move asset_commands() { entries.push(command) }
+    for command in move credential_commands() { entries.push(command) }
     for command in move database_commands() { entries.push(command) }
     for command in move runner_commands() { entries.push(command) }
     for command in move job_commands() { entries.push(command) }
@@ -107,7 +108,7 @@ priv struct HelpArgs {
 @derive(cli.Command, Copy)
 priv struct NoArgs {}
 
-priv enum Action { Plugin(PluginRequest), DocsServer, Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), Server(ServerRequest), Database(DatabaseRequest), Inspect(InspectRequest), New(NewRequest), Destroy(DestroyRequest), Expand(ExpandRequest), Runner(RunnerRequest), Jobs(JobRequest), Mail(MailRequest), Assets(str) }
+priv enum Action { Plugin(PluginRequest), DocsServer, Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), Server(ServerRequest), Database(DatabaseRequest), Inspect(InspectRequest), New(NewRequest), Destroy(DestroyRequest), Expand(ExpandRequest), Runner(RunnerRequest), Jobs(JobRequest), Mail(MailRequest), Assets(str), Credentials(str) }
 priv struct Invocation { json: bool, action: Action }
 
 priv fn help_topic(entries: Vec<Command>, topic: Vec<str>) -> Reply {
@@ -142,6 +143,13 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
     try {
         match command.handler {
             .Generate => parse_generation(name, args),
+            .Credentials => {
+                if !args.is_empty() {
+                    return .Print(usage_error(name, code: "VAMP_INVALID_ARGUMENT",
+                        message: "Credential commands take no values or options.", next: "vamp help $name"))
+                }
+                .Credentials(name.clone())
+            },
             .Server => parse_server(name, cli.parse<ServerOptions>(args)?),
             .Database => if name == "cache clear" {
                 let opts = cli.parse<CacheOptions>(args)?
@@ -273,12 +281,21 @@ priv fn dispatch_with(entries: Vec<Command>, argv: Vec<str>) -> Invocation {
         }
     }
     if words.is_empty() { words.push("help") }
+    if words[0] == "credentials" && words.len() >= 3 &&
+        !(words.len() == 3 && words[2] == "--help" && (words[1] == "check" || words[1] == "edit")) {
+        return Invocation { json, action: .Print(usage_error("credentials", code: "VAMP_INVALID_ARGUMENT",
+            message: "Credential commands take no values or options.", next: "vamp help credentials check")) }
+    }
     if words[0] == "--version" { words[0] = "version" }
     if words[0] == "--help" { words[0] = "help" }
     if words[words.len() - 1] == "--help" {
         let help: Vec<str> = ["help"]
         for i in 0..(words.len() - 1) { help.push(words[i].clone()) }
         words = help
+    }
+    if json && words == ["credentials", "edit"] {
+        return Invocation { json, action: .Print(usage_error("credentials edit", code: "VAMP_INVALID_ARGUMENT",
+            message: "The credential editor requires an interactive terminal.", next: "vamp credentials check --json")) }
     }
     if json && words == ["docs", "serve"] {
         return Invocation { json, action: .Print(usage_error("docs serve", code: "VAMP_INVALID_ARGUMENT", message: "MCP uses its own stdio framing.", next: "vamp docs serve")) }
