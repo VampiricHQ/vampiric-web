@@ -1,0 +1,49 @@
+namespace vamp_test
+
+@timeout(ms: 3_600_000)
+test "private storage, two kinds of private content and disk purge work in a generated app" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "storage-smoke")?
+        let root = temp.join("notes")?
+        let web = std.sys.Fs.resolve("web")?
+        let created = app_invoke(bin, temp.path(), ["new", "notes", "--local", web.clone(), "--json"])?
+        std.r#test.assert_eq(created.stdout, created.status, .Code(0))
+        let steps: Vec<Vec<str>> = [
+            ["generate", "scaffold", "Post", "title:str"],
+            ["generate", "storage", "--dry-run", "--json"], ["generate", "storage"],
+            ["generate", "mailbox", "Replies", "--dry-run", "--json"], ["generate", "mailbox", "Replies"],
+            ["generate", "rich_text", "Post", "body", "--dry-run", "--json"], ["generate", "rich_text", "Post", "body"],
+            ["db", "migrate"], ["check"], ["lint", "--json"], ["test"],
+        ]
+        for args in steps {
+            let result = app_invoke(bin, root, args)?
+            std.r#test.assert_eq("${result.stdout} ${result.stderr}", result.status, .Code(0))
+            if args[0] == "lint" { std.r#test.assert_eq(result.stdout, result.stdout.contains("\"count\":0"), true) }
+        }
+        let registry = std.sys.Fs.read_text("$root/db/migrations.blood")?
+        for migration in ["create_vamp_jobs", "create_vamp_storage", "create_vamp_inbound", "create_vamp_rich_text"] {
+            assert registry.count(migration) == 1
+        }
+        let key = std.text.repeat("b", 48)
+        std.sys.Fs.create_dir_mode("$root/storage", 448)?
+        std.sys.write_text("$root/storage/$key", "private")?
+        let path = "$root/tmp/development.sqlite3"
+        provide { sql.sqlite.Open(path, .{}) } {
+            let _ = sql"INSERT INTO vamp_blobs(id, storage_key, filename, content_type, byte_size, created_at, state)
+                VALUES (77, $key, 'private.txt', 'text/plain', 7, 100, 'deleting')".exec()?
+            let payload = "{\"record_id\":77}"
+            let _ = sql"INSERT INTO vamp_jobs(kind, version, payload, queue, scheduled_at, due_at)
+                VALUES ('PurgeBlob', 1, $payload, 'default', 0, 0)".exec()?
+        }
+        let worker = app_invoke(bin, root, ["jobs", "work", "--once", "--json"])?
+        std.r#test.assert_eq(worker.stdout, worker.status, .Code(0))
+        assert !std.sys.Fs.exists("$root/storage/$key")?
+        provide { sql.sqlite.Open(path, .{}) } {
+            assert sql"SELECT COUNT(*) FROM vamp_blobs".scalar<i64>()? == 0
+            assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE state = 'done'".scalar<i64>()? == 1
+        }
+    }
+}
