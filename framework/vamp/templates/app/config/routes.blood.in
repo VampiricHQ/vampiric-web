@@ -32,6 +32,31 @@ priv struct RouteTable {
     streams: Vec<vamp_server.PublicStream> = []
 }
 
+/// A separate, local-only registry. These entries never become public HTTP routes.
+priv struct ChannelRegistration {
+    name: str
+    path: str
+    allows: fn(u64, vamp_web.Access) -> bool
+}
+
+priv fn registered_channels() -> Vec<ChannelRegistration> {
+    let channels: Vec<ChannelRegistration> = []
+    // vamp:begin channels
+    // vamp:end channels
+    channels
+}
+
+/// Existing subscriptions must remain authorized when another topic sends a frame.
+priv fn channel_access(name: str, owner: u64, op: vamp_web.Access) -> bool {
+    for item in registered_channels() {
+        if item.name == name {
+            let permits = item.allows
+            return permits(owner, op)
+        }
+    }
+    false
+}
+
 priv struct ReaderStream {
     resource: str,
     topic: str,
