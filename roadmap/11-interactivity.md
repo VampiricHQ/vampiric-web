@@ -157,6 +157,8 @@ On December 27 the [portable client](../framework/client/README.md) shared Journ
 
 ## H09 Attach typed Blood behaviors to existing markup
 
+**In progress** · The [typed lifecycle](../framework/client/BEHAVIORS.md) checks target keys and kinds, action signatures and mount identity. Eight native tests cover two roots, timer replacement and cleanup. Three cases also run in the VM. Production wiring to these lifecycle effects and real browser tests with replaced roots remain open.
+
 **Requires** H05 H04
 
 **Files** `framework/client/{behavior,behavior_tests}.blood`, `framework/journal/app/behaviors/title_feedback.blood`, `framework/journal/app/views/posts.blood`, `framework/test/browser/behavior_tests.blood`.

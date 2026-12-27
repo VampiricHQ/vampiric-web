@@ -1,0 +1,206 @@
+namespace vamp_client
+
+@derive(Copy, Eq)
+priv enum TargetKind { Input, Output, Button }
+
+@derive(Copy, Eq)
+priv enum BehaviorEvent { Input, Click }
+
+@derive(Copy, Eq)
+priv enum BehaviorAction { TitleFeedback, Clear }
+
+@derive(Eq)
+priv struct LocalTarget {
+    key: str
+    kind: TargetKind
+}
+
+@derive(Eq)
+priv struct Behavior {
+    name: str
+    source: str
+    output: str
+    event: BehaviorEvent
+    action: BehaviorAction
+    delay_ms: u32
+}
+
+priv fn title_feedback(delay_ms: u32 = 80) -> Behavior {
+    Behavior {
+        name: "title_feedback", source: "title", output: "feedback",
+        event: .Input, action: .TitleFeedback, delay_ms,
+    }
+}
+
+@derive(Copy, Eq, Show)
+priv enum BehaviorProblem {
+    InvalidKey, DuplicateBehavior, DuplicateTarget, MissingTarget, UnexpectedTarget, WrongTargetKind,
+    IncompatibleAction, InvalidRoot, Conflict, Exhausted, Listen,
+}
+
+@derive(Eq, Show)
+priv struct BehaviorIssue { problem: BehaviorProblem, key: str, view: str }
+
+@derive(Copy, Eq)
+priv struct Listener { root: u64, mount: u64 }
+
+@derive(Copy, Eq)
+priv struct Timer { listener: Listener, revision: u64 }
+
+priv service BehaviorDom {
+    fn listen(listener: Listener, spec: Behavior) -> bool
+    fn unlisten(listener: Listener)
+    fn value(listener: Listener, key: str) -> Option<str>
+    fn text(listener: Listener, key: str, hint: str) -> bool
+}
+
+priv service BehaviorClock {
+    fn schedule(timer: Timer, delay_ms: u32) -> bool
+    fn cancel(timer: Timer)
+}
+
+priv struct Mount {
+    listener: Listener
+    spec: Behavior
+    revision: u64 = 0
+    pending: Option<Timer> = .None
+}
+
+priv struct Behaviors {
+    mounts: Vec<Mount> = []
+    serial: u64 = 0
+}
+
+priv fn behavior_issue(problem: BehaviorProblem, key: str, view: str) -> BehaviorIssue {
+    BehaviorIssue { problem, key: key.clone(), view: view.clone() }
+}
+
+priv fn valid_behavior_key(key: str) -> bool {
+    if key.is_empty() { return false }
+    for i in 0..key.len() {
+        let c = key.byte(i)
+        if c >= 'a' && c <= 'z' { continue }
+        if i == 0 || (c != '_' && !std.text.is_ascii_digit(c)) { return false }
+    }
+    true
+}
+
+priv fn required_target(targets: [LocalTarget], key: str, kind: TargetKind, view: str) fails { BehaviorIssue } {
+    for target in targets {
+        if target.key != key { continue }
+        if target.kind != kind { fail behavior_issue(.WrongTargetKind, key, view) }
+        return
+    }
+    fail behavior_issue(.MissingTarget, key, view)
+}
+
+/// Check one root's binding metadata before requesting any host resources.
+priv fn check_behaviors(specs: [Behavior], targets: [LocalTarget], view: str) fails { BehaviorIssue } {
+    let keys: Vec<str> = []
+    for target in targets {
+        if !valid_behavior_key(target.key) { fail behavior_issue(.InvalidKey, target.key, view) }
+        if keys.contains(target.key) { fail behavior_issue(.DuplicateTarget, target.key, view) }
+        keys.push(target.key.clone())
+    }
+    let names: Vec<str> = []
+    for spec in specs {
+        if !valid_behavior_key(spec.name) { fail behavior_issue(.InvalidKey, spec.name, view) }
+        if !valid_behavior_key(spec.source) { fail behavior_issue(.InvalidKey, spec.source, view) }
+        if !valid_behavior_key(spec.output) { fail behavior_issue(.InvalidKey, spec.output, view) }
+        if names.contains(spec.name) { fail behavior_issue(.DuplicateBehavior, spec.name, view) }
+        names.push(spec.name.clone())
+        if spec.source == spec.output { fail behavior_issue(.DuplicateTarget, spec.source, view) }
+        let (event, source): (BehaviorEvent, TargetKind) = match spec.action {
+            .TitleFeedback => (.Input, .Input),
+            .Clear => (.Click, .Button),
+        }
+        if spec.event != event { fail behavior_issue(.IncompatibleAction, spec.name, view) }
+        required_target(targets, spec.source, source, view)?
+        required_target(targets, spec.output, .Output, view)?
+    }
+    for target in targets {
+        for spec in specs {
+            if target.key == spec.source || target.key == spec.output { break }
+        } else { fail behavior_issue(.UnexpectedTarget, target.key, view) }
+    }
+}
+
+/// Unsupported or malformed input leaves the ordinary server validation in charge.
+priv fn title_hint(data: [u8]) -> str {
+    if title_decision(data) == 1 { "Enter a title." } else { "" }
+}
+
+/// Use the identity of a mounted element, never its HTML id, as the root.
+priv fn connect_behavior(mut page: Behaviors, root: u64, spec: Behavior, targets: [LocalTarget], view: str)
+    -> Listener needs { BehaviorDom } fails { BehaviorIssue } {
+    if root == 0 { fail behavior_issue(.InvalidRoot, spec.name, view) }
+    check_behaviors([spec.clone()], targets, view)?
+    for item in page.mounts {
+        if item.listener.root != root { continue }
+        if item.spec != spec { fail behavior_issue(.Conflict, spec.name, view) }
+        return item.listener
+    }
+    if page.serial == std.u64.MAX { fail behavior_issue(.Exhausted, spec.name, view) }
+    page.serial += 1
+    let listener = Listener { root, mount: page.serial }
+    if !BehaviorDom.listen(listener, spec) { fail behavior_issue(.Listen, spec.name, view) }
+    page.mounts.push(Mount { listener, spec: spec.clone() })
+    listener
+}
+
+priv fn mounted_behavior(page: Behaviors, listener: Listener) -> Option<u64> {
+    for index in 0..page.mounts.len() {
+        if page.mounts[index].listener == listener { return .Some(index) }
+    }
+    .None
+}
+
+priv fn cancel_pending_input(mut item: Mount) needs { BehaviorClock } {
+    if item.pending is .Some(timer) {
+        item.pending = .None
+        BehaviorClock.cancel(timer)
+    }
+}
+
+/// Schedule one trailing update. The timer carries no title or DOM references.
+priv fn behavior_input(mut page: Behaviors, listener: Listener, event: BehaviorEvent = .Input)
+    -> Option<Timer> needs { BehaviorClock } {
+    let i = mounted_behavior(page, listener) ?? return .None
+    if page.mounts[i].spec.event != event { return .None }
+    cancel_pending_input(mut page.mounts[i])
+    if page.mounts[i].revision == std.u64.MAX { return .None }
+    page.mounts[i].revision += 1
+    let timer = Timer { listener, revision: page.mounts[i].revision }
+    if !BehaviorClock.schedule(timer, page.mounts[i].spec.delay_ms) { return .None }
+    page.mounts[i].pending = .Some(timer)
+    .Some(timer)
+}
+
+/// Consume the token before reading the current value. Stale callbacks do no I/O.
+priv fn fire_behavior(mut page: Behaviors, timer: Timer) -> bool needs { BehaviorDom } {
+    let i = mounted_behavior(page, timer.listener) ?? return false
+    if page.mounts[i].pending != .Some(timer) { return false }
+    page.mounts[i].pending = .None
+    let spec = page.mounts[i].spec
+    let message = match spec.action {
+        .TitleFeedback => title_hint(BehaviorDom.value(timer.listener, spec.source) ?? return false),
+        .Clear => "",
+    }
+    BehaviorDom.text(timer.listener, spec.output, message)
+}
+
+priv fn disconnect_behavior(mut page: Behaviors, listener: Listener) -> bool needs { BehaviorDom, BehaviorClock } {
+    let i = mounted_behavior(page, listener) ?? return false
+    let removed = page.mounts.remove(i) ?? return false
+    cancel_pending_input(mut removed)
+    BehaviorDom.unlisten(listener)
+    true
+}
+
+priv fn dispose_behaviors(mut page: Behaviors) needs { BehaviorDom, BehaviorClock } {
+    while !page.mounts.is_empty() {
+        let item = page.mounts.pop() ?? break
+        cancel_pending_input(mut item)
+        BehaviorDom.unlisten(item.listener)
+    }
+}

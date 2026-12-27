@@ -1,0 +1,91 @@
+namespace vamp_client
+
+priv const POSTS_VIEW: str = "app/views/posts.blood:38"
+
+priv fn title_targets() -> Vec<LocalTarget> {
+    [LocalTarget { key: "title", kind: .Input }, LocalTarget { key: "feedback", kind: .Output }]
+}
+
+priv fn rejected(specs: Vec<Behavior>, targets: Vec<LocalTarget>, problem: BehaviorProblem, key: str) -> bool {
+    let result = try check_behaviors(specs, targets, POSTS_VIEW)
+    result is .Err(issue) && issue.problem == problem && issue.view == POSTS_VIEW && issue.key == key
+}
+
+test "check a local declaration table and identify the exact view and target on errors" {
+    let hint = title_feedback()
+    assert hint.name == "title_feedback" && hint.source == "title" && hint.output == "feedback"
+    assert hint.event == .Input && hint.action == .TitleFeedback && hint.delay_ms == 80
+    check_behaviors([hint.clone()], title_targets(), POSTS_VIEW)?
+    assert rejected([hint.clone(), hint.clone()], title_targets(), .DuplicateBehavior, "title_feedback")
+    assert rejected([hint.clone()], [LocalTarget { key: "title", kind: .Input }], .MissingTarget, "feedback")
+    let wrong = title_targets()
+    wrong[0].kind = .Button
+    assert rejected([hint.clone()], wrong, .WrongTargetKind, "title")
+    let duplicate = title_targets()
+    duplicate.push(LocalTarget { key: "feedback", kind: .Input })
+    assert rejected([hint.clone()], duplicate, .DuplicateTarget, "feedback")
+    let extra = title_targets()
+    extra.push(LocalTarget { key: "other", kind: .Input })
+    assert rejected([hint.clone()], extra, .UnexpectedTarget, "other")
+    let click = hint.clone()
+    click.event = .Click
+    assert rejected([click], title_targets(), .IncompatibleAction, "title_feedback")
+    let substituted = hint.clone()
+    substituted.source = "#other form"
+    assert rejected([substituted], title_targets(), .InvalidKey, "#other form")
+    let bad = hint.clone()
+    bad.output = "title"
+    assert rejected([bad], title_targets(), .DuplicateTarget, "title")
+}
+
+test "the feedback text uses the versioned UTF-8 rule and stays silent outside that contract" {
+    assert title_hint(" \n ") == "Enter a title."
+    assert title_hint("café") == ""
+    assert title_hint(std.text.repeat(" ", 1024)) == "Enter a title."
+    assert title_hint(std.text.repeat(" ", 1025)) == ""
+    assert title_hint([0xff]) == ""
+}
+
+// A deterministic adapter for the VM. The native tests record exact
+// callbacks and advance a simulated clock with shared host state.
+priv layer LocalDom: BehaviorDom {
+    fn listen(listener: Listener, spec: Behavior) -> bool {
+        listener.root > 0 && spec.name == "title_feedback"
+    }
+    fn unlisten(_listener: Listener) {}
+    fn value(listener: Listener, key: str) -> Option<str> {
+        if key != "title" { return .None }
+        if listener.root == 1 { .Some(" ") } else { .Some("café") }
+    }
+    fn text(listener: Listener, key: str, hint: str) -> bool {
+        if key != "feedback" { return false }
+        if listener.root == 1 { hint == "Enter a title." } else { hint == "" }
+    }
+}
+
+priv layer LocalClock: BehaviorClock {
+    fn schedule(timer: Timer, delay_ms: u32) -> bool {
+        timer.revision > 0 && delay_ms == 80
+    }
+    fn cancel(_timer: Timer) {}
+}
+
+test "isolated mounted forms ignore stale input callbacks and retain only their current timer" {
+    provide { LocalDom, LocalClock } {
+        let page = Behaviors {}
+        let first = connect_behavior(mut page, 1, title_feedback(), title_targets(), POSTS_VIEW)?
+        let second = connect_behavior(mut page, 2, title_feedback(), title_targets(), POSTS_VIEW)?
+        let old = behavior_input(mut page, first) ?? fail std.NotFound {}
+        let current = behavior_input(mut page, first) ?? fail std.NotFound {}
+        let other = behavior_input(mut page, second) ?? fail std.NotFound {}
+        assert !fire_behavior(mut page, old) && fire_behavior(mut page, other) && fire_behavior(mut page, current)
+        assert !fire_behavior(mut page, current)
+        let stale = behavior_input(mut page, first) ?? fail std.NotFound {}
+        assert disconnect_behavior(mut page, first)
+        let next = connect_behavior(mut page, 1, title_feedback(), title_targets(), POSTS_VIEW)?
+        assert first != next && !fire_behavior(mut page, stale)
+        let final = behavior_input(mut page, next) ?? fail std.NotFound {}
+        dispose_behaviors(mut page)
+        assert !fire_behavior(mut page, final) && !disconnect_behavior(mut page, second)
+    }
+}

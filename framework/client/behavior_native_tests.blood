@@ -1,0 +1,175 @@
+namespace vamp_client
+
+priv struct Trace {
+    connected: Vec<Listener> = []
+    removed: Vec<Listener> = []
+    scheduled: Vec<Timer> = []
+    cancelled: Vec<Timer> = []
+    delays: Vec<u32> = []
+    reads: Vec<u64> = []
+    writes: Vec<(u64, str)> = []
+    first: str = " "
+    now_ms: u64 = 0
+    alarms: Vec<(u64, Timer)> = []
+}
+
+priv fn Trace.tick(mut log: Trace, ms: u64) -> Option<Timer> {
+    log.now_ms += ms
+    for i in 0..log.alarms.len() {
+        if log.alarms[i].0 > log.now_ms { continue }
+        let alarm = log.alarms.remove(i) ?? return .None
+        return .Some(alarm.1)
+    }
+    .None
+}
+
+priv layer TestDom(trace: view std.sync.Mutex<Trace>): BehaviorDom {
+    fn listen(listener: Listener, spec: Behavior) -> bool {
+        if listener.root == 7 || spec.name.is_empty() { return false }
+        trace.with { mut log => log.connected.push(listener) }
+        true
+    }
+    fn unlisten(listener: Listener) { trace.with { mut log => log.removed.push(listener) } }
+    fn value(listener: Listener, key: str) -> Option<str> {
+        if key != "title" { return .None }
+        trace.with { mut log =>
+            log.reads.push(listener.root)
+            if listener.root == 1 { .Some(log.first.clone()) } else { .Some("été") }
+        }
+    }
+    fn text(listener: Listener, key: str, hint: str) -> bool {
+        if key != "feedback" { return false }
+        trace.with { mut log => log.writes.push((listener.root, hint.clone())) }
+        true
+    }
+}
+
+priv layer TestClock(trace: view std.sync.Mutex<Trace>): BehaviorClock {
+    fn schedule(timer: Timer, delay_ms: u32) -> bool {
+        if timer.listener.root == 8 { return false }
+        trace.with { mut log =>
+            log.scheduled.push(timer)
+            log.delays.push(delay_ms)
+            log.alarms.push((log.now_ms + delay_ms.to_u64(), timer))
+        }
+        true
+    }
+    fn cancel(timer: Timer) {
+        trace.with { mut log =>
+            log.cancelled.push(timer)
+            log.alarms.retain(|entry| entry.1 != timer)
+        }
+    }
+}
+
+test "two forms reuse local names and only dispatch the most recent input on each" {
+    let trace = std.sync.Mutex.new(Trace {})
+    defer { let _ = std.sync.Mutex.into_inner(move trace) }
+    provide { TestDom(trace), TestClock(trace) } {
+        let page = Behaviors {}
+        let first = connect_behavior(mut page, 1, title_feedback(25), title_targets(), POSTS_VIEW)?
+        let same = connect_behavior(mut page, 1, title_feedback(25), title_targets(), POSTS_VIEW)?
+        assert same == first
+        let second = connect_behavior(mut page, 2, title_feedback(45), title_targets(), POSTS_VIEW)?
+        assert behavior_input(mut page, second, .Click) is .None
+        let old = behavior_input(mut page, first) ?? fail std.NotFound {}
+        let fresh = behavior_input(mut page, first) ?? fail std.NotFound {}
+        let other = behavior_input(mut page, second) ?? fail std.NotFound {}
+        assert !fire_behavior(mut page, old)
+        assert trace.with { mut log => log.reads.is_empty() && log.writes.is_empty() }
+        assert fire_behavior(mut page, other) && fire_behavior(mut page, fresh)
+        assert !fire_behavior(mut page, fresh)
+        assert disconnect_behavior(mut page, first)
+        assert !disconnect_behavior(mut page, first)
+        dispose_behaviors(mut page)
+        dispose_behaviors(mut page)
+        assert trace.with { mut log =>
+            log.connected == [first, second] && log.removed == [first, second] &&
+            log.scheduled == [old, fresh, other] && log.cancelled == [old] &&
+            log.delays == [25u32, 25, 45] && log.reads == [2u64, 1] &&
+            log.writes == [(2u64, ""), (1u64, "Enter a title.")]
+        }
+    }
+}
+
+test "an old timer cannot update a remounted root with the same key or input revision" {
+    let trace = std.sync.Mutex.new(Trace {})
+    defer { let _ = std.sync.Mutex.into_inner(move trace) }
+    provide { TestDom(trace), TestClock(trace) } {
+        let page = Behaviors {}
+        let before = connect_behavior(mut page, 1, title_feedback(), title_targets(), POSTS_VIEW)?
+        let stale = behavior_input(mut page, before) ?? fail std.NotFound {}
+        assert disconnect_behavior(mut page, before)
+        let after = connect_behavior(mut page, 1, title_feedback(), title_targets(), POSTS_VIEW)?
+        let current = behavior_input(mut page, after) ?? fail std.NotFound {}
+        assert before != after && stale != current
+        assert !disconnect_behavior(mut page, before)
+        assert behavior_input(mut page, before) is .None && !fire_behavior(mut page, stale)
+        trace.with { mut log => log.first = "Café" }
+        assert fire_behavior(mut page, current)
+        let abandoned = behavior_input(mut page, after) ?? fail std.NotFound {}
+        dispose_behaviors(mut page)
+        assert !fire_behavior(mut page, abandoned) && behavior_input(mut page, after) is .None
+        assert trace.with { mut log =>
+            log.removed == [before, after] && log.cancelled == [stale, abandoned] &&
+            log.writes == [(1u64, "")]
+        }
+    }
+}
+
+test "the delay restarts on input and the latest title is read only when due" {
+    let trace = std.sync.Mutex.new(Trace {})
+    defer { let _ = std.sync.Mutex.into_inner(move trace) }
+    provide { TestDom(trace), TestClock(trace) } {
+        let page = Behaviors {}
+        let form = connect_behavior(mut page, 1, title_feedback(), title_targets(), POSTS_VIEW)?
+        let conflict = try connect_behavior(mut page, 1, title_feedback(1), title_targets(), POSTS_VIEW)
+        assert conflict is .Err(issue) && issue.problem == .Conflict
+        let _ = behavior_input(mut page, form) ?? fail std.NotFound {}
+        assert trace.with { mut log => log.tick(79) } is .None
+        let last = behavior_input(mut page, form) ?? fail std.NotFound {}
+        assert trace.with { mut log => log.tick(1) } is .None
+        trace.with { mut log => log.first = "été" }
+        assert trace.with { mut log => log.tick(78) is .None && log.reads.is_empty() }
+        let due = trace.with { mut log => log.tick(1) } ?? fail std.NotFound {}
+        assert due == last && fire_behavior(mut page, due)
+        assert trace.with { mut log => log.alarms.is_empty() && log.writes == [(1u64, "")] }
+        dispose_behaviors(mut page)
+    }
+}
+
+test "a typed button action never treats the local button as a text input" {
+    let trace = std.sync.Mutex.new(Trace {})
+    defer { let _ = std.sync.Mutex.into_inner(move trace) }
+    provide { TestDom(trace), TestClock(trace) } {
+        let page = Behaviors {}
+        let clear = Behavior { name: "clear_feedback", source: "dismiss", output: "feedback",
+            event: .Click, action: .Clear, delay_ms: 0 }
+        let targets = [LocalTarget { key: "dismiss", kind: .Button }, LocalTarget { key: "feedback", kind: .Output }]
+        let button = connect_behavior(mut page, 2, clear, targets, POSTS_VIEW)?
+        assert behavior_input(mut page, button) is .None
+        let pending = behavior_input(mut page, button, .Click) ?? fail std.NotFound {}
+        assert fire_behavior(mut page, pending)
+        let unavailable = connect_behavior(mut page, 8, title_feedback(), title_targets(), POSTS_VIEW)?
+        assert behavior_input(mut page, unavailable) is .None
+        dispose_behaviors(mut page)
+        assert trace.with { mut log =>
+            log.reads.is_empty() && log.writes == [(2u64, "")] &&
+            log.cancelled.is_empty() && log.removed.len() == 2
+        }
+    }
+}
+
+test "invalid bindings and failed listener installation acquire no resources" {
+    let trace = std.sync.Mutex.new(Trace {})
+    defer { let _ = std.sync.Mutex.into_inner(move trace) }
+    provide { TestDom(trace), TestClock(trace) } {
+        let page = Behaviors {}
+        assert (try connect_behavior(mut page, 0, title_feedback(), title_targets(), POSTS_VIEW)) is .Err(_)
+        assert (try connect_behavior(mut page, 1, title_feedback(), [], POSTS_VIEW)) is .Err(_)
+        assert (try connect_behavior(mut page, 7, title_feedback(), title_targets(), POSTS_VIEW)) is .Err(problem) &&
+            problem.problem == .Listen && problem.view == POSTS_VIEW
+        dispose_behaviors(mut page)
+        assert trace.with { mut log => log.connected.is_empty() && log.removed.is_empty() && log.scheduled.is_empty() }
+    }
+}
