@@ -148,10 +148,7 @@ test "vamp serves the journal through its app command and rebuilds only after a 
         build_example("vamp.main", cli, "cli-server")?
         exercise_dev(cli)?
         let path = temp.join("cli journal.db")?
-        let journal = temp.join("journal")?
-        build_example("journal.main", journal, "cli-journal")?
-        let migrate = journal_command(journal, ["db", "migrate", "--database", path.clone()])
-        assert std.sys.Process.run_status(migrate)?.status == .Code(0)
+        exercise_database(cli, path)?
         let editor = launch(cli, path, true)?
         defer editor.abort()
         let port = ready_port(mut editor, 140_000_000_000)?
@@ -229,4 +226,29 @@ priv fn exercise_dev(executable: str)
     std.sys.write_text(source, dev_fixture(1237))?
     wait_for_diagnostic(mut child, "Rebuilding")?
     stop(mut child)?
+}
+
+priv fn exercise_database(cli: str, path: str)
+    needs { std.sys.Process, std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let actions = ["status", "create", "prepare", "prepare", "migrate", "seed", "seed", "status"]
+    for i in 0..actions.len() {
+        let verb = actions[i]
+        let cmd = journal_command(cli, ["db", verb.clone(), "--database", path.clone(), "--environment", "test", "--json"])
+        cmd.timeout_ns = 150_000_000_000
+        let result = std.sys.Process.run_status(cmd)?
+        assert result.status == .Code(0)
+        assert result.stdout.lines().len() == 1
+        if verb != "status" { assert result.stderr.contains("test") && result.stderr.contains(path) }
+        let response = std.json.decode<CliResponse>(result.stdout)?
+        assert response.ok && response.command == "db $verb"
+        assert response.data.get("environment")? == .Str("test")
+        let report = response.data.get("database")?
+        if i == 0 {
+            assert !std.sys.Fs.exists(path)? && result.stdout.contains("pending")
+        } else {
+            assert std.sys.Fs.exists(path)?
+        }
+        if i == 3 { assert std.json.encode(report.get("applied")?) == "0" }
+        if i == actions.len() - 1 { assert !result.stdout.contains("pending") && result.stdout.contains("create_posts") }
+    }
 }

@@ -1,0 +1,87 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct DatabaseOptions {
+    @cli.Command(default: "development")
+    environment: str
+    database: Option<str>
+}
+
+priv struct DatabaseRequest { name: str, options: DatabaseOptions }
+
+priv fn database_commands() -> Vec<Command> {
+    let entries: Vec<Command> = []
+    for verb in ["create", "status", "migrate", "prepare", "seed"] {
+        let description = match verb {
+            "create" => "Create a database if absent.",
+            "status" => "List applied and pending migrations.",
+            "migrate" => "Apply pending migrations.",
+            "prepare" => "Create the database and apply pending migrations.",
+            _ => "Insert fictional sample data.",
+        }
+        let info = CommandInfo {
+            path: "db $verb", usage: "vamp db $verb [--environment NAME] [--database PATH]",
+            description, arguments: ["[--environment development|test]", "[--database PATH]"],
+            requires_app: true, mutating: verb != "status", examples: ["vamp db $verb --environment test"],
+        }
+        entries.push(Command { info, handler: .Database })
+    }
+    entries
+}
+
+priv fn parse_database(name: str, move options: DatabaseOptions) -> Action {
+    if options.environment != "development" && options.environment != "test" {
+        return .Print(usage_error(name, code: "VAMP_ENVIRONMENT", message: "Choose development or test.", next: "vamp help $name"))
+    }
+    .Database(DatabaseRequest { name: name.clone(), options })
+}
+
+priv fn database_target(app: Project, options: DatabaseOptions) -> str fails { Diagnostic } {
+    let other = if options.environment == "development" { "test" } else { "development" }
+    let path = database_path(app, options.database, options.environment)?
+    if path == database_path(app, .None, other)? {
+        fail Diagnostic { code: "VAMP_DATABASE_ENVIRONMENT", message: "The $other database is reserved for --environment $other." }
+    }
+    path
+}
+
+priv fn database_reply(name: str, environment: str, path: str, child: ChildReport) -> Reply {
+    let invalid = Diagnostic { code: "VAMP_DATABASE_REPORT", message: "The app returned an invalid database report." }
+    let report = std.json.decode<vamp_web.DatabaseReport>(child.stdout) ?? return failure(name, invalid)
+    if !report.error.is_empty() {
+        return failure(name, Diagnostic { code: "VAMP_DATABASE", message: report.error.clone() })
+    }
+    let value = std.json.decode<std.json.Value>(child.stdout) ?? return failure(name, invalid)
+    if child.status != 0 || (try value.get("applied")) is .Err(_) { return failure(name, invalid) }
+    let summary = if !report.exists { "No database" } else if name == "db seed" { "Seeded" } else { "Applied ${report.applied}" }
+    success(name, Data {
+        environment: environment.clone(), database_path: path.clone(), summary: "$environment  $path  $summary",
+        database: .Some(report.clone()),
+    })
+}
+
+priv fn execute_database(request: DatabaseRequest) -> Reply needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, ToolRunner } {
+    let name = request.name
+    try {
+        let app = locate_project(std.sys.Fs.resolve(".")?)?
+        let path = database_target(app, request.options)?
+        if std.sys.Fs.resolve(path)? != path {
+            fail Diagnostic { code: "VAMP_DATABASE_PATH", message: "Use a direct database path without symbolic links." }
+        }
+        let build = build_app(app)?
+        if !build.body.ok {
+            build.body.command = name.clone()
+            return build
+        }
+        let environment = request.options.environment
+        if name != "db status" {
+            std.sys.Stdio.write_err_bytes_no_sigpipe("$name  $environment  $path\n")?
+        }
+        let args: Vec<str> = ["db", name.split(" ")[1].clone(), "--database", path.clone()]
+        let cmd = tool_command(app.root, "${app.root}/${build.body.data.binary}", move args)
+        database_reply(name, environment, path, ToolRunner.run(cmd)?)
+    } catch {
+        std.sys.IoError { path, .. } => failure(name, Diagnostic { code: "VAMP_IO", message: "Could not access $path." }),
+        diagnostic => failure(name, diagnostic),
+    }
+}

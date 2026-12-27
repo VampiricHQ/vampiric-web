@@ -62,6 +62,8 @@ The executable is `vamp`. Start command parsing as soon as F01 passes. Add comma
 
 ## C04 Give schema operations one entry point
 
+- [x] Verified [database commands](../framework/vamp/README.md) through a compiled app, including idempotent seed and history mismatch detection.
+
 **Requires** C02 J04
 
 **Files** `framework/vamp/{commands,db,db_tests}.blood`, `framework/web/migrate.blood`, `framework/journal/{main,db/migrations,db/seeds}.blood`, `framework/test/cli_smoke_tests.blood`.
