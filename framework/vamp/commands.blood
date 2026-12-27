@@ -170,6 +170,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                     }
                     return .Tool(ToolRequest { name: name.clone(), options: .{}, target })
                 }
+                let package_release = false
                 let options = if name == "test" {
                     cli.parse<TestOptions>(args)?
                 } else if name == "ci" {
@@ -178,7 +179,11 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                 } else if name == "check" {
                     let report = cli.parse<CheckOptions>(args)?
                     TestOptions { changed: report.changed, base: report.base, limit: report.limit, verbose: report.verbose }
-                } else if name == "lint" || name == "build" {
+                } else if name == "build" {
+                    let build = cli.parse<BuildOptions>(args)?
+                    package_release = build.release
+                    TestOptions { limit: build.limit, verbose: build.verbose }
+                } else if name == "lint" {
                     let report = cli.parse<ReportOptions>(args)?
                     TestOptions { limit: report.limit, verbose: report.verbose }
                 } else {
@@ -197,7 +202,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                 if options.failed && (options.list || options.path is .Some(_) || options.filter is .Some(_)) {
                     return .Print(usage_error(name, code: "VAMP_INVALID_ARGUMENT", message: "Use --failed alone.", next: "vamp help test"))
                 }
-                .Tool(ToolRequest { name: name.clone(), options })
+                .Tool(ToolRequest { name: name.clone(), options, package_release })
             },
         }
     } catch {
