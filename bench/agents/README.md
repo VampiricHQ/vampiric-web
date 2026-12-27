@@ -43,3 +43,28 @@ Use `blood run -- --record PATH` for one object or `blood run -- --records PATH`
 Each attempt contains incremental counts. Set checks irrelevant to the task to true. Use `usage: null` when unavailable. The denominator is the number of accepted runs. The numerator sums input and output from **all** attempts, adding cached input only when the provider excludes it from input. Unknown usage, invalid runs or zero accepted solutions suppress the ratio. Discovery bytes stay separate from tokens. A run ends on acceptance, timeout, exhaustion or invalidation. Group order follows first appearance. Preserve the reported traces and per-run categories when reviewing differences and spread.
 
 For measured command latency and response size see the [Blood search experiment](../../benchmarks/search/README.md). A fast search alone says nothing about whether an agent fixed the bug.
+
+## Measure optional instructions and documentation
+
+Run `blood run -- --study draft` for a **synthetic** exercise. The same fixed
+attempts play forward and backward across four conditions. The paired groups
+use `none`, `skill`, `mcp` and `both`, in that order. The study holds the
+focused CLI policy constant. Form and rename also work. Resource generation
+has its own independent comparison.
+
+For real runs use the same checkout of the [skill](../../integrations/skill/SKILL.md)
+and the same build of [the local docs server](../../integrations/docs-mcp/README.md)
+throughout a block. Record the integration revision with the runner settings,
+separate from the pinned starter. Keep the brief, model, baseline CLI, tool
+limits and application identical. For each round run none, skill, MCP, both
+and repeat in reverse order in new apps. Repeat whole rounds and include
+conditions that increased time or token use.
+
+Add `job.integration` to each imported record. Include `retrieval_calls` and
+`retrieval_ms` in each attempt as subsets of all calls and time. Report prompt
+and retrieval usage as `usage.skill` and `usage.retrieval`, included in input
+tokens. Supply zero for an unused feature, null when a count is unavailable.
+The scorer never adds those counts a second time. Import repetitions for
+each condition in a separate `--records` file. A mixed integration batch
+fails. Compare the four condition totals only with matching controls and
+sample sizes. These synthetic totals do not measure agent productivity.

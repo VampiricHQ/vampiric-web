@@ -23,7 +23,7 @@ Inspired by [Agents on Rails](https://rubyonrails.org/ai), use working applicati
 - **Fair comparisons.** Pin model version, agent, effort, budget, starter repository and tool access. Repeat independent runs. Compare models within a task before aggregating. Show the run count and spread.
 - **Documentation experiment.** Repeat the same tasks unaided, with the Vampiric coding skill, with the docs MCP server, and with both. Count retrieval tokens and time. Keep all four conditions visible.
 
-The [Blood evaluation harness](bench/agents/README.md) includes four independently checked tasks, offline synthetic replay and a local counts importer. Run `blood run` from `bench/agents/` to exercise scoring. The skill and MCP comparisons remain open. No synthetic run qualifies for a ranking.
+The [Blood evaluation harness](bench/agents/README.md) includes four independently checked tasks, offline synthetic replay and a local counts importer. Run `blood run` from `bench/agents/` to exercise scoring. The [optional skill](integrations/skill/SKILL.md) and [read-only MCP tools](integrations/docs-mcp/README.md) have four controlled exercise conditions. Measured comparisons remain open. No synthetic run qualifies for a ranking.
 
 ## Maintaining an agent’s change
 

@@ -88,6 +88,8 @@ Use [Night Journal](../DESIGN.md) and the [benchmark rules](../BENCHMARKS.md). R
 
 ## T06 Offer optional local skill and documentation tools
 
+- [x] The [protocol probe](../integrations/docs-mcp/README.md) matched the complete CLI topic, refused execution and handled EOF. The server shares the CLI registry. All four [benchmark conditions](../bench/agents/README.md#measure-optional-instructions-and-documentation) ran with synthetic counts only.
+
 **Requires** C07 L02 T03
 
 **Files** `integrations/skill/SKILL.md`, `integrations/docs-mcp/{package,main,main_tests}.blood`, `bench/agents/tasks/`, `framework/vamp/docs/`.

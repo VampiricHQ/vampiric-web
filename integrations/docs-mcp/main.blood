@@ -1,0 +1,72 @@
+namespace vamp_docs_probe
+
+/// An external client for the installed binary. No application or provider is required.
+priv fn frames() -> str {
+    let messages: Vec<str> = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"vamp-probe","version":"1"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"topic","arguments":{"query":"change-field"}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"generate","arguments":{"query":"field"}}}"#,
+    ]
+    "${std.text.join(messages, "\n")}\n"
+}
+
+priv fn exchange(bin: str, input: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let cmd = std.sys.command(bin)
+    cmd.args = ["docs", "serve"]
+    cmd.timeout_ns = 10_000_000_000
+    let child = std.sys.spawn_io(cmd, .{ stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+    defer child.abort()
+    child.write_all(input)?
+    child.close_stdin()
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 32_768 {
+        if child.read_stdout_within(mut bytes, 5_000_000_000)? == 0 { break }
+    }
+    if bytes.len() >= 32_768 || child.wait_within(3_000_000_000)? != .Some(.Code(0)) { return "failed" }
+    bytes.to_str()?
+}
+
+@derive(std.Json)
+priv struct Topic { name: str, version: str, summary: str, example: str, related: Vec<str> = [] }
+@derive(std.Json)
+priv struct Contents { topics: Vec<Topic> }
+@derive(std.Json)
+priv struct CliReply { data: Contents }
+@derive(std.Json)
+priv struct Block { text: str }
+@derive(std.Json)
+priv struct ResultData { content: Vec<Block> }
+@derive(std.Json)
+priv struct Reply { id: u64, result: ResultData }
+
+priv fn matches(cli: str, frames: str) -> bool {
+    let lines = frames.trim().lines()
+    if lines.len() != 4 || !lines[0].contains("vamp-docs") || !lines[1].contains("generator_schema") ||
+        (!lines[3].contains("\"error\"") && !lines[3].contains("\"isError\":true")) { return false }
+    let row = std.json.decode<Reply>(lines[2]) ?? return false
+    if row.id != 3 || row.result.content.len() != 1 { return false }
+    let result = std.json.decode<Contents>(row.result.content[0].text) ?? return false
+    let expected = std.json.decode<CliReply>(cli) ?? return false
+    result.topics.len() == 1 && result.topics[0].name == "change-field" &&
+        std.json.encode(result) == std.json.encode(expected.data)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.write_err_bytes_no_sigpipe("Pass the path to the compiled vamp executable.\n")?
+        return 2
+    }
+    let cmd = std.sys.command(args[0])
+    cmd.args = ["docs", "change-field", "--json"]
+    cmd.timeout_ns = 10_000_000_000
+    let cli = std.sys.Process.run_status(cmd)?
+    if cli.status != .Code(0) || !matches(cli.stdout, exchange(args[0], frames())?) || !exchange(args[0], "")?.is_empty() {
+        std.sys.Stdio.write_err_bytes_no_sigpipe("Documentation handshake, content or disconnect check failed.\n")?
+        return 1
+    }
+    std.sys.Stdio.write_out_no_sigpipe("MCP matches vamp docs, refuses execution and handles EOF.\n")?
+    0
+}
