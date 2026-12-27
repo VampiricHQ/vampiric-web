@@ -29,7 +29,11 @@ priv fn execute_generation(root: str, available: Vec<Generator>, request: Genera
         let decoded = component_resource(name, request.args)?
         let resource = resolve_associations(root, name, linked_spec(root, name, decoded)?)?
         let ctx = context_for(root, name, resource)?
-        let proposals = propose_resource(available, name, resource, ctx)?
+        if name == "generate plugin" { validate_plugin_install(root, resource)? }
+        let proposals = if name.contains("/") {
+            let key = name.strip_prefix("generate ") ?? fail plan_problem(name, "Use a plugin generator")
+            plugin_outputs(root, key, resource, ctx)?
+        } else { propose_resource(available, name, resource, ctx)? }
         let migration: Option<u64> = if needs_migration(name) { try ctx.number.parse_u64() } else { .None }
         let work = prepare(root, Batch { name: name.clone(), resource: resource.clone(), proposals, migration })?
         if !request.dry_run && work.plan.errors.is_empty() { apply_plan(root, work)? }

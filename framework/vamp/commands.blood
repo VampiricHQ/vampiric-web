@@ -12,7 +12,7 @@ priv struct CommandInfo {
 }
 
 @derive(Copy)
-priv enum Handler { DocsServer, Version, Help, Commands, Docs, Tool, Generate, Server, Database, Inspect, New, Destroy, Expand, Runner, Assets }
+priv enum Handler { Plugin, DocsServer, Version, Help, Commands, Docs, Tool, Generate, Server, Database, Inspect, New, Destroy, Expand, Runner, Assets }
 
 priv struct Command {
     info: CommandInfo
@@ -50,6 +50,7 @@ priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
     entries.push(new_command())
     entries.push(docs_command())
     entries.push(docs_server_command())
+    entries.push(plugin_command())
     entries.push(destroy_command())
     for info in move generator_help(available) { entries.push(Command { info, handler: .Generate }) }
     entries
@@ -103,7 +104,7 @@ priv struct HelpArgs {
 @derive(cli.Command, Copy)
 priv struct NoArgs {}
 
-priv enum Action { DocsServer, Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), Server(ServerRequest), Database(DatabaseRequest), Inspect(InspectRequest), New(NewRequest), Destroy(DestroyRequest), Expand(ExpandRequest), Runner(RunnerRequest), Assets(str) }
+priv enum Action { Plugin(PluginRequest), DocsServer, Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), Server(ServerRequest), Database(DatabaseRequest), Inspect(InspectRequest), New(NewRequest), Destroy(DestroyRequest), Expand(ExpandRequest), Runner(RunnerRequest), Assets(str) }
 priv struct Invocation { json: bool, action: Action }
 
 priv fn help_topic(entries: Vec<Command>, topic: Vec<str>) -> Reply {
@@ -118,6 +119,19 @@ priv fn help_topic(entries: Vec<Command>, topic: Vec<str>) -> Reply {
 }
 
 priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
+    if words.len() >= 3 && (words[0] == "docs" || words[0] == "help") && words[1] == "plugin" {
+        return plugin_action(words.slice(2, words.len()), true)
+    }
+    if (words[0] == "docs" || words[0] == "help") && ((words.len() == 2 && words[1].contains("/")) ||
+        (words.len() == 3 && words[1] == "generate" && words[2].contains("/"))) {
+        let key = words[words.len() - 1]
+        let (slug, recipe) = recipe_key(key) ?? return .Print(spec_error("plugin", key, "Use SLUG/NAME"))
+        return .Plugin(PluginRequest { slug, name: recipe })
+    }
+    if words.len() >= 2 && words[0] == "generate" && words[1].contains("/") {
+        if (try recipe_key(words[1])) is .Err(_) { return .Print(spec_error("generate", words[1], "Use SLUG/NAME")) }
+        return parse_generation("generate ${words[1]}", words.slice(2, words.len()))
+    }
     let .Some(index) = resolve(entries, words) else { return .Print(unknown(entries, words[0])) }
     let command = entries[index]
     let name = command.info.path
@@ -155,6 +169,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                 }
                 inspect_action(move req)
             },
+            .Plugin => plugin_action(args, false),
             .DocsServer => {
                 let _ = cli.parse<NoArgs>(args)?
                 .DocsServer

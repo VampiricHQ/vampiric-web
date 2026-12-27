@@ -1,0 +1,82 @@
+namespace vamp
+
+priv fn plugins_root() needs { std.sys.Fs } fails { std.sys.IoError } {
+    component_root()?
+    for file in bundled_app("blog") {
+        if file.path == "config/plugins.blood" { std.sys.write_text("/project/${file.path}", file.content)? }
+    }
+}
+
+priv fn generate_extension(kind: str, record: str, preview: bool = false) -> Reply needs { std.sys.Fs } {
+    execute_generation("/project", generators(), .{ name: "generate $kind", args: [record.clone()], dry_run: preview })
+}
+
+test "plugin generation is explicit and a registered recipe can preview without an application build" {
+    provide { std.sys.MemFs } {
+        plugins_root()?
+        let preview = generate_extension("plugin", "Reports", true)
+        std.r#test.assert_eq(render(preview), preview.body.ok, true)
+        assert preview.body.data.changes.len() == 4 && !std.sys.Fs.exists("/project/app/plugins")?
+        assert preview.body == generate_extension("plugin", "Reports").body
+        assert generate_extension("plugin", "Reports").body.ok
+        let registry = std.sys.Fs.read_text("/project/config/plugins.blood")?
+        let specs = installed_plugins("/project")?
+        assert specs.len() == 1 && specs[0].slug == "reports" && specs[0].effects.is_empty()
+        let recipe = generate_extension("reports/report", "Sales", true)
+        std.r#test.assert_eq(render(recipe), recipe.body.ok, true)
+        assert !std.sys.Fs.exists("/project/app/reports")?
+        assert generate_extension("reports/report", "Sales").body == recipe.body
+        assert std.sys.Fs.exists("/project/app/reports/sales.blood")?
+        let repeat = generate_extension("reports/report", "Sales")
+        assert repeat.body.ok && repeat.body.data.changes.len() == 3
+        for change in repeat.body.data.changes { assert change.operation == "unchanged" }
+        assert std.sys.Fs.read_text("/project/config/plugins.blood")? == registry
+        let batch = registered_batch("/project", "blog", .{ kind: "reports/report", record: "Sales", dry_run: true })?
+        assert batch.proposals.len() == 2
+        assert dispatch(["generate", "reports/report", "Sales", "--dry-run"]).action is .Generate(_)
+        assert dispatch(["destroy", "reports/report", "Sales", "--dry-run"]).action is .Destroy(_)
+    }
+}
+
+test "plugins cannot shadow core commands or read descriptors from paths" {
+    provide { std.sys.MemFs } {
+        plugins_root()?
+        assert !generate_extension("plugin", "Server").body.ok
+        assert !generate_extension("plugin", "Scaffold").body.ok
+        assert !generate_extension("plugin", "Unknown/Path").body.ok
+        for key in ["reports", "reports/", "reports/../sales", "/report", "reports/report/extra", "a.b/task", "a//b"] {
+            assert (try recipe_key(key)) is .Err(_)
+        }
+        assert !generate_extension("reports/report", "Entry").body.ok
+        assert !std.sys.Fs.exists("/project/app")?
+        assert generate_extension("plugin", "Reports").body.ok
+        let path = "/project/config/plugins.blood"
+        let source = std.sys.Fs.read_text(path)?
+        for replacement in [source.replace("0.0.1", "9.9.9"), source.replace("\"effects\":[]", "\"effects\":[\"shell\"]"),
+                            source.replace("reports_summary", "other_summary"), "$source\n$source"] {
+            assert replacement != source
+            std.sys.write_text(path, replacement)?
+            assert (try installed_plugins("/project")) is .Err(_)
+            assert !generate_extension("reports/report", "Entry").body.ok
+            assert !std.sys.Fs.exists("/project/app/reports")?
+        }
+    }
+}
+
+test "plugin discovery and help are scoped and pure application commands require explicit invocation" {
+    provide { std.sys.MemFs } {
+        plugins_root()?
+        assert generate_extension("plugin", "Reports").body.ok
+        let info = plugin_info("/project", "reports", "")?
+        assert info.body.data.commands.len() == 2
+        assert info.body.data.commands[1].path == "generate reports/report"
+        assert plugin_info("/project", "reports", "summary")?.body.data.commands.len() == 1
+        assert dispatch(["plugin", "reports", "summary"]).action is .Plugin(_)
+        assert dispatch(["plugin", "reports", "--help"]).action is .Plugin(_)
+        assert dispatch(["docs", "reports/report"]).action is .Plugin(_)
+        assert immediate(["plugin", "reports", "summary", "extra"]).status is .Usage
+        assert immediate(["plugin", "../reports", "summary"]).status is .Usage
+        assert immediate(["generate", "reports/../name", "Sales"]).status is .Usage
+        assert !render(doc_result(["docs", "scaffold"])).contains("reports/report")
+    }
+}

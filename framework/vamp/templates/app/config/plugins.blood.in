@@ -1,0 +1,25 @@
+namespace __APP__
+
+priv struct PluginBinding {
+    descriptor: str
+    summary: fn() -> str
+}
+
+priv fn app_plugins() -> Vec<PluginBinding> {
+    [
+        // vamp:begin plugins
+        // vamp:end plugins
+    ]
+}
+
+priv fn dispatch_plugin(args: [str]) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() != 3 || args[2] != "summary" { return 2 }
+    for item in app_plugins() {
+        if item.descriptor == args[1] {
+            let handler = item.summary
+            std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(handler())}\n")?
+            return 0
+        }
+    }
+    2
+}

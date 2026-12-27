@@ -31,6 +31,10 @@ priv fn reject_overlap(state: Snapshot, receipt: str, expected: Receipt) fails {
             continue
         }
         let other = std.json.decode<Receipt>(saved) ?? fail invalid
+        if expected.generator == "generate plugin" {
+            let plugin = resource_names(expected.model, .None) ?? fail invalid
+            if other.generator.starts_with("generate ${plugin.singular}/") { fail invalid }
+        }
         if other.version != expected.version || other.template != generator_template(other.generator) { fail invalid }
         if expected.migration is .Some(n) && (other.model == expected.model || other.migration == .Some(n)) {
             fail invalid
@@ -111,6 +115,9 @@ priv fn destroy_command() -> Command {
 
 priv fn destroy_action(move req: DestroyRequest) -> Action {
     let name = "generate ${req.kind}"
+    if (try recipe_key(req.kind)) is .Ok(_) && (try component_resource(name, [req.record.clone()])) is .Ok(_) {
+        return .Destroy(req)
+    }
     for generator in generators() {
         if generator.info.path != name { continue }
         if (try component_resource(name, [req.record.clone()])) is .Ok(_) { return .Destroy(req) }
@@ -138,6 +145,12 @@ priv fn registered_batch(root: str, app: str, req: DestroyRequest) -> Batch need
         context_for(root, generator, resource)?
     } else { RenderContext { app: app.clone() } }
     if prior.migration is .Some(version) { ctx.number = migration_digits(version) }
+    if generator.contains("/") {
+        let outputs = plugin_outputs(root, req.kind, resource, ctx)?
+        let batch = Batch { name: generator.clone(), resource: resource.clone(), proposals: outputs }
+        if receipt_for(batch) != prior { fail invalid }
+        return batch
+    }
     for entry in generators() {
         if entry.info.path == generator {
             let render = entry.plan

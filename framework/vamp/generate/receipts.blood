@@ -34,6 +34,10 @@ priv struct Receipt {
 
 priv fn receipt_path(name: str, resource: ResourceSpec) -> str fails { Diagnostic } {
     let generator = name.strip_prefix("generate ") ?? fail plan_problem(name, "Expected a generator name")
+    if generator.contains("/") {
+        let (slug, recipe) = recipe_key(generator)?
+        return ".vamp/generators/plugin-$slug-$recipe-${resource.names.singular}.json"
+    }
     if !valid_identifier("generator_${generator}") { fail plan_problem(name, "Invalid generator name") }
     if generator == "field" {
         if resource.fields.len() != 1 { fail plan_problem(name, "Supply one field") }
@@ -115,6 +119,7 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
     proposals.push(Proposal { path: receipt.clone(), content: "${std.json.encode(expected)}\n" })
     let paths = proposal_paths(proposals)
     let observed = paths.clone()
+    if batch.name.contains("/") { observed.push(PLUGIN_REGISTRY.clone()) }
     if batch.name == "generate field" { observed.push(batch.resource.names.model.clone()) }
     if batch.name == "generate api" {
         observed.push(batch.resource.names.model.clone())
