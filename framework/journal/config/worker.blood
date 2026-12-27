@@ -2,6 +2,37 @@ namespace journal
 
 priv const JOURNAL_BUSY_MS: u64 = 500
 
+priv fn start_journal(options: BootOptions, css: str) -> u8
+    needs { sql.Db, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio,
+            std.tasks.Tasks, std.sys.Random, http.SseHub, vamp_web.Events, vamp_server.StreamStats }
+    fails { std.sys.IoError, http.RouteConflict } {
+    let limits = options.limits
+    let capacity = http.WorkerPool.max_workers()
+    if limits.workers > capacity { return report(2, "scheduler supports at most $capacity workers")? }
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer { let _ = try signals.close() }
+    let pool = http.WorkerPool.new(.{ workers: limits.workers, offload: .{ max_in_flight: limits.max_in_flight } })
+        ?? return report(1, "worker pool unavailable")?
+    defer pool.release()
+    let (server, handle) = vamp_server.bind(.{ port: options.port, drain_ms: limits.drain_ms })
+        ?? return report(1, "cannot bind journal loopback port")?
+    defer handle.release()
+    let config = try {
+        local_config(handle.port(), options.editor, css)?
+    } catch {
+        std.os.Errno { .. } => {
+            server.close()
+            return report(1, "cannot initialize editor")?
+        },
+    }
+    config.workers = true
+    if limits.sse { config.events = .Some(.{}) }
+    provide { http.Ticker.None, http.WorkerLane.None, http.PipeLane.None } {
+        serve_journal(move server, signals, config, pool, .Some(limits))?
+        0
+    }
+}
+
 priv layer Actions(config: AppConfig, queue: std.sync.Channel<StoreJob>): http.WorkerHandler {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if meta.cancelled { return .Reply(http.Response.status(503)) }
@@ -9,7 +40,8 @@ priv layer Actions(config: AppConfig, queue: std.sync.Channel<StoreJob>): http.W
     }
 }
 
-priv fn serve_journal(move server: http.BoundServer, signals: std.sys.SignalWatcher, config: AppConfig, pool: http.WorkerPool)
+priv fn serve_journal(move server: http.BoundServer, signals: std.sys.SignalWatcher, config: AppConfig, pool: http.WorkerPool,
+    limits: Option<vamp_web.ServerLimits> = .None)
     needs { sql.Db, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio,
             std.tasks.Tasks, http.WorkerLane, http.Ticker, http.SseHub, http.PipeLane,
             vamp_web.Events, vamp_server.StreamStats }
@@ -27,7 +59,7 @@ priv fn serve_journal(move server: http.BoundServer, signals: std.sys.SignalWatc
             defer std.tasks.Task.join_ok(move owner)
             defer queue.close()
             provide { Actions(config, queue) } {
-                vamp_server.serve_workers(move server, signals, pool)?
+                vamp_server.serve_workers(move server, signals, pool, limits)?
             }
         }
     }

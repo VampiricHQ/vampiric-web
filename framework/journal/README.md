@@ -47,7 +47,9 @@ full and targeted responses and escaped validation failures.
 
 ## Worker dispatch
 
-The journal server starts one HTTP worker and allows up to four requests in flight. The preloaded stylesheet stays on the reactor. All controller routes go to the worker, with a retryable 503 if the lane is unavailable. The [worker adapter](config/worker.blood) calls the same actions as the inline tests.
+The journal server defaults to one HTTP worker, four requests in flight, a five-second drain and realtime off. The preloaded stylesheet stays on the reactor. All controller routes go to the workers, with a retryable 503 if the lane is unavailable. The [worker adapter](config/worker.blood) calls the same actions as the inline tests.
+
+The startup JSON reports the assigned port, `workers`, `max_in_flight`, `drain_ms` and `realtime`. Use 1–256 slots to stay within the listener's connection cap. Worker count cannot exceed either the slot count or the scheduler's available workers. Choose a drain time from 1 to 60000 milliseconds. Invalid controls fail before binding.
 
 One scoped task owns SQLite. [Typed queries](config/store.blood) use a two-slot queue and an individual reply channel per call. SQLite reads and writes run serially. Rendering happens after a query returns. The database busy timeout is 500 ms. A full queue or a busy database returns 503 with `Retry-After`. The worker stops waiting for a reply after three seconds. A timeout or disconnect cannot undo a committed write. Check the stored result before retrying a change.
 
@@ -61,7 +63,7 @@ Delivery is local and best effort. A failed notification increments the miss cou
 
 ## Public post stream
 
-`GET /posts/events` opens a loopback Server-Sent Events (SSE) connection when the stream is enabled. The fixed `posts_changed` event has only the data `refresh`. Refetch the ordinary posts list or detail URL after connecting or receiving a hint. A missing detail clears its old content. There is no replay log.
+`GET /posts/events` opens a loopback Server-Sent Events (SSE) connection with `--realtime sse`. Without it the path returns 404 and the app starts with no event hub. The fixed `posts_changed` event has only the data `refresh`. Refetch the ordinary posts list or detail URL after connecting or receiving a hint. A missing detail clears its old content. There is no replay log.
 
 The journal uses one in-memory topic, up to 64 clients, eight pending frames per connection, a 16 KiB write queue, a 15-second heartbeat and a five-second write timeout. The stream runs on the reactor and uses no database connection. Extra clients receive a 503 with `Retry-After`. A failed topic subscription ends with 204. The server counts refused subscriptions, missed notifications and connections closed for slow delivery.
 
