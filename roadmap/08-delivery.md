@@ -86,7 +86,7 @@ Use a disposable app built by the local `vamp`. Paths start at the repo root unl
 
 ## P06 Rehearse restart and rollback locally
 
-**In progress** · [Recipe checks](../framework/test/container_recipe_tests.blood) reject an unpinned base, wrong entry, library drift and root execution. A [bounded Blood probe](../framework/probes/server/rehearsal.blood) can run in the container network namespace. The rollback and restore test remains open.
+- [x] The [local rehearsal](../framework/docs/local-release.md) passed on Linux x64. A served the seeded reader and drained under SIGTERM. B reused its data and returned 503 on demand. A restarted, rejected a separate incompatible schema and served a verified restore from a fresh path. No public deployment.
 
 **Requires** P02
 

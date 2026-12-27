@@ -12,13 +12,16 @@ priv fn rehearsal(args: [str]) needs { std.sys.Stdio, http.Client, std.sys.Clock
 priv fn rehearsal_get(path: str, expected: u16, marker: str) -> bool needs { http.Client, std.sys.Clock } {
     let end = std.sys.Clock.now() + 6_000_000_000
     while std.sys.Clock.now() < end {
-        let req = http.ClientRequest.get("http://127.0.0.1:3000$path").with_timeout(.{ total_ms: 5_000 })
+        let url = "http://127.0.0.1:3000$path"
+        let request = if path == "/test-readiness" { http.ClientRequest.post(url) } else { http.ClientRequest.get(url) }
+        let req = request.with_timeout(.{ total_ms: 5_000 })
         let reply: Option<http.ClientResponse> = try http.Client.execute(req)
         if reply is .Some(response) && response.status == expected {
             let text = response.text() ?? return false
             if !text.is_empty() && marker == "*" { return true }
             if marker != "*" && (marker.is_empty() || text.contains(marker)) { return true }
         }
+        if path == "/test-readiness" { return false }
         std.sys.Clock.sleep(std.time.millis(30))
     }
     false
