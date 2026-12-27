@@ -1,0 +1,40 @@
+namespace vamp
+
+/// Historical H03 evidence belongs to a single browser build. Discovery
+/// never promotes this machine, or another browser, based on that run.
+@derive(std.Json, Eq)
+priv struct BrowserObservation {
+    browser: str = "Chromium 159.0.8154.112 on Linux"
+    date: str = "2026-12-27"
+    startup: str = "module_script_rejected"
+    dom: str = "unknown"
+    ordinary_form: str = "passed"
+    source: str = "framework/test/browser/wasm_host_tests.blood"
+}
+
+@derive(std.Json, Eq)
+priv struct BrowserPreflight {
+    linker: str
+    probe_module: str
+    local_browser: str = "unknown"
+    enhancement_enabled: bool = false
+    reference: BrowserObservation = .{}
+}
+
+/// The target probe compiles in a disposable package and inspects its
+/// architecture. A zero exit code applies only to that build and inspection.
+priv fn browser_reply(report: TargetReport, linker_found: bool) -> Reply {
+    let built = report.state == "built"
+    let info = BrowserPreflight {
+        linker: if linker_found { "found" } else { "missing" },
+        probe_module: if built { "inspected" } else if report.state == "invalid_artifact" { "invalid" } else { "not_built" },
+    }
+    let target = report.clone()
+    if built { target.next = "vamp help test system" }
+    let result = success("doctor", Data { targets: [target], browser: .Some(info) })
+    if !built {
+        result.body.ok = false
+        result.status = .Failed
+    }
+    result
+}

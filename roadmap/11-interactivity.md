@@ -86,6 +86,8 @@ Blood renders ordinary HTML elements styled by Tailwind and daisyUI. The same UR
 
 ## H05 Package optional Wasm through vamp
 
+**In progress** · [Browser toolchain diagnostics](../framework/vamp/README.md#check-the-browser-toolchain) distinguish a missing linker and a verified probe module from H03's browser results. `vamp doctor --browser --json` leaves local browser capabilities unknown. Client packaging, page activation and the successful browser exercise remain open.
+
 **Requires** H03 W02 C02
 
 **Files** `framework/vamp/{commands,assets,toolchain,wasm_tests}.blood`, `framework/web/assets.blood`, `framework/test/wasm_assets_tests.blood`, `framework/workspace.blood`, `framework/client/{package,main}.blood`.

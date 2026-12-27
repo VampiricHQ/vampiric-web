@@ -132,12 +132,13 @@ priv fn probe_target(spec: BuildTarget, tools: TargetTools) -> TargetReport
     compile_target(temp.path(), spec, tools)?
 }
 
-priv fn target_doctor(app: Project, name: Option<str>) -> Reply
+priv fn target_doctor(app: Project, name: Option<str>, browser: bool = false) -> Reply
     needs { ToolRunner, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, Diagnostic } {
     let tools = target_tools(app)
     if name is .Some(requested) {
         let spec = target_named(requested) ?? return usage_error("doctor", code: "VAMP_UNKNOWN_TARGET", message: "Unknown target.", next: "vamp targets")
         let report = probe_target(spec, tools)?
+        if browser { return browser_reply(report, tools.wasm_ld) }
         let ok = report.state == "executed" || report.state == "built"
         let reply = success("doctor", Data { targets: [report] })
         if !ok {
