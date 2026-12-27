@@ -1,0 +1,57 @@
+namespace vamp_test
+
+// Start the first reader before the second command and keep the result
+// pipe bounded by the CLI's compact context contract.
+priv fn context_pair(bin: str, root: str, valid: bool)
+    needs { std.sys.Process, std.r#test.Asserts }
+    fails { std.sys.IoError, std.json.Bad } {
+    let cmd = std.sys.command(bin)
+    cmd.cwd = root.clone()
+    cmd.args = ["context", "Post", "--explain", "--json"]
+    cmd.timeout_ns = 660_000_000_000
+    let first = std.sys.spawn_io(cmd, .{
+        stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
+    })?
+    defer first.abort()
+    let second = app_invoke(bin, root, ["context", "Post", "--json"])?
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 4096 && first.read_stdout_within(mut bytes, 660_000_000_000)? > 0 {}
+    let text = bytes.to_str() ?? ""
+    let expected = if valid { 0u8 } else { 1u8 }
+    std.r#test.assert_eq(text, first.wait_within(5_000_000_000)?, .Some(.Code(expected)))
+    std.r#test.assert_eq(second.stdout, second.status, .Code(expected))
+    for body in [text.clone(), second.stdout.clone()] {
+        let reply = std.json.decode<CliResponse>(body)?
+        assert reply.command == "context" && reply.ok == valid
+        assert !body.contains("VAMP_TOOL_OUTPUT")
+        if valid {
+            assert body.contains("\"valid\":true") && body.contains("visible_posts")
+        } else {
+            assert body.contains("\"incomplete\":true") && !body.contains("\"routes\"") && !body.contains("\"focus\"")
+            assert body.contains("\"code\":\"VAMP_COMPILER\"") && body.contains("\"compiler_code\":\"type_mismatch\"")
+            assert reply.next == ["vamp check --json"] && !reply.errors.is_empty()
+        }
+    }
+}
+
+@timeout(ms: 1_500_000)
+test "concurrent context readers validate the same app and never reuse metadata after a compile error" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "context-readers")?
+        let root = temp.join("journal")?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "journal", "--local", web])?
+        let _ = scaffold_ok(bin, root, ["generate", "scaffold", "Post", "title:str", "body:str"])?
+        context_pair(bin, root, true)?
+        let source = "$root/app/controllers/posts.blood"
+        let controller = std.sys.Fs.read_text(source)?
+        std.sys.write_text(source, "$controller\npriv fn invalid() -> u64 { false }\n")?
+        context_pair(bin, root, false)?
+        std.sys.write_text(source, controller)?
+        context_pair(bin, root, true)?
+        assert !std.sys.Fs.exists("$root/tmp")?
+    }
+}

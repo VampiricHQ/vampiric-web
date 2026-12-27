@@ -2,6 +2,15 @@
 
 The [verified checklist](../ROADMAP.md#verified-work) tracks complete tasks. The dated entries here record intermediate work too. To pick up one task, run `blood run tools/roadmap/main.blood -- --next` at the repository root, then replace `--next` with the chosen ID. Run the listed evidence checks from their package directories.
 
+## December 27, 2026 · Concurrent agent queries
+
+The [second editor trial](../bench/agents/tasks/interactive-journal/AGENT_TRIAL.md#december-27-follow-up-on-concurrent-reads)
+exposed overlapping `vamp context` commands cancelling each other's compiler
+work. The CLI now reserves one Blood slot per active query and removes its
+private inspector on return. Three readers succeeded on a read-only app,
+reported a controller type error without stale results and recovered after
+the fix. The recorded trial still includes its original retry.
+
 ## December 27, 2026 · Generated interactive Journal
 
 H11 brings the verified checklist to **97 of 98**. The [generation

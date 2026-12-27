@@ -685,8 +685,16 @@ For broken generated route bindings `vamp doctor --json` names the registry,
 declaration and repair. It leaves application files unchanged.
 
 New applications provide `config/inspector.blood`. Inspection checks current
-sources and builds the small metadata entry in its own development slot.
-It keeps `tmp/bin/APP-inspect` separate from the application binary.
+sources before building the small metadata entry. `vamp context` runs its
+own temporary inspector, including from a read-only app, and removes it
+when the query returns. Other inspection commands such as `vamp routes`
+still use `tmp/bin/APP-inspect`.
+
+The first reader reuses Blood's `vamp-inspect` slot. Overlapping readers
+take the first idle numbered slot so one command cannot cancel another.
+Blood releases the file lock on exit. Empty lock files stay in
+`$XDG_CACHE_HOME/vamp` or `$HOME/.cache/vamp`, one per simultaneous reader
+at peak use. A compile error returns incomplete context without stale routes.
 Older workspaces use the ordinary entry for metadata. The
 [scale exercise](../../bench/agents/README.md#how-much-context-does-a-growing-application-return)
 shows how to compare one resource with 100 using native Blood tests.
