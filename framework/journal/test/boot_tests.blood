@@ -1,5 +1,19 @@
 namespace journal
 
+test "liveness remains independent of storage and readiness checks the application tables" {
+    provide { TestDatabase, Journal(.{}) } {
+        assert http.call(.Get, "/up").status == 200
+        assert http.call(.Get, "/ready").status == 503
+        let _ = sql.migrate(migrations())?
+        assert http.call(.Get, "/ready").status == 200
+        let _ = sql"ALTER TABLE posts RENAME TO missing_posts".exec()?
+        assert http.call(.Get, "/up").status == 200
+        assert http.call(.Get, "/ready").status == 503
+        let _ = sql"ALTER TABLE missing_posts RENAME TO posts".exec()?
+        assert http.call(.Get, "/ready").status == 200
+    }
+}
+
 test "startup checks the migration registry without changing it" {
     provide { TestDatabase } {
         assert !schema_ready()?

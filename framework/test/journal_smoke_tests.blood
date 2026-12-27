@@ -169,6 +169,22 @@ priv fn traced_request(mut child: std.sys.IoChild, port: u16, path: str, status:
     row
 }
 
+priv fn await_health(port: u16, expected: u16)
+    needs { http.Client, std.r#test.Asserts, std.sys.Clock } fails { http.ClientError } {
+    let started = std.perf.now_ns()
+    while std.perf.now_ns() - started < 4_000_000_000 {
+        let request = http.ClientRequest.get("http://127.0.0.1:$port/ready").with_timeout(.{ total_ms: 1_000 })
+        let result = http.Client.execute(request)?
+        assert result.text()?.is_empty()
+        if result.status == expected {
+            assert fetch(port, "/up", 200)?.is_empty()
+            return
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    assert false
+}
+
 @timeout(ms: 240_000)
 test "journal survives a graceful restart and keeps draft visibility consistent on real sockets" {
     provide {
@@ -190,6 +206,16 @@ test "journal survives a graceful restart and keeps draft visibility consistent 
         assert defaults.workers == .Some(1) && defaults.max_in_flight == .Some(4)
         assert defaults.drain_ms == .Some(5_000) && defaults.realtime == .Some("off")
         let port = defaults.port
+        await_health(port, 200)?
+        provide { sql.sqlite.Open(path, .{ busy_ms: 500 }) } {
+            let _ = sql"ALTER TABLE posts RENAME TO missing_posts".exec()?
+            await_health(port, 503)?
+            let failure = traced_request(mut disabled, port, "/posts", 500)?
+            assert failure.error == "internal" && failure.operation == "posts_index"
+            assert failure.source == "app/controllers/posts.blood" && failure.route == "/posts"
+            let _ = sql"ALTER TABLE missing_posts RENAME TO posts".exec()?
+            await_health(port, 200)?
+        }
         let missing = traced_request(mut disabled, port, "/posts/99999", 404)?
         assert missing.route == "/posts/{id}" && missing.error == "not_found"
         let _ = fetch(port, "/posts/events", 404)?

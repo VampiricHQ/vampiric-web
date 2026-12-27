@@ -91,3 +91,14 @@ Journal permits duplicate titles. The conflict test creates a temporary index.
 Run `blood test journal/test/query_tests.blood journal/test/transaction_tests.blood journal/test/events_tests.blood`
 from the framework workspace to cover ordering, concurrent writes, failed
 savepoints, commit failure and post-commit delivery.
+
+## Request logs and health
+
+The executable writes a single readiness line to stdout. For ordinary requests, it writes one JSON record to stderr when the response headers are ready. Match the decimal `X-Request-ID` header to `request_id`. The server takes route patterns and failure locations from the registered catalog. A valid incoming W3C `traceparent` supplies `trace_id` and `parent_id`. Otherwise the server generates a local trace identifier. Raw paths, query strings, cookies, bodies, environment values and SQL stay out of the record.
+
+`elapsed_ns` measures dispatch to final response headers. Worker wait starts after the body is buffered. Database wait and execution are totals for the request. A 5xx record includes the handler and its source path. A scoped writer drains a 64-record queue. A full queue drops new records and increments the local drop counter. The in-process `vamp_web.Instrumentation.snapshot()` reports counts by route and status class, 503 responses, running workers and open streams.
+
+- `GET /up` returns 200 as long as the reactor can answer.
+- `GET /ready` requires the reactor's ready state and a recent successful storage check. It returns 503 on failure. The SQLite owner checks migrations and the presence of both tables about every 250 ms. The last success expires after one second. Neither probe waits for a worker or produces a request log.
+
+From `framework/`, run `blood test web/instrumentation_tests.blood` and `blood test --engine native test/journal_smoke_tests.blood`. The smoke test renames a table in its own disposable database, checks a single correlated failure and restores the table to verify recovery. No metrics endpoint or external log service is required.
