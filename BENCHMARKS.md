@@ -54,6 +54,29 @@ throughput.
 
 [Reproduce the run](benchmarks/http/README.md) · [All medians](benchmarks/http/results/summary.csv) · [Raw samples](benchmarks/http/results/raw/) · [Host and configuration](benchmarks/http/results/latest.json)
 
+### What improved inside Vampiric
+
+A [separate three-mode run](benchmarks/http/README.md#isolate-the-cost-of-dispatch)
+rotated the **same release executable** through eight offload workers, one
+inline listener and six inline listeners. It recorded 57,526,611 successful
+requests and zero errors across 90 samples. At 200 keep-alive clients the
+three-round medians were as follows.
+
+| Path | Worker offload, req/s | One listener, req/s | Six listeners, req/s | Six vs offload | Six vs one |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| /json | 64,356 | 120,835 | **464,762** | 7.22× | 3.85× |
+| /html | 74,253 | 99,888 | **383,136** | 5.16× | 3.84× |
+
+At this load, moving short handlers onto a single listener helped both
+endpoints. Spreading connections across six listeners delivered the larger
+gain. JSON p99 dropped from 9.87 to 4.80 ms and HTML p99 from 9.70 to 5.54 ms
+between offload and six listeners. Across the whole sweep six listeners led
+throughput at all ten points. Keep blocking work off the listener threads.
+
+The host was shared throughout. This second run had different background
+work and lower absolute throughput. Compare modes **within this run** only.
+[Medians](benchmarks/http/results/dispatch/summary.csv) · [Metadata](benchmarks/http/results/dispatch/latest.json) · [Raw observations](benchmarks/http/results/dispatch/raw/)
+
 ### Full application comparison
 
 Use Night Journal as the shared application. Build the app, benchmark harness and scoring tools in Blood. Compare external results for Rails and other frameworks only when their published methodology matches the response contract, fixtures, database, warmup, concurrency and hardware. Record versions, compiler flags and dependencies. Test correctness before timing anything.
