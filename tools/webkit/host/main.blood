@@ -1,0 +1,135 @@
+namespace vamp_webkit_host
+
+// GValue holds a GType and two 8-byte storage slots on Linux x86_64.
+// Initialize and release them with GObject to preserve reference counts.
+@repr(C)
+@derive(Copy)
+priv struct Value { kind: u64 = 0, first: u64 = 0, second: u64 = 0 }
+
+@repr(C)
+@derive(Copy)
+priv struct Values { context: Value = .{}, controlled: Value = .{} }
+
+priv fn allowed(url: str) -> bool {
+    if url == "about:blank" { return true }
+    let rest = url.strip_prefix("http://127.0.0.1:") ?? return false
+    let parts = rest.split_once("/") ?? return false
+    let port = parts.before.parse_u64() ?? return false
+    if port == 0 || port > 65535 || parts.before != "$port" { return false }
+    let path = parts.after
+    path == "vamp-host" || path == "vamp-unavailable" ||
+        (path.starts_with("check?title=") && !path.contains("&") && !path.contains("#"))
+}
+
+priv extern service Gtk {
+    fn init(argc: u64, argv: u64) -> i32 = "gtk_init_check"
+    fn run() = "gtk_main"
+    fn quit() = "gtk_main_quit"
+    fn window(kind: i32) -> u64 = "gtk_window_new"
+    fn size(window: u64, width: i32, height: i32) = "gtk_window_set_default_size"
+    fn add(window: u64, child: u64) = "gtk_container_add"
+    fn show(widget: u64) = "gtk_widget_show_all"
+    fn destroy(widget: u64) = "gtk_widget_destroy"
+    fn create_type(kind: u64, count: u32, @ptr names: [u64], values: Values) -> u64 = "g_object_new_with_properties"
+    fn value_init(mut value: Value, kind: u64) -> u64 = "g_value_init"
+    fn set_object(mut value: Value, instance: u64) = "g_value_set_object"
+    fn set_boolean(mut value: Value, flag: i32) = "g_value_set_boolean"
+    fn clear(mut value: Value) = "g_value_unset"
+    fn unref(obj: u64) = "g_object_unref"
+    fn connect(object: u64, signal: std.ffi.CStr, cb: std.ffi.CFn<u64>, data: u64, destroy: u64, flags: i32) -> u64 = "g_signal_connect_data"
+    fn context() -> u64 = "webkit_web_context_new_ephemeral"
+    fn context_type() -> u64 = "webkit_web_context_get_type"
+    fn view_type() -> u64 = "webkit_web_view_get_type"
+    fn enable_automation(context: u64, enabled: i32) = "webkit_web_context_set_automation_allowed"
+    fn enable_sandbox(context: u64, enabled: i32) = "webkit_web_context_set_sandbox_enabled"
+    fn extensions(context: u64, path: std.ffi.CStr) = "webkit_web_context_set_web_extensions_directory"
+    fn action(decision: u64) -> u64 = "webkit_navigation_policy_decision_get_navigation_action"
+    fn navigation_request(action: u64) -> u64 = "webkit_navigation_action_get_request"
+    fn main_response(decision: u64) -> i32 = "webkit_response_policy_decision_is_main_frame_main_resource"
+    fn response_request(decision: u64) -> u64 = "webkit_response_policy_decision_get_request"
+    fn uri(request: u64) -> Option<std.ffi.CStr> = "webkit_uri_request_get_uri"
+    fn ignore(decision: u64) = "webkit_policy_decision_ignore"
+    @c_symbol("vamp_host_decide") fn decide_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_host_started") fn started_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_host_create") fn create_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_host_closed") fn closed_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_host_close_view") fn close_view_cb() -> std.ffi.CFn<u64>
+}
+
+@c_fn("vamp_host_decide")
+priv fn decide(_view: u64, decision: u64, kind: i32, _data: u64) -> i32 needs { Gtk } {
+    // WebKitPolicyDecisionType navigation, new window and response.
+    let request = match kind {
+        0 => Gtk.navigation_request(Gtk.action(decision)),
+        2 => {
+            if Gtk.main_response(decision) == 0 { return 0 }
+            Gtk.response_request(decision)
+        },
+        _ => 0,
+    }
+    if request != 0 && Gtk.uri(request) is .Some(uri) && allowed(uri.to_str() ?? "") { return 0 }
+    Gtk.ignore(decision)
+    1
+}
+
+@c_fn("vamp_host_close_view")
+priv fn close_view(_view: u64, root: u64) needs { Gtk } {
+    Gtk.destroy(root)
+}
+
+@c_fn("vamp_host_closed")
+priv fn closed(_object: u64, _data: u64) needs { Gtk } {
+    Gtk.quit()
+}
+
+@c_fn("vamp_host_started")
+priv fn started(context: u64, session: u64, _data: u64) needs { Gtk } {
+    let _ = Gtk.connect(session, c"create-web-view", Gtk.create_cb(), context, 0, 0)
+    let _ = Gtk.connect(session, c"will-close", Gtk.closed_cb(), 0, 0, 0)
+}
+
+@c_fn("vamp_host_create")
+priv fn create(_session: u64, context: u64) -> u64 needs { Gtk } {
+    let names = [c"web-context".as_ptr(), c"is-controlled-by-automation".as_ptr()]
+    let properties = Values {}
+    let _ = Gtk.value_init(mut properties.context, Gtk.context_type())
+    defer Gtk.clear(mut properties.context)
+    Gtk.set_object(mut properties.context, context)
+    let _ = Gtk.value_init(mut properties.controlled, 20)
+    defer Gtk.clear(mut properties.controlled)
+    Gtk.set_boolean(mut properties.controlled, 1)
+    let view = Gtk.create_type(Gtk.view_type(), 2, names, properties)
+    let root = Gtk.window(0)
+    let _ = Gtk.connect(view, c"close", Gtk.close_view_cb(), root, 0, 0)
+    let _ = Gtk.connect(view, c"decide-policy", Gtk.decide_cb(), 0, 0, 0)
+    Gtk.size(root, 1024, 768)
+    Gtk.add(root, view)
+    Gtk.show(root)
+    view
+}
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    provide { Gtk, std.mem.Arena } {
+        // Root each @c_fn reached only through @c_symbol (Blood 0.0.24).
+        if false {
+            started(0, 0, 0)
+            let _ = create(0, 0)
+            closed(0, 0)
+            close_view(0, 0)
+            let _ = decide(0, 0, 0, 0)
+        }
+        if !std.os.args().contains("--automation") { return 2 }
+        let dir = std.sys.Env.var("VAMP_WEBKIT_EXTENSION_DIR") ?? return 2
+        if !dir.starts_with("/") || dir == "/" { return 2 }
+        let path = std.ffi.CStr.from_str(dir) ?? return 3
+        if Gtk.init(0, 0) == 0 { return 4 }
+        let context = Gtk.context()
+        defer Gtk.unref(context)
+        Gtk.enable_sandbox(context, 1)
+        Gtk.extensions(context, path)
+        let _ = Gtk.connect(context, c"automation-started", Gtk.started_cb(), 0, 0, 0)
+        Gtk.enable_automation(context, 1)
+        Gtk.run()
+    }
+    0
+}

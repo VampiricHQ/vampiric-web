@@ -43,7 +43,12 @@ One Linux run produced 23,902 bytes and took 22.35 ms for the first version call
 
 ## Chromium host probe
 
-**H03 is blocked.** On Linux with Chromium and ChromeDriver 159.0.8154.112, the browser fetched the linked module as `application/wasm` and rejected it as a module script. The console reported “Failed to load module script” and named the Wasm MIME type. The output next to the title field stayed empty after a space. An ordinary form submission reached the server successfully, including when WebDriver blocked the module request.
+**Direct Chromium startup is blocked.** On Linux with Chromium and ChromeDriver 159.0.8154.112, the browser fetched the linked module as `application/wasm` and rejected it as a module script. The console reported “Failed to load module script” and named the Wasm MIME type. The output next to the title field stayed empty after a space. An ordinary form submission reached the server successfully, including when WebDriver blocked the module request.
+
+The [separate WebKitGTK probe](../../../tools/webkit/README.md) loads the
+same module with a native Blood extension. It verifies real input events,
+listener removal, output changes and ordinary form fallback in that host.
+The table below applies to Chromium.
 
 With the linker active and matching `chromium` and `chromedriver` on `PATH`, run this from `framework/`.
 

@@ -1,0 +1,202 @@
+namespace vamp_test
+
+test "the WebKit host exercises the same ordinary form without a script" {
+    let html = webkit_form()
+    assert !html.contains("<script")
+    assert html.contains("id=\"connect\"") && html.contains("id=\"disconnect\"")
+    assert html.contains("<form method=\"get\" action=\"/check\">")
+    assert html.contains("id=\"feedback\"") && html.contains("for=\"title\"")
+}
+
+// Build from this checkout into an empty directory. Never ask WebKit to
+// discover extensions from an inherited profile or a shared build directory.
+priv fn webkit_build(entry: str, output: str, library: bool)
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let command = std.sys.command("blood")
+    command.cwd = "../tools/webkit"
+    command.timeout_ns = 90_000_000_000
+    command.args = ["build", entry.clone(), "--dev", "--frozen", "--slot", "host-probe", "-o", output.clone()]
+    if library {
+        command.args.push("--emit")
+        command.args.push("cdylib")
+    }
+    let result = std.sys.Process.run_status(command)?
+    std.r#test.assert_eq("build $entry ${result.stderr}", result.status, .Code(0))
+}
+
+priv fn start_webkit_driver(driver: str, home: str, extension: str) -> (std.sys.IoChild, str)
+    needs { std.sys.Env, std.sys.Net, std.sys.Process } fails { std.sys.IoError } {
+    let (reservation, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0 })?
+    let port = handle.port()
+    handle.release()
+    reservation.close()
+    let command = std.sys.command(driver)
+    command.args = ["--host=127.0.0.1", "--port=$port"]
+    command.cwd = home.clone()
+    let env: Vec<str> = ["HOME=$home", "TMPDIR=$home", "XDG_RUNTIME_DIR=$home", "GDK_BACKEND=x11",
+        "WEBKIT_DISABLE_DMABUF_RENDERER=1", "LIBGL_ALWAYS_SOFTWARE=1", "GIO_USE_VFS=local",
+        "GTK_USE_PORTAL=0", "VAMP_WEBKIT_EXTENSION_DIR=$extension"]
+    for key in ["PATH", "LD_LIBRARY_PATH", "DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "LANG"] {
+        if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
+    }
+    command.env = .Some(env)
+    command.timeout_ns = 120_000_000_000
+    let child = std.sys.spawn_io(command, .{
+        stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true,
+    })?
+    (child, "http://127.0.0.1:$port")
+}
+
+priv fn webkit_session(mut driver: std.sys.IoChild, origin: str, host: str) -> str
+    needs { http.Client, std.sys.Clock } fails { vamp_browser.BrowserError, http.ClientError, std.sys.IoError } {
+    let start = std.sys.Clock.now()
+    loop {
+        if driver.try_wait()? is .Some { fail vamp_browser.BrowserError.Startup }
+        let status: Option<std.json.Value> = try vamp_browser.webdriver("GET", "$origin/status")
+        if status is .Some(value) && (try value.get("ready")) is .Ok(ready) && ready.as_bool() == .Some(true) { break }
+        if std.sys.Clock.now() - start > 5_000_000_000 { fail vamp_browser.BrowserError.Startup }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+    let payload = """
+        {"capabilities":{"alwaysMatch":{"webkitgtk:browserOptions":{
+            "binary":${std.json.encode(host)}, "args":["--automation"]
+        }}}}
+        """
+    let created = vamp_browser.webdriver("POST", "$origin/session", payload)?
+    let id = created.get("sessionId") ?? fail vamp_browser.BrowserError.Startup
+    let session = "$origin/session/${id.as_str() ?? fail vamp_browser.BrowserError.Startup}"
+    let _ = vamp_browser.webdriver("POST", "$session/timeouts", "{\"implicit\":2000}")?
+    session
+}
+
+priv fn webkit_feedback(output: str, expected: str, calls: u32)
+    needs { http.Client } fails { http.ClientError, vamp_browser.BrowserError } {
+    let actual = vamp_browser.webdriver("GET", "$output/text")?
+    if actual != .Str(expected.clone()) {
+        fail vamp_browser.BrowserError.Unexpected("feedback after $calls calls: ${std.json.encode(actual)}")
+    }
+    let counter = vamp_browser.webdriver("GET", "$output/attribute/data-calls")?
+    if counter != .Str("$calls") && !(calls == 0 && counter == .Null) {
+        fail vamp_browser.BrowserError.Unexpected("expected $calls callbacks, saw ${std.json.encode(counter)}")
+    }
+}
+
+priv fn webkit_page(session: str, port: u16, requests: std.sync.Channel<u32>, blocked: bool)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let path = if blocked { "vamp-unavailable" } else { "vamp-host" }
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"http://127.0.0.1:$port/$path\"}")?
+    let field = vamp_browser.element(session, "#title")?
+    let feedback = vamp_browser.element(session, "#feedback")?
+    let output = "$session/element/$feedback"
+    let state = if blocked { "unavailable" } else { "ready" }
+    let start = std.sys.Clock.now()
+    loop {
+        let status = vamp_browser.webdriver("GET", "$output/attribute/data-state")?
+        if status.as_str() == .Some(state.clone()) { break }
+        if std.sys.Clock.now() - start > 5_000_000_000 {
+            fail vamp_browser.BrowserError.Unexpected("expected $state at $path, saw ${std.json.encode(status)}")
+        }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+    let expected: Vec<u32> = if blocked { [WEBKIT_FALLBACK, WEBKIT_MISSING] } else { [WEBKIT_VISIT, MODULE] }
+    if !saw_only(requests, expected) { fail vamp_browser.BrowserError.Unexpected("unexpected module requests at $path") }
+    webkit_feedback(output, "", 0)?
+    let input = "$session/element/$field/value"
+    let space = "{\"text\":\" \"}"
+    let _ = vamp_browser.webdriver("POST", input, space)?
+    if blocked {
+        webkit_feedback(output, "", 0)?
+    } else {
+        let connect = vamp_browser.element(session, "#connect")?
+        let disconnect = vamp_browser.element(session, "#disconnect")?
+        for calls in 1u32..4u32 {
+            webkit_feedback(output, "Enter a title.", calls)?
+            let _ = vamp_browser.webdriver("POST", "$session/element/$disconnect/click")?
+            let _ = vamp_browser.webdriver("POST", input, space)?
+            webkit_feedback(output, "", calls)?
+            for _ in 0..2 { let _ = vamp_browser.webdriver("POST", "$session/element/$connect/click")? }
+            let _ = vamp_browser.webdriver("POST", input, space)?
+        }
+        webkit_feedback(output, "Enter a title.", 4)?
+    }
+    let _ = vamp_browser.webdriver("POST", input, "{\"text\":\"é\"}")?
+    webkit_feedback(output, "", if blocked { 0 } else { 5 })?
+    let title = vamp_browser.webdriver("GET", "$session/element/$field/property/value")?
+    if !(title.as_str() ?? "").ends_with("é") || !saw_only(requests, []) {
+        fail vamp_browser.BrowserError.Unexpected("typing must preserve the accent without HTTP requests")
+    }
+    let button = vamp_browser.element(session, "button.btn")?
+    vamp_browser.navigate(session, "$session/element/$button/click")?
+    let body = vamp_browser.element(session, "#accepted")?
+    let result = vamp_browser.webdriver("GET", "$session/element/$body/text")?
+    if result != .Str("Title accepted.") || !saw_only(requests, [SUBMIT]) {
+        fail vamp_browser.BrowserError.Unexpected("expected one ordinary form submission at $path")
+    }
+}
+
+@timeout(ms: 180_000)
+test "WebKit loads the journal Wasm with local Blood bindings and unbinds cleanly" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup, std.tasks.PoolTasks,
+        http.WorkerLane.None, http.Ticker.None, http.PipeLane.None, http.SseHub.None,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        if std.sys.Env.var("VAMP_TEST_WEBKIT") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_WEBKIT=1 to test the native WebKitGTK host")
+        }
+        let driver_path = std.sys.which("WebKitWebDriver", .BinaryOnly) ?? ""
+        if driver_path.is_empty() || std.sys.Env.var("DISPLAY") is .None {
+            std.r#test.fail_msg("VAMP_TEST_WEBKIT=1 needs WebKitWebDriver on PATH and a private X display")
+        }
+        let home = std.r#test.TempDir.new_in("/tmp", "vamp-webkit")?
+        defer home.close_quiet()
+        let host = home.join("vamp-webkit")?
+        let extension = home.join("modules")?
+        std.sys.Fs.create_dir(extension)?
+        webkit_build("vamp_webkit_host.main", host, false)?
+        webkit_build("vamp_host_extension.main", "$extension/libvamp.so", true)?
+        let path = home.join("journal.wasm")?
+        let _ = wasm_command("blood", [
+            "build", "journal_wasm.root", "--slot", "wasm-webkit",
+            "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", path.clone(),
+        ])?
+        let module = std.sys.Fs.read(path)?
+        let css = std.sys.Fs.read_text("journal/public/assets/vamp.css")?
+        let (driver, endpoint) = start_webkit_driver(driver_path, home.path(), extension)?
+        defer driver.abort()
+        let session = webkit_session(mut driver, endpoint, host)?
+        let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
+        defer handle.release()
+        let port = handle.port()
+        let requests = std.sync.Channel.new<u32>(8)
+        defer requests.release()
+        let observed = provide { WasmFixture(module, css, requests) } {
+            scope {
+                let client = fork {
+                    defer handle.shutdown()
+                    try {
+                        webkit_page(session, port, requests, false)?
+                        webkit_page(session, port, requests, true)?
+                        HostResult.Observed
+                    } catch {
+                        vamp_browser.BrowserError.Startup => HostResult.Failed("WebKit startup failed"),
+                        vamp_browser.BrowserError.Unexpected(reason) => HostResult.Failed(reason),
+                        vamp_browser.BrowserError.Request(reason) => HostResult.Failed(reason),
+                        err => HostResult.Failed("Failed HTTP exchange $err"),
+                    }
+                }
+                try { server.run()? } catch {
+                    err => {
+                        let _ = std.tasks.Task.join_ok(move client)
+                        fail err
+                    },
+                }
+                std.tasks.Task.join_ok(move client)
+            }
+        }
+        let _ = vamp_browser.webdriver("DELETE", session)?
+        if observed is .Failed(reason) { std.r#test.fail_msg(reason) }
+    }
+}

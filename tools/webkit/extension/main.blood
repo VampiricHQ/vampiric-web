@@ -1,0 +1,222 @@
+namespace vamp_host_extension
+
+// Native WebKit web-process extension, limited to the driver fixture. Objects
+// obtained from JSC own one reference unless passed as a callback argument.
+// No C strings, JSC handles or DOM wrappers are retained by Blood across calls.
+priv extern service Dom {
+    fn connect(obj: u64, name: std.ffi.CStr, callback: std.ffi.CFn<u64>, data: u64, destroy: u64, flags: i32) -> u64 = "g_signal_connect_data"
+    fn uri(page: u64) -> Option<std.ffi.CStr> = "webkit_web_page_get_uri"
+    fn frame(page: u64) -> u64 = "webkit_web_page_get_main_frame"
+    fn world() -> u64 = "webkit_script_world_new"
+    fn context(frame: u64, world: u64) -> u64 = "webkit_frame_get_js_context_for_script_world"
+    fn global(ctx: u64, name: std.ffi.CStr) -> u64 = "jsc_context_get_value"
+    fn invoke(obj: u64, name: std.ffi.CStr, n: u32, @ptr args: [u64]) -> u64 = "jsc_value_object_invoke_methodv"
+    fn string(ctx: u64, text: std.ffi.CStr) -> u64 = "jsc_value_new_string"
+    fn read(obj: u64) -> Option<std.ffi.CStr> = "jsc_value_to_string"
+    fn free(address: u64) = "g_free"
+    fn set(obj: u64, key: std.ffi.CStr, value: u64) = "jsc_value_object_set_property"
+    fn kind() -> u64 = "jsc_value_get_type"
+    fn function(ctx: u64, name: u64, callback: std.ffi.CFn<u64>, data: u64, destroy: u64,
+                result: u64, n: u32, @ptr parameters: [u64]) -> u64 = "jsc_value_new_functionv"
+    @c_symbol("vamp_hook_page") fn page_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_hook_release") fn release_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_hook_load") fn load_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_hook_start") fn start_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_hook_fail") fn fail_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_hook_input") fn input_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_hook_toggle") fn toggle_cb() -> std.ffi.CFn<u64>
+}
+
+priv fn fixture_path(url: str) -> Option<str> {
+    let rest = url.strip_prefix("http://127.0.0.1:") ?? return .None
+    let parts = rest.split("/")
+    if parts.len() != 2 { return .None }
+    let port = parts[0].parse_u64() ?? return .None
+    if port == 0 || port > 65535 || "$port" != parts[0] { return .None }
+    match parts[1] {
+        "vamp-host" => .Some("/journal.wasm"),
+        "vamp-unavailable" => .Some("/blocked.wasm"),
+        _ => .None,
+    }
+}
+
+priv fn method(obj: u64, key: std.ffi.CStr, args: [u64]) -> u64 needs { Dom, WasmApi } {
+    if obj == 0 || WasmApi.is_object(obj) == 0 { return 0 }
+    for value in args { if value == 0 { return 0 } }
+    let result = Dom.invoke(obj, key, args.len().to_u32(), args)
+    if !wasm_ok(WasmApi.context(obj)) {
+        wasm_unref(result)
+        return 0
+    }
+    result
+}
+
+priv fn element(ctx: u64, name: std.ffi.CStr) -> u64 needs { Dom, WasmApi } {
+    let document = Dom.global(ctx, c"document")
+    let key = Dom.string(ctx, name)
+    defer wasm_unref(document)
+    defer wasm_unref(key)
+    let node = method(document, c"getElementById", [key])
+    if node != 0 && WasmApi.is_object(node) == 0 { WasmApi.unref(node); return 0 }
+    node
+}
+
+priv fn attribute(node: u64, key: std.ffi.CStr, value: u64) needs { Dom, WasmApi } {
+    if node == 0 || value == 0 { return }
+    let name = Dom.string(WasmApi.context(node), key)
+    defer wasm_unref(name)
+    wasm_unref(method(node, c"setAttribute", [name, value]))
+}
+
+priv fn state(ctx: u64, status: std.ffi.CStr) needs { Dom, WasmApi } {
+    let output = element(ctx, c"feedback")
+    let value = Dom.string(ctx, status)
+    defer wasm_unref(output)
+    defer wasm_unref(value)
+    attribute(output, c"data-state", value)
+}
+
+priv fn message(ctx: u64, text: std.ffi.CStr) needs { Dom, WasmApi } {
+    let output = element(ctx, c"feedback")
+    let value = Dom.string(ctx, text)
+    defer wasm_unref(output)
+    defer wasm_unref(value)
+    if output != 0 && value != 0 { Dom.set(output, c"textContent", value) }
+}
+
+// A single borrowed JSCValue argument followed by the callback's integer tag.
+// G_TYPE_NONE = 4. WebKit owns the function for its listener's lifetime.
+priv fn callback(ctx: u64, cb: std.ffi.CFn<u64>, tag: u64 = 0) -> u64 needs { Dom } {
+    Dom.function(ctx, 0, cb, tag, 0, 4, 1, [Dom.kind()])
+}
+
+priv fn listen(node: u64, event: std.ffi.CStr, handler: u64, attach: bool) -> bool needs { Dom, WasmApi } {
+    if node == 0 || handler == 0 || WasmApi.is_function(handler) == 0 { return false }
+    let name = Dom.string(WasmApi.context(node), event)
+    defer wasm_unref(name)
+    let op = if attach { c"addEventListener" } else { c"removeEventListener" }
+    let result = method(node, op, [name, handler])
+    defer wasm_unref(result)
+    result != 0
+}
+
+@c_fn("vamp_hook_input")
+priv fn input(event: u64, _tag: u64) needs { Dom, WasmApi } {
+    let ctx = WasmApi.context(event)
+    let field = wasm_object(event, c"currentTarget")
+    if field == 0 { return }
+    defer WasmApi.unref(field)
+    let instance = wasm_object(field, c"vampModule")
+    defer wasm_unref(instance)
+    let value = WasmApi.property(field, c"value")
+    if value == 0 { return }
+    defer WasmApi.unref(value)
+    let raw = Dom.read(value) ?? return
+    defer Dom.free(raw.as_ptr())
+    let title = raw.to_str() ?? return
+    let result = check_input(instance, title) ?? return
+    message(ctx, if result == 1 { c"Enter a title." } else { c"" })
+    // The driver reads this counter to detect duplicate or orphan listeners.
+    let previous = wasm_scalar(WasmApi.property(field, c"vampCount")) ?? 0
+    let count = WasmApi.number(ctx, previous.to_f64() + 1.0)
+    let output = element(ctx, c"feedback")
+    defer wasm_unref(count)
+    defer wasm_unref(output)
+    if count != 0 { Dom.set(field, c"vampCount", count) }
+    attribute(output, c"data-calls", count)
+}
+
+@c_fn("vamp_hook_toggle")
+priv fn toggle(event: u64, tag: u64) needs { Dom, WasmApi } {
+    let ctx = WasmApi.context(event)
+    let field = element(ctx, c"title")
+    if field == 0 { return }
+    defer WasmApi.unref(field)
+    let handler = wasm_object(field, c"vampInput")
+    defer wasm_unref(handler)
+    let _ = listen(field, c"input", handler, tag == 1)
+    if tag == 0 { message(ctx, c"") }
+}
+
+@c_fn("vamp_hook_fail")
+priv fn unavailable(error: u64, _tag: u64) needs { Dom, WasmApi } {
+    state(WasmApi.context(error), c"unavailable")
+}
+
+@c_fn("vamp_hook_start")
+priv fn ready(value: u64, _tag: u64) needs { Dom, WasmApi } {
+    let ctx = WasmApi.context(value)
+    let instance = wasm_object(value, c"instance")
+    defer wasm_unref(instance)
+    if !start_instance(instance) { state(ctx, c"unavailable"); return }
+    let field = element(ctx, c"title")
+    if field == 0 { return }
+    defer WasmApi.unref(field)
+    let handler = callback(ctx, Dom.input_cb())
+    if handler == 0 { return }
+    defer WasmApi.unref(handler)
+    // These are properties of the isolated world's wrapper, never page globals.
+    Dom.set(field, c"vampModule", instance)
+    Dom.set(field, c"vampInput", handler)
+    let enable = element(ctx, c"connect")
+    let disable = element(ctx, c"disconnect")
+    let on = callback(ctx, Dom.toggle_cb(), 1)
+    let off = callback(ctx, Dom.toggle_cb())
+    defer wasm_unref(enable)
+    defer wasm_unref(disable)
+    defer wasm_unref(on)
+    defer wasm_unref(off)
+    if listen(enable, c"click", on, true) && listen(disable, c"click", off, true) && listen(field, c"input", handler, true) {
+        state(ctx, c"ready")
+    } else { state(ctx, c"unavailable") }
+}
+
+@c_fn("vamp_hook_load")
+priv fn load(page: u64, world: u64) needs { Dom, WasmApi } {
+    let uri = Dom.uri(page) ?? return
+    let path = fixture_path(uri.to_str() ?? return) ?? return
+    let frame = Dom.frame(page)
+    if frame == 0 { return }
+    let ctx = Dom.context(frame, world)
+    if ctx == 0 { return }
+    defer WasmApi.unref(ctx)
+    let window = Dom.global(ctx, c"window")
+    let wasm = Dom.global(ctx, c"WebAssembly")
+    let resource = Dom.string(ctx, if path == "/journal.wasm" { c"/journal.wasm" } else { c"/blocked.wasm" })
+    defer wasm_unref(window)
+    defer wasm_unref(wasm)
+    defer wasm_unref(resource)
+    let response = method(window, c"fetch", [resource])
+    defer wasm_unref(response)
+    let promise = method(wasm, c"instantiateStreaming", [response])
+    defer wasm_unref(promise)
+    let ok = callback(ctx, Dom.start_cb())
+    let bad = callback(ctx, Dom.fail_cb())
+    defer wasm_unref(ok)
+    defer wasm_unref(bad)
+    let next = method(promise, c"then", [ok, bad])
+    defer wasm_unref(next)
+    if next == 0 { state(ctx, c"unavailable") }
+}
+
+@c_fn("vamp_hook_release")
+priv fn release_world(world: u64, _closure: u64) needs { WasmApi } { wasm_unref(world) }
+
+@c_fn("vamp_hook_page")
+priv fn created(_extension: u64, page: u64, _tag: u64) needs { Dom } {
+    let world = Dom.world()
+    if world == 0 { return }
+    let _ = Dom.connect(page, c"document-loaded", Dom.load_cb(), world, Dom.release_cb().raw(), 0)
+}
+
+@export("webkit_web_extension_initialize")
+pub fn main(extension: u64) {
+    provide { Dom, WasmApi } {
+        // Root the native callbacks referenced through @c_symbol.
+        if false {
+            created(0, 0, 0); release_world(0, 0); load(0, 0); ready(0, 0)
+            unavailable(0, 0); input(0, 0); toggle(0, 0)
+        }
+        let _ = Dom.connect(extension, c"page-created", Dom.page_cb(), 0, 0, 0)
+    }
+}

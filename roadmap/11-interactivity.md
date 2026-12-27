@@ -51,11 +51,13 @@ Blood renders ordinary HTML elements styled by Tailwind and daisyUI. The same UR
 
 ## H03 Prove access to real HTML elements from Blood
 
-**In progress** · The [Chromium host probe](../framework/probes/wasm/README.md#chromium-host-probe) repeated on December 27 with Chromium and ChromeDriver 159.0.8154.112. The server counted one module request, then zero in the blocked pass, with one ordinary submission per pass. Blocking an unrelated URL failed the check. Chromium rejected the module script. H03 and H05–H11 remain open until the required browser operations work.
+**In progress** · On December 27 the [WebKitGTK host](../tools/webkit/README.md) instantiated the linked H02 module through WebKit's native APIs. WebDriver verified title feedback before submit, removal and repeated attachment, accented input and ordinary form fallback on a module 404. The native host and extension are written in Blood. Additional browser operations need independent evidence.
+
+The [Chromium host probe](../framework/probes/wasm/README.md#chromium-host-probe) repeated with Chromium and ChromeDriver 159.0.8154.112. The server counted one module request, then zero in the blocked pass, with one ordinary submission per pass. Blocking an unrelated URL failed the check. Chromium rejected the module script. Ordinary web pages keep the HTML fallback.
 
 **Requires** H02 J02
 
-**Files** `framework/probes/wasm/browser.blood`, `framework/probes/wasm/README.md`, `framework/test/browser/wasm_host_tests.blood`. Use the journal's typed views as a markup reference.
+**Files** `tools/webkit/{host,extension}/`, `framework/probes/wasm/README.md`, `framework/test/browser/{webkit,wasm_host}_tests.blood`. Use the journal's typed views as a markup reference.
 
 1. Serve a loopback fixture with a labeled input, a daisyUI button, an output element and the H02 module served as `application/wasm`. Start with an ordinary form that works even when the module never loads. Drive a real browser from Blood via WebDriver.
 2. Prove the browser can instantiate the module, bind input events and write a message into that specific output element. No injected scripts, generated second-language glue or canvas imitation. The [current adapter](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/ui/web/README.md) alone is insufficient.
