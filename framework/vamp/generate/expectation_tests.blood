@@ -1,0 +1,49 @@
+namespace vamp
+
+// Fixed fixtures and real subprocesses keep the expected plan separate from the generator.
+priv fn acceptance_file(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("test/fixtures/acceptance/$name")?
+}
+
+@derive(std.Json)
+priv struct ExpectedStale { code: str, field: str, paths: Vec<str> }
+
+priv fn matches_stale(body: Envelope, expected: ExpectedStale) -> bool {
+    if body.ok || body.next.is_empty() { return false }
+    for issue in body.errors {
+        if issue.code != expected.code || issue.field != expected.field { continue }
+        if !expected.paths.contains(issue.path ?? "") { continue }
+        if (issue.line ?? 0) == 0 || (issue.column ?? 0) == 0 { continue }
+        if !issue.compiler_code.is_empty() { return true }
+    }
+    false
+}
+
+priv fn stale_reference(report: str, expected: ExpectedStale) needs { std.r#test.Asserts } {
+    let body = std.json.decode<Envelope>(report) ?? {
+        std.r#test.fail_msg(report)
+        return
+    }
+    std.r#test.assert_eq(report, matches_stale(body, expected), true)
+}
+
+test "a stale reference requires the field, caller, source span and a focused follow-up" {
+    provide { std.sys.SystemFs } {
+        let expected = std.json.decode<ExpectedStale>(acceptance_file("stale.json")?)?
+        let issue = Diagnostic { code: "VAMP_STALE_FIELD", field: "title", path: .Some("app/views/posts.blood"),
+            message: "Blood rejected unknown_field.", line: .Some(19), column: .Some(3), compiler_code: "unknown_field" }
+        let report = Envelope { command: "check", ok: false, errors: [issue], next: ["blood check app/views/posts.blood"] }
+        assert matches_stale(report, expected)
+        report.errors[0].column = .None
+        assert !matches_stale(report, expected)
+        report.errors[0].column = .Some(9)
+        report.errors[0].field = "published"
+        assert !matches_stale(report, expected)
+        report.errors[0].field = "title"
+        report.errors[0].path = .Some("app/models/post.blood")
+        assert !matches_stale(report, expected)
+        report.errors[0].path = .Some("app/views/posts.blood")
+        report.next = []
+        assert !matches_stale(report, expected)
+    }
+}
