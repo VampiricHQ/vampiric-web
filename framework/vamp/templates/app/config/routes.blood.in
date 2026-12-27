@@ -8,6 +8,10 @@ priv struct Endpoint {
     editor: bool = false
 }
 
+priv fn reader_endpoint(row: vamp_web.NamedRoute) -> Endpoint {
+    Endpoint { method: .Get, pattern: row.info.pattern.clone(), name: row.info.name.clone(), handler: row.info.handler.clone() }
+}
+
 priv struct ResourceRoutes {
     resource: vamp_web.ResourceInfo
     endpoints: Vec<Endpoint>
@@ -76,13 +80,13 @@ priv fn register_routes(mut router: http.RouterBuilder, table: RouteTable) fails
         }
         names.push(resource.name.clone())
     }
-    let actions: Vec<str> = []
+    let named: Vec<vamp_web.NamedRoute> = []
+    for i in 0..table.routes.len() {
+        named.push(vamp_web.named_route((i + 1).to_u32(), table.routes[i].info.clone()))
+    }
+    vamp_server.validate_routes(named)?
     for i in 0..table.routes.len() {
         let row = table.routes[i]
-        if actions.contains(row.info.name) {
-            fail .InvalidPattern { index: i, path: row.info.pattern.clone(), reason: "duplicate route name" }
-        }
-        actions.push(row.info.name.clone())
         let id = (i + 1).to_u32()
         if row.method == .Post {
             router.add(row.method, row.info.pattern, id, .{ max_body: .Some(vamp_web.MAX_FORM_BYTES) })?

@@ -141,3 +141,22 @@ test "independent reader routes link the actual migration without claiming it" {
         assert receipt.migration is .None
     }
 }
+
+test "generated resource routes share the typed expansion and writes stay opt in" {
+    let spec = parse_resource(["BlogPost", "title:str"])?
+    let reader = routing_source(.{ app: "garden" }, spec, false)
+    assert reader.contains("vamp_web.resource_routes(")
+    assert reader.contains("model: \"BlogPost\", path: \"blog_posts\"")
+    assert !reader.contains("/editor/") && !reader.contains(".Post")
+    let writer = routing_source(.{ app: "garden" }, spec, true)
+    assert writer.contains("vamp_web.resource_routes(") && writer.contains("/editor/blog_posts/new")
+    assert writer.contains("endpoints: [") && writer.count("        ],\n") == 1
+    let found = false
+    for file in move bundled_app("garden") {
+        if file.path == "config/routes.blood" {
+            assert file.content.contains("vamp_server.validate_routes(")
+            found = true
+        }
+    }
+    assert found
+}
