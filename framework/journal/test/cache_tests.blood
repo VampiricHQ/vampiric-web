@@ -1,0 +1,145 @@
+namespace journal
+
+test "public HTML reuses only the selected representation and a failed cache read renders fresh" {
+    provide { TestDatabase, Journal(.{}) } {
+        seed_posts(false)?
+        assert reader("/posts/42", 404) == reader("/posts/7", 404)
+        assert sql"SELECT count(*) FROM fragment_cache".scalar<i64>()? == 0
+        let _ = sql"UPDATE posts SET title='<snow>' WHERE id=42".exec()?
+        let _ = write_post(.Publish(42))?
+        let html = reader("/posts/42", 200)
+        assert html.contains("&lt;snow&gt;") && !html.contains("<snow>")
+        assert sql"SELECT body FROM fragment_cache".scalar<str>()? == html
+        assert reader("/posts/42", 200) == html
+        assert sql"SELECT count(*) FROM fragment_cache".scalar<i64>()? == 1
+        let localized = http.call(.Get, "/posts/42", "Vamp-Locale: fr\r\n")
+        assert localized.header("Content-Language") == .Some("fr")
+        assert sql"SELECT count(*) FROM fragment_cache".scalar<i64>()? == 2
+        let _ = sql"DROP TABLE fragment_cache".exec()?
+        assert reader("/posts/42", 200) == html
+    }
+}
+
+test "transactional versions reject a late cache fill after unpublish and ignore rolled back changes" {
+    provide { TestDatabase, Journal(.{}) } {
+        seed_posts(false)?
+        let _ = write_post(.Publish(42))?
+        let _ = reader("/posts/42", 200)
+        let _ = reader("/posts", 200)
+        assert sql"SELECT count(*) FROM fragment_cache".scalar<i64>()? == 2
+        let old = fragment_revision("posts/42")?
+        let list = fragment_revision("posts")?
+        assert (try nested_edits([.Withdraw(42)], true)) is .Err(.Transaction)
+        assert fragment_revision("posts/42")? == old && fragment_revision("posts")? == list
+        assert reader("/posts/42", 200).contains("First snow")
+        let key = vamp_web.FragmentKey {
+            app: "journal", environment: "development", locale: "en", generation: 1,
+            target: "posts/42", format: "html", template: "posts-v1", versions: ["before"],
+        }
+        let fill = lookup_fragment(key, 1_000)?
+        let _ = write_post(.Withdraw(42))?
+        assert fragment_revision("posts/42")? > old && fragment_revision("posts")? > list
+        assert sql"SELECT count(*) FROM fragment_cache".scalar<i64>()? == 0
+        store_fragment(fill, "late", 1_001)?
+        assert lookup_fragment(key, 1_002)?.content is .None
+        assert !reader("/posts", 200).contains("First snow")
+        assert reader("/posts/42", 404) == reader("/posts/7", 404)
+    }
+}
+
+test "a template revision, expiry or generation change invalidates only the affected digest" {
+    provide { TestDatabase } {
+        let _ = sql.migrate(migrations())?
+        let key = vamp_web.FragmentKey {
+            app: "journal", environment: "development", locale: "en", generation: 1,
+            target: "posts", format: "html", template: "posts-v1", versions: ["visible:1"],
+        }
+        let test_key = key.clone()
+        test_key.environment = "test"
+        let other = key.clone()
+        other.app = "archive"
+        for owner in [key.clone(), test_key.clone(), other.clone()] {
+            let slot = lookup_fragment(owner, 100)?
+            store_fragment(slot, owner.environment, 100)?
+        }
+        assert lookup_fragment(key, 101)?.content == .Some("development")
+        let changed = key.clone()
+        changed.template = "posts-v2"
+        assert lookup_fragment(changed, 101)?.content is .None
+        let _ = sql"INSERT INTO fragment_generations VALUES ('journal', 'development', 2)".exec()?
+        assert lookup_fragment(key, 102)?.content is .None
+        assert lookup_fragment(test_key, 102)?.content == .Some("test")
+        assert lookup_fragment(other, 102)?.content == .Some("development")
+        assert lookup_fragment(other, 60_100)?.content is .None
+        changed.versions = []
+        assert (try lookup_fragment(changed, 103)) is .Err(.Usage)
+    }
+}
+
+test "a cache fill is bounded by scheduled publication and each write cleans at most sixteen expired fragments" {
+    provide { TestDatabase } {
+        let _ = sql.migrate(migrations())?
+        let key = vamp_web.FragmentKey {
+            app: "journal", environment: "development", locale: "en", generation: 1,
+            target: "posts", format: "html", template: "posts-v1", versions: ["visible:1"],
+        }
+        let late = lookup_fragment(key, 39)?
+        store_fragment(late, "old", 39)?
+        let slot = lookup_fragment(key, 40, .{ transition_ms: .Some(50) })?
+        assert slot.content == .Some("old")
+        store_fragment(late, "stale", 41)?
+        assert lookup_fragment(key, 49)?.content == .Some("old")
+        assert lookup_fragment(key, 50)?.content is .None
+        store_fragment(slot, "late", 51)?
+        for i in 0..16 {
+            let digest = "stale-$i"
+            let _ = sql"INSERT INTO fragment_cache VALUES ($digest, 'posts', 0, 50, 'stale')".exec()?
+        }
+        key.template = "posts-v2"
+        store_fragment(lookup_fragment(key, 52)?, "new", 52)?
+        assert sql"SELECT count(*) FROM fragment_cache WHERE expires_ms <= 52".scalar<i64>()? == 1
+        assert lookup_fragment(key, 53)?.content == .Some("new")
+    }
+}
+
+test "private editor markup never enters the public cache and frame and page keys stay separate" {
+    provide { TestDatabase, Journal(editor_fixture()) } {
+        seed_posts(false)?
+        let _ = write_post(.Publish(42))?
+        let local = http.call(.Get, "/posts/42", LOCAL_HOST)
+        assert local.status == 200 && local.header("Cache-Control") == .Some("no-store")
+        assert sql"SELECT count(*) FROM fragment_cache".scalar<i64>()? == 0
+        let whole = reader("/posts/42", 200)
+        let part = reader_frame("/posts/42", post_frame(42).id(), 200)
+        assert whole != part && reader_frame("/posts/42", post_frame(42).id(), 200) == part
+        assert !whole.contains("/editor/") && !part.contains("/editor/")
+        assert sql"SELECT count(*) FROM fragment_cache".scalar<i64>()? == 2
+    }
+}
+
+test "two readers share the SQLite owner before and after an unpublish" {
+    provide { TestDatabase, std.tasks.PoolTasks, vamp_web.Instrumentation.Silent, LocalHealth,
+              vamp_web.AssetUrls.Empty, vamp_web.CurrentLocale.From(.En) } {
+        seed_posts(false)?
+        let _ = write_post(.Publish(42))?
+        let queue = std.sync.Channel.new<StoreJob>(2)
+        defer queue.close_drain(drop_job)
+        scope {
+            let owner = fork { serve_store(queue) }
+            defer std.tasks.Task.join_ok(move owner)
+            defer queue.close()
+            provide { QueuedStore(queue, .None) } {
+                for visible in [true, true, false] {
+                    if !visible { let _ = Store.query(.Withdraw(42))? }
+                    let index = fork { posts_index(.None, 0) }
+                    let detail = fork { posts_show("42", .None, false) }
+                    let list = std.tasks.Task.join_ok(move index)
+                    let post = std.tasks.Task.join_ok(move detail)
+                    assert list.status == 200 && list.body is .Text(html) && html.contains("First snow") == visible
+                    assert post.status == (if visible { 200 } else { 404 })
+                }
+            }
+        }
+        assert sql"SELECT count(*) FROM fragment_cache WHERE body LIKE '%First snow%'".scalar<i64>()? == 0
+    }
+}

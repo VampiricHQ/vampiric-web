@@ -1,0 +1,32 @@
+namespace journal
+
+/// Called only after visible_posts has authorized every row and rejected missing details.
+/// The content stamp also covers writes outside the framework's versioned write path.
+priv fn public_posts(rows: [Post], detail: bool, hint: Option<str>, environment: str, offset: i64) -> http.Response
+    needs { Store, vamp_web.AssetUrls, vamp_web.CurrentLocale } {
+    let locale = vamp_web.CurrentLocale.active().tag()
+    let frame = if detail { post_frame(rows[0].id) } else { vamp_web.Frame.Named("posts") }
+    let values: Vec<str> = ["offset:$offset"]
+    for row in rows {
+        values.push("${row.id}")
+        values.push(row.title.clone())
+        if detail { values.push(row.body.clone()) }
+    }
+    let content = std.enc.hex_32(std.crypto.sha256(std.json.encode(values)))
+    let key = vamp_web.FragmentKey {
+        app: "journal", environment: environment.clone(), generation: 1, locale: locale.clone(),
+        format: if frame.matches(hint) { "frame" } else { "html" }, template: "posts-v1",
+        target: if detail { "posts/${rows[0].id}" } else { "posts" },
+        versions: [content, vamp_web.stylesheet_url()],
+    }
+    let slot = try Store.query(.LookupFragment(key))
+    if slot is .Ok(.Fragment(found)) && found.content is .Some(html) {
+        let hit = http.Response { status: 200, content_type: vamp_web.HTML_CONTENT_TYPE.clone(), headers: "", body: .Text(html.clone()) }
+        return hit.with_header("Vary", "Vamp-Frame, Accept-Language, Vamp-Locale").with_header("Content-Language", locale)
+    }
+    let fresh = if detail { render_post(rows[0], hint, false) } else { render_posts(rows, hint, offset) }
+    if slot is .Ok(.Fragment(fill)) && fresh.status == 200 && fresh.body is .Text(html) {
+        if (try Store.query(.StoreFragment { slot: fill.clone(), body: html.clone() })) is .Err(_) { return fresh }
+    }
+    fresh
+}

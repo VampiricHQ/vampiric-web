@@ -1,20 +1,21 @@
 namespace journal
 
-priv fn posts_index(hint: Option<str>, offset: i64) -> http.Response needs { Store, vamp_web.AssetUrls, vamp_web.CurrentLocale } {
+priv fn posts_index(hint: Option<str>, offset: i64, environment: str = "development") -> http.Response needs { Store, vamp_web.AssetUrls, vamp_web.CurrentLocale } {
     if offset < 0 { return error_page(400) }
     match (try Store.query(.PostPage(vamp_web.ReaderWindow { offset }))) {
-        .Ok(.Posts(rows)) => render_posts(rows, hint, offset),
+        .Ok(.Posts(rows)) => public_posts(rows, false, hint, environment, offset),
         .Err(err) => read_failure(err),
         _ => error_page(500),
     }
 }
 
-priv fn posts_show(segment: str, hint: Option<str>, can_edit: bool) -> http.Response needs { Store, vamp_web.AssetUrls, vamp_web.CurrentLocale } {
+priv fn posts_show(segment: str, hint: Option<str>, can_edit: bool, environment: str = "development") -> http.Response needs { Store, vamp_web.AssetUrls, vamp_web.CurrentLocale } {
     let id = vamp_web.positive_id(segment) ?? return error_page(404)
     match (try Store.query(.Posts(.Some(id)))) {
         .Ok(.Posts(rows)) => {
             if rows.is_empty() { return error_page(404) }
-            render_post(rows[0], hint, can_edit)
+            if can_edit { return render_post(rows[0], hint, true) }
+            public_posts(rows, true, hint, environment, 0)
         },
         .Err(err) => read_failure(err),
         _ => error_page(500),

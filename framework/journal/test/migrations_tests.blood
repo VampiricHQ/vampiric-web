@@ -20,7 +20,7 @@ test "posts default to private and reject invalid publication flags" {
     }
 }
 
-test "version two upgrades a journal file without losing existing posts" {
+test "later versions upgrade a journal file without losing existing posts" {
     provide { std.sys.SystemFs, std.sys.Clock.Fixed } {
         let dir = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "journal")?
         defer std.r#test.TempDir.close(move dir)?
@@ -30,7 +30,7 @@ test "version two upgrades a journal file without losing existing posts" {
             let _ = save_draft(.None, Draft { title: "First snow", body: "By morning" })?
         }
         provide { sql.sqlite.Open(path, .{}) } {
-            assert sql.migrate(migrations())? == 1
+            assert sql.migrate(migrations())? == 2
             assert sql.migrate(migrations())? == 0
             assert sql"SELECT count(*) FROM pages".scalar<i64>()? == 0
             assert post_for_editor(1)?.body == "By morning"

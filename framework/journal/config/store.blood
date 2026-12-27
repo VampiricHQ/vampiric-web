@@ -3,6 +3,8 @@ namespace journal
 // Keep complete model operations together. No transaction handle crosses a task boundary.
 priv enum Query {
     Posts(Option<i64>),
+    LookupFragment(vamp_web.FragmentKey),
+    StoreFragment { slot: FragmentSlot, body: str },
     PostPage(vamp_web.ReaderWindow),
     PostForEditor(i64),
     SavePost { id: Option<i64>, draft: Draft },
@@ -16,6 +18,8 @@ priv enum Query {
 
 priv enum Records {
     Posts(Vec<Post>),
+    Fragment(FragmentSlot),
+    Stored,
     Post(Post),
     Pages(Vec<Page>),
     Page(Page),
@@ -30,6 +34,11 @@ priv fn execute_query(move op: Query) -> Records needs { sql.Db, std.sys.Clock, 
     if op is .SavePost || op is .Publish || op is .Withdraw { return write_post(op)? }
     if op is .SavePage || op is .Archive { return write_page(op)? }
     match move op {
+        .LookupFragment(key) => .Fragment(lookup_fragment(key, std.sys.Clock.wall().ns / 1_000_000)?),
+        .StoreFragment { slot, body } => {
+            store_fragment(slot, body, std.sys.Clock.wall().ns / 1_000_000)?
+            .Stored
+        },
         .Posts(id) => .Posts(visible_posts(id)?),
         .PostPage(window) => .Posts(page_visible_posts(.None, window)?),
         .PostForEditor(id) => .Post(post_for_editor(id)?),

@@ -1,0 +1,67 @@
+namespace journal
+
+priv struct FragmentSlot {
+    digest: str,
+    target: str,
+    revision: i64,
+    expires_ms: i64,
+    content: Option<str> = .None,
+}
+
+@derive(sql.Row)
+priv struct CacheData { body: str, expires_ms: i64 }
+
+priv fn fragment_revision(target: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COALESCE(MAX(revision), 0) FROM fragment_versions WHERE target = $target".scalar<i64>()?
+}
+
+/// Called inside the post write transaction, after locking the topic on PostgreSQL.
+priv fn advance_post_revision(id: i64) needs { sql.Db } fails { sql.Error } {
+    for target in ["posts", "posts/$id"] {
+        let _ = sql"INSERT INTO fragment_versions(target, revision) VALUES ($target, 1)
+                    ON CONFLICT(target) DO UPDATE SET revision = fragment_versions.revision + 1".exec()?
+    }
+}
+
+/// Capture the generation and data revision once. The renderer can only fill this exact key.
+priv fn lookup_fragment(key: vamp_web.FragmentKey, now_ms: i64, policy: vamp_web.FragmentLifetime = .{}) -> FragmentSlot needs { sql.Db } fails { sql.Error } {
+    if key.versions.is_empty() { fail sql.Error.Usage }
+    let .Some(expires_ms) = policy.until(now_ms) else { fail sql.Error.Usage }
+    let identity = key.clone()
+    identity.generation = sql"SELECT COALESCE(MAX(generation), 1) FROM fragment_generations
+                              WHERE app = ${key.app} AND environment = ${key.environment}".scalar<i64>()?
+    let revision = fragment_revision(key.target)?
+    identity.versions.push("revision:$revision")
+    let digest = identity.digest() ?? fail sql.Error.Usage
+    let hits = sql"SELECT body, expires_ms FROM fragment_cache WHERE cache_key = $digest AND expires_ms > $now_ms".query_as<CacheData>()?
+    if !hits.is_empty() && hits[0].expires_ms > expires_ms {
+        let _ = sql"UPDATE fragment_cache SET expires_ms = $expires_ms
+                    WHERE cache_key = $digest AND expires_ms > $expires_ms".exec()?
+    }
+    FragmentSlot {
+        digest, target: key.target.clone(), revision, expires_ms,
+        content: if hits.is_empty() { .None } else { .Some(hits[0].body.clone()) },
+    }
+}
+
+
+priv fn store_fragment(slot: FragmentSlot, body: str, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    if body.len() > 262_144 || slot.expires_ms <= now_ms { return }
+    let _ = sql"DELETE FROM fragment_cache WHERE cache_key IN (
+        SELECT cache_key FROM fragment_cache WHERE expires_ms <= $now_ms ORDER BY expires_ms LIMIT 16
+    )".exec()?
+    let _ = sql"INSERT INTO fragment_cache(cache_key, target, revision, expires_ms, body)
+                VALUES (${slot.digest}, ${slot.target}, ${slot.revision}, ${slot.expires_ms}, $body)
+                ON CONFLICT(cache_key) DO UPDATE SET expires_ms = excluded.expires_ms, body = excluded.body
+                WHERE fragment_cache.expires_ms <= $now_ms OR excluded.expires_ms < fragment_cache.expires_ms".exec()?
+}
+
+/// Best effort after commit. Versioned keys remain authoritative when deletion fails or a fill arrives late.
+priv fn evict_old_posts(id: i64) needs { sql.Db } fails { sql.Error } {
+    for target in ["posts", "posts/$id"] {
+        let current = fragment_revision(target)?
+        let _ = sql"DELETE FROM fragment_cache WHERE cache_key IN (
+            SELECT cache_key FROM fragment_cache WHERE target = $target AND revision < $current LIMIT 16
+        )".exec()?
+    }
+}
