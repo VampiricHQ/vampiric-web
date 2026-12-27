@@ -1,0 +1,115 @@
+namespace server_probe
+
+priv fn wait_count(pool: http.WorkerPool, handle: http.ServerHandle, count: u64) -> bool needs { std.sys.Clock } {
+    let deadline = http.read_deadline(std.sys.Clock.now(), 2_000)
+    while pool.in_flight() != count && std.sys.Clock.now() < deadline {
+        if handle.wait_timeout(1_000_000) { break }
+    }
+    pool.in_flight() == count
+}
+
+priv fn rejected(port: u16) -> bool needs { http.Client } {
+    let req = http.ClientRequest.get("http://127.0.0.1:$port/work").with_timeout(.{ total_ms: 1_500 })
+    let result: Option<http.ClientResponse> = try http.Client.execute(req)
+    let response = result ?? return false
+    response.status == 503 && response.headers.get("Retry-After") is .Some("1")
+}
+
+priv fn overload(port: u16, handle: http.ServerHandle, pool: http.WorkerPool) -> (bool, bool, Counts, bool)
+    needs { http.Client, Gate, std.tasks.Tasks, std.sys.Clock } {
+    scope {
+        let held = fork { get(port, "/hold", "released", 10_000) }
+        let entered = Gate.await_entry()
+        let queued = fork { get(port, "/work", "worker", 10_000) }
+        let saturated = wait_count(pool, handle, 2)
+        let refused = rejected(port)
+        let ping = get(port, "/ping", "pong", 1_500)
+        let peak = Gate.counts()
+        Gate.release()
+        let first = std.tasks.Task.join_ok(move held)
+        let second = std.tasks.Task.join_ok(move queued)
+        let resumed = get(port, "/work", "worker", 2_000)
+        (entered && saturated, refused && ping, peak, first && second && resumed)
+    }
+}
+
+@timeout(ms: 20_000)
+test "a saturated worker lane sheds work, keeps ping responsive and recovers" {
+    provide { Loopback, std.sys.Stdio.Capture, http.ClientFetch(LOOPBACK_CLIENT) } {
+        let signals = std.sys.Signals.open([.Usr2])?
+        defer { let _ = try signals.close() }
+        let pool = http.WorkerPool.new(.{ workers: 1, offload: .{ max_in_flight: 2, retry_after_secs: .Some(1) } })?
+        defer pool.release()
+        let (server, handle) = vamp_server.bind(.{ drain_ms: 500 })?
+        defer handle.release()
+        let port = handle.port()
+        scope {
+            let driver = fork {
+                defer handle.shutdown()
+                overload(port, handle, pool)
+            }
+            let ok: Option<()> = try vamp_server.serve_workers(move server, signals, pool)
+            let (full, responsive, peak, recovered) = std.tasks.Task.join_ok(move driver)
+            assert ok is .Some(()) && full && responsive
+            assert peak.active == 1 && peak.admitted == 2 && peak.rejected == 1
+            assert recovered && pool.in_flight() == 0
+            let last = Gate.counts()
+            assert last.active == 0 && last.admitted == 3 && last.finished == 3 && last.rejected == 1
+        }
+    }
+}
+
+priv fn open_request(port: u16, path: str) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let address = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(http.LOOPBACK), port)
+    let fd = std.sys.Net.connect(address, .Some(.{ sec: 2, nsec: 0 }))?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, "GET $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\n\r\n")?
+    move fd
+}
+
+priv fn disconnect(handle: http.ServerHandle, pool: http.WorkerPool) -> bool
+    needs { Gate, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let running = open_request(handle.port(), "/hold")?
+    defer std.sys.Net.close_quiet(move running)
+    if !Gate.await_entry() { return false }
+    let queued = open_request(handle.port(), "/work")?
+    defer std.sys.Net.close_quiet(move queued)
+    wait_count(pool, handle, 2)
+}
+
+@timeout(ms: 20_000)
+test "disconnected running and queued clients cannot send a late reply to the next peer" {
+    for stop in [false, true] {
+        provide { Loopback, std.sys.Stdio.Capture, http.ClientFetch(LOOPBACK_CLIENT) } {
+            let signals = std.sys.Signals.open([.Hup])?
+            defer { let _ = try signals.close() }
+            let pool = http.WorkerPool.new(.{ workers: 1, offload: .{ max_in_flight: 2 } })?
+            defer pool.release()
+            let (server, handle) = vamp_server.bind(.{ drain_ms: 50, max_connections: 2 })?
+            defer handle.release()
+            scope {
+                let driver = fork {
+                    defer handle.shutdown()
+                    let admitted = disconnect(handle, pool) ?? false
+                    if stop { handle.shutdown() }
+                    let stopped = !stop || handle.wait_timeout(2_000_000_000)
+                    Gate.release()
+                    let clean = true
+                    if !stop {
+                        clean = wait_count(pool, handle, 0)
+                        for _ in 0..4 {
+                            clean = get(handle.port(), "/ping", "pong", 2_000) && clean
+                            clean = get(handle.port(), "/work", "worker", 2_000) && clean
+                        }
+                    }
+                    admitted && stopped && clean
+                }
+                let ok: Option<()> = try vamp_server.serve_workers(move server, signals, pool)
+                let observed = std.tasks.Task.join_ok(move driver)
+                assert ok is .Some(()) && observed
+                assert pool.in_flight() == 0 && Gate.counts().active == 0
+                if stop { assert Gate.counts().finished == 1 }
+            }
+        }
+    }
+}
