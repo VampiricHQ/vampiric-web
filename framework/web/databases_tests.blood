@@ -1,0 +1,131 @@
+namespace vamp_web
+
+priv fn database_pair() -> Vec<DatabaseGroup> {
+    let primary = database_group("primary", 4)
+    primary.replicas = [DatabaseEndpoint { name: "reader", connections: 2 }]
+    [primary, database_group("archive", 1)]
+}
+
+test "a scoped selection permits only named stale reads and pins writes and transactions to the writer" {
+    let groups = database_pair()
+    let request = select_database(groups, "primary")?
+    assert request.endpoint(.Read)?.name == "primary"
+    assert request.endpoint(.StaleRead("reader"))?.name == "reader"
+    assert request.endpoint(.Authorize)?.name == "primary"
+    assert request.endpoint(.Schema)?.name == "primary"
+    assert request.endpoint(.Write)?.name == "primary"
+    assert request.endpoint(.StaleRead("reader"))?.name == "primary"
+    let job = select_database(groups, "primary")?
+    assert job.endpoint(.StaleRead("reader"))?.name == "reader"
+    assert job.endpoint(.Transaction)?.name == "primary"
+    assert job.endpoint(.StaleRead("reader"))?.name == "primary"
+    let archive = select_database(groups, "archive")?
+    assert (try job.require_same(archive)) is .Err(.MultipleDatabases)
+    job.require_same(request)?
+    assert (try archive.endpoint(.StaleRead("unknown"))) is .Err(.UnknownReplica)
+    assert (try select_database(groups, "reader")) is .Err(.UnknownDatabase)
+}
+
+test "declared inventories are credential-free, bounded and scoped by explicit shard" {
+    let groups = database_pair()
+    assert groups[0].snapshot == "db/schema.json" && groups[1].snapshot == "db/archive_schema.json"
+    assert groups[0].registry == "db/migrations.blood" && groups[1].registry == "db/archive_migrations.blood"
+    let data = std.json.encode(groups)
+    assert !data.contains("password") && !data.contains("host") && !data.contains("path")
+    groups[1].shard = .Some("east")
+    assert (try select_database(groups, "archive")) is .Err(.UnknownShard)
+    assert (try select_database(groups, "archive", .Some("west"))) is .Err(.UnknownShard)
+    assert select_database(groups, "archive", .Some("east"))?.group().writer.connections == 1
+    groups[0].replicas[0].connections = 10
+    assert (try select_database(groups, "primary")) is .Err(.InvalidGroup)
+    groups[0].replicas[0].connections = 1
+    groups[0].replicas[0].name = "archive"
+    assert (try select_database(groups, "primary")) is .Err(.InvalidGroup)
+    let escaped = database_pair()
+    escaped[1].snapshot = "db/../../overlap"
+    assert (try select_database(escaped, "archive")) is .Err(.InvalidGroup)
+    assert (try select_database([database_group("primary", 0)], "primary")) is .Err(.InvalidGroup)
+    assert (try select_database([database_group("../primary", 1)], "primary")) is .Err(.InvalidGroup)
+}
+
+priv fn group_pool(pg: vamp_test.PgFixture) -> sql.pg.PoolConfig
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, InvalidDatabase } {
+    let config = local_postgres(std.sys.Fs.read_text(pg.config_path)?)?
+    sql.pg.PoolConfig {
+        pg: .{ host: "127.0.0.1", port: config.port, user: config.user.clone(), password: config.password.clone(),
+               database: config.database.clone(), sslmode: .Disable, connect_timeout_ms: 3000 },
+        max_size: 1, acquire_timeout_ms: 500, test_on_checkout: true,
+    }
+}
+
+priv fn group_connection(endpoint: DatabaseEndpoint, primary: sql.pg.PoolConfig, archive: sql.pg.PoolConfig, replica: sql.pg.PoolConfig)
+    -> sql.pg.PoolConfig fails { InvalidDatabase } {
+    match endpoint.name {
+        "primary" => primary.clone(),
+        "archive" => archive.clone(),
+        "reader" => replica.clone(),
+        _ => fail InvalidDatabase {},
+    }
+}
+
+priv fn group_setup(label: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"CREATE TABLE records (id BIGINT PRIMARY KEY, label TEXT NOT NULL)".exec()?
+    let _ = sql"INSERT INTO records(id, label) VALUES (1, $label)".exec()?
+}
+
+priv fn group_label() -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT label FROM records WHERE id = 1".scalar<str>()?
+}
+
+@timeout(ms: 180_000)
+test "independent PostgreSQL groups isolate the same ID and database grants refuse a replica write" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live } {
+        if std.sys.Env.var("VAMP_TEST_PG") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_PG=1 with initdb, pg_ctl and createdb on PATH")
+        }
+        let root = std.r#test.TempDir.new()?
+        defer root.close_quiet()
+        let primary = vamp_test.start_pg(root.join("primary")?)?
+        defer primary.stop_quiet()
+        let archive = vamp_test.start_pg(root.join("archive")?)?
+        defer archive.stop_quiet()
+        let replica = vamp_test.start_pg(root.join("replica")?)?
+        defer replica.stop_quiet()
+        let writer = group_pool(primary)?
+        let cold = group_pool(archive)?
+        let reader = group_pool(replica)?
+        provide { sql.pg.Open(writer) } { group_setup("current")? }
+        provide { sql.pg.Open(cold) } { group_setup("archived")? }
+        let groups = database_pair()
+        let request = select_database(groups, "primary")?
+        let stale = group_connection(request.endpoint(.StaleRead("reader"))?, writer, cold, reader)?
+        provide { sql.pg.Open(stale) } {
+            group_setup("stale")?
+            let _ = sql"CREATE ROLE vamp_reader NOLOGIN".exec()?
+            let _ = sql"GRANT SELECT ON records TO vamp_reader".exec()?
+            // Pin this fixture to one session and exercise the database's actual grants.
+            let _ = sql"SET ROLE vamp_reader".exec()?
+            assert request.endpoint(.StaleRead("reader"))?.name == "reader"
+            assert group_label()? == "stale"
+            assert !sql"SELECT has_table_privilege(current_user, 'records', 'INSERT')".scalar<bool>()?
+            assert (try sql"INSERT INTO records(id, label) VALUES (2, 'rejected')".exec()) is .Err(_)
+            assert sql"SELECT count(*) FROM records".scalar<i64>()? == 1
+        }
+        let update = group_connection(request.endpoint(.Write)?, writer, cold, reader)?
+        provide { sql.pg.Open(update) } {
+            let _ = sql"UPDATE records SET label = 'fresh' WHERE id = 1".exec()?
+        }
+        let after = group_connection(request.endpoint(.StaleRead("reader"))?, writer, cold, reader)?
+        provide { sql.pg.Open(after) } {
+            assert group_label()? == "fresh"
+        }
+        provide { sql.pg.Open(cold) } {
+            let other = select_database(groups, "archive")?
+            assert other.endpoint(.Read)?.name == "archive" && group_label()? == "archived"
+        }
+        replica.stop()?
+        archive.stop()?
+        primary.stop()?
+    }
+}
