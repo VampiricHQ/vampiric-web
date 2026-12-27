@@ -1,0 +1,17 @@
+namespace vamp_server
+
+/// Apply the same response policy to direct application calls and declared errors.
+pub fn finish_request(state: vamp_web.Entered, move result: std.Result<http.Response, vamp_web.ActionFailure>) -> http.Response {
+    let status: std.Result<u16, vamp_web.ActionFailure> = match result {
+        .Ok(response) => .Ok(response.status),
+        .Err(fault) => .Err(fault),
+    }
+    let policy = vamp_web.finish(state, status)
+    let response = match move result {
+        .Ok(answer) if state.rejected is .None => move answer,
+        _ => http.Response.status(policy.status),
+    }
+    if policy.request_id is .Some(id) { response = response.with_header("X-Request-ID", "$id") }
+    if policy.nosniff { response = response.with_header("X-Content-Type-Options", "nosniff") }
+    response
+}

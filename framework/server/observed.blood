@@ -35,8 +35,10 @@ pub layer Observed(stream: u32): http.Exchange needs { http.Exchange, vamp_web.I
     fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
         http.Exchange.on_send(meta, mut head)
         let key = request_key(meta)
-        let _ = head.headers.set("X-Request-ID", "${key.id}") ?? return
-        vamp_web.Instrumentation.sent(key, head.status, std.perf.now_ns(), meta.route_id == stream && head.status == 200)
+        let policy = vamp_web.finish(vamp_web.enter(vamp_web.middleware(), key.id, 0), .Ok(head.status))
+        if policy.request_id is .Some(id) { let _ = head.headers.set("X-Request-ID", "$id") ?? return }
+        if policy.nosniff { let _ = head.headers.set("X-Content-Type-Options", "nosniff") ?? return }
+        if policy.log { vamp_web.Instrumentation.sent(key, head.status, std.perf.now_ns(), meta.route_id == stream && head.status == 200) }
     }
 
     fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) {

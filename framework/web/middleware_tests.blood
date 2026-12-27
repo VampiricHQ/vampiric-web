@@ -1,0 +1,26 @@
+namespace vamp_web
+
+test "middleware unwinds in reverse and keeps the request ID when translating failures" {
+    let stack = middleware()
+    let entered = enter(stack, 3, 19)
+    assert entered.ran == [.RequestId, .Log, .Headers, .Errors, .BodyLimit]
+    assert entered.rejected is .None
+    let response = finish(entered, .Err(.Unavailable))
+    assert response.status == 503 && response.request_id == .Some(3)
+    assert response.log && response.nosniff
+    assert response.unwound == [.BodyLimit, .Errors, .Headers, .Log, .RequestId]
+    let second = finish(enter(stack, 4, 0), .Ok(201))
+    assert second.status == 201 && second.request_id == .Some(4)
+    assert (finish(enter(stack, 5, 0), .Err(.Invalid))).status == 422
+}
+
+test "short circuits skip the action and unwind only entered middleware" {
+    let stack: Vec<Middleware> = [.RequestId, .Log, .BodyLimit, .Headers]
+    let entered = enter(stack, 41, MAX_FORM_BYTES + 1)
+    assert entered.rejected == .Some(413)
+    let response = finish(entered, .Ok(200))
+    assert response.status == 413 && response.request_id == .Some(41)
+    assert response.log && !response.nosniff
+    assert response.unwound == [.BodyLimit, .Log, .RequestId]
+    assert finish(enter([], 42, 0), .Err(.Unavailable)).status == 500
+}

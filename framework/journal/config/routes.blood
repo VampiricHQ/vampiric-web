@@ -101,7 +101,16 @@ priv layer Journal(config: AppConfig): http.App needs { sql.Db, std.sys.Clock, v
     }
 }
 
-priv fn journal_action(req: http.Request, config: AppConfig) -> http.Response needs { Store } {
+priv fn journal_action(req: http.Request, config: AppConfig, request_id: u64 = 0) -> http.Response needs { Store } {
+    let id = if request_id == 0 { std.perf.now_ns() } else { request_id }
+    let state = vamp_web.enter(vamp_web.middleware(), id, req.body_bytes().len())
+    if state.rejected is .Some(code) {
+        return vamp_server.finish_request(state, .Ok(http.Response.status(code)))
+    }
+    vamp_server.finish_request(state, .Ok(dispatch_action(req, config)))
+}
+
+priv fn dispatch_action(req: http.Request, config: AppConfig) -> http.Response needs { Store } {
     if req.route_id == POSTS_INDEX { return posts_index(req.header("Vamp-Frame")) }
     if req.route_id == POSTS_SHOW {
         let can_edit = config.editor is .Some(local) && (req.header("Host") ?? "") == local.host
