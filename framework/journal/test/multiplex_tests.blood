@@ -1,0 +1,113 @@
+namespace journal
+
+// Deterministic local fixture. Lee owns both subscriptions. Sam can only read Posts.
+priv layer JournalChannelGrants: vamp_web.ChannelPolicy {
+    fn allows(name: str, owner: u64, op: vamp_web.Access) -> bool {
+        if op != .Subscribe && op != .Deliver && op != .Command { return false }
+        (name == "Posts" && (owner == 1 || owner == 2)) || (name == "Pages" && owner == 1)
+    }
+}
+
+@derive(std.Json)
+priv struct ChannelReceipt {
+    id: u64
+    channel: str
+    event: str
+    @std.Json(omit_empty) path: str = ""
+}
+
+priv fn exchange_channel(fd: std.os.Fd, request: vamp_web.ChannelRequest, event: str, path: str = "")
+    -> bool needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError, vamp_web.ChannelIssue } {
+    write_channel(fd, request.encode()?)?
+    let reply = channel_frame(fd)?
+    let expected = std.json.encode(ChannelReceipt { id: request.id, channel: request.channel.clone(), event: event.clone(), path: path.clone() })
+    reply.opcode == 1 && (std.bytes.to_str(reply.payload.view_of()) ?? "") == expected
+}
+
+priv fn channel_closed(fd: std.os.Fd, code: u16) -> bool needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let reply = channel_frame(fd)?
+    reply.opcode == 8 && reply.payload.len() == 2 && reply.payload.view_of()[0] == (code >> 8).to_u8() &&
+        reply.payload.view_of()[1] == (code & 255).to_u8()
+}
+
+priv fn channels_drained() -> bool needs { ChannelStats, std.sys.Clock } {
+    let until = http.read_deadline(std.sys.Clock.now(), 2_000)
+    while ChannelStats.live() > 0 && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(3)) }
+    ChannelStats.live() == 0 && ChannelStats.subscriptions() == 0
+}
+
+priv fn multiplex_reader(handle: http.ServerHandle, lee: str, sam: str) -> bool
+    needs { std.sys.Net, std.sys.Clock, ChannelStats, vamp_web.Sessions, http.Client }
+    fails { std.sys.IoError, vamp_web.ChannelIssue, vamp_web.SessionError, http.ClientError } {
+    let port = handle.port()
+    let client = vamp_web.ChannelClient.new()
+    let _ = client.connect(lee, 0)?
+    let first = client.generation()
+    let posts = client.subscribe(1, "Posts")?
+    let pages = client.subscribe(2, "Pages")?
+    let (joined, independent, departed) = {
+        let fd = connect_channel(port, channel_upgrade(port, lee), "101")?
+        defer std.sys.Net.close_quiet(move fd)
+        let joined = exchange_channel(fd, posts, "subscribed")? &&
+            exchange_channel(fd, pages, "subscribed")? && exchange_channel(fd, posts, "subscribed")?
+        let independent = ChannelStats.subscriptions() == 2 && exchange_channel(fd, client.refresh(2)?, "refresh", "/pages")? &&
+            exchange_channel(fd, client.refresh(1)?, "refresh", "/posts")?
+        let departed = exchange_channel(fd, client.unsubscribe(2)?, "unsubscribed")? && ChannelStats.subscriptions() == 1
+        (joined, independent, departed)
+    }
+    if !joined || !independent || !departed || !channels_drained() || !client.disconnect(100) { return false }
+
+    let again = connect_channel(port, channel_upgrade(port, lee), "101")?
+    defer std.sys.Net.close_quiet(move again)
+    let resume = client.connect(lee, 600)?
+    if resume.len() != 1 || resume[0] != posts || !exchange_channel(again, resume[0], "subscribed")? { return false }
+    if client.ready(1) || !exchange_channel(again, client.refresh(1)?, "refresh", "/posts")? { return false }
+    let current = http.Client.execute(http.ClientRequest.get("http://127.0.0.1:$port/posts"))?
+    if current.status != 200 || client.fetched(1, first) { return false }
+    let generation = client.generation()
+    if !client.fetched(1, generation) || !client.ready(1) || client.ready(2) { return false }
+    vamp_web.Sessions.revoke(lee)?
+    if !channel_closed(again, 1008)? || !channels_drained() { return false }
+
+    let denied = connect_channel(port, channel_upgrade(port, sam), "101")?
+    defer std.sys.Net.close_quiet(move denied)
+    write_channel(denied, pages.encode()?)?
+    if !channel_closed(denied, 1008)? || !channels_drained() { return false }
+    let unknown = connect_channel(port, channel_upgrade(port, sam), "101")?
+    defer std.sys.Net.close_quiet(move unknown)
+    write_channel(unknown, r#"{"id":3,"channel":"Posts","action":"destroy"}"#)?
+    if !channel_closed(unknown, 1007)? || !channels_drained() { return false }
+    let last = connect_channel(port, channel_upgrade(port, sam), "101")?
+    defer std.sys.Net.close_quiet(move last)
+    if !client.connect(sam, 700)?.is_empty() || !exchange_channel(last, client.subscribe(1, "Posts")?, "subscribed")? { return false }
+    handle.shutdown()
+    channel_closed(last, 1001)?
+}
+
+@timeout(ms: 30_000)
+test "two local channels share a socket and release every subscription after reconnect denial revoke and shutdown" {
+    provide { Sockets, http.ClientFetch(LOCAL_CLIENT), sql.sqlite.Memory, LocalTokens, LocalTime,
+              ChannelIdentity, ChannelAccess, JournalChannelGrants, vamp_web.Attempts.Window(6, 30_000),
+              vamp_web.Sessions.Memory(.{ secure: false }), LocalChannelStats } {
+        let _ = sql.migrate(migrations())?
+        let lee = vamp_web.sign_in(vamp_web.Sessions.create()?.handle, "Lee", "fixture")?
+        let sam = vamp_web.sign_in(vamp_web.Sessions.create()?.handle, "Sam", "fixture")?
+        let signals = std.sys.Signals.open([.Quit])?
+        defer { let _ = try signals.close() }
+        provide { http.SseHub.Memory(POSTS_HUB) } {
+            let (server, handle) = vamp_server.bind(.{ drain_ms: 500 })?
+            defer handle.release()
+            scope {
+                let client = fork {
+                    defer handle.shutdown()
+                    multiplex_reader(handle, lee.handle, sam.handle) ?? false
+                }
+                let served: Option<()> = try serve_channel_listener(move server, signals, true)
+                let done = std.tasks.Task.join_ok(move client)
+                assert served is .Some && done
+                assert ChannelStats.live() == 0 && ChannelStats.subscriptions() == 0
+                assert ChannelStats.opened() == 5 && ChannelStats.closed() == 5
+            }
+        }
+    }
+}
