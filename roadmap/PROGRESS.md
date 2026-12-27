@@ -2,6 +2,31 @@
 
 The [verified checklist](../ROADMAP.md#verified-work) tracks complete tasks. The dated entries here record intermediate work too. To pick up one task, run `blood run tools/roadmap/main.blood -- --next` at the repository root, then replace `--next` with the chosen ID. Run the listed evidence checks from their package directories.
 
+## December 27, 2026 · Generated applications
+
+W05, A03 and P07 raise the verified count to **86 of 98**.
+The [integration checks](https://github.com/maplepreneur/vampiric-web/pull/240)
+passed in a combined run of 28 native tests. A Note exercised owner-scoped
+HTML and JSON writes in one app. A separate host moved its Reports engine,
+kept its host resource and rejected a mount over the health route. The
+relocated release rejected a development profile and ran with a credential
+supplied only at startup. The native editor remains opt-in.
+
+## December 27, 2026 · Application upgrades and private files
+
+B06–B09 and P05 raise the verified count to **83 of 98**.
+The [storage exercise](../framework/test/storage_smoke_tests.blood) generated
+a Post, private storage, a local mailbox and a rich text field in one app.
+Its migrations ran once each. The real worker removed the private file and
+retired its metadata. The combined run passed all 12 checks. Public delivery
+and pasted HTML remain disabled. The [image exercise](../framework/server/variants_tests.blood)
+also ran the bounded Linux processor in a fresh private directory.
+
+The [upgrade exercise](../framework/test/update_smoke_tests.blood) passed
+alongside 25 checks for the CLI and template compatibility. A staged release
+failure preserved the application's CSS, lockfile, receipt and local edits.
+The supported upgrade moves from template 1 to 2 on the same Blood pin.
+
 ## December 27, 2026 · HTTP performance
 
 [PR 252](https://github.com/maplepreneur/vampiric-web/pull/252) separates
