@@ -75,7 +75,7 @@ The full run takes about ten minutes: 3 rounds × 4 frameworks × 2 endpoints ×
 Useful variants:
 
 ```sh
-# Quick end-to-end smoke run (1 round, 1 s per cell). Replaces local results.
+# Quick end-to-end smoke run (1 round, 1 s per cell). Writes to tmp/smoke/comparison.
 blood run -- --smoke
 
 # Rebuild the report and CSV from results/latest.json without running servers.
@@ -117,8 +117,11 @@ The runner rotates the order of three modes on port 4101 over three rounds.
 All modes use the same CPU sets, warmups, clients, durations and response
 checks as the main comparison. The output goes to `results/dispatch/` so the
 four-server data and report remain intact. `--dispatch --report-only`
-rebuilds only the dispatch CSV. Adding `--smoke` to a timed command replaces
-the selected run with a short functional check.
+rebuilds only the dispatch CSV. Adding `--smoke` uses a separate directory
+under `tmp/smoke/`. The four-server check writes to `comparison/`, including
+its own `index.html`. The three-mode check writes to `dispatch/`. Add
+`--report-only` to rebuild from those temporary files. Neither smoke check
+changes the published data, logs or report.
 
 To render the preview image from the generated report, with Chromium on `PATH`:
 
