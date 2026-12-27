@@ -1,0 +1,70 @@
+namespace vamp_web
+
+priv layer ReaderChannels: ChannelPolicy {
+    fn allows(channel: str, owner: u64, op: Access) -> bool {
+        owner == 7 && (channel == "Posts" || channel == "Pages") &&
+            (op == .Subscribe || op == .Command || op == .Deliver)
+    }
+}
+
+priv layer NoChannelDelivery: ChannelPolicy {
+    fn allows(_name: str, _owner: u64, op: Access) -> bool { op != .Deliver }
+}
+
+test "multiplex frames require a positive ID and exact action and channel fields" {
+    let request = ChannelRequest { id: 12, channel: "Posts", action: .Subscribe }
+    assert channel_request(request.encode()?)? == request
+    for bad in [r#"{"action":"subscribe"}"#, r#"{"id":0,"channel":"Posts","action":"subscribe"}"#,
+        r#"{"id":1,"channel":"Posts","action":"destroy"}"#,
+        r#"{"id":1,"id":2,"channel":"Posts","action":"subscribe"}"#,
+        r#"{"id":1,"channel":"../posts","action":"subscribe"}"#,
+        r#"{"id":1,"channel":"Posts","owner":7,"action":"subscribe"}"#,
+        r#"{"id":1,"channel":"Posts","action":"refresh","path":"/private"}"#,
+        std.text.repeat("x", CHANNEL_MAX_BYTES + 1)] {
+        assert (try channel_request(bad)) is .Err(_)
+    }
+}
+
+test "channels are opt-in and each authorization precedes subscription command and delivery" {
+    provide { TestSessions, TestTime, Sessions.Memory(.{}), Attempts.Window(5, 1000), SocketUsers, SocketAccess } {
+        let member = sign_in(Sessions.create()?.handle, "member", "test")?
+        let session = channel_open(member.handle) ?? fail std.NotFound {}
+        let routes = [ChannelRoute { name: "Posts", path: "/posts" }, ChannelRoute { name: "Pages", path: "/pages" }]
+        let mux = ChannelMux {}
+        let posts = ChannelRequest { id: 1, channel: "Posts", action: .Subscribe }
+        let pages = ChannelRequest { id: 2, channel: "Pages", action: .Subscribe }
+        provide { ChannelPolicy.Deny } {
+            assert (try mux.receive(session, routes, posts, true)) is .Err(.Denied)
+            assert mux.count() == 0
+        }
+        provide { ReaderChannels } {
+            assert (try mux.receive(session, routes, posts, false)) is .Err(.Disabled)
+            assert (try mux.receive(session, routes, .{ id: 1, channel: "Unknown", action: .Subscribe }, true)) is .Err(.Unknown)
+            assert (try mux.receive(session, routes, .{ id: 1, channel: "Posts", action: .Refresh }, true)) is .Err(.Unknown)
+            let duplicate = [routes[0].clone(), routes[0].clone()]
+            assert (try mux.receive(session, duplicate, posts, true)) is .Err(.Conflict)
+            assert (try mux.receive(session, [ChannelRoute { name: "Posts", path: "//offsite" }], posts, true)) is .Err(.Invalid)
+            assert mux.count() == 0
+            let accepted = mux.receive(session, routes, posts, true)?
+            assert accepted.contains("\"event\":\"subscribed\"") && !accepted.contains(member.handle)
+            assert mux.receive(session, routes, posts, true)? == accepted && mux.count() == 1
+            assert (try mux.receive(session, routes, .{ id: 1, channel: "Pages", action: .Subscribe }, true)) is .Err(.Conflict)
+            assert (try mux.receive(session, routes, .{ id: 1, channel: "Pages", action: .Refresh }, true)) is .Err(.Conflict)
+            assert mux.receive(session, routes, pages, true)?.contains("\"id\":2") && mux.count() == 2
+            assert mux.active(session)
+            posts.action = .Refresh
+            let refreshed = mux.receive(session, routes, posts, true)?
+            assert refreshed.contains("\"path\":\"/posts\"") && !refreshed.contains("/pages")
+            provide { NoChannelDelivery } {
+                assert !mux.active(session)
+                assert (try mux.receive(session, routes, posts, true)) is .Err(.Denied)
+            }
+            pages.action = .Unsubscribe
+            assert mux.receive(session, routes, pages, true)?.contains("unsubscribed") && mux.count() == 1
+            assert (try mux.receive(session, routes, pages, true)) is .Err(.Unknown)
+            Sessions.revoke(member.handle)?
+            assert !mux.active(session)
+            assert (try mux.receive(session, routes, posts, true)) is .Err(.Denied)
+        }
+    }
+}

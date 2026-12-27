@@ -133,6 +133,15 @@ priv fn serve_posts_channels(move server: http.BoundServer, signals: std.sys.Sig
             vamp_web.Events, vamp_server.StreamStats, ChannelStats,
             vamp_web.Sessions, vamp_web.AccessPolicy, vamp_web.Identities }
     fails { std.sys.IoError, http.RouteConflict } {
+    provide { vamp_web.ChannelPolicy.Deny } { serve_channel_listener(move server, signals, false)? }
+}
+
+priv fn serve_channel_listener(move server: http.BoundServer, signals: std.sys.SignalWatcher, multiplex: bool)
+    needs { sql.Db, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio,
+            std.tasks.Tasks, http.WorkerLane, http.Ticker, http.SseHub, http.PipeLane,
+            vamp_web.Events, vamp_server.StreamStats, ChannelStats,
+            vamp_web.Sessions, vamp_web.AccessPolicy, vamp_web.Identities, vamp_web.ChannelPolicy }
+    fails { std.sys.IoError, http.RouteConflict } {
     let queue = std.sync.Channel.new<ChannelJob>(CHANNEL_LIMIT)
     defer {
         for job in move std.sync.Channel.into_vec(move queue) { close_job(move job) }
@@ -141,8 +150,8 @@ priv fn serve_posts_channels(move server: http.BoundServer, signals: std.sys.Sig
     defer handle.release()
     let host = "127.0.0.1:${handle.port()}"
     scope {
-        let one = fork { channel_worker(queue) }
-        let two = fork { channel_worker(queue) }
+        let one = fork { channel_worker(queue, multiplex) }
+        let two = fork { channel_worker(queue, multiplex) }
         defer std.tasks.Task.join_ok(move one)
         defer std.tasks.Task.join_ok(move two)
         defer queue.close()

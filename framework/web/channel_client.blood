@@ -1,0 +1,121 @@
+namespace vamp_web
+
+priv struct ClientSubscription {
+    id: u64
+    name: str
+    pending: bool = false
+    fresh: bool = false
+}
+
+/// The native transport owns the socket. This bounded state holds subscription intent
+/// and a local session discriminator only. It never stores application messages or writes.
+pub struct ChannelClient {
+    priv session: str = ""
+    priv online: bool = false
+    priv generation_id: u64 = 0
+    priv highest_id: u64 = 0
+    priv attempts: u64 = 0
+    priv next_ms: Option<u64> = .None
+    priv wanted: Vec<ClientSubscription> = []
+}
+
+pub fn ChannelClient.new() -> ChannelClient { ChannelClient {} }
+pub fn ChannelClient.count(client: ChannelClient) -> u64 { client.wanted.len() }
+pub fn ChannelClient.generation(client: ChannelClient) -> u64 { client.generation_id }
+pub fn ChannelClient.retry_at(client: ChannelClient) -> Option<u64> { client.next_ms }
+
+/// Use monotonic milliseconds. A changed session forgets every ID and retry before joining.
+pub fn ChannelClient.connect(mut client: ChannelClient, session: str, now_ms: u64)
+    -> Vec<ChannelRequest> fails { ChannelIssue } {
+    if client.session != session {
+        client.wanted = []
+        client.highest_id = 0
+        client.online = false
+        client.attempts = 0
+        client.next_ms = .None
+        client.session = ""
+    }
+    if session.is_empty() || session.len() > 128 { fail .Invalid }
+    if client.online { fail .Conflict }
+    if client.generation_id == std.u64.MAX || client.attempts > 5 { fail .Limit }
+    if client.next_ms is .Some(at) && now_ms < at { fail .Backoff }
+    client.session = session.clone()
+    client.generation_id += 1
+    client.online = true
+    client.next_ms = .None
+    let subscriptions: Vec<ChannelRequest> = []
+    for item in client.wanted {
+        subscriptions.push(.{ id: item.id, channel: item.name.clone(), action: .Subscribe })
+    }
+    subscriptions
+}
+
+/// Five retries at 0.5, 1, 2, 4 and 8 seconds. A bare handshake never resets the limit.
+pub fn ChannelClient.disconnect(mut client: ChannelClient, now_ms: u64) -> bool {
+    if !client.online { return false }
+    client.online = false
+    for i in 0..client.wanted.len() {
+        client.wanted[i].pending = false
+        client.wanted[i].fresh = false
+    }
+    client.attempts += 1
+    let delay = match client.attempts {
+        1 => 500u64, 2 => 1_000u64, 3 => 2_000u64, 4 => 4_000u64, 5 => 8_000u64,
+        _ => { client.next_ms = .None; return false },
+    }
+    client.next_ms = .Some(after(now_ms, delay))
+    true
+}
+
+/// Use increasing IDs for each session so an old callback cannot complete a new subscription.
+pub fn ChannelClient.subscribe(mut client: ChannelClient, id: u64, name: str) -> ChannelRequest fails { ChannelIssue } {
+    if !client.online { fail .Offline }
+    if !channel_key(id, name) { fail .Invalid }
+    if id <= client.highest_id { fail .Conflict }
+    for item in client.wanted { if item.name == name { fail .Conflict } }
+    if client.count() >= CHANNEL_MAX_SUBSCRIPTIONS { fail .Limit }
+    client.highest_id = id
+    client.wanted.push(.{ id, name: name.clone() })
+    ChannelRequest { id, channel: name.clone(), action: .Subscribe }
+}
+
+priv fn channel_index(client: ChannelClient, id: u64) -> u64 fails { ChannelIssue } {
+    if !client.online { fail .Offline }
+    for i in 0..client.wanted.len() { if client.wanted[i].id == id { return i } }
+    fail .Unknown
+}
+
+pub fn ChannelClient.unsubscribe(mut client: ChannelClient, id: u64) -> ChannelRequest fails { ChannelIssue } {
+    let i = channel_index(client, id)?
+    let item = client.wanted.swap_remove(i) ?? fail ChannelIssue.Unknown
+    ChannelRequest { id, channel: item.name, action: .Unsubscribe }
+}
+
+/// After a subscribed acknowledgment, request a path and perform a fresh scoped GET.
+pub fn ChannelClient.refresh(mut client: ChannelClient, id: u64) -> ChannelRequest fails { ChannelIssue } {
+    let i = channel_index(client, id)?
+    if client.wanted[i].pending { fail .Conflict }
+    client.wanted[i].pending = true
+    client.wanted[i].fresh = false
+    ChannelRequest { id, channel: client.wanted[i].name.clone(), action: .Refresh }
+}
+
+/// Only complete a successful fetch for the generation that requested it.
+pub fn ChannelClient.fetched(mut client: ChannelClient, id: u64, generation: u64) -> bool {
+    let i = channel_index(client, id) ?? return false
+    if generation != client.generation_id || !client.wanted[i].pending { return false }
+    client.wanted[i].pending = false
+    client.wanted[i].fresh = true
+    client.attempts = 0
+    true
+}
+
+pub fn ChannelClient.ready(client: ChannelClient, id: u64) -> bool {
+    let i = channel_index(client, id) ?? return false
+    client.wanted[i].fresh
+}
+
+pub fn ChannelClient.matches(client: ChannelClient, id: u64, name: str) -> bool {
+    let i = channel_index(client, id) ?? return false
+    client.wanted[i].name == name
+}

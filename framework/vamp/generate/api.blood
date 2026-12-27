@@ -86,14 +86,14 @@ priv layer __API__Reader: __API__ needs { sql.Db } {
         let window = vamp_web.ReaderWindow { limit: limit ?? 20, offset: offset ?? 0 }
         if !window.valid() || window.offset > 100_000 { fail vamp_server.api_reject(.Input) }
         let rows = page_visible___PLURAL__(.None, window) ?? fail vamp_server.api_reject(.Internal)
-        [public___NAME__(row) for row in rows]
+__CHECK_ROWS__        [public___NAME__(row) for row in rows]
     }
 
     fn detail(id: i64) -> Public__RECORD__ fails { http.Answered } {
         if id < 1 { fail vamp_server.api_reject(.Input) }
         let rows = visible___PLURAL__(.Some(id)) ?? fail vamp_server.api_reject(.Internal)
         if rows.is_empty() { fail vamp_server.api_reject(.Missing) }
-        public___NAME__(rows[0])
+__CHECK_ROWS__        public___NAME__(rows[0])
     }
 }
 
@@ -129,6 +129,13 @@ priv fn __PLURAL___api_handle(req: http.Request, action: str) -> http.Response n
         source = source.replace("    ResourceRoutes {\n", OWNED_API_ROUTES)
             .replace("needs { sql.Db } {\n    let collection", OWNED_API_DISPATCH)
     }
+    let guard = if uses_display_rule(ctx, spec) {
+        r#"        for row in rows {
+            if !vamp_public.displayable_for("__PLURAL__", row.id, row.title, row.body) { fail vamp_server.api_reject(.Internal) }
+        }
+"#
+    } else { "" }
+    source = source.replace("__CHECK_ROWS__", guard)
     if ctx.shared { source = source.replace("Public__RECORD__", "vamp_public.Public__RECORD__") }
     let declaration = if ctx.shared { "" } else { "${api_record(spec)}\n" }
     // Blood 0.0.24 reports unqualified names in the HTTP wire contract.
