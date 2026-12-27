@@ -374,6 +374,46 @@ starting an app.
 
 Use `vamp routes --resource Page --limit 5` to narrow a list, `vamp stats` for counts and `vamp about` for versions. The default route limit is 25. Choose 1 through 100. `truncated` counts omitted routes. A failed build returns its diagnostic and marks the result incomplete. The CLI includes only conventional paths it can find and skips the old binary.
 
+## Find and check an editor behavior
+
+In a new full-stack app, start with an editable text field and preview the
+binding before applying it. Skip scaffold generation if Post already exists.
+
+```sh
+vamp generate scaffold Post title:str
+vamp generate behavior TitleFeedback --resource Post --dry-run --json
+vamp generate behavior TitleFeedback --resource Post
+vamp check
+vamp test test/title_feedback_tests.blood
+vamp context Post --explain --json
+vamp docs interactivity
+```
+
+Inspect `data.behaviors` for the selected resource. Each entry names the
+frame, owner view, declaration, input, output, hint rule, focused test and
+required host capabilities. The default context omits these details.
+The generated hint starts neutral. Bind the app's own rule in
+`app/behaviors/title_feedback.blood` and add its cases to the focused test.
+Keep the HTML form usable without a browser host. Server validation decides
+whether to persist a write.
+
+Both `vamp check` and `vamp check --changed` verify registered bindings after
+the Blood check. They read the generated registration and declaration
+without executing application code. For `VAMP_BEHAVIOR_BINDING`, follow the
+reported path. Keep one keyed entry per editor in `config/behaviors.blood`.
+In `app/views/posts.blood`, restore `let binding = editor_behavior("Post")`.
+Pass `local` as the fifth argument of the matching text control. Keep
+`$attrs` on the form and `$feedback` inside it. Both local target names
+come from the registered binding. If the generator
+reports `app_edits`, review the change in that view. Run the checks again.
+
+Generate one behavior per scaffold editor. Existing apps without a
+`config/behaviors.blood` registry still generate ordinary forms. To opt
+in, copy that file from a new full-stack app with the same namespace.
+Preview generation and apply the returned view guidance by hand. Run
+`vamp destroy behavior TitleFeedback --dry-run` before reversing the
+change. The generator leaves edited files in place.
+
 ## Create an independent app
 
 Build `vamp` as above. From the parent of a new app directory, use the

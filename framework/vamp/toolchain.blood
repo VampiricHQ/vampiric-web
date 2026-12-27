@@ -335,6 +335,11 @@ priv fn build_app(app: Project, options: ReportOptions = .{}, frozen: bool = fal
     result
 }
 
+priv fn check_app_bindings(root: str, mut result: Reply) needs { std.sys.Fs } fails { Diagnostic } {
+    check_engine_mounts(root)?
+    result.body.data.behaviors = behavior_bindings(root)?
+}
+
 priv fn execute_tool(tool: ToolRequest) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } {
     try {
         let app = locate_project(std.sys.Fs.resolve(".")?)?
@@ -358,7 +363,7 @@ priv fn execute_tool(tool: ToolRequest) -> Reply needs { std.sys.Env, std.sys.Fs
             ToolRunner.run(test_command(app, args, tool.options.parallel ?? 0, false))?
         } else { run_blood(app, args)? }
         let result = adapt_report(app, tool.name, child, options)
-        if result.body.ok && tool.name == "check" { check_engine_mounts(app.root)? }
+        if result.body.ok && tool.name == "check" { check_app_bindings(app.root, mut result)? }
         if tool.name == "test" && !result.body.ok && tool.options.path is .Some(file) && file.ends_with(".blood") {
             let source: Option<str> = try manifest_text(std.path.join(app.root, file))
             if source is .Some(text) { attach_test_locations(app, file, text, mut result) }

@@ -164,7 +164,16 @@ priv fn detailed_context(app: Project, req: InspectRequest, index: vamp_web.Meta
     let generated = [resource.model.clone(), resource.controller.clone(), resource.view.clone(), resource.request_test.clone()]
     let paths = generated.to_vec()
     for file in resource.migrations { paths.push(file.clone()) }
-    if req.explain { details.effects = proof.effects.clone() }
+    if req.explain {
+        details.effects = proof.effects.clone()
+        reply.body.data.behaviors = behavior_bindings(app.root, true, .Some(resource.name.clone()))?
+        for binding in reply.body.data.behaviors {
+            stamp.push(std.json.encode(binding))
+            for path in [binding.declaration.clone(), binding.focused_test.clone()] {
+                stamp.push(std.enc.hex_str(std.crypto.sha256(context_source(app.root, path) ?? "")))
+            }
+        }
+    }
     let missing = !proof.reader
     for path in paths {
         if path.is_empty() && path == resource.view && !resource.record.is_empty() { continue }

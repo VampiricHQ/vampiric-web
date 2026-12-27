@@ -1,0 +1,79 @@
+namespace vamp_test
+
+// Keep the generated lifecycle test independent from server rendering.
+// Exercise actual typed controls here with and without an active client.
+priv const BEHAVIOR_VIEW_TEST: str = r#"namespace garden
+
+priv layer PublishedBehavior: vamp_web.AssetUrls {
+    fn url(logical: str) -> Option<str> {
+        if logical == vamp_web.CLIENT_ASSET { return .Some("/assets/vamp-checked.wasm") }
+        .None
+    }
+}
+
+priv fn sample_behavior_form() -> str needs { vamp_web.AssetUrls } {
+    let page = posts_form(.None, ["Snow", "<body>"], "local-token", "")
+    match move page.body { .Text(markup) => markup, _ => "" }
+}
+
+test "editor keeps its action and escaped fields with and without the optional client" {
+    let plain = provide { vamp_web.AssetUrls.Empty } { sample_behavior_form() }
+    let marked = provide { PublishedBehavior } { sample_behavior_form() }
+    for page in [plain.clone(), marked.clone()] {
+        assert page.contains("action=\"/editor/posts\"") && page.contains("name=\"token\"")
+        assert page.contains("name=\"title\"") && page.contains("&lt;body&gt;")
+    }
+    assert !plain.contains("data-vamp-client") && !plain.contains("<output")
+    assert !plain.contains("data-vamp-local")
+    assert marked.count("data-vamp-local=") == 2
+    assert marked.contains("data-vamp-local=\"title\"") && marked.contains("data-vamp-local=\"feedback\"")
+    assert marked.count("data-vamp-behavior=\"title_feedback\"") == 1
+    assert marked.contains("data-vamp-client=\"/assets/vamp-checked.wasm\"")
+    assert marked.contains("id=\"post_editor\"") && marked.contains("id=\"feedback\" for=\"title\"")
+}
+"#
+
+@timeout(ms: 1_200_000)
+test "a generated behavior survives repeat plans and reverses only before manual edits" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "behavior-smoke")?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "garden", "--local", web.clone()])?
+        let root = temp.join("garden")?
+        let _ = scaffold_ok(bin, root, ["generate", "scaffold", "Post", "title:str", "body:str"])?
+        let registry = "$root/config/behaviors.blood"
+        let original = std.sys.Fs.read_text(registry)?
+        let source = "$root/app/behaviors/title_feedback.blood"
+        let args: Vec<str> = ["generate", "behavior", "TitleFeedback", "--resource", "Post", "--json"]
+        let preview = args.clone()
+        preview.push("--dry-run")
+        let planned = scaffold_ok(bin, root, preview)?
+        assert planned == scaffold_ok(bin, root, preview)? && !std.sys.Fs.exists(source)?
+        assert planned == scaffold_ok(bin, root, args)?
+        let repeated = scaffold_ok(bin, root, args)?
+        assert repeated.contains("unchanged") && std.sys.Fs.read_text(registry)?.count("// vamp:key behavior TitleFeedback") == 1
+        let _ = scaffold_ok(bin, root, ["check", "--json"])?
+        let _ = scaffold_ok(bin, root, ["test", "test/title_feedback_tests.blood"])?
+        let verify = "$root/test/behavior_view_tests.blood"
+        std.sys.write_text(verify, BEHAVIOR_VIEW_TEST)?
+        let _ = scaffold_ok(bin, root, ["test", "test/behavior_view_tests.blood"])?
+        std.sys.Fs.remove(verify)?
+
+        let destroy: Vec<str> = ["destroy", "behavior", "TitleFeedback", "--json"]
+        let saved = std.sys.Fs.read_text(source)?
+        let edited = saved.replace("_value: str) -> bool { false }", "value: str) -> bool { value.trim().is_empty() }")
+        assert saved != edited
+        std.sys.write_text(source, edited)?
+        let _ = scaffold_ok(bin, root, ["test", "test/title_feedback_tests.blood"])?
+        assert app_invoke(bin, root, destroy)?.status == .Code(3)
+        assert std.sys.Fs.read_text(source)? == edited
+        std.sys.write_text(source, saved)?
+        let _ = scaffold_ok(bin, root, destroy)?
+        assert !std.sys.Fs.exists(source)? && std.sys.Fs.read_text(registry)? == original
+        assert !std.sys.Fs.exists("$root/test/title_feedback_tests.blood")?
+        let _ = scaffold_ok(bin, root, ["check", "--json"])?
+    }
+}
