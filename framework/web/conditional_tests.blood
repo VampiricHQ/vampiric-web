@@ -1,0 +1,37 @@
+namespace vamp_web
+
+test "If-None-Match handles weak tags quoted commas and wildcard without partial matches" {
+    let tag = "\"part,1\""
+    for valid in ["*", " \t* ", "\"part,1\"", "W/\"part,1\"", "\"old\", W/\"part,1\"", ", ,\"part,1\","] {
+        assert weak_match(valid, tag)
+    }
+    for invalid in ["", "\"Part,1\"", "part,1", "\"part\"", "w/\"part,1\"", "*, \"part,1\"",
+                    "\"part,1\"suffix", "\"part,1\", \"unterminated", "\"part,1\", bad"] {
+        assert !weak_match(invalid, tag)
+    }
+    assert weak_match(tag, "W/\"part,1\"")
+}
+
+test "conditional reads give entity tags precedence and use a reliable Last-Modified at second precision" {
+    let changed = std.time.parse_rfc3339("1994-11-06T08:49:37.500Z")?
+    let current = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+    let repr = PublicValidators.from_html("en", "article", .Some(changed))
+    let stamp = "Sun, 06 Nov 1994 08:49:37 GMT"
+    assert repr.last_modified() == .Some(stamp.clone())
+    assert repr.unchanged(.None, .Some(stamp.clone()), current)
+    assert repr.unchanged(.None, .Some("Sunday, 06-Nov-94 08:49:37 GMT"), current)
+    assert repr.unchanged(.None, .Some("Sun Nov  6 08:49:37 1994"), current)
+    assert repr.unchanged(.None, .Some("Sun, 06 Nov 1994 08:49:38 GMT"), current)
+    for other in ["Sun, 06 Nov 1994 08:49:36 GMT", "Mon, 06 Nov 1994 08:49:37 GMT",
+                  "Sun, 06 Bad 1994 08:49:37 GMT", "bad date", ""] {
+        assert !repr.unchanged(.None, .Some(other.clone()), current)
+    }
+    assert !repr.unchanged(.Some("\"other\""), .Some(stamp.clone()), current)
+    assert !repr.unchanged(.Some("malformed"), .Some(stamp.clone()), current)
+    assert repr.unchanged(.Some("W/${repr.etag}"), .Some("Sun, 06 Nov 1994 08:49:36 GMT"), current)
+    let undated = PublicValidators.from_html("en", "article")
+    assert undated.last_modified() is .None && !undated.unchanged(.None, .Some(stamp.clone()), current)
+    assert undated.etag != PublicValidators.from_html("fr", "article").etag
+    assert undated.etag != PublicValidators.from_html("en", "another article").etag
+    assert undated.unchanged(.Some("*"), .None, current)
+}

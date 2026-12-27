@@ -1,0 +1,120 @@
+namespace vamp_web
+
+/// Construct only after authorization and visibility checks. Hash the final HTML,
+/// including its layout, plus language for pages with identical translated text.
+pub struct PublicValidators {
+    pub etag: str,
+    modified: Option<std.time.Timestamp> = .None,
+}
+
+pub fn PublicValidators.from_html(language: str, html: str, modified: Option<std.time.Timestamp> = .None) -> PublicValidators {
+    let digest = std.enc.hex_32(std.crypto.sha256("${language.len()}:$language$html"))
+    PublicValidators { etag: "\"${digest}\"", modified }
+}
+
+priv const HTTP_DATE: str = "%a, %d %b %Y %T GMT"
+
+pub fn PublicValidators.last_modified(value: PublicValidators) -> Option<str> {
+    let changed = value.modified ?? return .None
+    .Some(std.time.format_civil(std.time.utc(changed), HTTP_DATE))
+}
+
+priv fn quoted_equal(text: str, start: u64, end: u64, tag: str) -> bool {
+    if end - start != tag.len() { return false }
+    for j in 0..tag.len() {
+        if text.byte(start + j) != tag.byte(j) { return false }
+    }
+    true
+}
+
+/// RFC 9110 §13.1.2. A comma inside an opaque tag is data. Validate the
+/// whole list before trusting any match, including a match in the first item.
+priv fn weak_match(raw: str, current: str) -> bool {
+    if raw.len() > 8192 { return false }
+    let tag = current.strip_prefix("W/") ?? current
+    let text = raw.trim()
+    if text == "*" { return true }
+    let matched = false
+    let i = 0u64
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == ' ' || c == '\t' || c == ',' { i += 1; continue }
+        if c == 'W' && i + 1 < text.len() && text.byte(i + 1) == '/' { i += 2 }
+        if i >= text.len() || text.byte(i) != '"' { return false }
+        let start = i
+        i += 1
+        while i < text.len() && text.byte(i) != '"' {
+            let b = text.byte(i)
+            if b < 33 || b == 127 { return false }
+            i += 1
+        }
+        if i == text.len() { return false }
+        i += 1
+        if quoted_equal(text, start, i, tag) { matched = true }
+        while i < text.len() && (text.byte(i) == ' ' || text.byte(i) == '\t') { i += 1 }
+        if i < text.len() && text.byte(i) != ',' { return false }
+    }
+    matched
+}
+
+priv fn month_number(name: str) -> str {
+    match name {
+        "Jan" => "01", "Feb" => "02", "Mar" => "03", "Apr" => "04",
+        "May" => "05", "Jun" => "06", "Jul" => "07", "Aug" => "08",
+        "Sep" => "09", "Oct" => "10", "Nov" => "11", "Dec" => "12", _ => "",
+    }
+}
+
+/// Accept all three HTTP-date forms. Round-trip the parsed timestamp to
+/// reject mismatched weekdays, malformed zones, extra tokens and bad dates.
+priv fn http_date(raw: str, now: std.time.Timestamp) -> Option<std.time.Timestamp> {
+    if raw.len() > 64 { return .None }
+    let text = raw.trim()
+    let words: Vec<str> = []
+    for part in text.split(" ") { if !part.is_empty() { words.push(part.clone()) } }
+    let fmt = HTTP_DATE.clone()
+    let year = ""
+    let month = ""
+    let day = ""
+    let time = ""
+    if words.len() == 6 {
+        year = words[3].clone()
+        month = month_number(words[2])
+        day = words[1].clone()
+        time = words[4].clone()
+    } else if words.len() == 5 {
+        fmt = "%a %b %e %T %Y"
+        year = words[4].clone()
+        month = month_number(words[1])
+        day = words[2].clone()
+        if day.len() == 1 { day = "0$day" }
+        time = words[3].clone()
+    } else if words.len() == 4 {
+        fmt = "%A, %d-%b-%y %T GMT"
+        let parts = words[1].split("-")
+        if parts.len() != 3 || parts[2].len() != 2 { return .None }
+        let present = std.time.format_civil(std.time.utc(now), "%Y").parse_i64() ?? return .None
+        let n = parts[2].parse_i64() ?? return .None
+        let full = (present / 100) * 100 + n
+        if full > present + 50 { full -= 100 }
+        if full < present - 50 { full += 100 }
+        year = "$full"
+        month = month_number(parts[1])
+        day = parts[0].clone()
+        time = words[2].clone()
+    } else { return .None }
+    let at = std.time.parse_rfc3339("$year-$month-${day}T${time}Z") ?? return .None
+    if std.time.format_civil(std.time.utc(at), fmt) != text { return .None }
+    .Some(at)
+}
+
+/// For GET and HEAD only. Even a malformed If-None-Match takes precedence
+/// over If-Modified-Since. Dates have second precision.
+pub fn PublicValidators.unchanged(value: PublicValidators, none_match: Option<str>, since: Option<str>, now: std.time.Timestamp) -> bool {
+    if none_match is .Some(tags) { return weak_match(tags, value.etag) }
+    let changed = value.modified ?? return false
+    let supplied = http_date(since ?? return false, now) ?? return false
+    let seconds = changed.ns / 1_000_000_000
+    if changed.ns < 0 && changed.ns % 1_000_000_000 != 0 { seconds -= 1 }
+    seconds <= supplied.ns / 1_000_000_000
+}
