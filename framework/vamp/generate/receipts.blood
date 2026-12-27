@@ -35,6 +35,10 @@ priv struct Receipt {
 priv fn receipt_path(name: str, resource: ResourceSpec) -> str fails { Diagnostic } {
     let generator = name.strip_prefix("generate ") ?? fail plan_problem(name, "Expected a generator name")
     if !valid_identifier("generator_${generator}") { fail plan_problem(name, "Invalid generator name") }
+    if generator == "field" {
+        if resource.fields.len() != 1 { fail plan_problem(name, "Supply one field") }
+        return ".vamp/generators/field-${resource.names.singular}-${resource.fields[0].name}.json"
+    }
     ".vamp/generators/$generator-${resource.names.singular}.json"
 }
 
@@ -107,6 +111,7 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
     proposals.push(Proposal { path: receipt.clone(), content: "${std.json.encode(expected)}\n" })
     let paths = proposal_paths(proposals)
     let observed = paths.clone()
+    if batch.name == "generate field" { observed.push(batch.resource.names.model.clone()) }
     for field in batch.resource.fields {
         if field.reference is .Some(link) && link.parent is .Some(parent) {
             observed.push(parent.model.clone())
