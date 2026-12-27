@@ -97,6 +97,9 @@ priv fn key_model(spec: ResourceSpec, ctx: RenderContext) -> str {
     let table = storage_identifier(spec.names.plural)
     let insert = "INSERT INTO $table (${std.text.join(fields, ", ")}) VALUES (${std.text.join(values, ", ")}) RETURNING *"
     let order = key_columns(spec.key)
+    let create = if spec.tuple is .Some(parent) { tuple_create(parent, insert) } else { "    sql${std.json.encode(insert)}.returning_one<__RECORD__>()?" }
+    let extra = if spec.tuple is .Some(parent) { tuple_join(parent) } else { "" }
+    let access = if spec.tuple is .Some { ", parent_access: sql.Query" } else { "" }
     let update = if assignments.is_empty() { "scoped___NAME__(key, access)?" } else {
         let query = "UPDATE $table SET ${std.text.join(assignments, ", ")} WHERE ($$access) AND ($$identity) RETURNING *"
         "let identity = __NAME___predicate(key)?\n    sql${std.json.encode(query)}.returning_one<__RECORD__>()?"
@@ -120,9 +123,9 @@ priv fn visible___PLURAL__(id: Option<__RECORD__Key>) -> Vec<__RECORD__> needs {
     sql__LIST__.query_as<__RECORD__>()?
 }
 
-priv fn create___NAME__(key: __RECORD__Key, input: __RECORD__Input) -> __RECORD__ needs { sql.Db } fails { sql.Error } {
+priv fn create___NAME__(key: __RECORD__Key, input: __RECORD__Input__ACCESS__) -> __RECORD__ needs { sql.Db } fails { sql.Error } {
     let _ = __NAME___predicate(key)?
-__VALIDATE__    sql__INSERT__.returning_one<__RECORD__>()?
+__VALIDATE____CREATE__
 }
 
 priv fn update___NAME__(key: __RECORD__Key, access: sql.Query, input: __RECORD__Input) -> __RECORD__
@@ -138,10 +141,11 @@ priv fn delete___NAME__(key: __RECORD__Key, access: sql.Query) -> __RECORD__ nee
 }
 "#
     let list = "SELECT * FROM $table WHERE ($$access) AND ($$identity) ORDER BY $order LIMIT 100"
+    source.push(extra)
     render_component(source.replace("__RECORD_DEF__", record).replace("__INPUT_DEF__", input)
         .replace("__KEY_DEF__", key_declarations(spec)).replace("__INVALID__", std.text.join(invalid, " || "))
         .replace("__PREDICATE__", std.json.encode(std.text.join(predicate, " AND ")))
-        .replace("__VALIDATE__", validation).replace("__INSERT__", std.json.encode(insert))
+        .replace("__VALIDATE__", validation).replace("__CREATE__", create).replace("__ACCESS__", access)
         .replace("__UPDATE__", update).replace("__LIST__", std.json.encode(list)), ctx, spec)
 }
 
@@ -154,7 +158,7 @@ __SAMPLE__    }
 }
 
 priv fn __NAME___fixture(key: __RECORD__Key) -> __RECORD__ needs { sql.Db } fails { sql.Error } {
-    create___NAME__(key, __NAME___input())?
+__SETUP__    create___NAME__(key, __NAME___input()__ALLOW__)?
 }
 "#
     let sample = ""
@@ -163,7 +167,9 @@ priv fn __NAME___fixture(key: __RECORD__Key) -> __RECORD__ needs { sql.Db } fail
             sample.push("        ${field.name}: ${example_literal(field)},\n")
         }
     }
-    render_component(source.replace("__SAMPLE__", sample), ctx, spec)
+    let setup = if spec.tuple is .Some(link) { "    let _ = ${link.names.singular}_fixture(${tuple_value(link)})?\n" } else { "" }
+    let allow = if spec.tuple is .Some { ", sql\"1 = 1\"" } else { "" }
+    render_component(source.replace("__SAMPLE__", sample).replace("__SETUP__", setup).replace("__ALLOW__", allow), ctx, spec)
 }
 
 priv fn example_key(spec: ResourceSpec, first: i64) -> str {
@@ -190,7 +196,7 @@ test "__RECORD__ preserves the ordered key and the authorized scope across write
         assert visible___PLURAL__(.None)?.is_empty()
         assert visible___PLURAL__(.Some(second))?.is_empty()
         let permit = sql"\"__TENANT__\" = 1"
-        assert scoped___NAME__(first, permit)? == one
+__ASSOCIATION__        assert scoped___NAME__(first, permit)? == one
         assert (try scoped___NAME__(second, permit)) is .Err(.NotFound)
         assert (try update___NAME__(second, permit, __NAME___input())) is .Err(.NotFound)
         assert (try delete___NAME__(second, permit)) is .Err(.NotFound)
@@ -201,7 +207,8 @@ test "__RECORD__ preserves the ordered key and the authorized scope across write
     }
 }
 "#
-    render_component(source.replace("__FIRST__", example_key(spec, 1)).replace("__SECOND__", example_key(spec, 2))
+    let association = if spec.tuple is .Some(link) { tuple_examples(link) } else { "" }
+    render_component(source.replace("__ASSOCIATION__", association).replace("__FIRST__", example_key(spec, 1)).replace("__SECOND__", example_key(spec, 2))
         .replace("__TENANT__", spec.key[0]), ctx, spec)
 }
 

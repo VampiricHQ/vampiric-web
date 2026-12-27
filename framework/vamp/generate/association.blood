@@ -2,7 +2,7 @@ namespace vamp
 
 /// Read the canonical name from the parent registration, including a custom plural.
 /// Neither hand-edited SQL identifiers nor the caller's spelling are interpolated directly.
-priv fn registered_parent(root: str, key: str) -> (ResourceSpec, str) needs { std.sys.Fs } fails { Diagnostic } {
+priv fn registered_parent(root: str, key: str, tuple: bool = false) -> (ResourceSpec, str) needs { std.sys.Fs } fails { Diagnostic } {
     let model = "app/models/$key.blood"
     let invalid = plan_problem(model, "Generate the parent model and its registered single id migration first")
     let paths: Vec<str> = ["db/migrations.blood", model.clone()]
@@ -29,11 +29,18 @@ priv fn registered_parent(root: str, key: str) -> (ResourceSpec, str) needs { st
         found = .Some(candidate)
     }
     let parent = found ?? fail invalid
-    if !parent.key.is_empty() { fail plan_problem(model, "A composite parent requires its complete ordered key") }
+    if !tuple && !parent.key.is_empty() { fail plan_problem(model, "A composite parent requires its complete ordered key") }
     let number = migration_digits(version ?? fail invalid)
     let migration = "db/migrate/${number}_create_${parent.names.plural}.blood"
     let db = snapshot(root, [migration.clone()])?
     let ddl = original(db, migration)? ?? fail invalid
+    if tuple {
+        if parent.key.is_empty() || parent.parent is .Some || !ddl.contains(blood_literal(.Text(table_ddl(parent, false)))) ||
+           !source.contains("struct ${parent.names.record}Key {") || !source.contains("fn scoped_${key}(") {
+            fail plan_problem(model, "Use an existing typed parent with its full ordered composite migration")
+        }
+        return (parent, migration)
+    }
     if !ddl.contains("id INTEGER PRIMARY KEY") || !source.contains("struct ${parent.names.record} {\n    id: i64,") ||
        !source.contains("fn visible_${parent.names.plural}_scope(") { fail invalid }
     (parent, migration)
@@ -42,6 +49,7 @@ priv fn registered_parent(root: str, key: str) -> (ResourceSpec, str) needs { st
 priv fn resolve_associations(root: str, generator: str, spec: ResourceSpec) -> ResourceSpec
     needs { std.sys.Fs } fails { Diagnostic } {
     let resource = spec.clone()
+    if spec.parent is .Some(parent) { resource.tuple = .Some(resolve_tuple(root, generator, spec, parent)?) }
     for index in 0..resource.fields.len() {
         let link = resource.fields[index].reference ?? continue
         if generator == "generate scaffold" {

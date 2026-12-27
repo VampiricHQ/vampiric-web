@@ -30,6 +30,8 @@ priv struct FieldSpec {
 }
 
 priv struct ResourceSpec {
+    parent: Option<str> = .None
+    tuple: Option<CompositeParent> = .None
     key: Vec<str> = []
     names: ResourceNames
     fields: Vec<FieldSpec>
@@ -101,6 +103,7 @@ priv fn parse_field(token: str) -> FieldSpec fails { SpecError } {
 
 @derive(cli.Command)
 priv struct ResourceArgs {
+    parent: Option<str>
     key: Option<str>
     plural: Option<str>
     @cli.Command(positional: true)
@@ -133,6 +136,10 @@ priv fn parse_resource(args: Vec<str>) -> ResourceSpec fails { SpecError } {
     if joins != 0 && joins != 2 { fail bad_field(record, "Declare exactly two :references:join fields for a unique pair") }
     let spec = ResourceSpec { names, fields }
     if parsed.key is .Some(key) { spec.key = validate_key(spec, key)? }
+    if parsed.parent is .Some(name) {
+        if spec.key.is_empty() || !valid_identifier(name) { fail bad_field(name, "Use --parent membership with a matching composite --key") }
+        spec.parent = .Some(name.clone())
+    }
     spec
 }
 

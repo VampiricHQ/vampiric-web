@@ -39,6 +39,10 @@ priv fn table_ddl(spec: ResourceSpec, postgres: bool) -> str {
         columns.push(column)
     }
     if !spec.key.is_empty() { columns.push("PRIMARY KEY (${key_columns(spec.key)})") }
+    if spec.tuple is .Some(link) {
+        let keys = key_columns(link.parts)
+        columns.push("FOREIGN KEY ($keys) REFERENCES ${storage_identifier(link.names.plural)} ($keys) ON DELETE RESTRICT")
+    }
     if !pair.is_empty() { columns.push("UNIQUE (${std.text.join(pair, ", ")})") }
     let ddl = "CREATE TABLE $table (\n    ${std.text.join(columns, ",\n    ")}\n)"
     for index in indexes { ddl.push(";\n$index") }
