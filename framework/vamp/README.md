@@ -113,7 +113,20 @@ vamp server --editor --workers 2 --max-in-flight 8 --drain-ms 5000 --realtime ss
 
 Journal defaults to one worker, four slots, a five-second drain and `--realtime off`. Choose 1–256 slots, 1–60000 milliseconds and at most one worker per slot. The host scheduler may allow fewer workers. Read the effective settings and bound port from the readiness line. Each request still uses the shared SQLite owner for storage.
 
-The current `vamp new` app template uses an inline server. Omit all four controls for those apps. The CLI forwards only requested flags and rejects a child that fails to confirm its settings.
+Generated HTML and API servers support the same worker and drain settings. Each HTTP worker hands a complete request to a task with its own SQLite connection. The scheduler reserves capacity for both tasks. An unavailable queue returns 503. A timed-out write may have committed, so check stored state before retrying. API-only apps serve with realtime off. The CLI forwards only requested flags and rejects a child that fails to confirm its settings.
+
+In a generated HTML app with a Post scaffold, inspect `visible_posts_scope` in `app/models/post.blood`. Empty reader results remain private. The generator never opens a model's reader policy.
+
+```sh
+vamp generate stream Post --dry-run --json
+vamp generate stream Post
+vamp db prepare
+vamp assets build
+vamp test test/posts_stream_tests.blood
+vamp server --editor --workers 2 --realtime sse
+```
+
+Each registered resource gets a local stream. The native `post_stream()` client connects to `/posts/events`, fetches `/posts` and refetches on a `posts_changed` hint. Use `post_stream(.Some(7))` for one detail. The editor signals only after a successful visible change. Browsers use the ordinary Refresh link. Restart with `--realtime off` to disable streams. This SQLite adapter has no cross-process delivery.
 
 `vamp dev` accepts the same arguments. It watches Blood, CSS and HTML files, keeps the previous build serving on compiler errors and restarts after a successful build. Stop with Ctrl-C. With `--json`, readiness and progress go to stderr and one final result goes to stdout.
 

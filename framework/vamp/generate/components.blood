@@ -43,6 +43,7 @@ priv fn component_generators() -> Vec<Generator> {
         }, plan: field_files },
         Generator { info: component_info("model", "Generate a typed model with a private reader query."), plan: model_files },
         api_generator(),
+        stream_generator(),
         plugin_generator(),
         Generator { info: component_info("controller", "Add typed reader operations."), plan: controller_files },
         Generator { info: component_info("view", "Render the list and detail with escaped Blood HTML."), plan: view_files },
@@ -76,7 +77,8 @@ priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
             fail plan_problem(path, "This generator needs a single id. Keep the complete composite key in app code")
         }
     }
-    if name == "generate api" || name == "generate scaffold" || name == "generate route" || name == "generate view" {
+    if name == "generate api" || name == "generate scaffold" || name == "generate route" ||
+       name == "generate view" || name == "generate stream" {
         let marker = "config/api_only.blood"
         let state = snapshot(root, [marker.clone()])?
         ctx.api_only = original(state, marker)? is .Some
@@ -173,6 +175,7 @@ priv fn existing_spec(record: Receipt, path: str) -> ResourceSpec fails { Diagno
 priv fn linked_spec(root: str, name: str, input: ResourceSpec) -> ResourceSpec
     needs { std.sys.Fs } fails { Diagnostic } {
     if name == "generate api" { return public_spec(root, input)? }
+    if name == "generate stream" { return stream_spec(root, input)? }
     if name == "generate field" { return field_target(root, input)? }
     let names = input.names
     let linked: Vec<str> = ["generate model", "generate controller", "generate view", "generate route", "generate fixture", "generate policy", "generate test"]

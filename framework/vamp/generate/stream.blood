@@ -1,0 +1,103 @@
+namespace vamp
+
+priv fn stream_generator() -> Generator {
+    Generator { info: CommandInfo {
+        path: "generate stream", usage: "vamp generate stream MODEL [--plural NAME] [--dry-run]",
+        description: "Add one public refresh stream and native reader to a scaffold.",
+        requires_app: true, mutating: true, arguments: ["MODEL", "[--plural NAME]", "[--dry-run]"],
+        examples: ["vamp generate stream Post --dry-run --json"],
+    }, plan: stream_files }
+}
+
+priv fn stream_spec(root: str, input: ResourceSpec) -> ResourceSpec needs { std.sys.Fs } fails { Diagnostic } {
+    let names = input.names
+    let topic = names.plural
+    let path = receipt_path("generate scaffold", input)?
+    let route = "config/routes/$topic.blood"
+    let registry = "config/routes.blood"
+    let state = snapshot(root, [path.clone(), names.model.clone(), names.controller.clone(), names.view.clone(),
+                                route.clone(), registry.clone()])?
+    let missing = plan_problem(path, "Generate a scaffold for ${names.record} with both reader endpoints before adding a stream")
+    let record = original(state, path)? ?? fail missing
+    let prior = std.json.decode<Receipt>(record) ?? fail missing
+    if prior.version != 1 || prior.generator != "generate scaffold" || prior.model != names.record || prior.plural != topic { fail missing }
+    let spec = existing_spec(prior, path)?
+    let routes = original(state, registry)? ?? ""
+    let manual = "Restore // vamp:begin streams and // vamp:end streams inside registered_streams(). Insert ${stream_entry(spec).trim()}"
+    if routes.count("// vamp:begin streams") != 1 || routes.count("// vamp:end streams") != 1 {
+        fail plan_problem(registry, manual)
+    }
+    let model = original(state, names.model)? ?? ""
+    let reader = original(state, route)? ?? ""
+    let controller = original(state, names.controller)? ?? ""
+    let view = original(state, names.view)? ?? ""
+    if !model.contains("fn visible_${topic}(") || !model.contains("fn save_${names.singular}_with_events(") {
+        fail plan_problem(names.model, "Restore the visible_${topic} reader and commit-aware writer")
+    }
+    if !routes.contains("resources.push(${topic}_routes())") || !reader.contains("reader_endpoint(readers[0])") ||
+       !reader.contains("reader_endpoint(readers[1])") || !reader.contains("reader: \"visible_${topic}\"") {
+        fail plan_problem(route, "Restore the named list and detail reader endpoints for /$topic")
+    }
+    if !controller.contains("save_${names.singular}_with_events(") || !view.contains("reader_refresh(") {
+        fail plan_problem(names.controller, "Upgrade the editor to save_${names.singular}_with_events and the view to reader_refresh")
+    }
+    spec
+}
+
+priv fn stream_entry(spec: ResourceSpec) -> str {
+    "    streams.push(ReaderStream { resource: \"${spec.names.record}\", topic: \"${spec.names.plural}\" })"
+}
+
+priv fn stream_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
+    let client = r#"namespace __APP__
+
+/// Call connect on startup and reconnect. Receive always refetches the ordinary public URL.
+priv fn __NAME___stream(id: Option<u64> = .None) -> vamp_server.PublicReader {
+    vamp_server.PublicReader.new("__PLURAL__", id)
+}
+"#
+    let checks = r#"namespace __APP__
+
+priv layer Abort__RECORD__StreamCommit: sql.Db needs { sql.Db } {
+    fn commit(_id: u64) fails { sql.Error } { fail sql.Error.Transaction }
+    ..
+}
+
+test "__RECORD__ refresh is optional and never publishes a rollback" {
+    let disabled = app_routes(false)
+    assert disabled.streams.is_empty()
+    let live = app_routes(true, true)
+    let indexed = app_metadata(.Some("GET /__PLURAL__/events"))?
+    assert indexed.routes.len() == 1 && indexed.routes[0].name == "__PLURAL___events"
+    let matches: u64 = 0
+    for entry in live.streams {
+        if entry.topic == "__PLURAL__" { matches += 1 }
+    }
+    assert matches == 1
+    assert __NAME___stream().path() == .Some("/__PLURAL__")
+    assert __NAME___stream(.Some(7)).path() == .Some("/__PLURAL__/7")
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory,
+              http.SseHub.Memory(.{}), vamp_server.StreamStats.Memory, vamp_server.PublicEvents(live.streams) } {
+        let _ = sql.migrate(migrations())?
+        let sub = http.ConnId { slot: 1, gen: 1 }
+        assert http.SseHub.subscribe(sub, "__PLURAL__")
+        defer http.SseHub.unsubscribe_all(sub)
+        provide { Abort__RECORD__StreamCommit } {
+            let rolled_back = try {
+                let _ = save___NAME___with_events(.None, __NAME___input())?
+                false
+            } catch { sql.Error.Transaction => true, _ => ? }
+            assert rolled_back
+        }
+        assert (try __NAME___for_editor(1)) is .Err(.NotFound)
+        assert http.SseHub.drain_pending().is_empty()
+    }
+}
+"#
+    let topic = spec.names.plural
+    [
+        Proposal { path: "config/routes.blood", registration: .Some("stream ${spec.names.record}"), content: stream_entry(spec) },
+        Proposal { path: "app/clients/${topic}_stream.blood", content: render_component(client, ctx, spec) },
+        Proposal { path: "test/${topic}_stream_tests.blood", content: render_component(checks, ctx, spec) },
+    ]
+}
