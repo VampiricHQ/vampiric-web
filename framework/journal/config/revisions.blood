@@ -1,0 +1,20 @@
+namespace journal
+
+priv fn topic_revision(topic: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT revision FROM topic_revisions WHERE topic = $topic".scalar<i64>()?
+}
+
+// Take the topic lock before comparing projections. Concurrent servers cannot
+// both count the same transition from a draft into a published post.
+priv fn lock_topic(topic: str) needs { sql.Db } fails { sql.Error } {
+    if sql.Db.dialect() == .Postgres {
+        let _ = sql"SELECT revision FROM topic_revisions WHERE topic = $topic FOR UPDATE".scalar<i64>()?
+    }
+}
+
+priv fn mark_changed(topic: str, mut pending: vamp_web.PendingChanges) needs { sql.Db } fails { sql.Error } {
+    if sql.Db.dialect() == .Postgres {
+        let _ = sql"UPDATE topic_revisions SET revision = revision + 1 WHERE topic = $topic".exec()?
+    }
+    pending.record(topic)
+}
