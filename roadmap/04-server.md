@@ -39,7 +39,7 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 
 ## S03 Dispatch journal requests off the reactor
 
-- [x] Verified [worker dispatch](../framework/journal/README.md#worker-dispatch) and response parity. A held SQLite writer allowed ping, returned 503 on contention and committed on retry. Database reads and writes serialize.
+- [x] Verified [worker dispatch](../framework/journal/README.md#worker-dispatch) and response parity. A held SQLite writer allowed ping, returned 503 on contention and committed on retry. File-backed SQLite with multiple workers can serve committed post and page projections on up to four read-only tasks while the writer waits. Writes and cache operations still serialize.
 
 **Requires** S02
 

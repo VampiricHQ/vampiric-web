@@ -1,0 +1,200 @@
+namespace journal
+
+test "only bounded file backed SQLite workers can use the record read queue" {
+    assert reader_count("test.sqlite3", 1, 24) == 0
+    assert reader_count(":memory:", 2, 24) == 0
+    assert reader_count("test.pg.json", 4, 24) == 0
+    assert reader_count("test.sqlite3", 2, 24) == 2
+    assert reader_count("test.sqlite3", 24, 24) == 0
+    assert reader_count("test.sqlite3", 23, 24) == 1
+    assert reader_count("test.sqlite3", 16, 24) == 4
+    assert record_read(.Posts(.None)) && record_read(.PostPage(.{})) && record_read(.PostForEditor(1))
+    assert record_read(.Pages(.None)) && record_read(.PagePage(.{}))
+    assert !record_read(.Publish(1)) && !record_read(.Withdraw(1)) && !record_read(.Archive(1))
+    let key = vamp_web.FragmentKey {
+        app: "journal", environment: "test", locale: "en", generation: 1,
+        target: "posts", format: "html", template: "posts-v1", versions: ["visible:1"],
+    }
+    // A hit can shorten its expiry with an UPDATE.
+    assert !record_read(.LookupFragment(key))
+    assert !record_read(.StoreFragment { slot: .{ digest: "a", target: "posts", revision: 0, expires_ms: 0 }, body: "x" })
+}
+
+test "reader tasks see published state only after commit and reject writes sent directly" {
+    provide { Sockets, std.sys.SystemEnv } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let path = temp.join("isolated.db")?
+        provide { sql.sqlite.Open(path, readers: 2, busy_ms: JOURNAL_BUSY_MS), LocalHealth } {
+            let _ = sql.migrate(migrations())?
+            let _ = save_draft(.None, .{ title: "Snow", body: "White" })?
+            let reads = std.sync.Channel.new<StoreJob>(2)
+            defer reads.close_drain(drop_job)
+            let writes = std.sync.Channel.new<StoreJob>(2)
+            defer writes.close_drain(drop_job)
+            scope {
+                let writer = fork { serve_store(writes) }
+                defer std.tasks.Task.join_ok(move writer)
+                defer writes.close()
+                let reader = fork { serve_reads(reads) }
+                defer std.tasks.Task.join_ok(move reader)
+                defer reads.close()
+                provide { QueuedStore(reads, .None) } {
+                    assert (try Store.query(.Publish(1))) is .Err(.Usage)
+                }
+                provide { RoutedStore(writes, reads, .None) } {
+                    let held = sql.Db.begin(.Immediate)?
+                    provide { sql.InTx(held) } {
+                        let _ = publish_post(1)?
+                        assert visible_posts(.None)?.len() == 1
+                    }
+                    let hidden = try Store.query(.Posts(.Some(1)))
+                    sql.Db.rollback(held)?
+                    assert hidden is .Ok(.Posts(rows)) && rows.is_empty()
+                    assert Store.query(.Posts(.Some(1)))? is .Posts(rows) && rows.is_empty()
+                    assert Store.query(.Publish(1))? is .Post(post) && post.published
+                    assert Store.query(.Posts(.Some(1)))? is .Posts(rows) && rows.len() == 1
+                    assert Store.query(.Withdraw(1))? is .Post(post) && !post.published
+                    assert Store.query(.Posts(.Some(1)))? is .Posts(rows) && rows.is_empty()
+                    reads.close()
+                    assert (try Store.query(.Pages(.None))) is .Err(.Busy)
+                    assert Store.query(.Publish(1))? is .Post(post) && post.published
+                }
+            }
+            assert visible_posts(.None)?.len() == 1
+        }
+    }
+}
+
+test "a stale read leaves no work in the reader queue and never executes SQL" {
+    provide { TestDatabase, std.tasks.PoolTasks, vamp_web.Instrumentation.Silent } {
+        let queue = std.sync.Channel.new<StoreJob>(1)
+        defer queue.close_drain(drop_job)
+        let reply = std.sync.Channel.new<std.Result<Records, sql.Error>>(1)
+        defer reply.release()
+        let job = StoreJob { query: .Posts(.None), reply: reply.sink(), queued_ns: 0 }
+        match queue.try_send(move job) {
+            .Ok(_) => (),
+            .Err(.Full { item }) => drop_job(move item),
+            .Err(.Closed { item }) => drop_job(move item),
+        }
+        provide { QueuedStore(queue, .None) } {
+            assert (try Store.query(.Pages(.None))) is .Err(.Busy)
+        }
+        queue.close()
+        // An SQL lookup would return a missing-table error on this empty database.
+        serve_reads(queue)
+        assert reply.recv_timeout(100_000_000) is .Ok(.Err(.Timeout))
+        assert queue.len() == 0
+    }
+}
+
+test "reader startup reports a stale schema and stops cleanly on a closed queue" {
+    provide { TestDatabase, vamp_web.Instrumentation.Silent } {
+        let queue = std.sync.Channel.new<StoreJob>(1)
+        defer queue.close_drain(drop_job)
+        let ready = std.sync.Channel.new<bool>(1)
+        defer ready.release()
+        queue.close()
+        start_reader(queue, ready)
+        assert ready.recv_timeout(100_000_000) is .Ok(false)
+        let _ = sql.migrate(migrations())?
+        start_reader(queue, ready)
+        assert ready.recv_timeout(100_000_000) is .Ok(true)
+    }
+}
+
+priv layer PauseRead(entered: std.sync.WaitFlag, release: std.sync.WaitFlag): sql.Db needs { sql.Db } {
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, statement: str, args: [sql.Val], id: u64) -> sql.BatchOut fails { sql.Error } {
+        entered.notify_all()
+        if !release.wait_cancel(.Some(2_000_000_000)) { fail sql.Error.Timeout }
+        sql.Db.run(tx, kind, statement, args, id)?
+    }
+    ..
+}
+
+priv fn wait_to_read(queue: std.sync.Channel<StoreJob>, entered: std.sync.WaitFlag, release: std.sync.WaitFlag)
+    needs { sql.Db, vamp_web.Instrumentation } {
+    provide { PauseRead(entered, release) } { serve_reads(queue) }
+}
+
+test "a paused read does not block another reader or a commit" {
+    provide { Sockets, std.sys.SystemEnv } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let path = temp.join("concurrent.db")?
+        provide { sql.sqlite.Open(path, readers: 2, busy_ms: JOURNAL_BUSY_MS), LocalHealth } {
+            let _ = sql.migrate(migrations())?
+            let _ = save_draft(.None, .{ title: "Snow", body: "White" })?
+            let reads = std.sync.Channel.new<StoreJob>(2)
+            defer reads.close_drain(drop_job)
+            let writes = std.sync.Channel.new<StoreJob>(2)
+            defer writes.close_drain(drop_job)
+            let entered = std.sync.WaitFlag.new()
+            let release = std.sync.WaitFlag.new()
+            scope {
+                let owner = fork { serve_store(writes) }
+                defer std.tasks.Task.join_ok(move owner)
+                defer writes.close()
+                let paused = fork { wait_to_read(reads, entered, release) }
+                defer std.tasks.Task.join_ok(move paused)
+                provide { RoutedStore(writes, reads, .None) } {
+                    let first = fork { try Store.query(.Pages(.None)) }
+                    let waiting = entered.wait_cancel(.Some(2_000_000_000))
+                    let reader = fork { serve_reads(reads) }
+                    defer std.tasks.Task.join_ok(move reader)
+                    defer reads.close()
+                    let published = try Store.query(.Publish(1))
+                    let visible = try Store.query(.Posts(.Some(1)))
+                    release.notify_all()
+                    let pages = std.tasks.Task.join_ok(move first)
+                    assert waiting && pages is .Ok(.Pages(rows)) && rows.is_empty()
+                    assert published is .Ok(.Post(row)) && row.published
+                    assert visible is .Ok(.Posts(rows)) && rows.len() == 1
+                }
+            }
+        }
+    }
+}
+
+test "completed reads retain their original trace key and database timings" {
+    let records = std.sync.Channel.new<vamp_web.Completion>(1)
+    defer records.release()
+    provide { TestDatabase, vamp_web.Instrumentation.Recording(records, []), std.tasks.PoolTasks } {
+        let _ = sql.migrate(migrations())?
+        let reads = std.sync.Channel.new<StoreJob>(1)
+        defer reads.close_drain(drop_job)
+        let key = vamp_web.RequestKey { slot: 1, id: 21 }
+        vamp_web.Instrumentation.begin(key, 1, "GET", .None, std.perf.now_ns())
+        scope {
+            let reader = fork { serve_reads(reads) }
+            defer std.tasks.Task.join_ok(move reader)
+            defer reads.close()
+            provide { QueuedStore(reads, .Some(key)) } {
+                assert Store.query(.Posts(.None))? is .Posts(rows) && rows.is_empty()
+            }
+        }
+        vamp_web.Instrumentation.sent(key, 200, std.perf.now_ns(), false)
+        let .Ok(record) = records.try_recv() else { assert false; return }
+        assert record.request_id == key.id && record.spans.len() == 2
+        assert record.spans[0].operation == "database_wait" && record.spans[1].operation == "database"
+        assert record.spans[1].parent_id == key.id
+    }
+}
+
+test "a cancelled HTTP worker cannot enqueue a read or a write" {
+    let reads = std.sync.Channel.new<StoreJob>(1)
+    defer reads.close_drain(drop_job)
+    let writes = std.sync.Channel.new<StoreJob>(1)
+    defer writes.close_drain(drop_job)
+    provide { std.sys.Clock.Live, vamp_web.Instrumentation.Silent, Actions(worker_config(3000, true), writes, reads) } {
+        let raw = "GET /posts/1 HTTP/1.1\r\nHost: localhost\r\n\r\n"
+        let rx = std.bytes.Bytes.from_vec(std.bytes.of_str(raw))
+        let head = http.parse_head(rx.view_of(), rx.len())?
+        let req = http.Request { head, rx, body_span: .{ off: 0, len: 0 } }
+        let meta = http.RequestMeta { cancelled: true, request_id: 42, conn_id: .{ slot: 1, gen: 1 } }
+        let outcome = http.WorkerHandler.handle(meta, mut req, .Empty)
+        assert outcome is .Reply(response) && response.status == 503
+        assert reads.len() == 0 && writes.len() == 0
+    }
+}
