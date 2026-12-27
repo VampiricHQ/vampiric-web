@@ -26,17 +26,22 @@ priv const SUBMIT: u32 = 4
 priv const WEBKIT_VISIT: u32 = 5
 priv const WEBKIT_FALLBACK: u32 = 6
 priv const WEBKIT_MISSING: u32 = 7
+priv const WATCH: u32 = 8
+priv const FRESH: u32 = 9
+priv const HELD: u32 = 10
 
 priv fn webkit_form() -> str {
     let controls = """
         <button type="button" id="connect">Connect</button>
         <button type="button" id="disconnect">Disconnect</button>
+        <button type="button" id="exercise">Exercise page operations</button>
+        <button type="button" id="network">Exercise network</button>
         """
     HOST_FORM.replace("<script type=\"module\" src=\"/journal.wasm\"></script>", "")
         .replace("</form>", "</form>$controls")
 }
 
-priv layer WasmFixture(module: Vec<u8>, css: str, requests: std.sync.Channel<u32>): http.Exchange {
+priv layer WasmFixture(module: Vec<u8>, css: str, requests: std.sync.Channel<u32>): http.Exchange needs { http.SseHub } {
     fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
         router.add_with_plan(.Get, "/", VISIT, .Discard)?
         router.add_with_plan(.Get, "/journal.wasm", MODULE, .Discard)?
@@ -45,12 +50,34 @@ priv layer WasmFixture(module: Vec<u8>, css: str, requests: std.sync.Channel<u32
         router.add_with_plan(.Get, "/vamp-host", WEBKIT_VISIT, .Discard)?
         router.add_with_plan(.Get, "/vamp-unavailable", WEBKIT_FALLBACK, .Discard)?
         router.add_with_plan(.Get, "/blocked.wasm", WEBKIT_MISSING, .Discard)?
+        router.add_with_plan(.Get, "/watch", WATCH, .Discard)?
+        router.add_with_plan(.Get, "/fresh", FRESH, .Discard)?
+        router.add_with_plan(.Get, "/held", HELD, .Discard)?
+    }
+
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        if (meta.route_id != WATCH && meta.route_id != HELD) || head.status != 200 { return }
+        let topic = if meta.route_id == WATCH { "posts" } else { "waiting" }
+        if !http.SseHub.subscribe(meta.conn_id, topic) { head.status = 204; return }
+        let _ = http.SseHub.publish(topic, .{ event: "posts_changed", data: "refresh" })
+    }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        if meta.route_id == WATCH || meta.route_id == HELD { http.SseHub.unsubscribe_all(meta.conn_id) }
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if meta.route_id == VISIT || meta.route_id == MODULE || meta.route_id == SUBMIT ||
-           meta.route_id == WEBKIT_VISIT || meta.route_id == WEBKIT_FALLBACK || meta.route_id == WEBKIT_MISSING {
+           meta.route_id == WEBKIT_VISIT || meta.route_id == WEBKIT_FALLBACK || meta.route_id == WEBKIT_MISSING ||
+           meta.route_id == WATCH || meta.route_id == FRESH || meta.route_id == HELD {
             if requests.try_send(meta.route_id) is .Err(_) { return .Reply(http.Response.status(503)) }
+        }
+        if meta.route_id == WATCH || meta.route_id == HELD {
+            return .Sse { head: http.ResponseHead.ok(), config: .{ heartbeat_ms: 100, max_queue_bytes: 1024, write_timeout_ms: 2_000 } }
+        }
+        if meta.route_id == FRESH {
+            return .Reply(http.Response.text(200, "<main>Fresh reader.</main>")
+                .with_header("Content-Type", "text/html").with_header("Cache-Control", "no-store"))
         }
         if meta.route_id == WEBKIT_VISIT || meta.route_id == WEBKIT_FALLBACK {
             return .Reply(http.Response.text(200, webkit_form()).with_header("Content-Type", "text/html; charset=utf-8"))

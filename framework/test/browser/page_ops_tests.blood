@@ -1,0 +1,61 @@
+namespace vamp_test
+
+priv fn webkit_traverse(session: str, marker: str, command: str, target: str, state: str)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let _ = vamp_browser.webdriver("POST", "$session/$command")?
+    let start = std.sys.Clock.now()
+    loop {
+        let url = vamp_browser.webdriver("GET", "$session/url")?
+        let observed = vamp_browser.webdriver("GET", "$marker/attribute/data-popstate")?
+        if url.as_str() == .Some(target.clone()) && observed.as_str() == .Some(state.clone()) { return }
+        if std.sys.Clock.now() - start >= 2_000_000_000 {
+            fail vamp_browser.BrowserError.Unexpected("$command failed to restore $target with state $state")
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+priv fn webkit_ops(session: str)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let original = vamp_browser.webdriver("GET", "$session/url")?
+    let url = original.as_str() ?? fail vamp_browser.BrowserError.Unexpected("missing initial URL")
+    let exercise = vamp_browser.element(session, "#exercise")?
+    let marker = "$session/element/$exercise"
+    let title = vamp_browser.element(session, "#title")?
+    let root = vamp_browser.element(session, "html")?
+    let _ = vamp_browser.webdriver("POST", "$marker/click")?
+    if vamp_browser.webdriver("GET", "$marker/attribute/data-parsed")? != .Str("Day & night") {
+        fail vamp_browser.BrowserError.Unexpected("DOMParser did not return the detached text")
+    }
+    if vamp_browser.element_id(vamp_browser.webdriver("GET", "$session/element/active")?)? != title {
+        fail vamp_browser.BrowserError.Unexpected("the page did not focus the title control")
+    }
+    // The fixture stylesheet can animate scrollTo.
+    let start = std.sys.Clock.now()
+    loop {
+        let offset = vamp_browser.webdriver("GET", "$session/element/$root/property/scrollTop")?
+        if offset.as_u64() == .Some(96) { break }
+        if std.sys.Clock.now() - start >= 2_000_000_000 {
+            let body = vamp_browser.element(session, "body")?
+            let height = vamp_browser.webdriver("GET", "$session/element/$body/property/scrollHeight")?
+            let client = vamp_browser.webdriver("GET", "$session/element/$root/property/clientHeight")?
+            let actual = vamp_browser.webdriver("GET", "$session/element/$body/property/scrollTop")?
+            fail vamp_browser.BrowserError.Unexpected("scrollTop ${std.json.encode(offset)}, body height ${std.json.encode(height)}, viewport ${std.json.encode(client)}, bodyTop ${std.json.encode(actual)}")
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    if vamp_browser.webdriver("GET", "$session/url")? != .Str("$url#replaced") {
+        fail vamp_browser.BrowserError.Unexpected("history URL was not replaced")
+    }
+    webkit_traverse(session, marker, "back", url, "original")?
+    webkit_traverse(session, marker, "forward", "$url#replaced", "replaced")?
+    webkit_traverse(session, marker, "back", url, "original")?
+}
+
+priv fn webkit_ops_after(session: str) needs { http.Client } fails { http.ClientError, vamp_browser.BrowserError } {
+    let exercise = vamp_browser.element(session, "#exercise")?
+    let exit = vamp_browser.webdriver("GET", "$session/element/$exercise/attribute/data-exit")?
+    if exit != .Str("submitted-and-hidden") {
+        fail vamp_browser.BrowserError.Unexpected("expected one submit followed by pagehide")
+    }
+}

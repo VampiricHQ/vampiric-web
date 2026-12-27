@@ -172,7 +172,7 @@ priv fn ready(value: u64, _tag: u64) needs { Dom, WasmApi } {
 }
 
 @c_fn("vamp_hook_load")
-priv fn load(page: u64, world: u64) needs { Dom, WasmApi } {
+priv fn load(page: u64, world: u64) needs { Dom, WasmApi, Page, Network } {
     let uri = Dom.uri(page) ?? return
     let path = fixture_path(uri.to_str() ?? return) ?? return
     let frame = Dom.frame(page)
@@ -180,6 +180,8 @@ priv fn load(page: u64, world: u64) needs { Dom, WasmApi } {
     let ctx = Dom.context(frame, world)
     if ctx == 0 { return }
     defer WasmApi.unref(ctx)
+    bind_page_ops(ctx)
+    if path == "/journal.wasm" { bind_network(ctx) }
     let window = Dom.global(ctx, c"window")
     let wasm = Dom.global(ctx, c"WebAssembly")
     let resource = Dom.string(ctx, if path == "/journal.wasm" { c"/journal.wasm" } else { c"/blocked.wasm" })
@@ -211,11 +213,13 @@ priv fn created(_extension: u64, page: u64, _tag: u64) needs { Dom } {
 
 @export("webkit_web_extension_initialize")
 pub fn main(extension: u64) {
-    provide { Dom, WasmApi } {
+    provide { Dom, WasmApi, Page, Network } {
         // Root the native callbacks referenced through @c_symbol.
         if false {
             created(0, 0, 0); release_world(0, 0); load(0, 0); ready(0, 0)
             unavailable(0, 0); input(0, 0); toggle(0, 0)
+            page_ops_roots()
+            network_roots()
         }
         let _ = Dom.connect(extension, c"page-created", Dom.page_cb(), 0, 0, 0)
     }
