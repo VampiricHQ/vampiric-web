@@ -14,3 +14,67 @@ test "a release has a compile-time guard and two editor-independent probes" {
     }
     assert count == 2
 }
+
+test "only build accepts packaging and discovers it in its help" {
+    let build = dispatch(["build", "--release", "--json"])
+    assert build.action is .Tool(_) && build.json
+    assert immediate(["help", "build"]).body.data.commands[0].usage.contains("--release")
+    assert immediate(["check", "--release"]).status is .Usage
+    assert immediate(["ci", "--release"]).status is .Usage
+    assert immediate(["test", "--package-release"]).status is .Usage
+}
+
+test "release source is private and contains no development inputs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/config")?
+        std.sys.Fs.make_dir_all("/app/tmp")?
+        std.sys.Fs.make_dir_all("/stage")?
+        let dev = "namespace garden\npriv const RELEASE_BUILD: bool = false\n    if RELEASE_BUILD && options.editor { return report(2, \"local editing is disabled in releases\")? }\n"
+        std.sys.write_text("/app/main.blood", dev)?
+        std.sys.write_text("/app/package.lock", "Lock {}")?
+        std.sys.write_text("/app/tmp/other.blood", "ignore")?
+        std.sys.write_text("/app/config/settings.blood", "namespace garden")?
+        std.sys.write_text("/app/config/private.json", "SECRET")?
+        std.sys.write_text("/app/.env", "SECRET")?
+        stage_sources("/app", "/stage", "", false)?
+        assert std.sys.Fs.read_text("/stage/main.blood")?.contains("bool = true")
+        assert std.sys.Fs.read_text("/app/main.blood")? == dev
+        assert std.sys.Fs.exists("/stage/config/settings.blood")?
+        assert std.sys.Fs.exists("/stage/package.lock")?
+        for path in ["tmp", "config/private.json", ".env"] { assert !std.sys.Fs.exists("/stage/$path")? }
+    }
+}
+
+test "packaging refuses a missing guard and a modified staged file" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/bin")?
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.write_text("/app/main.blood", "namespace garden")?
+        let invalid: Option<()> = try stage_sources("/app", "/work", "", false)
+        assert invalid is .None
+        std.sys.write_text("/app/main.blood", "namespace garden\n// priv const RELEASE_BUILD: bool = false\n// RELEASE_BUILD && options.editor\n")?
+        let commented: Option<()> = try stage_sources("/app", "/work", "", false)
+        assert commented is .None
+        std.sys.write_text("/app/bin/garden", "first")?
+        let file = digest_file("/app", "bin/garden")?
+        assert valid_files("/app", [file.clone()])
+        std.sys.write_text("/app/bin/garden", "changed")?
+        assert !valid_files("/app", [file.clone()])
+        std.sys.Fs.remove("/app/bin/garden")?
+        assert !valid_files("/app", [file])
+    }
+}
+
+test "release identity comes from matching vendored manifests" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/vendor/vamp_web")?
+        std.sys.Fs.make_dir_all("/app/vendor/vamp_server")?
+        for package in ["vamp_web", "vamp_server"] {
+            std.sys.write_text("/app/vendor/$package/package.blood", "Package {\n    name: \"$package\"\n    version: \"${vamp_web.version()}\"\n}\n")?
+        }
+        assert release_framework("/app")? == vamp_web.version()
+        std.sys.write_text("/app/vendor/vamp_server/package.blood", "Package {\n    name: \"vamp_server\"\n    version: \"2.0.0\"\n}\n")?
+        let mismatch: Option<str> = try release_framework("/app")
+        assert mismatch is .None
+    }
+}

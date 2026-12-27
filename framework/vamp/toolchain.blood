@@ -81,7 +81,7 @@ priv struct ReportOptions {
 @derive(cli.Command)
 priv struct DoctorOptions { target: Option<str> }
 
-priv struct ToolRequest { name: str, options: TestOptions, target: Option<str> = .None }
+priv struct ToolRequest { name: str, options: TestOptions, target: Option<str> = .None, package_release: bool = false }
 
 priv fn tool_commands() -> Vec<Command> {
     [
@@ -108,8 +108,8 @@ priv fn tool_commands() -> Vec<Command> {
             requires_app: true, examples: ["vamp targets --json"],
         } },
         Command { handler: .Tool, info: CommandInfo {
-            path: "build", usage: "vamp build [--limit N] [--verbose]", description: "Build the application in tmp/bin/.",
-            arguments: ["[--limit N]", "[--verbose]"],
+            path: "build", usage: "vamp build [--release] [--limit N] [--verbose]", description: "Build the application or package a release.",
+            arguments: ["[--release]", "[--limit N]", "[--verbose]"],
             requires_app: true, mutating: true, examples: ["vamp build"],
         } },
         Command { handler: .Tool, info: CommandInfo {
@@ -310,7 +310,10 @@ priv fn execute_tool(tool: ToolRequest) -> Reply needs { std.sys.Env, std.sys.Fs
         if tool.name == "doctor" { return doctor(app) }
         if tool.name == "ci" { return execute_ci(app, tool.options.parallel ?? 2)? }
         let options = ReportOptions { limit: tool.options.limit, verbose: tool.options.verbose }
-        if tool.name == "build" { return build_app(app, options)? }
+        if tool.name == "build" {
+            if tool.package_release { return release_app(app, options) }
+            return build_app(app, options)?
+        }
         if tool.options.changed || tool.options.route is .Some { return run_selection(app, tool, options)? }
         let args: Vec<str> = if tool.name == "test" {
             test_arguments(app, tool.options)?
