@@ -1,0 +1,36 @@
+namespace vamp_variants
+
+priv fn sample_png(width: u32, height: u32) -> Vec<u8> fails { image.Error } {
+    let pixels: Vec<u8> = []
+    for _ in 0..width.to_u64() * height.to_u64() {
+        pixels.push(48)
+        pixels.push(64)
+        pixels.push(96)
+        pixels.push(255)
+    }
+    image.png_encode(image.Image { w: width, h: height, pixels })?
+}
+
+test "thumbnail and preview preserve aspect ratio and never upscale" {
+    let source = sample_png(320, 160)?
+    let thumb = resize_png(source, "thumbnail")?
+    let preview = resize_png(source, "preview")?
+    let thumb_meta = image.inspect(thumb, .{})?
+    let preview_meta = image.inspect(preview, .{})?
+    assert thumb_meta.w == 128 && thumb_meta.h == 64
+    assert preview_meta.w == 320 && preview_meta.h == 160
+    let narrow = resize_png(sample_png(1, 512)?, "thumbnail")?
+    let shape = image.inspect(narrow, .{})?
+    assert shape.w == 1 && shape.h == 128
+}
+
+test "unknown presets, truncated images, oversized input and excessive pixel counts are denied" {
+    let image_data = sample_png(3, 2)?
+    assert (try resize_png(image_data, "../other")) is .Err(_)
+    assert (try resize_png([1, 2, 3], "thumbnail")) is .Err(_)
+    assert (try resize_png(image_data[0..24], "thumbnail")) is .Err(_)
+    let oversized = std.text.repeat("x", 4_194_305)
+    assert (try resize_png(oversized, "preview")) is .Err(_)
+    let dense = sample_png(1025, 1024)?
+    assert (try resize_png(dense, "thumbnail")) is .Err(_)
+}
