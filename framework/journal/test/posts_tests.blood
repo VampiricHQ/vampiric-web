@@ -347,7 +347,7 @@ fn compare_editor_frame(move page: http.Response, move frame: http.Response, sta
     assert full.contains("href=\"/assets/vamp.css\"")
     let extracted = full.split_once("<section ")?.after.split_once("</section>")?.before
     assert part == "<section $extracted</section>"
-    assert part.starts_with("<section id=\"post_editor\" data-vamp-frame>")
+    assert part.starts_with("<section id=\"post_editor\" data-vamp-frame")
     assert part.contains("<details open>")
     assert part.contains("<summary class=\"link underline-offset-4\">")
     assert part.contains("<label for=\"title\"")
@@ -366,7 +366,10 @@ test "direct visits and targeted editor requests share an accessible form" {
             if path == "/editor/posts/42/edit" {
                 assert part.contains("action=\"/editor/posts/42\"")
                 assert part.contains("action=\"/editor/posts/42/publish\"")
+                assert part.contains("data-vamp-read=\"/editor/posts/42/edit\"")
                 assert part.contains("By morning")
+            } else {
+                assert !part.contains("data-vamp-read") && !part.contains("data-vamp-action")
             }
             let other = http.call(.Get, path, "${LOCAL_HOST}Vamp-Frame: posts")
             assert editor_text(move other).contains("<!doctype html>")
@@ -388,6 +391,8 @@ test "a rejected edit opens the frame with escaped input and title focus" {
         assert !part.contains("<em>draft</em>")
         assert part.contains("aria-describedby=\"title-error\" autofocus")
         assert part.contains("id=\"title-error\"")
+        assert part.contains("data-vamp-read=\"/editor/posts/42/edit\"")
+        assert part.count("data-vamp-action=") == 1 && part.contains("data-vamp-action=\"save\"")
         assert !part.contains("/publish")
         assert post_for_editor(42)?.body == "By morning"
         let denied = http.call(.Post, path, "$FORM_HEADERS$EDITOR_FRAME", "title=New&body=X&token=wrong")

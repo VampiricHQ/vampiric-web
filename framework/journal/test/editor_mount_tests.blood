@@ -1,0 +1,80 @@
+namespace journal
+
+priv fn assert_reader_only(page: str) needs { std.r#test.Asserts } {
+    for field in ["<form", "name=\"token\"", "name=\"title\"", "name=\"body\"", "test-token", "data-vamp-action"] {
+        assert !page.contains(field)
+    }
+}
+
+test "only a local full detail page offers one empty editor outside the reader frame" {
+    provide { TestDatabase, Journal(editor_fixture()) } {
+        seed_posts(false)?
+        let _ = publish_post(42)?
+        let mount = "<div id=\"post_editor\" data-vamp-editor data-vamp-read=\"/editor/posts/42/edit\"></div>"
+        for hint in ["", EDITOR_FRAME] {
+            let response = http.call(.Get, "/posts/42", "$LOCAL_HOST$hint")
+            assert response.status == 200 && response.header("Cache-Control") == .Some("no-store")
+            let page = std.bytes.to_str(response.body.as_bytes())?
+            assert_reader_only(page)
+            assert page.count("id=\"post_editor\"") == 1
+            let content = page.split_once("<main ")?.after.split_once("</main>")?.before
+            let frames = content.split_once("</section>")?
+            assert frames.before.contains("<section id=\"post_42\" data-vamp-frame>")
+            assert frames.before.contains("href=\"/editor/posts/42/edit\" data-vamp-target=\"post_editor\"")
+            assert frames.after.trim() == mount
+        }
+        let fragment = http.call(.Get, "/posts/42", "${LOCAL_HOST}Vamp-Frame: post_42\r\n")
+        assert fragment.status == 200
+        let part = std.bytes.to_str(fragment.body.as_bytes())?
+        assert_reader_only(part)
+        assert part.contains("data-vamp-target=\"post_editor\"") && !part.contains("data-vamp-editor")
+        let index = http.call(.Get, "/posts", LOCAL_HOST)
+        assert !std.bytes.to_str(index.body.as_bytes())?.contains("data-vamp-editor")
+    }
+}
+
+test "a frame hint cannot expose a mount or protected fields to a public reader" {
+    provide { TestDatabase, Journal(editor_fixture()) } {
+        seed_posts(true)?
+        let _ = publish_post(42)?
+        for target in ["post_editor", "post_42", "posts"] {
+            for page in [reader_frame("/posts/42", target, 200), reader_frame("/posts", target, 200),
+                         reader_frame("/posts/7", target, 404)] {
+                assert_reader_only(page)
+                assert !page.contains("post_editor") && !page.contains("data-vamp-read")
+                assert !page.contains("/editor/") && !page.contains("Second draft")
+            }
+        }
+        let denied = http.call(.Get, "/editor/posts/42/edit", "Host: reader.test\r\n$EDITOR_FRAME")
+        assert denied.status == 403
+        assert_reader_only(std.bytes.to_str(denied.body.as_bytes())?)
+    }
+}
+
+test "save publish and withdraw redirect to the declared editor GET with and without a frame hint" {
+    provide { TestDatabase, Journal(editor_fixture()) } {
+        seed_posts(false)?
+        let edit = "/editor/posts/42/edit"
+        for hint in ["", EDITOR_FRAME] {
+            for action in ["save", "publish", "withdraw"] {
+                let path = if action == "save" { "/editor/posts/42" } else { "/editor/posts/42/$action" }
+                let markup = editor_text(http.call(.Get, edit, "$LOCAL_HOST$hint"))
+                assert markup.contains("data-vamp-read=\"$edit\"")
+                assert markup.contains("method=\"post\" action=\"$path\" data-vamp-action=\"$action\"")
+                let body = if action == "save" { "title=Snow&body=Noon&token=test-token" } else { "token=test-token" }
+                let reply = http.call(.Post, path, "$FORM_HEADERS$hint", body)
+                assert reply.status == 303 && reply.header("Location") == .Some(edit.clone())
+                let follow = http.call(.Get, edit, "$LOCAL_HOST$hint")
+                assert follow.status == 200
+                let page = editor_text(move follow)
+                assert page.contains("data-vamp-read=\"$edit\"") && page.contains("Noon")
+                assert page.contains("<!doctype html>") == hint.is_empty()
+                let post = post_for_editor(42)?
+                assert post.body == "Noon" && post.published == (action == "publish")
+                let public = reader("/posts/42", if action == "publish" { 200 } else { 404 })
+                assert_reader_only(public)
+                assert public.contains("Noon") == (action == "publish")
+            }
+        }
+    }
+}

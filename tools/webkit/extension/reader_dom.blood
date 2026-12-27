@@ -91,6 +91,10 @@ priv fn reader_revision(doc: u64) -> Option<str> needs { Dom, WasmApi } {
     .Some("journal-v1:$locale:$css")
 }
 
+priv fn editor_read(path: str, read: str) -> bool {
+    path != "/posts" && reader_path(path) && read == "/editor$path/edit"
+}
+
 // Accept only text and the inert vocabulary emitted by the Post reader.
 // Check every nested element before moving any node into the live document.
 priv fn reader_element(node: u64, path: str) -> bool needs { Dom, WasmApi } {
@@ -98,6 +102,13 @@ priv fn reader_element(node: u64, path: str) -> bool needs { Dom, WasmApi } {
     let tag = string_prop(node, c"localName")
     match tag {
         "main" | "section" | "h1" | "p" | "ul" | "li" | "a" | "article" | "nav" => {},
+        "div" => {
+            if string_prop(node, c"id") != "post_editor" ||
+               !editor_read(path, take_string(read_attr(node, c"data-vamp-read"))) ||
+               !take_string(read_attr(node, c"data-vamp-editor")).is_empty() ||
+               wasm_scalar(WasmApi.property(node, c"childElementCount")) != .Some(0) ||
+               !string_prop(node, c"textContent").is_empty() { return false }
+        },
         _ => return false,
     }
     let attrs = method(node, c"getAttributeNames", [])
@@ -105,9 +116,11 @@ priv fn reader_element(node: u64, path: str) -> bool needs { Dom, WasmApi } {
     defer WasmApi.unref(attrs)
     let n = wasm_scalar(WasmApi.property(attrs, c"length")) ?? return false
     if n > 8 { return false }
+    if tag == "div" && n != 3 { return false }
     for i in 0u32..n {
         match take_string(WasmApi.element(attrs, i)) {
             "id" | "class" | "data-vamp-visit" | "data-vamp-frame" | "data-vamp-target" | "tabindex" => {},
+            "data-vamp-read" | "data-vamp-editor" => if tag != "div" { return false },
             "href" => {
                 if tag != "a" || !reader_href(take_string(read_attr(node, c"href")), path) { return false }
             },
@@ -123,6 +136,13 @@ priv fn inert_reader(main: u64, path: str) -> bool needs { Dom, WasmApi } {
     defer wasm_unref(section)
     let expected = if path == "/posts" { "posts" } else { "post_${path.strip_prefix("/posts/") ?? return false}" }
     if section == 0 || string_prop(section, c"id") != expected { return false }
+    let mounts = behavior_nodes(main, c"div, #post_editor")
+    defer wasm_unref(mounts)
+    if behavior_number(mounts, c"length") > 0 {
+        let mount = unique(main, c":scope > section + div#post_editor[data-vamp-editor][data-vamp-read]")
+        defer wasm_unref(mount)
+        if mount == 0 || behavior_number(mounts, c"length") != 1 { return false }
+    }
     let selector = Dom.string(WasmApi.context(main), c"*")
     defer wasm_unref(selector)
     let all = method(main, c"querySelectorAll", [selector])
