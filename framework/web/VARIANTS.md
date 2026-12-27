@@ -50,6 +50,16 @@ to the jobs entry point. Start the default worker with `vamp jobs work`.
 Web and worker processes need the same database, storage root and processor
 installation.
 
+To run the optional process test from the repository root, build the worker
+at the fixture path. The test creates a private app beside that binary and
+removes its input files and working directory on exit.
+
+```sh
+mkdir -p framework/tmp/variant-smoke/tmp/bin
+(cd tools/variants && blood build vamp_variants.main --frozen -o ../../framework/tmp/variant-smoke/tmp/bin/vamp-variants)
+(cd framework && blood test --engine native server/variants_tests.blood)
+```
+
 A GET to `/attachments/42/variants/thumbnail` returns a private 404 when the
 actor cannot download the original. An authorized reader sees a 202 status
 placeholder with Retry-After while processing, a PNG on success or a 415 for
