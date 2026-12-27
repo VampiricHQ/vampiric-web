@@ -22,6 +22,7 @@ priv struct Route {
 priv struct RouteTable {
     routes: Vec<Route>
     resources: Vec<vamp_web.ResourceInfo>
+    streams: Vec<vamp_server.PublicStream> = []
 }
 
 priv fn registered_resources() -> Vec<ResourceRoutes> {
@@ -103,11 +104,7 @@ priv layer Application(config: AppConfig, table: RouteTable): http.App needs { s
     }
 
     fn handle(mut req: http.Request) -> http.Response {
-        let phase = vamp_web.enter(app_middleware(), std.perf.now_ns(), req.body_bytes().len())
-        if phase.rejected is .Some(code) {
-            return vamp_server.finish_request(phase, .Ok(http.Response.status(code)))
-        }
-        vamp_server.finish_request(phase, .Ok(app_response(req, config, table)))
+        app_action(req, config, table)
     }
 }
 
@@ -124,4 +121,13 @@ priv fn app_response(req: http.Request, config: AppConfig, table: RouteTable) ->
     if info.name == "up" { return http.Response.empty(200) }
     if info.name == "ready" { return http.Response.empty(if schema_ready() ?? false { 200 } else { 503 }) }
     provide { Handlers.Local } { Handlers.dispatch(req, info.resource, info.name, config) }
+}
+
+priv fn app_action(req: http.Request, config: AppConfig, table: RouteTable) -> http.Response
+    needs { sql.Db, std.sys.Clock } {
+    let phase = vamp_web.enter(app_middleware(), std.perf.now_ns(), req.body_bytes().len())
+    if phase.rejected is .Some(code) {
+        return vamp_server.finish_request(phase, .Ok(http.Response.status(code)))
+    }
+    vamp_server.finish_request(phase, .Ok(app_response(req, config, table)))
 }

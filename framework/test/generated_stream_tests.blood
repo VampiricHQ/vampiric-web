@@ -1,0 +1,100 @@
+namespace vamp_test
+
+priv fn stream_server(bin: str, root: str, mode: str) -> std.sys.IoChild
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(bin)
+    cmd.cwd = root.clone()
+    cmd.args = ["server", "--port", "0", "--editor", "--workers", "2", "--max-in-flight", "8", "--realtime", mode.clone()]
+    cmd.timeout_ns = 600_000_000_000
+    std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+}
+
+priv fn stream_connect(port: u16) -> http.HttpStream
+    needs { http.HostLookup, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
+    let req = http.ClientRequest.get("http://127.0.0.1:$port/posts/events")
+        .with_timeout(.{ headers_ms: 4_000, total_ms: 30_000, idle_ms: 3_000 })
+    http.HttpStream.open(req, .{ allow_http: true, allow_private_ips: true })?
+}
+
+priv fn stream_frame(mut stream: http.HttpStream, mut parser: http.SseParser) -> bool
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
+    let event = stream.next_sse(mut parser)? ?? return false
+    event.event == "posts_changed" && event.data == "refresh"
+}
+
+priv fn stream_readers(port: u16) -> bool
+    needs { http.Client, http.HostLookup, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.r#test.Asserts }
+    fails { http.ClientError, http.InvalidHeader, std.NotFound } {
+    let _ = fetch(port, "/pages/events", 404)?
+    let key = token(fetch(port, "/editor/posts/new", 200)?)?
+    let list = stream_connect(port)?
+    defer list.close()
+    if list.status() != 200 { return false }
+    let parser = http.SseParser.new()
+    let draft = "token=$key&title=First+snow&body=By+morning"
+    let edit = submit(port, "/editor/posts", draft)?
+    if edit != "/editor/posts/1/edit" { return false }
+    readers(port, "1", false)?
+    if !((try list.next_sse(mut parser)) is .Err(.Request { kind: .Timeout { phase: .Idle }, .. })) { return false }
+
+    let visible = {
+        let detail = stream_connect(port)?
+        defer detail.close()
+        let second = http.SseParser.new()
+        if submit(port, "/editor/posts/1", "$draft&published=true")? != edit { return false }
+        if !stream_frame(mut list, mut parser)? || !stream_frame(mut detail, mut second)? { return false }
+        readers(port, "1", true)?
+        fetch(port, "/posts/1", 200)?.contains("href=\"/posts/1\">Refresh</a>")
+    }
+    if !visible { return false }
+    if submit(port, "/editor/posts/1", draft)? != edit || !stream_frame(mut list, mut parser)? { return false }
+    let resumed = stream_connect(port)?
+    defer resumed.close()
+    readers(port, "1", false)?
+    resumed.status() == 200 && !fetch(port, "/pages", 200)?.contains(">Refresh</a>")
+}
+
+@timeout(ms: 1_800_000)
+test "a generated Post stream updates two native readers, reconnects after withdrawal and leaves Page independent" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "generated-stream", 600_000_000_000)?
+        let web = std.sys.Fs.resolve("web")?
+        let root = temp.join("relay")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "relay", "--local", web])?
+        let _ = scaffold_ok(bin, root, ["generate", "scaffold", "Post", "title:str", "body:str", "published:bool"])?
+        let _ = scaffold_ok(bin, root, ["generate", "scaffold", "Page", "name:str", "active:bool"])?
+        let preview = scaffold_ok(bin, root, ["generate", "stream", "Post", "--dry-run", "--json"])?
+        assert preview.contains("test/posts_stream_tests.blood")
+        assert preview == scaffold_ok(bin, root, ["generate", "stream", "Post", "--json"])?
+        let repeat = scaffold_ok(bin, root, ["generate", "stream", "Post", "--json"])?
+        assert repeat.contains("unchanged")
+        let registry = std.sys.Fs.read_text("$root/config/routes.blood")?
+        assert registry.count("// vamp:key stream Post") == 1 && !registry.contains("// vamp:key stream Page")
+        // This app owns its explicit reader rules. Neither predicate is inferred by the generator.
+        let post = "$root/app/models/post.blood"
+        let page = "$root/app/models/page.blood"
+        std.sys.write_text(post, std.sys.Fs.read_text(post)?.replace("sql\"1 = 0\"", "sql\"published = 1\""))?
+        std.sys.write_text(page, std.sys.Fs.read_text(page)?.replace("sql\"1 = 0\"", "sql\"active = 1\""))?
+        let _ = scaffold_ok(bin, root, ["db", "prepare"])?
+        let _ = scaffold_ok(bin, root, ["assets", "build"])?
+        let _ = scaffold_ok(bin, root, ["test", "test/posts_stream_tests.blood"])?
+        let live = stream_server(bin, root, "sse")?
+        defer live.abort()
+        let ready = ready_settings(mut live, 450_000_000_000)?
+        let ok = ready.workers == .Some(2) && ready.realtime == .Some("sse") && stream_readers(ready.port)?
+        stop(mut live)?
+        assert ok
+        let offline = stream_server(bin, root, "off")?
+        defer offline.abort()
+        let back = ready_settings(mut offline, 450_000_000_000)?
+        let _ = fetch(back.port, "/posts/events", 404)?
+        readers(back.port, "1", false)?
+        stop(mut offline)?
+        assert back.realtime == .Some("off")
+    }
+}

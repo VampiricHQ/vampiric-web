@@ -21,7 +21,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
     let options = try {
         boot_options(args)?
     } catch {
-        Usage {} => return report(2, "usage: __APP__ db create|status|migrate|prepare|seed --database PATH | server --database PATH [--port N] [--editor] [--workers N] [--max-in-flight N] [--drain-ms N] [--realtime off]")?,
+        Usage {} => return report(2, "usage: __APP__ db create|status|migrate|prepare|seed --database PATH | server --database PATH [--port N] [--editor] [--workers N] [--max-in-flight N] [--drain-ms N] [--realtime off|sse]")?,
     }
     if RELEASE_BUILD && options.editor { return report(2, "local editing is disabled in releases")? }
     provide { std.sys.SystemFs, std.sys.Clock.Live } {
@@ -38,47 +38,20 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
                 provide { std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.Random.Live,
                           std.tasks.PoolTasks } {
                     let limits = options.limits
-                    if limits.sse { return report(2, "No stream registered. Use --realtime off")? }
+                    if limits.sse && registered_streams().is_empty() {
+                        return report(2, "Run vamp generate stream MODEL for a scaffold or use --realtime off")?
+                    }
                     // Each HTTP worker hands its request to one database-owning task.
                     let capacity = std.num.max<u64>(1, http.WorkerPool.max_workers() / 2)
                     if limits.workers > capacity { return report(2, "scheduler supports at most $capacity workers")? }
-                    let signals = std.sys.Signals.open([.Int, .Term])?
-                    defer { let _ = try signals.close() }
-                    let pool = http.WorkerPool.new(.{ workers: limits.workers, offload: .{ max_in_flight: limits.max_in_flight } })
-                        ?? return report(1, "worker pool unavailable")?
-                    defer pool.release()
-                    let (server, handle) = vamp_server.bind(.{ port: options.port, drain_ms: limits.drain_ms })
-                        ?? return report(1, "cannot bind __APP__ loopback port")?
-                    defer handle.release()
-                    let config = try {
-                        local_config(handle.port(), options.editor, assets.stylesheet)?
-                    } catch {
-                        std.os.Errno { .. } => {
-                            server.close()
-                            return report(1, "cannot initialize editor")?
-                        },
-                    }
-                    config.assets = assets
-                    config.workers = true
-                    let table = app_routes(options.editor)
-                    let queue = std.sync.Channel.new<vamp_server.ActionJob>(limits.workers)
-                    defer queue.close_drain(vamp_server.discard_action)
-                    let ready = std.sync.Channel.new<bool>(limits.workers)
-                    defer ready.release()
-                    provide { Application(config, table), vamp_server.ActionWorkers(queue),
-                              http.Exchange.FromApp, http.Ticker.None, http.SseHub.None, http.PipeLane.None } {
-                        scope {
-                            let owner = fork { run_actions(config, table, options.database, limits.workers, queue, ready) }
-                            defer std.tasks.Task.join_ok(move owner)
-                            defer queue.close()
-                            for _ in 0u64..limits.workers {
-                                if !(ready.recv_timeout(3_000_000_000) is .Ok(true)) {
-                                    server.close()
-                                    return report(1, "cannot start a database worker")?
-                                }
-                            }
-                            vamp_server.serve_workers(move server, signals, pool, .Some(limits))?
-                            0
+                    let table = app_routes(options.editor, limits.sse)
+                    provide { vamp_server.StreamStats.Memory } {
+                        if limits.sse {
+                            let hub = http.SseHubConfig { max_pending_per_conn: 8, max_topics: table.streams.len(),
+                                                         max_topics_per_conn: 1 }
+                            provide { http.SseHub.Memory(hub) } { listen_app(options, move assets, table)? }
+                        } else {
+                            provide { http.SseHub.None } { listen_app(options, move assets, table)? }
                         }
                     }
                 }
@@ -86,5 +59,34 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
         } catch {
             _ => report(1, "__APP__ operation failed")?,
         }
+    }
+}
+
+priv fn listen_app(options: BootOptions, move assets: vamp_server.AssetBundle, table: RouteTable) -> u8
+    needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals,
+            std.sys.Stdio, std.tasks.Tasks, std.sys.Random, http.SseHub, vamp_server.StreamStats }
+    fails { std.sys.IoError, http.RouteConflict } {
+    let limits = options.limits
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer { let _ = try signals.close() }
+    let pool = http.WorkerPool.new(.{ workers: limits.workers, offload: .{ max_in_flight: limits.max_in_flight } })
+        ?? return report(1, "worker pool unavailable")?
+    defer pool.release()
+    let (server, handle) = vamp_server.bind(.{ port: options.port, drain_ms: limits.drain_ms })
+        ?? return report(1, "cannot bind __APP__ loopback port")?
+    defer handle.release()
+    let config = try {
+        local_config(handle.port(), options.editor, assets.stylesheet)?
+    } catch {
+        std.os.Errno { .. } => {
+            server.close()
+            return report(1, "cannot initialize editor")?
+        },
+    }
+    config.assets = assets
+    config.workers = true
+    provide { Application(config, table), http.Exchange.FromApp,
+              vamp_server.Streams(table.streams, .{}), http.Ticker.None, http.PipeLane.None } {
+        serve_actions(move server, signals, pool, options, config, table)?
     }
 }

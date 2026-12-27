@@ -48,25 +48,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
                     defer handle.release()
                     let config = AppConfig { workers: true }
                     let table = app_routes()
-                    let queue = std.sync.Channel.new<vamp_server.ActionJob>(limits.workers)
-                    defer queue.close_drain(vamp_server.discard_action)
-                    let ready = std.sync.Channel.new<bool>(limits.workers)
-                    defer ready.release()
-                    provide { Application(config, table), vamp_server.ActionWorkers(queue),
-                              http.Exchange.FromApp, http.Ticker.None, http.SseHub.None, http.PipeLane.None } {
-                        scope {
-                            let owner = fork { run_actions(config, table, options.database, limits.workers, queue, ready) }
-                            defer std.tasks.Task.join_ok(move owner)
-                            defer queue.close()
-                            for _ in 0u64..limits.workers {
-                                if !(ready.recv_timeout(3_000_000_000) is .Ok(true)) {
-                                    server.close()
-                                    return report(1, "cannot start a database worker")?
-                                }
-                            }
-                            vamp_server.serve_workers(move server, signals, pool, .Some(limits))?
-                            0
-                        }
+                    provide { Application(config, table), http.Exchange.FromApp, http.Ticker.None, http.SseHub.None,
+                              http.PipeLane.None, vamp_server.StreamStats.Memory } {
+                        serve_actions(move server, signals, pool, options, config, table)?
                     }
                 }
             }

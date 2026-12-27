@@ -13,6 +13,12 @@ priv fn resource_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> 
 
 priv fn generation_reply(name: str, spec: ResourceSpec, plan: Plan) -> Reply {
     let reply = plan_reply(name, plan)
+    if reply.body.ok && name == "generate stream" {
+        let topic = spec.names.plural
+        let command = "vamp test test/${topic}_stream_tests.blood"
+        reply.body.next = [command.clone(), "vamp server --realtime sse"]
+        reply.body.data.summary = "GET /$topic/events · Refresh link · visible_$topic\n$command"
+    }
     if reply.body.ok && name == "generate field" {
         reply.body.data.app_edits = field_guide(spec)
         reply.body.next = ["vamp db migrate", "vamp test ${spec.names.request_test}"]

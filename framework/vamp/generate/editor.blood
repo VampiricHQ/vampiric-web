@@ -30,7 +30,8 @@ priv fn __PLURAL___editor_error(reason: sql.Error) -> http.Response {
     if reason is .NotFound { http.Response.status(404) } else { http.Response.status(500) }
 }
 
-priv fn __PLURAL___editor(req: http.Request, action: str, config: AppConfig) -> http.Response needs { sql.Db, vamp_web.AssetUrls } {
+priv fn __PLURAL___editor(req: http.Request, action: str, config: AppConfig) -> http.Response
+    needs { sql.Db, vamp_web.AssetUrls, vamp_web.Events } {
     let .Some(local) = config.editor else { return http.Response.status(404) }
     if action == "__PLURAL___new" {
         let values: Vec<str> = __BLANK__
@@ -61,7 +62,7 @@ priv fn __PLURAL___editor(req: http.Request, action: str, config: AppConfig) -> 
     let input = __RECORD__Input {
 __BINDINGS__    }
     let saved = try {
-        save___NAME__(id, input)?
+        save___NAME___with_events(id, input)?
     } catch {
         __RECORD__Error.Blank(field) => return __PLURAL___form(id, values, local.token, field),
         __RECORD__Error.InvalidId => return http.Response.status(404),
