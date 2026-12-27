@@ -1,0 +1,105 @@
+namespace vamp
+
+@derive(std.Json, Eq)
+priv struct DocTopic {
+    name: str
+    summary: str
+    example: str
+    version: str
+    @std.Json(omit_empty) related: Vec<str> = []
+}
+
+@derive(cli.Command)
+priv struct DocOptions {
+    search: Option<str>
+    @cli.Command(positional: true)
+    words: Vec<str>
+}
+
+priv fn docs_command() -> Command {
+    Command { handler: .Docs, info: CommandInfo {
+        path: "docs", usage: "vamp docs TOPIC | --search TERM",
+        description: "Look up a local command, generator or recipe.",
+        arguments: ["[TOPIC ...]", "[--search TERM]"],
+        examples: ["vamp docs scaffold", "vamp docs --search test --json"],
+    } }
+}
+
+priv struct Recipe {
+    name: str
+    command: str
+    summary: str
+    example: str
+    related: Vec<str> = []
+}
+
+priv fn recipes() -> Vec<Recipe> {
+    [
+        Recipe { name: "reader", command: "context",
+            summary: "Test the list and direct URL. Edit the shared reader predicate in the model. A hidden row must behave like a missing ID.",
+            example: "vamp context --route 'GET /posts/42'", related: ["visible_posts", "test/posts_tests.blood"] },
+        Recipe { name: "draft", command: "test",
+            summary: "Start with a failing request for both reader paths. Change the model policy and run the focused suite.",
+            example: "vamp test test/posts_tests.blood", related: ["visible_posts", "vamp docs reader"] },
+        Recipe { name: "schema", command: "db status",
+            summary: "Inspect applied versions. Add the next migration and register it. Keep prior SQL unchanged.",
+            example: "vamp db status --json", related: ["db/migrations.blood", "vamp docs db migrate"] },
+    ]
+}
+
+priv fn doc_index(commands: Vec<CommandInfo>, extra: Vec<Recipe>) -> Vec<DocTopic> fails { Diagnostic } {
+    let topics: Vec<DocTopic> = []
+    let names: Vec<str> = []
+    let version = vamp_web.version()
+    for command in commands {
+        let path = command.path
+        if names.contains(path) || path.is_empty() { fail Diagnostic { code: "VAMP_DOCS_INDEX", message: "Duplicate or empty command $path." } }
+        names.push(path.clone())
+        let example = command.examples.get(0) ?? "vamp help $path"
+        let page = DocTopic { name: path.clone(), version: version.clone(), summary: command.description.clone(), example }
+        if path == "generate scaffold" {
+            page.summary = "Preview a model, migration, routes, editor and tests. Readers stay private. Edit visible_posts in app/models/post.blood to allow access."
+            page.example = "vamp generate scaffold Post title:str body:str published:bool=false --dry-run --json"
+            page.related = ["vamp docs reader", "vamp docs db migrate"]
+        }
+        topics.push(page)
+    }
+    for recipe in extra {
+        if !names.contains(recipe.command) || names.contains(recipe.name) || recipe.name.is_empty() {
+            fail Diagnostic { code: "VAMP_DOCS_INDEX", message: "Review recipe ${recipe.name} for ${recipe.command}." }
+        }
+        for earlier in topics {
+            if earlier.name == recipe.name { fail Diagnostic { code: "VAMP_DOCS_INDEX", message: "Duplicate recipe ${recipe.name}." } }
+        }
+        topics.push(DocTopic { name: recipe.name.clone(), version: version.clone(), summary: recipe.summary.clone(),
+                               example: recipe.example.clone(), related: recipe.related.clone() })
+    }
+    topics.sort_by { a, b => a.name.cmp(b.name) }
+    topics
+}
+
+priv fn documentation(commands: Vec<CommandInfo>, options: DocOptions) -> Reply {
+    let search = options.search is .Some
+    let query = (options.search ?? std.text.join(options.words, " ")).trim()
+    if query.is_empty() || query.len() > 128 || (search && !options.words.is_empty()) {
+        return usage_error("docs", code: "VAMP_INVALID_ARGUMENT", message: "Choose a topic or a search term.", next: "vamp help docs")
+    }
+    let pages = try {
+        doc_index(commands, recipes())?
+    } catch { err => return failure("docs", err) }
+    let results: Vec<DocTopic> = []
+    for rank in 0..4u64 {
+        for page in pages {
+            let score = if page.name == query { 0u64 }
+                else if page.name == "generate $query" { 1u64 }
+                else if page.name.starts_with(query) || page.name.starts_with("generate $query") { 2u64 }
+                else if search && (page.name.contains(query) || page.summary.contains(query)) { 3u64 }
+                else { 4u64 }
+            if score != rank { continue }
+            results.push(page.clone())
+            if results.len() == 5 || (!search && rank <= 1) { return success("docs", Data { topics: results }) }
+        }
+    }
+    if !results.is_empty() { return success("docs", Data { topics: results }) }
+    usage_error("docs", code: "VAMP_UNKNOWN_TOPIC", message: "No matching local topic.", next: "vamp commands")
+}

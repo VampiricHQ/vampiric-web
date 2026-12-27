@@ -12,7 +12,7 @@ priv struct CommandInfo {
 }
 
 @derive(Copy)
-priv enum Handler { Version, Help, Commands, Tool, Generate, Server, Database, Inspect, New, Destroy, Expand }
+priv enum Handler { Version, Help, Commands, Docs, Tool, Generate, Server, Database, Inspect, New, Destroy, Expand }
 
 priv struct Command {
     info: CommandInfo
@@ -44,6 +44,7 @@ priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
     for command in move inspect_commands() { entries.push(command) }
     entries.push(expand_command())
     entries.push(new_command())
+    entries.push(docs_command())
     entries.push(destroy_command())
     for info in move generator_help(available) { entries.push(Command { info, handler: .Generate }) }
     entries
@@ -140,6 +141,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                 }
                 inspect_action(move req)
             },
+            .Docs => .Print(documentation(discovery(entries), cli.parse<DocOptions>(args)?)),
             .Help => .Print(help_topic(entries, cli.parse<HelpArgs>(args)?.command)),
             .Version => {
                 let _ = cli.parse<NoArgs>(args)?
