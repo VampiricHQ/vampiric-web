@@ -21,3 +21,9 @@ Explicit plural overrides such as people for Person apply to the whole resource.
 For BlogPost edit `app/models/blog_post.blood`, then `app/controllers/blog_posts.blood`.
 Expect `app/views/blog_posts.blood`, `test/blog_posts_tests.blood` and `/blog_posts`.
 Test naming changes with `blood test vamp/names_tests.blood` against the fixed examples.
+
+Use `vamp docs TOPIC` or `vamp docs --search TERM` for local command examples.
+The index is built from the registry and the recipes in `vamp/docs.blood`.
+Change a command's help and example with its implementation. Run `blood test vamp/docs_tests.blood`.
+Edit generated guidance under `vamp/templates/app/`. From the checkout root run
+`blood run tools/templates/main.blood`, then run again with `-- --check`.
