@@ -1,0 +1,39 @@
+namespace vamp_web
+
+@derive(Copy, Eq)
+pub enum PollPhase { Starting, Tracking, Retrying }
+
+/// One cursor per public topic. Times are monotonic milliseconds.
+pub struct RevisionCursor {
+    priv interval: u64,
+    priv last: Option<i64> = .None,
+    priv updated: u64 = 0,
+    pub phase: PollPhase = .Starting,
+    pub delay_ms: u64,
+    pub lag_ms: u64 = 0,
+    pub failures: u64 = 0,
+    pub skipped: u64 = 0,
+}
+
+pub fn RevisionCursor.new(interval: u64) -> RevisionCursor {
+    RevisionCursor { interval, delay_ms: interval }
+}
+
+/// A revision jump or restored database calls for one fresh GET.
+pub fn RevisionCursor.observe(mut state: RevisionCursor, revision: i64, now: u64) -> bool {
+    let prior = state.last ?? revision
+    if revision > prior { state.skipped += (revision - prior - 1).to_u64() }
+    state.last = .Some(revision)
+    state.updated = now
+    state.phase = .Tracking
+    state.delay_ms = state.interval
+    state.lag_ms = 0
+    prior != revision
+}
+
+pub fn RevisionCursor.failed(mut state: RevisionCursor, now: u64) {
+    state.phase = .Retrying
+    state.failures += 1
+    state.lag_ms = now - state.updated
+    if state.delay_ms < 2500 { state.delay_ms *= 2 } else { state.delay_ms = 5000 }
+}

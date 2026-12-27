@@ -1,0 +1,29 @@
+namespace vamp_web
+
+test "the first revision sets a baseline and missing changes coalesce after an interruption" {
+    let state = RevisionCursor.new(100)
+    assert state.phase == .Starting && state.delay_ms == 100
+    assert !state.observe(12, 100)
+    assert !state.observe(12, 200)
+    assert state.phase == .Tracking
+    state.failed(300)
+    assert state.failures == 1 && state.phase == .Retrying && state.delay_ms == 200
+    state.failed(500)
+    assert state.delay_ms == 400 && state.lag_ms == 300
+    assert state.observe(16, 700)
+    assert state.phase == .Tracking && state.delay_ms == 100 && state.lag_ms == 0
+    assert state.skipped == 3
+    assert !state.observe(16, 800)
+    assert state.observe(17, 900)
+    assert state.observe(0, 1_000)
+    assert !state.observe(0, 1_001)
+    for i in 1..30u64 { state.failed(1_001 + i * 100) }
+    assert state.delay_ms == 5_000
+}
+
+test "poll intervals are bounded independently of the web checkout timeout" {
+    let source = r#"{"port":5432,"user":"vamp","password":"private","database":"vamp_test","poll_ms":100}"#
+    assert local_postgres(source)?.poll_ms == 100
+    assert (try local_postgres(source.replace(":100}", ":0}"))) is .Err
+    assert (try local_postgres(source.replace(":100}", ":5001}"))) is .Err
+}
