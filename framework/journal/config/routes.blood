@@ -37,15 +37,17 @@ priv fn route(id: u32, method: http.Method, pattern: str, move endpoint: Endpoin
 }
 
 priv fn journal_routes(css: bool, editor: bool, events: bool = false) -> Vec<Route> {
-    let routes: Vec<Route> = [
-        route(POSTS_INDEX, .Get, "/posts", .{ resource: "Post", name: "posts_index", handler: "posts_index" }),
-    ]
+    let routes: Vec<Route> = []
+    let posts = vamp_web.Resource { model: "Post", path: "posts", index: .Some(POSTS_INDEX), show: .Some(POSTS_SHOW) }
     if events {
-        routes.push(route(POSTS_EVENTS, .Get, "/posts/events", .{ resource: "Post", name: "posts_events", handler: "Stream.handle" }))
+        posts.collection.push(.{ id: POSTS_EVENTS, name: "events", handler: "Stream.handle" })
     }
-    routes.push(route(POSTS_SHOW, .Get, "/posts/{id}", .{ resource: "Post", name: "posts_show", handler: "posts_show" }))
-    routes.push(route(PAGES_INDEX, .Get, "/pages", .{ resource: "Page", name: "pages_index", handler: "pages_index" }))
-    routes.push(route(PAGES_SHOW, .Get, "/pages/{id}", .{ resource: "Page", name: "pages_show", handler: "pages_show" }))
+    let pages = vamp_web.Resource { model: "Page", path: "pages", index: .Some(PAGES_INDEX), show: .Some(PAGES_SHOW) }
+    for spec in [posts, pages] {
+        for named in move vamp_web.resource_routes(spec) {
+            routes.push(Route { id: named.id, method: .Get, info: named.info })
+        }
+    }
     if css { routes.push(route(STYLESHEET, .Get, "/assets/vamp.css", .{ resource: "", name: "stylesheet", handler: "Journal.handle" })) }
     if editor {
         routes.push(route(POSTS_NEW, .Get, "/editor/posts/new", .{ resource: "Post", name: "posts_new", handler: "editor_request" }))
@@ -66,12 +68,10 @@ priv fn journal_routes(css: bool, editor: bool, events: bool = false) -> Vec<Rou
 }
 
 priv fn register_routes(mut router: http.RouterBuilder, routes: [Route], workers: bool = false) fails { http.RouteConflict } {
-    let names: Vec<str> = []
+    let named: Vec<vamp_web.NamedRoute> = []
+    for row in routes { named.push(vamp_web.named_route(row.id, row.info.clone())) }
+    vamp_server.validate_routes(named)?
     for row in routes {
-        if names.contains(row.info.name) {
-            fail .InvalidPattern { index: names.len(), path: row.info.pattern.clone(), reason: "duplicate route name" }
-        }
-        names.push(row.info.name.clone())
         let policy = http.RoutePolicy {}
         if row.method == .Post { policy.max_body = .Some(vamp_web.MAX_FORM_BYTES) }
         if row.id == POSTS_EVENTS {
