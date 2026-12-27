@@ -97,3 +97,10 @@ priv fn start_fixture(root: str, tools: PgTools) -> PgFixture
     ready = true
     fixture.clone()
 }
+
+/// Exercise connection recovery by restarting only the cluster built under this fixture's private directory.
+pub fn PgFixture.restart(pg: PgFixture) needs { std.sys.Process } fails { FixtureError } {
+    pg.stop()?
+    let cmd = pg_command(pg.manager, ["-D", "${pg.root}/data", "-l", "${pg.root}/pg.log", "-w", "-t", "15", "start"], pg.root)
+    if !pg_success(cmd) { fail FixtureError.Start }
+}

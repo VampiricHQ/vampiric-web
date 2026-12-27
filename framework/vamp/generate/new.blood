@@ -47,6 +47,7 @@ priv fn vendor_files(dir: str, target: str, mut files: Vec<Proposal>)
             if !leaf.ends_with(".blood") { continue }
             let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 4_194_304)?
             let content = bytes.to_str() ?? fail plan_problem(dest, "Expected Blood source")
+            if leaf == "package.blood" { content = vendor_manifest(content)? }
             files.push(Proposal { path: dest, content })
         } else { fail plan_problem(dest, "Local packages must contain regular files and directories") }
     }
@@ -134,4 +135,16 @@ priv fn create_app(parent: str, request: NewRequest) -> Reply needs { std.sys.Fs
 priv fn execute_new(request: NewRequest) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
     let parent = std.sys.Fs.resolve(".") ?? return failure("new", plan_problem(".", "Cannot resolve working directory"))
     create_app(parent, request)
+}
+
+/// Vendor runtime code only. Test members and their package grants belong to the source workspace.
+priv fn vendor_manifest(source: str) -> str fails { Diagnostic } {
+    let start = "    // vamp:begin workspace tests\n"
+    let end = "    // vamp:end workspace tests\n"
+    if !source.contains(start) && !source.contains(end) { return source.clone() }
+    let invalid = plan_problem("package.blood", "Expected one complete workspace test block")
+    if source.count(start) != 1 || source.count(end) != 1 { fail invalid }
+    let left = source.split_once(start) ?? fail invalid
+    let right = left.after.split_once(end) ?? fail invalid
+    "${left.before}${right.after}"
 }
