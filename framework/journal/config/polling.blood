@@ -18,7 +18,7 @@ priv fn log_poll(state: vamp_web.RevisionCursor) needs { std.sys.Stdio } {
     }
     let detail = PollSnapshot { state: phase, delay_ms: state.delay_ms, failures: state.failures,
                                 lag_ms: state.lag_ms, skipped: state.skipped }
-    let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("${std.json.encode(detail)}\n")
+    let _ = std.sys.Stdio.write_err_bytes_no_sigpipe("${std.json.encode(detail)}\n") ?? return
 }
 
 // This task owns its pool. Neither the web pool nor a transaction crosses a task boundary.
@@ -67,7 +67,7 @@ priv fn serve_polled(options: BootOptions, move assets: vamp_server.AssetBundle,
     scope {
         let task = fork {
             defer ready.close()
-            let _ = try poll_posts(settings, ready, stop)
+            if (try poll_posts(settings, ready, stop)) is .Err(_) { let _ = ready.try_send(false) }
         }
         defer std.tasks.Task.join_ok(move task)
         defer stop.close()
