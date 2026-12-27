@@ -1,10 +1,11 @@
 namespace journal
 
-priv fn framed_page(title: str, target: vamp_web.Frame, hint: Option<str>, content: html.Html, status: u16, locale: Option<vamp_web.Locale> = .None) -> http.Response needs { vamp_web.AssetUrls } {
+priv fn framed_page(title: str, target: vamp_web.Frame, hint: Option<str>, content: html.Html, status: u16,
+                    locale: Option<vamp_web.Locale> = .None, visit: bool = false) -> http.Response needs { vamp_web.AssetUrls } {
     let fragment = html"""
         <section id="${target.id()}" data-vamp-frame>$content</section>
         """
-    let body = if target.matches(hint) { move fragment } else { journal_page(title, fragment, locale ?? .En) }
+    let body = if target.matches(hint) { move fragment } else { journal_page(title, fragment, locale ?? .En, visit) }
     if locale is .Some(selected) {
         return http.Response.html(status, move body)
             .with_header("Vary", "Vamp-Frame, Accept-Language, Vamp-Locale")
@@ -25,15 +26,20 @@ priv fn journal_list(heading: str, empty: str, rows: [html.Html]) -> html.Html {
         """
 }
 
-priv struct BackLink { href: str, label: str }
+priv struct BackLink { href: str, label: str, visit: bool = false }
 
 priv fn journal_article(title: str, body: str, back: BackLink) -> html.Html {
+    let link = if back.visit {
+        html"<a class=\"link underline-offset-4\" data-vamp-visit href=\"${back.href}\">${back.label}</a>"
+    } else {
+        html"<a class=\"link underline-offset-4\" href=\"${back.href}\">${back.label}</a>"
+    }
     html"""
         <article>
           <h1 class="mb-6 font-serif text-4xl leading-tight tracking-tight sm:text-5xl">$title</h1>
           <p class="font-serif text-xl leading-relaxed whitespace-pre-wrap">$body</p>
         </article>
-        <nav class="mt-8 border-t border-base-300 pt-6"><a class="link underline-offset-4" href="${back.href}">${back.label}</a></nav>
+        <nav class="mt-8 border-t border-base-300 pt-6">$link</nav>
         """
 }
 

@@ -157,9 +157,12 @@ test "reader indexes page beyond the first hundred records" {
         let first = std.bytes.to_str(first_page.body.as_bytes())?
         assert !first.contains("Post 101")
         assert first.contains("/posts?offset=100")
+        assert first.count("data-vamp-visit") == 101
+        assert first.contains("class=\"link underline-offset-4\" href=\"/posts?offset=100\">Next page</a>")
         let second_page = http.call(.Get, "/posts?offset=100")
         let second = std.bytes.to_str(second_page.body.as_bytes())?
         assert second.contains("Post 101")
+        assert second.count("data-vamp-visit") == 2
         assert !second.contains("/posts?offset=200")
         assert http.call(.Get, "/posts?offset=abc").status == 400
         assert http.call(.Get, "/posts?offset=-5").status == 400

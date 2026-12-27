@@ -21,6 +21,15 @@ test "reader rows require local URLs and escape attributes" {
     assert item.as_str().contains("&lt;unsafe&gt;")
 }
 
+test "visit markers escape the configured revision and retain the local link policy" {
+    let ordinary = page_layout("Home", "Site", html.Html.empty())?
+    assert !ordinary.as_str().contains("data-vamp-visit")
+    assert !(reader_row("/read", "Read", "item")?).as_str().contains("data-vamp-visit")
+    let page = page_layout("Home", "Site", html.Html.empty(), "/site.css", .En, .Some("a\" role=\"other"))?
+    assert !page.as_str().contains(" role=\"other\"")
+    assert (try reader_row("//other.test", "Read", "item", true)) is .Err(_)
+}
+
 test "the error summary links to the same control as the inline description" {
     let summary = error_summary("title", "Book <title>")?
     let description = field_error("title", "Enter a title & author.")?
