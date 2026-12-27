@@ -78,6 +78,37 @@ byte. They require the peer to see EOF within 800 ms of cancellation and the
 worker to finish within one second without a reply. Both passed on Linux.
 Resuming from OS suspension still requires device testing.
 
+## One display rule across readers
+
+From `framework/`, run
+`blood test --show-output --engine native test/mobile_reader_tests.blood`.
+The test repeats the [desktop exercise](../test/native_reader_tests.blood)
+in a freshly generated project. It changes the `displayable` predicate in
+`shared/public.blood` to exclude the title `Muted`. Repeating the desktop
+and mobile generators leaves the edit intact. Neither view needs a change.
+
+First the server publishes a normal record and the probe saves the successful
+list and detail responses. After withdrawal it submits those bodies to
+the iOS list and Android detail with fresh tickets, status 200 and just the
+title changed. Before the rule edit the list still showed the row. With the
+rule in place both readers clear their rows and offer Retry. Publishing the
+muted record on the server also makes the public HTML and JSON endpoints
+return 500 without its title or body. That is a display validation failure.
+The ordinary withdrawal still returns 404.
+
+On December 27, 2026 with Blood 0.0.24 on Linux x64, the generated
+`vamp context Post --json` response took 1,236 bytes including the newline.
+The original rule file took 649 bytes. Those two inputs total **1,885 bytes**
+for locating and reading the rule. Token usage was unavailable. The one
+edit added 20 bytes. Enabling fixture publication and adding the test probe
+are separate setup steps.
+
+The complete rehearsal started 20 commands directly, including setup and
+verification. Twelve invoked `vamp`, seven invoked Blood and one ran the
+probe. This excludes nested commands and HTTP calls. The frozen development
+build of the Linux probe containing both mobile views took 26.96 seconds
+with two compiler workers on a busy host. It produced no mobile binaries.
+
 ## Check the local Android toolchain
 
 Run `vamp doctor --target android-arm64 --json` from an app. The

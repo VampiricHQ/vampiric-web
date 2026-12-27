@@ -90,6 +90,8 @@ The [Android probe](../framework/vamp/MOBILE.md#check-the-local-android-toolchai
 
 The [loopback transport](../framework/vamp/MOBILE.md#local-public-reader) now reads the generated server's public API. In the host exercise the draft was hidden, both surfaces saw the published post and a delayed reply could not restore it after withdrawal. The transport and editor ran in separate processes. Mobile template 4 also passed Linux cancellation tests during header and body reads. Device connectivity and cancellation during OS suspension remain open.
 
+The [shared display exercise](../framework/vamp/MOBILE.md#one-display-rule-across-readers) repeated the N03 rule edit and both client generators. The server withheld the invalid record. The iOS list and Android detail also rejected independent 200 responses on Linux. The guide records the edit, discovery bytes, command count and host build time. Repeat on the actual mobile hosts before checking off step 5.
+
 **Requires** N03 A02
 
 **Files** `framework/vamp/{targets,mobile,mobile_tests}.blood`, `framework/vamp/templates/client/`, `framework/test/mobile_reader_tests.blood`, generated `clients/{ios,android}/`

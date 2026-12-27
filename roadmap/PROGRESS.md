@@ -31,6 +31,15 @@ recorded 23 actions and five focused passes for Page feedback. Token
 counts were unavailable. N04 still needs real mobile packaging and
 device checks on each platform.
 
+## December 27, 2026 · A single display rule
+
+N04 now tests the [same display edit](../framework/vamp/MOBILE.md#one-display-rule-across-readers)
+as the desktop reader. A fresh response exposed the muted row before the
+edit. One change to `shared/public.blood` made both generated mobile views
+discard the content, and the public HTML and JSON checks passed. The
+context reply and source file totaled 1,885 bytes. The Linux host run
+does not cover installation or launch on either phone platform.
+
 ## December 27, 2026 · Cancelling mobile reads
 
 N04 mobile template 4 gives the worker a per-load cancellation token.
