@@ -1,0 +1,109 @@
+namespace journal
+
+test "invalid title validation is callable before opening a database" {
+    assert (try validate_draft(Draft { title: " ", body: "" })) is .Err(.BlankTitle)
+    assert (try validate_page(PageInput { title: "", body: "" })) is .Err(.BlankTitle)
+    validate_draft(Draft { title: "First snow", body: "" })?
+    validate_page(PageInput { title: "About", body: "" })?
+}
+
+priv fn nested_edits(ops: [Query], abort: bool) needs { sql.Db, vamp_web.Events } fails { sql.Error } {
+    let pending = sql.tx_write(|mut tx: sql.Tx| -> vamp_web.PendingChanges {
+        provide { sql.InTx(tx.id()) } {
+            let changes = vamp_web.PendingChanges {}
+            try {
+                savepoint_posts(ops, mut changes)?
+            } catch {
+                sql.Error.NotFound => {
+                    let _ = sql"INSERT INTO pages (title, body) VALUES ('Kept', 'Outer write')".exec()?
+                },
+                _ => ?,
+            }
+            if abort { fail sql.Error.Transaction }
+            changes
+        }
+    })?
+    pending.dispatch()
+}
+
+test "inner rollback discards its notifications and lets the caller retain a separate write" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true) } {
+        seed_posts(false)?
+        nested_edits([.Publish(42), .Publish(999)], false)?
+        assert visible_posts(.Some(42))?.is_empty()
+        assert count_visible_pages()? == 1
+        assert Observed.sent() == 0
+    }
+}
+
+test "outer rollback after a successful savepoint cannot publish and a later commit notifies once" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true) } {
+        seed_posts(false)?
+        assert (try nested_edits([.Publish(42)], true)) is .Err(.Transaction)
+        assert visible_posts(.Some(42))?.is_empty() && Observed.sent() == 0
+        nested_edits([.Publish(42), .Publish(7)], false)?
+        assert Observed.sent() == 1 && Observed.visible() && Observed.valid()
+        assert count_visible_posts()? == 2
+    }
+}
+
+test "competing inserts on a declared unique title report only the known field" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true), std.tasks.PoolTasks } {
+        let _ = sql.migrate(migrations())?
+        let _ = sql"CREATE UNIQUE INDEX single_title ON posts(title)".exec()?
+        let queue = std.sync.Channel.new<StoreJob>(2)
+        defer queue.close_drain(drop_job)
+        scope {
+            let owner = fork { serve_store(queue) }
+            defer std.tasks.Task.join_ok(move owner)
+            defer queue.close()
+            provide { QueuedStore(queue) } {
+                let a = fork { try Store.query(.SavePost { id: .None, draft: .{ title: "Snow", body: "A" } }) }
+                let b = fork { try Store.query(.SavePost { id: .None, draft: .{ title: "Snow", body: "B" } }) }
+                let results = [std.tasks.Task.join_ok(move a), std.tasks.Task.join_ok(move b)]
+                let saved = 0u64
+                let taken = 0u64
+                for result in move results {
+                    try {
+                        let _ = unique_write(result, "title")?
+                        saved += 1
+                    } catch {
+                        vamp_web.FieldError.Taken(key) => {
+                            assert key == "title"
+                            taken += 1
+                        },
+                        _ => ?,
+                    }
+                }
+                assert saved == 1 && taken == 1
+            }
+        }
+        assert sql"SELECT COUNT(*) FROM posts".scalar<i64>()? == 1
+        assert Observed.sent() == 0
+        let failed: std.Result<Records, sql.Error> = .Err(.Busy)
+        let storage_error = try {
+            let _ = unique_write(failed, "title")?
+            false
+        } catch { sql.Error.Busy => true, _ => ? }
+        assert storage_error
+    }
+}
+
+priv layer BrokenSavepoint: sql.Db needs { sql.Db } {
+    fn run_savepoint(id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } {
+        if op is .Rollback { fail sql.Error.Transaction }
+        sql.Db.run_savepoint(id, op, seq)?
+    }
+    ..
+}
+
+test "a failed savepoint rollback aborts the outer transaction without a notification" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true) } {
+        seed_posts(false)?
+        provide { BrokenSavepoint } {
+            assert (try nested_edits([.Publish(42), .Publish(999)], false)) is .Err(.Transaction)
+        }
+        assert visible_posts(.Some(42))?.is_empty() && count_visible_pages()? == 0
+        assert Observed.sent() == 0
+    }
+}
