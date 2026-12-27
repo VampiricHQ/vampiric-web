@@ -465,3 +465,30 @@ original handler and resumes from the last committed cursor.
 Run `vamp generate mailer Digest`, `vamp db migrate` and
 `vamp mail preview Digest weekly`. See the [mail guide](../web/MAIL.md)
 for the recording provider, consent checks and queue examples.
+
+## Mount a reader engine
+
+From a generated HTML app with the engine-aware route table, run
+`vamp generate engine Reports --dry-run --json`. Apply without the preview
+flag. The registry gains an isolated reader called `ReportsEngine`.
+A host model called `Reports` can coexist. Check the route table with
+`vamp check` and look up `vamp context --route 'GET /reports' --json`.
+Use `vamp test app/engines/reports/engine_tests.blood` for its HTML,
+typed client, missing detail and origin policy.
+
+Change only the prefix in `app/engines/reports/routes.blood` to move the page
+and both `/api/v1/items` endpoints. The handler and API sit in the adjacent
+`controller.blood`. The fixture uses a constant public record. Replace its
+reader in `model.blood` with an authorized projection before using real data.
+Do not edit the route helper namespace when moving the prefix. A reserved
+path, duplicate helper or duplicate resource must fail `vamp check`.
+The host owns the listener, request limits and deployment.
+
+Both `vamp check` and `vamp check --changed` read the generated declarations
+without compiling or launching the application inspector. Keep the mount as
+a literal `vamp_web.EngineMount { prefix: "/weekly", scope: "reports_engine" }`
+in its generated route function. Keep the namespace tied to the directory.
+The static check composes host readers, editor routes, stream paths, typed
+API routes and engine mounts in registration order. Computed mounts or routes
+that do not follow those declarations require a manual route review.
+`vamp routes` and `vamp context` still use the application inspector.

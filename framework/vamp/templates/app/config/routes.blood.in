@@ -13,6 +13,8 @@ priv fn reader_endpoint(row: vamp_web.NamedRoute) -> Endpoint {
 }
 
 priv struct ResourceRoutes {
+    invalid_mount: bool = false
+    origin: str = "config/routes.blood"
     resource: vamp_web.ResourceInfo
     endpoints: Vec<Endpoint>
     api: Option<std.Result<vamp_web.ApiSchema, vamp_web.UnsupportedApi>> = .None
@@ -24,6 +26,7 @@ priv struct Route {
 }
 
 priv struct RouteTable {
+    invalid_mount: bool = false
     routes: Vec<Route>
     resources: Vec<vamp_web.ResourceInfo>
     streams: Vec<vamp_server.PublicStream> = []
@@ -117,6 +120,7 @@ priv fn app_routes(editor: bool, realtime: bool = false) -> RouteTable {
         }
     }
     for resource in registered_resources() {
+        if resource.invalid_mount { table.invalid_mount = true }
         table.resources.push(resource.resource.clone())
         for endpoint in resource.endpoints {
             if endpoint.editor && !editor { continue }
@@ -124,7 +128,7 @@ priv fn app_routes(editor: bool, realtime: bool = false) -> RouteTable {
                 method: endpoint.method, info: vamp_web.RouteInfo {
                     method: endpoint.method.name(), pattern: endpoint.pattern.clone(),
                     name: endpoint.name.clone(), handler: endpoint.handler.clone(),
-                    editor: endpoint.editor, resource: resource.resource.name.clone(), origin: "config/routes.blood",
+                    editor: endpoint.editor, resource: resource.resource.name.clone(), origin: resource.origin.clone(),
                 },
             })
         }
@@ -133,6 +137,7 @@ priv fn app_routes(editor: bool, realtime: bool = false) -> RouteTable {
 }
 
 priv fn register_routes(mut router: http.RouterBuilder, table: RouteTable, workers: bool = false) fails { http.RouteConflict } {
+    if table.invalid_mount { fail .InvalidPattern { index: 0, path: "app/engines", reason: "invalid mount" } }
     let names: Vec<str> = []
     for resource in table.resources {
         if names.contains(resource.name) {
@@ -150,7 +155,7 @@ priv fn register_routes(mut router: http.RouterBuilder, table: RouteTable, worke
         let id = (i + 1).to_u32()
         let policy = http.RoutePolicy {}
         if row.method == .Post { policy.max_body = .Some(vamp_web.MAX_FORM_BYTES) }
-        if row.info.pattern.starts_with("/api/v1/") { policy.max_body = .Some(vamp_web.MAX_API_BYTES) }
+        if row.info.pattern.contains("/api/v1/") { policy.max_body = .Some(vamp_web.MAX_API_BYTES) }
         if row.info.handler == "Streams.handle" {
             policy.route_kind = .Sse
             policy.body_plan = .Discard

@@ -50,6 +50,7 @@ priv fn component_generators() -> Vec<Generator> {
         workflow_generator(),
         mailer_generator(),
         plugin_generator(),
+        engine_generator(),
         Generator { info: component_info("controller", "Add typed reader operations."), plan: controller_files },
         Generator { info: component_info("view", "Render the list and detail with escaped Blood HTML."), plan: view_files },
         Generator { info: component_info("route", "Register both reader routes and handlers."), plan: route_files },
@@ -76,7 +77,7 @@ priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
     needs { std.sys.Fs } fails { Diagnostic } {
     let project = locate_project(root)?
     let ctx = RenderContext { app: project.name.clone() }
-    if name != "generate resource" && name != "generate scaffold" && name != "generate task" && job_migration(name) is .None {
+    if name != "generate resource" && name != "generate scaffold" && name != "generate task" && name != "generate engine" && job_migration(name) is .None {
         let path = spec.names.model
         let existing = snapshot(root, [path.clone()])?
         if (original(existing, path)? ?? "").contains("struct ${spec.names.record}Key {") {
@@ -84,7 +85,7 @@ priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
         }
     }
     if name == "generate api" || name == "generate scaffold" || name == "generate route" ||
-       name == "generate view" || name == "generate stream" || name == "generate authentication" {
+       name == "generate view" || name == "generate stream" || name == "generate authentication" || name == "generate engine" {
         let marker = "config/api_only.blood"
         let state = snapshot(root, [marker.clone()])?
         ctx.api_only = original(state, marker)? is .Some

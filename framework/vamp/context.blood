@@ -178,6 +178,20 @@ priv fn detailed_context(app: Project, req: InspectRequest, index: vamp_web.Meta
     }
     let plural = resource.reader.strip_prefix("visible_") ?? ""
     if valid_identifier(plural) {
+        if (try plural.strip_suffix("_engine")) is .Ok(slug) && valid_identifier(slug) && req.field is .None {
+            let dir = "app/engines/$slug"
+            let mount = "$dir/routes.blood"
+            if resource.controller == "$dir/controller.blood" && context_source(app.root, mount) is .Some(registration) {
+                stamp.push(std.enc.hex_str(std.crypto.sha256(registration)))
+                let lines = registration.lines()
+                for i in 0..lines.len() {
+                    if lines[i].trim().starts_with("priv fn ${plural}_mount(") {
+                        details.locations.push(SourcePoint { path: mount.clone(), line: i + 1, symbol: "${plural}_mount", kind: "mount" })
+                        break
+                    }
+                }
+            }
+        }
         let route_file = "config/routes/$plural.blood"
         if context_source(app.root, route_file) is .Some(declarations) {
             stamp.push(std.enc.hex_str(std.crypto.sha256(declarations)))

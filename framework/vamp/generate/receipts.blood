@@ -180,6 +180,13 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
         }
     }
     let state = snapshot(root, observed)?
+    if batch.name == "generate engine" {
+        let routes = "config/routes.blood"
+        let host = original(state, routes)? ?? ""
+        if !host.contains("if resource.invalid_mount") || !host.contains("origin: resource.origin.clone()") {
+            fail plan_problem(routes, "Use the engine-aware host route table. See vamp docs engines")
+        }
+    }
     if batch.reader_template is .Some(selected) && template_use(original(state, READER_OVERRIDE)?)? != selected {
         fail plan_problem(READER_OVERRIDE, "Reader template changed during preview. Retry the preview")
     }
