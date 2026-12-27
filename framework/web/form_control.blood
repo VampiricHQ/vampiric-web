@@ -5,7 +5,7 @@ pub enum ControlKind { Text, Integer, Checkbox }
 
 /// Shared by all scaffold editors. Keep rejected number strings in a text box so
 /// a browser cannot discard the invalid value before the reader can correct it.
-pub fn form_control(id: str, kind: ControlKind, value: str, invalid: bool) -> html.Html fails { html.Error } {
+pub fn form_control(id: str, kind: ControlKind, value: str, invalid: bool, local: str = "") -> html.Html fails { html.Error } {
     check_control_id(id)?
     let name = if id == "token" { "field[token]" } else { id.clone() }
     let label = id.replace("_", " ")
@@ -19,6 +19,7 @@ pub fn form_control(id: str, kind: ControlKind, value: str, invalid: bool) -> ht
     let attrs = if invalid {
         html.Attrs.new().set("aria-invalid", "true").set("aria-describedby", "$id-error").flag("autofocus")
     } else { html.Attrs.new() }
+    if kind == .Text && local == id { attrs = attrs.data("vamp-local", id) }
     let control = match kind {
         .Text => html.strict"""
             <textarea id="$id" name="$name" class="textarea w-full" rows="3" required $attrs>$value_prefix$value</textarea>
