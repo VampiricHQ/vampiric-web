@@ -1,0 +1,185 @@
+namespace vamp_host_extension
+
+// The isolated script world owns the references, including every timer and
+// input callback. Blood borrows handles only for one synchronous call.
+priv extern service BehaviorApi {
+    fn flag(ctx: u64, value: i32) -> u64 = "jsc_value_new_boolean"
+    @c_symbol("vamp_behavior_input") fn input_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_behavior_fire") fn fire_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_behavior_scan") fn scan_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_behavior_hide") fn hide_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_behavior_fixture") fn fixture_cb() -> std.ffi.CFn<u64>
+}
+
+priv fn behavior_number(node: u64, name: std.ffi.CStr) -> u64 needs { WasmApi } {
+    if node == 0 { return 0 }
+    (wasm_scalar(WasmApi.property(node, name)) ?? 0).to_u64()
+}
+
+priv fn behavior_set(node: u64, name: std.ffi.CStr, n: u64 = 0) needs { Dom, WasmApi } {
+    if node == 0 { return }
+    let value = WasmApi.number(WasmApi.context(node), n.to_f64())
+    defer wasm_unref(value)
+    if value != 0 { Dom.set(node, name, value) }
+}
+
+priv fn behavior_string(value: u64) -> Option<str> needs { Dom, WasmApi } {
+    if value == 0 { return .None }
+    defer WasmApi.unref(value)
+    let raw = Dom.read(value) ?? return .None
+    defer Dom.free(raw.as_ptr())
+    .Some((raw.to_str() ?? return .None).clone())
+}
+
+priv fn behavior_state(output: u64, status: std.ffi.CStr) needs { Dom, WasmApi } {
+    if output == 0 { return }
+    let value = Dom.string(WasmApi.context(output), status)
+    defer wasm_unref(value)
+    attribute(output, c"data-state", value)
+}
+
+// Mirror just this root's mount on the Blood stack. The document issues
+// never-reused mount numbers. A stale callback cannot match a replacement,
+// even when WebKit reinserts the same node with the same input revision.
+priv fn behavior_page(root: u64) -> Option<Behaviors> needs { WasmApi } {
+    let mount = behavior_number(root, c"vampMount")
+    if mount == 0 { return .None }
+    let listener = Listener { root: mount, mount }
+    let revision = behavior_number(root, c"vampRevision")
+    let item = Mount { listener, spec: title_feedback(), revision }
+    if behavior_number(root, c"vampTimer") != 0 { item.pending = .Some(Timer { listener, revision }) }
+    .Some(Behaviors { mounts: [item], serial: mount })
+}
+
+priv fn install_behavior(root: u64, listener: Listener) -> bool needs { Dom, WasmApi, BehaviorApi } {
+    let field = wasm_object(root, c"vampField")
+    let output = wasm_object(root, c"vampOutput")
+    defer wasm_unref(field)
+    defer wasm_unref(output)
+    if field == 0 || output == 0 { return false }
+    let handler = callback(WasmApi.context(root), BehaviorApi.input_cb(), listener.mount)
+    defer wasm_unref(handler)
+    if !listen(field, c"input", handler, true) { return false }
+    Dom.set(field, c"vampRoot", root)
+    Dom.set(root, c"vampHandler", handler)
+    behavior_set(root, c"vampMount", listener.mount)
+    behavior_set(root, c"vampRevision")
+    behavior_set(root, c"vampTimer")
+    behavior_state(output, c"ready")
+    true
+}
+
+priv fn uninstall_behavior(root: u64) needs { Dom, WasmApi } {
+    let field = wasm_object(root, c"vampField")
+    let output = wasm_object(root, c"vampOutput")
+    let handler = wasm_object(root, c"vampHandler")
+    defer wasm_unref(field)
+    defer wasm_unref(output)
+    defer wasm_unref(handler)
+    let _ = listen(field, c"input", handler, false)
+    behavior_set(field, c"vampRoot")
+    for key in [c"vampField", c"vampOutput", c"vampHandler", c"vampMount"] { behavior_set(root, key) }
+    let clear = Dom.string(WasmApi.context(root), c"")
+    defer wasm_unref(clear)
+    if output != 0 && clear != 0 { Dom.set(output, c"textContent", clear) }
+    behavior_state(output, c"detached")
+}
+
+priv layer EditorDom(root: u64): BehaviorDom needs { Dom, WasmApi, BehaviorApi } {
+    fn listen(listener: Listener, spec: Behavior) -> bool {
+        spec == title_feedback() && install_behavior(root, listener)
+    }
+    fn unlisten(_listener: Listener) { uninstall_behavior(root) }
+    fn value(_listener: Listener, key: str) -> Option<str> {
+        let field = wasm_object(root, c"vampField")
+        defer wasm_unref(field)
+        if key != "title" || field == 0 { return .None }
+        behavior_string(WasmApi.property(field, c"value"))
+    }
+    fn hint(_listener: Listener, title: str) -> Option<str> {
+        let document = wasm_object(root, c"ownerDocument")
+        let instance = wasm_object(document, c"vampModule")
+        defer wasm_unref(document)
+        defer wasm_unref(instance)
+        let result = check_input(instance, title, true) ?? return .None
+        if result != 1 { return .Some("") }
+        let output = wasm_object(root, c"vampOutput")
+        defer wasm_unref(output)
+        behavior_string(read_attr(output, c"data-vamp-blank"))
+    }
+    fn text(_listener: Listener, key: str, hint: str) -> bool {
+        let output = wasm_object(root, c"vampOutput")
+        defer wasm_unref(output)
+        if key != "feedback" || output == 0 { return false }
+        let ctx = WasmApi.context(root)
+        provide { std.mem.Arena } {
+            let value = Dom.string(ctx, std.ffi.CStr.from_str(hint) ?? return false)
+            if value == 0 { return false }
+            defer WasmApi.unref(value)
+            Dom.set(output, c"textContent", value)
+        }
+        if !wasm_ok(ctx) { return false }
+        let writes = WasmApi.number(ctx, behavior_number(output, c"vampWrites").to_f64() + 1.0)
+        defer wasm_unref(writes)
+        if writes != 0 { Dom.set(output, c"vampWrites", writes) }
+        attribute(output, c"data-writes", writes)
+        true
+    }
+}
+
+priv layer EditorClock(root: u64): BehaviorClock needs { Dom, WasmApi, BehaviorApi } {
+    fn schedule(timer: Timer, delay_ms: u32) -> bool {
+        if timer.revision > 2147483647 { return false }
+        let ctx = WasmApi.context(root)
+        let window = Dom.global(ctx, c"window")
+        let delay = WasmApi.number(ctx, delay_ms.to_f64())
+        let revision = WasmApi.number(ctx, timer.revision.to_f64())
+        let handler = Dom.function(ctx, 0, BehaviorApi.fire_cb(), timer.listener.mount, 0, 4, 2, [Dom.kind(), Dom.kind()])
+        defer wasm_unref(window)
+        defer wasm_unref(delay)
+        defer wasm_unref(revision)
+        defer wasm_unref(handler)
+        let id = wasm_scalar(method(window, c"setTimeout", [handler, delay, root, revision])) ?? return false
+        if id == 0 { return false }
+        Dom.set(root, c"vampRevision", revision)
+        behavior_set(root, c"vampTimer", id.to_u64())
+        true
+    }
+    fn cancel(_timer: Timer) {
+        let window = Dom.global(WasmApi.context(root), c"window")
+        let id = WasmApi.property(root, c"vampTimer")
+        defer wasm_unref(window)
+        defer wasm_unref(id)
+        behavior_set(root, c"vampTimer")
+        wasm_unref(method(window, c"clearTimeout", [id]))
+    }
+}
+
+@c_fn("vamp_behavior_input")
+priv fn editor_input(event: u64, mount: u64) needs { Dom, WasmApi, BehaviorApi } {
+    let field = wasm_object(event, c"currentTarget")
+    if field == 0 { return }
+    defer WasmApi.unref(field)
+    // Count at entry, before any ownership guard, to expose orphan handlers.
+    let count = WasmApi.number(WasmApi.context(event), behavior_number(field, c"vampCount").to_f64() + 1.0)
+    defer wasm_unref(count)
+    if count != 0 { Dom.set(field, c"vampCount", count) }
+    attribute(field, c"data-calls", count)
+    let root = wasm_object(field, c"vampRoot")
+    defer wasm_unref(root)
+    let page = behavior_page(root) ?? return
+    let output = wasm_object(root, c"vampOutput")
+    defer wasm_unref(output)
+    attribute(output, c"data-calls", count)
+    provide { EditorClock(root) } {
+        let _ = behavior_input(mut page, Listener { root: mount, mount })
+    }
+}
+
+@c_fn("vamp_behavior_fire")
+priv fn editor_fire(root: u64, revision: u64, mount: u64) needs { Dom, WasmApi, BehaviorApi } {
+    let page = behavior_page(root) ?? return
+    let token = Timer { listener: Listener { root: mount, mount }, revision: WasmApi.to_double(revision).to_u64() }
+    provide { EditorDom(root) } { let _ = fire_behavior(mut page, token) }
+    if page.mounts[0].pending is .None { behavior_set(root, c"vampTimer") }
+}

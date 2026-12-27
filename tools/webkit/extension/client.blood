@@ -12,20 +12,22 @@ priv fn client_path(path: str) -> bool {
     true
 }
 
-priv fn unique(root: u64, selector: std.ffi.CStr) -> u64 needs { Dom, WasmApi } {
+priv fn behavior_nodes(root: u64, selector: std.ffi.CStr) -> u64 needs { Dom, WasmApi } {
     if root == 0 { return 0 }
     let key = Dom.string(WasmApi.context(root), selector)
     defer wasm_unref(key)
-    let matches = method(root, c"querySelectorAll", [key])
+    method(root, c"querySelectorAll", [key])
+}
+
+priv fn unique(root: u64, selector: std.ffi.CStr) -> u64 needs { Dom, WasmApi } {
+    let matches = behavior_nodes(root, selector)
     defer wasm_unref(matches)
     if matches == 0 || wasm_scalar(WasmApi.property(matches, c"length")) != .Some(1) { return 0 }
     WasmApi.element(matches, 0)
 }
 
-priv fn title_root(ctx: u64) -> u64 needs { Dom, WasmApi } {
-    let document = Dom.global(ctx, c"document")
-    defer wasm_unref(document)
-    unique(document, c"form[data-vamp-behavior=title_feedback][data-vamp-client]")
+priv fn title_roots(document: u64) -> u64 needs { Dom, WasmApi } {
+    behavior_nodes(document, c"form[data-vamp-behavior=title_feedback][data-vamp-client]")
 }
 
 priv fn read_attr(node: u64, name: std.ffi.CStr) -> u64 needs { Dom, WasmApi } {
@@ -36,15 +38,26 @@ priv fn read_attr(node: u64, name: std.ffi.CStr) -> u64 needs { Dom, WasmApi } {
 }
 
 priv fn title_resource(ctx: u64) -> u64 needs { Dom, WasmApi } {
-    let root = title_root(ctx)
-    defer wasm_unref(root)
-    let path = read_attr(root, c"data-vamp-client")
-    if path == 0 { return 0 }
-    if Dom.read(path) is .Some(raw) {
-        defer Dom.free(raw.as_ptr())
-        if client_path(raw.to_str() ?? "") { return path }
+    let document = Dom.global(ctx, c"document")
+    defer wasm_unref(document)
+    let roots = title_roots(document)
+    if roots == 0 { return 0 }
+    defer WasmApi.unref(roots)
+    let count = wasm_scalar(WasmApi.property(roots, c"length")) ?? return 0
+    for i in 0u32..count {
+        let root = WasmApi.element(roots, i)
+        defer wasm_unref(root)
+        let path = read_attr(root, c"data-vamp-client")
+        if path == 0 { continue }
+        if Dom.read(path) is .Some(raw) {
+            defer Dom.free(raw.as_ptr())
+            if client_path(raw.to_str() ?? "") {
+                Dom.set(document, c"vampResource", path)
+                return path
+            }
+        }
+        WasmApi.unref(path)
     }
-    WasmApi.unref(path)
     0
 }
 

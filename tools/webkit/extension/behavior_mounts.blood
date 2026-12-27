@@ -1,0 +1,230 @@
+namespace vamp_host_extension
+
+priv fn behavior_same(a: u64, b: u64) -> bool needs { Dom, WasmApi } {
+    let same = method(a, c"isSameNode", [b])
+    defer wasm_unref(same)
+    same != 0 && WasmApi.truth(same) != 0
+}
+
+priv fn behavior_targets(root: u64, document: u64) -> Option<(u64, u64)> needs { Dom, WasmApi } {
+    let attached = WasmApi.property(root, c"isConnected")
+    defer wasm_unref(attached)
+    if attached == 0 || WasmApi.truth(attached) == 0 ||
+       behavior_string(read_attr(root, c"data-vamp-behavior")) != .Some("title_feedback") ||
+       behavior_string(read_attr(root, c"data-vamp-client")) != behavior_string(WasmApi.property(document, c"vampResource")) {
+        return .None
+    }
+    let locals = behavior_nodes(root, c"[data-vamp-local]")
+    defer wasm_unref(locals)
+    if behavior_number(locals, c"length") != 2 { return .None }
+    let input = unique(root, c":is(input,textarea)[name=title][id][data-vamp-local=title]")
+    let output = unique(root, c"output[for][data-vamp-blank][data-vamp-local=feedback]")
+    let owner = wasm_object(input, c"form")
+    let target = wasm_object(output, c"form")
+    defer wasm_unref(owner)
+    defer wasm_unref(target)
+    let id = behavior_string(read_attr(input, c"id")) ?? ""
+    if !id.is_empty() && behavior_string(read_attr(output, c"for")) == .Some(id.clone()) &&
+       behavior_same(root, owner) && behavior_same(root, target) {
+        return .Some((input, output))
+    }
+    wasm_unref(input)
+    wasm_unref(output)
+    .None
+}
+
+priv fn mount_behavior_root(root: u64, document: u64) needs { Dom, WasmApi, BehaviorApi } {
+    if behavior_number(root, c"vampMount") != 0 { return }
+    let (field, output) = behavior_targets(root, document) ?? return
+    defer WasmApi.unref(field)
+    defer WasmApi.unref(output)
+    let serial = behavior_number(document, c"vampSerial")
+    if serial >= 2147483647 { return }
+    let page = Behaviors { serial }
+    let spec = title_feedback()
+    let targets = [LocalTarget { key: spec.source.clone(), kind: .Input },
+        LocalTarget { key: spec.output.clone(), kind: .Output }]
+    Dom.set(root, c"vampField", field)
+    Dom.set(root, c"vampOutput", output)
+    provide { EditorDom(root) } {
+        let accepted = try connect_behavior(mut page, serial + 1, spec, targets, "editor")
+        if accepted is .Err(_) {
+            behavior_set(root, c"vampField")
+            behavior_set(root, c"vampOutput")
+            return
+        }
+    }
+    behavior_set(document, c"vampSerial", page.serial)
+}
+
+priv fn reconcile_behaviors(document: u64, dispose: bool, persisted: bool = false) needs { Dom, WasmApi, BehaviorApi } {
+    if document == 0 { return }
+    // A static NodeList still holds removed elements until we have cancelled
+    // their pending work and unregistered their exact callback identities.
+    let previous = wasm_object(document, c"vampRoots")
+    defer wasm_unref(previous)
+    for i in 0..behavior_number(previous, c"length") {
+        let root = WasmApi.element(previous, i.to_u32())
+        defer wasm_unref(root)
+        let page = behavior_page(root) ?? continue
+        if !dispose && behavior_targets(root, document) is .Some(pair) {
+            defer WasmApi.unref(pair.0)
+            defer WasmApi.unref(pair.1)
+            let input = wasm_object(root, c"vampField")
+            let output = wasm_object(root, c"vampOutput")
+            defer wasm_unref(input)
+            defer wasm_unref(output)
+            if behavior_same(pair.0, input) && behavior_same(pair.1, output) { continue }
+        }
+        provide { EditorDom(root), EditorClock(root) } { dispose_behaviors(mut page) }
+    }
+    if dispose {
+        let observer = wasm_object(document, c"vampObserver")
+        defer wasm_unref(observer)
+        wasm_unref(method(observer, c"disconnect", []))
+        behavior_set(document, c"vampRoots")
+        if !persisted {
+            for key in [c"vampObserver", c"vampOptions", c"vampModule", c"vampStarting"] { behavior_set(document, key) }
+        }
+        return
+    }
+    let roots = title_roots(document)
+    if roots == 0 { return }
+    defer WasmApi.unref(roots)
+    for i in 0..behavior_number(roots, c"length") {
+        let root = WasmApi.element(roots, i.to_u32())
+        defer wasm_unref(root)
+        if root != 0 { mount_behavior_root(root, document) }
+    }
+    Dom.set(document, c"vampRoots", roots)
+}
+
+// An output text update or a test counter must never re-query the page.
+// Structural mutations can add or remove targets anywhere inside a root.
+priv fn changed_bindings(records: u64) -> bool needs { Dom, WasmApi } {
+    for i in 0..behavior_number(records, c"length") {
+        let record = WasmApi.element(records, i.to_u32())
+        if record == 0 { continue }
+        defer WasmApi.unref(record)
+        let name = behavior_string(WasmApi.property(record, c"attributeName")) ?? ""
+        if name == "id" || name == "name" || name == "form" || name == "for" ||
+           name == "data-vamp-behavior" || name == "data-vamp-client" ||
+           name == "data-vamp-local" || name == "data-vamp-blank" { return true }
+        for key in [c"addedNodes", c"removedNodes"] {
+            let nodes = wasm_object(record, key)
+            defer wasm_unref(nodes)
+            for j in 0..behavior_number(nodes, c"length") {
+                let node = WasmApi.element(nodes, j.to_u32())
+                defer wasm_unref(node)
+                if behavior_number(node, c"nodeType") == 1 { return true }
+            }
+        }
+    }
+    false
+}
+
+@c_fn("vamp_behavior_scan")
+priv fn behavior_scan(records: u64, _tag: u64) needs { Dom, WasmApi, BehaviorApi } {
+    if !changed_bindings(records) { return }
+    let document = Dom.global(WasmApi.context(records), c"document")
+    defer wasm_unref(document)
+    reconcile_behaviors(document, false)
+}
+
+@c_fn("vamp_behavior_hide")
+priv fn behavior_hide(event: u64, tag: u64) needs { Dom, WasmApi, BehaviorApi } {
+    let document = Dom.global(WasmApi.context(event), c"document")
+    defer wasm_unref(document)
+    let persisted = take_flag(WasmApi.property(event, c"persisted"))
+    if tag == 0 { reconcile_behaviors(document, true, persisted); return }
+    if !persisted { return }
+    // A cached document does not run document-loaded again. Reuse its
+    // disconnected observer and module with fresh listener identities.
+    let observer = wasm_object(document, c"vampObserver")
+    let options = wasm_object(document, c"vampOptions")
+    defer wasm_unref(observer)
+    defer wasm_unref(options)
+    let watching = method(observer, c"observe", [document, options])
+    defer wasm_unref(watching)
+    if watching != 0 { reconcile_behaviors(document, false) }
+}
+
+priv fn bind_behaviors(ctx: u64, instance: u64, fixture: bool) needs { Dom, WasmApi, BehaviorApi, Page, Network } {
+    let document = Dom.global(ctx, c"document")
+    let window = Dom.global(ctx, c"window")
+    let cb = callback(ctx, BehaviorApi.scan_cb())
+    let hide = callback(ctx, BehaviorApi.hide_cb())
+    let show = callback(ctx, BehaviorApi.hide_cb(), 1)
+    let options = Network.object(ctx, 0, 0)
+    let yes = BehaviorApi.flag(ctx, 1)
+    defer wasm_unref(document)
+    defer wasm_unref(window)
+    defer wasm_unref(cb)
+    defer wasm_unref(hide)
+    defer wasm_unref(show)
+    defer wasm_unref(options)
+    defer wasm_unref(yes)
+    if document == 0 || window == 0 || cb == 0 || hide == 0 || options == 0 || yes == 0 { return }
+    let observer = construct(ctx, c"MutationObserver", [cb])
+    defer wasm_unref(observer)
+    Dom.set(options, c"childList", yes)
+    Dom.set(options, c"subtree", yes)
+    Dom.set(options, c"attributes", yes)
+    let watching = method(observer, c"observe", [document, options])
+    defer wasm_unref(watching)
+    if watching == 0 { return }
+    if !listen(window, c"pagehide", hide, true) || !listen(window, c"pageshow", show, true) {
+        let _ = listen(window, c"pagehide", hide, false)
+        wasm_unref(method(observer, c"disconnect", []))
+        return
+    }
+    Dom.set(document, c"vampObserver", observer)
+    Dom.set(document, c"vampOptions", options)
+    Dom.set(document, c"vampModule", instance)
+    reconcile_behaviors(document, false)
+    if fixture { bind_behavior_fixture(ctx) }
+}
+
+// Only the /vamp-behaviors fixture can replace a form this way. The observer
+// receives ordinary DOM mutations. Neither button invokes lifecycle code.
+priv fn bind_behavior_fixture(ctx: u64) needs { Dom, WasmApi, BehaviorApi } {
+    for (name, tag) in [(c"remove-root", 0u64), (c"replace-root", 1u64)] {
+        let button = element(ctx, name)
+        let handler = callback(ctx, BehaviorApi.fixture_cb(), tag)
+        defer wasm_unref(button)
+        defer wasm_unref(handler)
+        let _ = listen(button, c"click", handler, true)
+    }
+}
+
+@c_fn("vamp_behavior_fixture")
+priv fn behavior_fixture(event: u64, tag: u64) needs { Dom, WasmApi, BehaviorApi } {
+    let ctx = WasmApi.context(event)
+    let slot = element(ctx, c"slot")
+    defer wasm_unref(slot)
+    if tag == 0 {
+        let field = element(ctx, c"one")
+        let output = element(ctx, c"one-hint")
+        defer wasm_unref(field)
+        defer wasm_unref(output)
+        wasm_unref(method(slot, c"replaceChildren", [field, output]))
+    } else {
+        let template = element(ctx, c"editor-copy")
+        let content = wasm_object(template, c"content")
+        let deep = BehaviorApi.flag(ctx, 1)
+        let copy = method(content, c"cloneNode", [deep])
+        defer wasm_unref(template)
+        defer wasm_unref(content)
+        defer wasm_unref(deep)
+        defer wasm_unref(copy)
+        wasm_unref(method(slot, c"replaceChildren", [copy]))
+    }
+}
+
+priv fn behavior_callbacks() needs { Dom, WasmApi, BehaviorApi } {
+    editor_input(0, 0)
+    editor_fire(0, 0, 0)
+    behavior_scan(0, 0)
+    behavior_hide(0, 0)
+    behavior_fixture(0, 0)
+}

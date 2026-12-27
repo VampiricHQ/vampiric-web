@@ -36,6 +36,7 @@ priv fn fixture_path(url: str) -> Option<str> {
     match parts.after {
         "vamp-host" => .Some("/journal.wasm"),
         "vamp-unavailable" => .Some("/blocked.wasm"),
+        "vamp-behaviors" => .Some("behaviors"),
         "editor/posts/new" | "editor/posts" | "editor/posts/1/edit" => .Some("editor"),
         _ => .None,
     }
@@ -102,7 +103,7 @@ priv fn listen(node: u64, event: std.ffi.CStr, handler: u64, attach: bool) -> bo
 }
 
 @c_fn("vamp_hook_input")
-priv fn input(event: u64, tag: u64) needs { Dom, WasmApi } {
+priv fn input(event: u64, _tag: u64) needs { Dom, WasmApi } {
     let ctx = WasmApi.context(event)
     let field = wasm_object(event, c"currentTarget")
     if field == 0 { return }
@@ -115,13 +116,11 @@ priv fn input(event: u64, tag: u64) needs { Dom, WasmApi } {
     let raw = Dom.read(value) ?? return
     defer Dom.free(raw.as_ptr())
     let title = raw.to_str() ?? return
-    let result = check_input(instance, title, tag == 1) ?? return
+    let result = check_input(instance, title, false) ?? return
     let output = wasm_object(field, c"vampOutput")
     if output == 0 { return }
     defer WasmApi.unref(output)
-    let hint = if result != 1 { Dom.string(ctx, c"") }
-        else if tag == 1 { read_attr(output, c"data-vamp-blank") }
-        else { Dom.string(ctx, c"Enter a title.") }
+    let hint = Dom.string(ctx, if result == 1 { c"Enter a title." } else { c"" })
     defer wasm_unref(hint)
     if hint != 0 { Dom.set(output, c"textContent", hint) }
     // The driver reads this counter to detect duplicate or orphan listeners.
@@ -150,15 +149,14 @@ priv fn unavailable(error: u64, _tag: u64) needs { Dom, WasmApi } {
 }
 
 @c_fn("vamp_hook_start")
-priv fn ready(value: u64, tag: u64) needs { Dom, WasmApi } {
+priv fn ready(value: u64, tag: u64) needs { Dom, WasmApi, Page, Network, BehaviorApi } {
     let ctx = WasmApi.context(value)
     let instance = wasm_object(value, c"instance")
     defer wasm_unref(instance)
-    if !start_instance(instance, tag == 1) { state(ctx, c"unavailable"); return }
-    let root = if tag == 1 { title_root(ctx) } else { 0u64 }
-    defer wasm_unref(root)
-    let field = if tag == 1 { unique(root, c"input#title[name=title]") } else { element(ctx, c"title") }
-    let output = if tag == 1 { unique(root, c"output#feedback[for=title][data-vamp-blank]") } else { element(ctx, c"feedback") }
+    if !start_instance(instance, tag != 0) { state(ctx, c"unavailable"); return }
+    if tag != 0 { bind_behaviors(ctx, instance, tag == 2); return }
+    let field = element(ctx, c"title")
+    let output = element(ctx, c"feedback")
     defer wasm_unref(field)
     defer wasm_unref(output)
     if field == 0 || output == 0 { return }
@@ -169,11 +167,6 @@ priv fn ready(value: u64, tag: u64) needs { Dom, WasmApi } {
     Dom.set(field, c"vampModule", instance)
     Dom.set(field, c"vampInput", handler)
     Dom.set(field, c"vampOutput", output)
-    if tag == 1 {
-        if listen(field, c"input", handler, true) { state(ctx, c"ready") }
-        else { state(ctx, c"unavailable") }
-        return
-    }
     let enable = element(ctx, c"connect")
     let disable = element(ctx, c"disconnect")
     let on = callback(ctx, Dom.toggle_cb(), 1)
@@ -197,7 +190,7 @@ priv fn load(page: u64, world: u64) needs { Dom, WasmApi, Page, Network, Reader 
     if ctx == 0 { return }
     defer WasmApi.unref(ctx)
     if path == "reader" { bind_reader(ctx); return }
-    let editor = path == "editor"
+    let editor = path == "editor" || path == "behaviors"
     if !editor {
         bind_page_ops(ctx)
         if path == "/journal.wasm" { bind_network(ctx) }
@@ -214,7 +207,8 @@ priv fn load(page: u64, world: u64) needs { Dom, WasmApi, Page, Network, Reader 
     defer wasm_unref(response)
     let promise = method(wasm, c"instantiateStreaming", [response])
     defer wasm_unref(promise)
-    let ok = callback(ctx, Dom.start_cb(), if editor { 1u64 } else { 0u64 })
+    let tag = if path == "behaviors" { 2u64 } else if editor { 1u64 } else { 0u64 }
+    let ok = callback(ctx, Dom.start_cb(), tag)
     let bad = callback(ctx, Dom.fail_cb())
     defer wasm_unref(ok)
     defer wasm_unref(bad)
@@ -235,7 +229,7 @@ priv fn created(_extension: u64, page: u64, _tag: u64) needs { Dom } {
 
 @export("webkit_web_extension_initialize")
 pub fn main(extension: u64) {
-    provide { Dom, WasmApi, Page, Network, Reader } {
+    provide { Dom, WasmApi, Page, Network, Reader, BehaviorApi } {
         // Root the native callbacks referenced through @c_symbol.
         if false {
             created(0, 0, 0); release_world(0, 0); load(0, 0); ready(0, 0)
@@ -243,6 +237,7 @@ pub fn main(extension: u64) {
             page_ops_roots()
             network_roots()
             reader_roots()
+            behavior_callbacks()
         }
         let _ = Dom.connect(extension, c"page-created", Dom.page_cb(), 0, 0, 0)
     }

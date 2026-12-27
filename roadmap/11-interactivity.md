@@ -163,7 +163,7 @@ Journal's [reader tests](../framework/journal/test/visit_tests.blood) verify a s
 
 ## H09 Attach typed Blood behaviors to existing markup
 
-**In progress** · The [typed lifecycle](../framework/client/BEHAVIORS.md) checks target keys and kinds, action signatures and mount identity. Eight native tests cover two roots, timer replacement and cleanup. Three cases also run in the VM. Production wiring to these lifecycle effects and real browser tests with replaced roots remain open.
+**Verified on Linux in the dedicated WebKitGTK host** · Journal's [typed binding](../framework/journal/app/behaviors/title_feedback.blood) pairs a local field with a localized output. The [shared lifecycle](../framework/client/BEHAVIORS.md) checks keys, kinds, actions and ownership. [Two forms in WebKit](../tools/webkit/README.md#exercise-two-local-title-behaviors) kept independent timers, read the Wasm rule and released every replaced listener.
 
 **Requires** H05 H04
 
@@ -174,7 +174,7 @@ Journal's [reader tests](../framework/journal/test/visit_tests.blood) verify a s
 3. Connect once per mounted root. Track listeners and pending work in an owned scope. Disconnect on removal, cancel or ignore stale work and release resources exactly once. After a region change bind only new roots. Test two forms with identical local target names.
 4. Supply fake DOM and clock effects for fast native tests. Use the real H03 host for browser checks. Keep interactions local to their registered root with no global lookup by function name.
 
-**Verify** Run `blood test client/behavior_tests.blood` and `blood test --engine native test/browser/behavior_tests.blood`. Type accented text, spaces and valid input. Verify no network request per keystroke. Replace the form repeatedly and require one callback per input and zero callbacks after removal.
+**Verify** Run `blood test client/behavior_tests.blood` and `VAMP_TEST_WEBKIT=1 xvfb-run -a dbus-run-session -- blood test --engine native test/browser/behavior_tests.blood`. Type accented text, spaces and valid input. Verify no network request per keystroke. Replace the form repeatedly and require one callback per input and zero callbacks after removal.
 
 **Stop** Keep transient UI state in the browser and durable state on the server. Do not mount a second renderer over the page.
 

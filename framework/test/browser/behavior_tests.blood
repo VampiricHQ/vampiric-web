@@ -1,0 +1,198 @@
+namespace vamp_test
+
+priv fn two_editors(asset: str) -> str {
+    let first = """
+        <form id="english" data-vamp-behavior="title_feedback" data-vamp-client="$asset">
+          <label for="one">Title</label>
+          <input id="one" name="title" data-vamp-local="title">
+          <output id="one-hint" for="one" aria-live="polite" data-vamp-local="feedback" data-vamp-blank="Enter a title."></output>
+        </form>
+        """
+    """
+        <!doctype html>
+        <meta charset="utf-8"><title>Independent editors</title><link rel="icon" href="data:,">
+        <main>
+          <section id="slot">$first</section>
+          <button id="remove-root" type="button">Remove form, keep its fields</button>
+          <button id="replace-root" type="button">Mount a fresh editor</button>
+          <template id="editor-copy">$first</template>
+          <form id="french" lang="fr" data-vamp-behavior="title_feedback" data-vamp-client="$asset">
+            <label for="two">Titre</label>
+            <textarea id="two" name="title" data-vamp-local="title"></textarea>
+            <output id="two-hint" for="two" aria-live="polite" data-vamp-local="feedback" data-vamp-blank="Saisissez un titre."></output>
+          </form>
+        </main>
+        """
+}
+
+priv layer BehaviorFixture(asset: str, module: Vec<u8>, requests: std.sync.Channel<u32>): http.Exchange {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add_with_plan(.Get, "/vamp-behaviors", VISIT, .Discard)?
+        router.add_with_plan(.Get, asset, MODULE, .Discard)?
+    }
+
+    fn handle(meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if requests.try_send(meta.route_id) is .Err(_) { return .Reply(http.Response.status(503)) }
+        if meta.route_id == VISIT {
+            return .Reply(http.Response.text(200, two_editors(asset)).with_header("Content-Type", "text/html; charset=utf-8"))
+        }
+        if meta.route_id == MODULE {
+            return .Reply(http.Response.bytes(200, module.clone())
+                .with_header("Content-Type", "application/wasm").with_header("Cache-Control", "no-store"))
+        }
+        .Reply(http.Response.status(404))
+    }
+}
+
+// H09 updates on a trailing timer. Do not assume one WebDriver round trip
+// will take longer than that timer. Always verify the exact final count.
+priv fn await_feedback(output: str, text: str, calls: u32)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let start = std.sys.Clock.now()
+    loop {
+        let writes = vamp_browser.webdriver("GET", "$output/attribute/data-writes")?
+        if writes == .Str("$calls") { break }
+        if std.sys.Clock.now() - start > 3_000_000_000 {
+            fail vamp_browser.BrowserError.Unexpected("expected $calls hint writes, saw ${std.json.encode(writes)}")
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    webkit_feedback(output, text, calls)?
+}
+
+priv fn behavior_output(session: str, selector: str, state: str) -> str
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let id = vamp_browser.element(session, selector)?
+    let output = "$session/element/$id"
+    let start = std.sys.Clock.now()
+    loop {
+        let status = vamp_browser.webdriver("GET", "$output/attribute/data-state")?
+        if status == .Str(state.clone()) { return output }
+        if std.sys.Clock.now() - start > 4_000_000_000 {
+            fail vamp_browser.BrowserError.Unexpected("expected $selector $state, saw ${std.json.encode(status)}")
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+priv fn behavior_input_key(session: str, selector: str, key: str)
+    needs { http.Client } fails { http.ClientError, vamp_browser.BrowserError } {
+    let field = vamp_browser.element(session, selector)?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$field/value", "{\"text\":${std.json.encode(key)}}")?
+}
+
+priv fn exercise_behaviors(session: str, port: u16, requests: std.sync.Channel<u32>)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"http://127.0.0.1:$port/vamp-behaviors\"}")?
+    let english = behavior_output(session, "#one-hint", "ready")?
+    let french = behavior_output(session, "#two-hint", "ready")?
+    if !saw_only(requests, [VISIT, MODULE]) { fail vamp_browser.BrowserError.Unexpected("expected a single module") }
+    webkit_feedback(english, "", 0)?
+    webkit_feedback(french, "", 0)?
+    behavior_input_key(session, "#one", " ")?
+    await_feedback(english, "Enter a title.", 1)?
+    webkit_feedback(french, "", 0)?
+    behavior_input_key(session, "#two", " ")?
+    await_feedback(french, "Saisissez un titre.", 1)?
+    behavior_input_key(session, "#one", "é")?
+    await_feedback(english, "", 2)?
+
+    let remove = vamp_browser.element(session, "#remove-root")?
+    let replace = vamp_browser.element(session, "#replace-root")?
+    for cycle in 0..3 {
+        let _ = vamp_browser.webdriver("POST", "$session/element/$remove/click")?
+        let retired = behavior_output(session, "#one-hint", "detached")?
+        behavior_input_key(session, "#one", "x")?
+        std.sys.Clock.sleep(std.time.millis(150))
+        let calls: u32 = if cycle == 0 { 2 } else { 1 }
+        let input = vamp_browser.element(session, "#one")?
+        if vamp_browser.webdriver("GET", "$session/element/$input/attribute/data-calls")? != .Str("$calls") {
+            fail vamp_browser.BrowserError.Unexpected("detached input still delivered a callback")
+        }
+        webkit_feedback(retired, "", calls)?
+        let _ = vamp_browser.webdriver("POST", "$session/element/$replace/click")?
+        let fresh = behavior_output(session, "#one-hint", "ready")?
+        webkit_feedback(fresh, "", 0)?
+        behavior_input_key(session, "#one", " ")?
+        await_feedback(fresh, "Enter a title.", 1)?
+        webkit_feedback(french, "Saisissez un titre.", 1)?
+    }
+    behavior_input_key(session, "#two", "A")?
+    await_feedback(french, "", 2)?
+    if !saw_only(requests, []) { fail vamp_browser.BrowserError.Unexpected("input or remount fetched a resource") }
+
+    // A persisted document gets pageshow without another document-loaded.
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"about:blank\"}")?
+    let _ = vamp_browser.webdriver("POST", "$session/back")?
+    let restored = behavior_output(session, "#one-hint", "ready")?
+    behavior_input_key(session, "#one", "B")?
+    await_feedback(restored, "", 2)?
+    if !saw_only(requests, []) { fail vamp_browser.BrowserError.Unexpected("expected a persisted editor") }
+}
+
+@timeout(ms: 180_000)
+test "WebKit isolates two editor behaviors and releases each replaced form" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup, std.tasks.PoolTasks,
+        http.WorkerLane.None, http.Ticker.None, http.PipeLane.None,
+        http.SseHub.Memory(.{ max_pending_per_conn: 2, max_topics: 2, max_topics_per_conn: 1 }),
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        if std.sys.Env.var("VAMP_TEST_WEBKIT") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_WEBKIT=1 to test the native WebKitGTK host")
+        }
+        let driver_path = std.sys.which("WebKitWebDriver", .BinaryOnly) ?? ""
+        if driver_path.is_empty() || std.sys.Env.var("DISPLAY") is .None {
+            std.r#test.fail_msg("VAMP_TEST_WEBKIT=1 needs WebKitWebDriver on PATH and a private X display")
+        }
+        let home = std.r#test.TempDir.new_in("/tmp", "vamp-behaviors")?
+        defer home.close_quiet()
+        let host = home.join("vamp-behaviors")?
+        let extension = home.join("modules")?
+        std.sys.Fs.create_dir(extension)?
+        webkit_build("vamp_webkit_host.main", host, false, "behavior-host")?
+        webkit_build("vamp_host_extension.main", "$extension/libvamp.so", true, "behavior-host")?
+        let path = home.join("client.wasm")?
+        let _ = wasm_command("blood", [
+            "build", "vamp_client.main", "--slot", "behavior-wasm",
+            "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", path.clone(),
+        ])?
+        let module = std.sys.Fs.read(path)?
+        let asset = "/assets/vamp-${std.enc.hex_str(std.crypto.sha256(module))}.wasm"
+        let (driver, endpoint) = start_webkit_driver(driver_path, home.path(), extension)?
+        defer driver.abort()
+        let session = webkit_session(mut driver, endpoint, host)?
+        let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
+        defer handle.release()
+        let port = handle.port()
+        let requests = std.sync.Channel.new<u32>(8)
+        defer requests.release()
+        let observed = provide { BehaviorFixture(asset, module, requests) } {
+            scope {
+                let client = fork {
+                    defer handle.shutdown()
+                    try {
+                        exercise_behaviors(session, port, requests)?
+                        HostResult.Observed
+                    } catch {
+                        vamp_browser.BrowserError.Startup => HostResult.Failed("WebKit startup failed"),
+                        vamp_browser.BrowserError.Unexpected(reason) => HostResult.Failed(reason),
+                        vamp_browser.BrowserError.Request(reason) => HostResult.Failed(reason),
+                        err => HostResult.Failed("Failed HTTP exchange $err"),
+                    }
+                }
+                try { server.run()? } catch {
+                    err => {
+                        let _ = std.tasks.Task.join_ok(move client)
+                        fail err
+                    },
+                }
+                std.tasks.Task.join_ok(move client)
+            }
+        }
+        let _ = vamp_browser.webdriver("DELETE", session)?
+        if observed is .Failed(reason) { std.r#test.fail_msg(reason) }
+    }
+}

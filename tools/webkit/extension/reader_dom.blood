@@ -4,7 +4,6 @@ priv extern service Reader {
     fn bytes(@ptr source: [u8], size: u64) -> u64 = "g_bytes_new"
     fn release(value: u64) = "g_bytes_unref"
     fn string(ctx: u64, bytes: u64) -> u64 = "jsc_value_new_string_from_bytes"
-    fn truth(value: u64) -> i32 = "jsc_value_to_boolean"
     @c_symbol("vamp_reader_click") fn click_cb() -> std.ffi.CFn<u64>
     @c_symbol("vamp_reader_reply") fn reply_cb() -> std.ffi.CFn<u64>
     @c_symbol("vamp_reader_body") fn body_cb() -> std.ffi.CFn<u64>
@@ -48,10 +47,10 @@ priv fn take_string(value: u64) -> str needs { Dom, WasmApi } {
     (raw.to_str() ?? "").clone()
 }
 
-priv fn take_flag(value: u64) -> bool needs { Reader, WasmApi } {
+priv fn take_flag(value: u64) -> bool needs { WasmApi } {
     if value == 0 { return false }
     defer WasmApi.unref(value)
-    Reader.truth(value) != 0
+    WasmApi.truth(value) != 0
 }
 
 priv fn string_prop(node: u64, name: std.ffi.CStr) -> str needs { Dom, WasmApi } {
