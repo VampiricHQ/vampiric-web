@@ -45,3 +45,31 @@ Each enqueue with no key inserts a distinct row.
 
 Run `blood test --engine native web/jobs_tests.blood server/jobs_tests.blood`
 from the framework workspace for the payload and transaction cases.
+
+## Generate a background job
+
+From an application created with this version of `vamp`, run
+
+```text
+vamp generate job PublishPost --dry-run --json
+vamp generate job PublishPost
+vamp db migrate
+vamp test
+```
+
+Review `app/jobs/publish_post.blood` and `test/publish_post_job_tests.blood`.
+The generator registers the typed kind and handler in `config/jobs.blood`.
+The first job installs one shared queue migration. Further jobs verify
+the migration and reuse it. Repeating the same command reports unchanged
+outputs. Remove dependent jobs first if undoing a pending installation.
+
+Call `enqueue_publish_post(tx, id, mut pending, key: .Some("post:42"))`
+inside the write transaction. Use an ID-specific key when some requests
+may be replayed. After commit, call `pending.dispatch()`. See
+the transaction example above for rollback and wake semantics.
+
+The `PublishPost` example expects a `posts` table with an integer `id`
+when its handler runs. It reloads the row and records a publication
+request in `vamp_job_effects`, guarded by the job ID. Publication stays
+under the application's explicit visibility rule. Other generated
+handlers return `.Unconfigured` until you implement them.

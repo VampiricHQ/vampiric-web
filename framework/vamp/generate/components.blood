@@ -44,6 +44,7 @@ priv fn component_generators() -> Vec<Generator> {
         Generator { info: component_info("model", "Generate a typed model with a private reader query."), plan: model_files },
         api_generator(),
         stream_generator(),
+        job_generator(),
         plugin_generator(),
         Generator { info: component_info("controller", "Add typed reader operations."), plan: controller_files },
         Generator { info: component_info("view", "Render the list and detail with escaped Blood HTML."), plan: view_files },
@@ -63,14 +64,15 @@ priv fn component_generators() -> Vec<Generator> {
 }
 
 priv fn needs_migration(name: str) -> bool {
-    name == "generate migration" || name == "generate resource" || name == "generate scaffold" || name == "generate field"
+    name == "generate migration" || name == "generate resource" || name == "generate scaffold" || name == "generate field" ||
+        name == "generate job"
 }
 
 priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
     needs { std.sys.Fs } fails { Diagnostic } {
     let project = locate_project(root)?
     let ctx = RenderContext { app: project.name.clone() }
-    if name != "generate resource" && name != "generate scaffold" && name != "generate task" {
+    if name != "generate resource" && name != "generate scaffold" && name != "generate task" && name != "generate job" {
         let path = spec.names.model
         let existing = snapshot(root, [path.clone()])?
         if (original(existing, path)? ?? "").contains("struct ${spec.names.record}Key {") {
@@ -118,6 +120,9 @@ priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
             number = previous.migration
         }
         ctx.number = migration_digits(migration_number(state.migrations, source, number)?)
+        if name == "generate job" && number is .None && queue_number(state.migrations)? is .Some {
+            ctx.number = ""
+        }
     }
     ctx
 }
