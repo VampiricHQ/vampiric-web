@@ -2,20 +2,20 @@
 
 **Goal** — Bring the everyday [Rails 8.1 workflows](https://guides.rubyonrails.org/) to Blood. A maintainer should be able to predict where a rule lives. A coding agent should be able to locate it, change it and prove the result without reading the entire app. The framework is Vampiric Web. Its one executable is **`vamp`**.
 
-**Today** — The [visibility](examples/visibility/) and [effects](examples/effects/) examples, [offline demo](demo/) and site exist. The implementation tasks below are planned. The [development workspace](framework/README.md) builds two native executables. The project is pre-release. See the checked tasks below for verified features.
+**Today** — The pre-release [development workspace](framework/README.md) builds the native CLI and Night Journal. The [CLI guide](framework/vamp/README.md) covers installed commands. Use the checklist below for verified work and the numbered chapters for remaining implementation and acceptance criteria.
 
 [App conventions and sample transcript](roadmap/CONVENTIONS.md) · [Command and generator catalog](roadmap/CLI.md) · [Agent showcase](roadmap/10-proof.md#t04-give-visitors-a-reproducible-agent-walkthrough)
 
 ## Give one task to a coding agent
 
-Start with [F01](roadmap/01-foundation.md#f01-bootstrap-a-pinned-blood-workspace). Give the agent this instruction directly.
+Run `blood run tools/roadmap/main.blood -- --next` from the repository root. Pick one task from the result and use its ID in the brief. For example, to work on the native bundle experiment use the following instruction.
 
-> Implement only F01 in `roadmap/01-foundation.md`. Use Blood for all code, tools and tests. Run the listed checks and report changed paths, results and blockers. Stop after F01.
+> Read N02 in `roadmap/12-native.md` and verify its prerequisites. Use Blood 0.0.24 for all code, tools and tests. Reproduce the missing behavior first. Implement one tested increment at a time. Report changed paths, checks, results and per-target blockers. Keep unsupported targets open.
 
 The Markdown files are the source of truth. For a self-contained prompt, the optional Blood helper runs from the checkout root.
 
 ```sh
-blood run tools/roadmap/main.blood -- F01
+blood run tools/roadmap/main.blood -- N02
 ```
 
 Each brief supplies prerequisites, target files, ordered changes, checks, expected results and a stopping point. Ask for the changed paths and test output. Accept it only after the tests ran and the requested behavior is visible. A reported limitation stays open. Keep the accepted IDs with the work log or issue tracker.
@@ -23,6 +23,7 @@ Each brief supplies prerequisites, target files, ordered changes, checks, expect
 | To do this | Run this now |
 | --- | --- |
 | See the whole build order | `blood run tools/roadmap/main.blood -- --list` |
+| Get the verified count and all available tasks | `blood run tools/roadmap/main.blood -- --next` |
 | See only the prerequisites and task for a working scaffold | `blood run tools/roadmap/main.blood -- --path G06` |
 | See the path to live reader pages in Night Journal | `blood run tools/roadmap/main.blood -- --path S07` |
 | Bring real-time updates to a generated app | `blood run tools/roadmap/main.blood -- --path S12` |

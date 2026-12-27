@@ -78,3 +78,15 @@ test "duplicate tasks, missing dependencies and cycles fail validation" {
     assert !(validate("$first${sample("A01", "X01")}") ?? false)
     assert !(validate("$first${sample("A01", "B01")}${sample("B01", "A01")}") ?? false)
 }
+
+test "the next queue reads only verified root rows, including a linked first task" {
+    let tasks = fixture()?
+    let log = "# Goals\n- [x] S02\n## Verified work\n\n- [x] [F01 · Base](chapter.md)\n- [x] S01 · Server\n\n## Other\n- [x] J01\n"
+    let next = next_queue(tasks, log)?
+    assert next.contains("2/4 verified") && next.contains("J01 Sample")
+    assert !next.contains("S01 Sample") && !next.contains("S02 Sample")
+    assert (try next_queue(tasks, log.replace("S01 · Server", "F01 · Base"))) is .Err(_)
+    assert (try next_queue(tasks, log.replace("S01 · Server", "T99 · Missing"))) is .Err(_)
+    assert (try next_queue(tasks, log.replace("S01 · Server", "S02 · Blocked"))) is .Err(_)
+    assert (try next_queue(tasks, "# Empty")) is .Err(_)
+}
