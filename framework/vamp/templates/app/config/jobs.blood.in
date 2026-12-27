@@ -46,7 +46,13 @@ priv fn work_once(queue: str) -> bool
     needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, LostJob } {
     if app_jobs().is_empty() { return false }
     let lease = vamp_server.claim_job(queue, job_now())? ?? return false
-    let result = run_job_handler(lease) ?? vamp_web.JobResult.Retry
+    let result = vamp_web.JobResult.Retry
+    if job_workflow(lease.kind) is .Some(flow) {
+        let outcome = run_workflow_batch(lease, flow) ?? .Some(vamp_web.JobResult.Retry)
+        // Intermediate progress releases the job. A schema mismatch parks it.
+        // Both states commit under the existing lease inside run_workflow_batch.
+        result = outcome ?? return true
+    } else { result = run_job_handler(lease) ?? vamp_web.JobResult.Retry }
     if !vamp_server.finish_job(lease, result, job_now())? { fail LostJob {} }
     true
 }

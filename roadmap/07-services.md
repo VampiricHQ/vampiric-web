@@ -53,7 +53,7 @@ Build one card at a time. Paths start at the repository root. Run `vamp` example
 
 ## B04 Resume a multi-step job
 
-**In progress** · [Checkpoint tests](../framework/server/checkpoints_tests.blood) cover interruptions on both sides of a commit, stale leases and incompatible steps. The generated installer and fresh-app rehearsal remain open.
+**In progress** · [Checkpoint tests](../framework/server/checkpoints_tests.blood) cover interruptions on both sides of a commit, stale leases and incompatible steps. The [generated workflow](../framework/web/JOBS.md) installs a versioned checkpoint migration. A fresh-app rehearsal is pending.
 
 **Requires** B02
 

@@ -1,0 +1,59 @@
+namespace vamp
+
+priv const CHECKPOINT_MIGRATION: str = "create_vamp_checkpoints"
+
+priv fn workflow_generator() -> Generator {
+    Generator { info: CommandInfo {
+        path: "generate workflow", usage: "vamp generate workflow JOB [--dry-run]",
+        description: "Resume a registered job at the next committed local batch.",
+        arguments: ["JOB", "[--dry-run]"], requires_app: true, mutating: true,
+        examples: ["vamp generate workflow PublishPost --dry-run --json"],
+    }, plan: workflow_files }
+}
+
+priv fn workflow_source(spec: ResourceSpec, ctx: RenderContext) -> str {
+    let template = r#"namespace __APP__
+
+/// Bump the version before changing the meaning of a saved cursor.
+priv fn workflow___NAME__() -> vamp_web.Workflow {
+    vamp_web.Workflow { version: 1, steps: [.{ name: "perform", batch_size: 1 }] }
+}
+
+/// Replace the single call with a bounded batch. Keep local writes in this transaction.
+priv fn batch___NAME__(tx: sql.Tx, job_id: i64, data: vamp_web.RecordJob, batch: vamp_web.JobBatch)
+    -> BatchProgress needs { sql.Db } fails { sql.Error } {
+    if batch.step != "perform" || batch.cursor != 0 { return BatchProgress { result: .Unconfigured } }
+    let result = perform___NAME__(tx, job_id, data)?
+    BatchProgress { result, processed: 1, end_of_step: true }
+}
+"#
+    render_component(template, ctx, spec)
+}
+
+priv fn workflow_test_source(spec: ResourceSpec, ctx: RenderContext) -> str {
+    let template = r#"namespace __APP__
+
+test "__RECORD__ resumes from its typed first batch" {
+    let flow = job_workflow("__RECORD__") ?? fail sql.Error.NotFound
+    let first = flow.batch(.None)?
+    assert first.step == "perform" && first.limit == 1 && first.cursor == 0
+    assert first.key(7) == flow.batch(.None)?.key(7)
+    let done = flow.after(first, 1, true)?
+    assert (try flow.batch(.Some(done))) is .Err(.Done)
+}
+"#
+    render_component(template, ctx, spec)
+}
+
+priv fn workflow_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
+    let name = spec.names.singular
+    let record = spec.names.record
+    let files = queue_installer(ctx.app, ctx.number, CHECKPOINT_MIGRATION)
+    files.push(Proposal { path: "app/jobs/${name}_workflow.blood", content: workflow_source(spec, ctx) })
+    files.push(Proposal { path: "test/${name}_workflow_tests.blood", content: workflow_test_source(spec, ctx) })
+    files.push(Proposal { path: "config/workflows.blood", registration: .Some("workflow $record"),
+        content: "    if kind == \"$record\" { return .Some(workflow_${name}()) }" })
+    files.push(Proposal { path: "config/workflows.blood", registration: .Some("batch $record"),
+        content: "    if lease.kind == \"$record\" { return batch_${name}(tx, lease.id, data, batch)? }" })
+    files
+}
