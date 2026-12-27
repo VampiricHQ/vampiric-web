@@ -1,5 +1,10 @@
 # HTTP framework benchmark: Vampiric, Phoenix, Express and Rails
 
+The [December 27 results](../../BENCHMARKS.md#http11-loopback--december-27-2026)
+cover 120 timed samples and 96,619,133 successful requests. Vampiric led
+throughput across both endpoints at 10, 25, 50, 100 and 200 clients.
+The [CSV](results/summary.csv) includes every framework's p50, p95 and p99.
+
 An exploratory loopback benchmark of **Vampiric Web**, **Elixir Phoenix**, **Node.js Express** and **Ruby on Rails** handling two minimal requests:
 
 | Endpoint | Response | Bytes |
