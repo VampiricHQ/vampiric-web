@@ -11,7 +11,7 @@ priv struct DatabaseOptions {
 priv struct DatabaseRequest { name: str, options: DatabaseOptions, rollback: Option<u64> = .None, preview: bool = false }
 
 priv fn database_commands() -> Vec<Command> {
-    let entries: Vec<Command> = [rollback_command()]
+    let entries: Vec<Command> = [rollback_command(), fixture_command()]
     for verb in ["create", "status", "migrate", "prepare", "seed", "verify", "schema dump", "schema load"] {
         let description = match verb {
             "create" => "Create a database if absent.",
@@ -74,6 +74,7 @@ priv fn database_reply(name: str, environment: str, path: str, child: ChildRepor
 }
 
 priv fn execute_database(request: DatabaseRequest) -> Reply needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, ToolRunner } {
+    if request.name == "db fixtures load" { return run_database(request) }
     database_result(request.options.db ?? "primary", run_database(request))
 }
 
@@ -81,6 +82,7 @@ priv fn run_database(request: DatabaseRequest) -> Reply needs { std.sys.Env, std
     let name = request.name
     try {
         let app = locate_project(std.sys.Fs.resolve(".")?)?
+        if name == "db fixtures load" { return execute_fixtures(app)? }
         let path = database_target(app, request.options)?
         if std.sys.Fs.resolve(path)? != path {
             fail Diagnostic { code: "VAMP_DATABASE_PATH", message: "Use a direct database path without symbolic links." }

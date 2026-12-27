@@ -1,0 +1,51 @@
+namespace vamp
+
+priv fn sample_fixture(name: str, parents: Vec<str> = []) -> vamp_web.FixtureInfo {
+    vamp_web.FixtureInfo { label: name.clone(), depends: parents.clone(), origin: "test/fixtures/${name}s_tests.blood" }
+}
+
+test "fixture labels resolve in dependency order and report only the failing source" {
+    let post = sample_fixture("post")
+    let comment = sample_fixture("comment", ["post"])
+    let tag = sample_fixture("tag")
+    let join = sample_fixture("tagging", ["post", "tag"])
+    let order = vamp_web.fixture_order([join.clone(), comment.clone(), post.clone(), tag.clone()])?
+    assert order == [2, 3, 0, 1]
+    assert (try vamp_web.fixture_order([post.clone(), post.clone()])) is .Err(_)
+    assert (try vamp_web.fixture_order([comment.clone()])) is .Err(_)
+    assert (try vamp_web.fixture_order([post.clone(), sample_fixture("bad", ["post", "post"])])) is .Err(_)
+    let a = sample_fixture("post", ["comment"])
+    let cycle = try vamp_web.fixture_order([a, comment.clone()])
+    assert cycle is .Err(issue) && issue.origin == "test/fixtures/posts_tests.blood"
+    assert (try vamp_web.fixture_order([sample_fixture("post", ["post"])])) is .Err(_)
+    assert (try vamp_web.fixture_order([sample_fixture("../bad")])) is .Err(_)
+}
+
+test "fixture storage rejects aliases, existing contents and caller-selected databases" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/news/tmp/private")?
+        std.sys.write_text("/news/tmp/development.sqlite3", "untouched")?
+        assert vamp_web.fixture_directory("/news", "/news/tmp/private")
+        assert !vamp_web.fixture_directory("/news", "/news/tmp")
+        assert !vamp_web.fixture_directory("/news", "/news/tmp/development.sqlite3")
+        std.sys.Fs.symlink("/news/tmp/private", "/news/tmp/alias")?
+        assert !vamp_web.fixture_directory("/news", "/news/tmp/alias")
+        std.sys.Fs.symlink("/news/tmp/development.sqlite3", "/news/tmp/private/fixtures.sqlite3")?
+        assert !vamp_web.fixture_directory("/news", "/news/tmp/private")
+        assert std.sys.Fs.read_text("/news/tmp/development.sqlite3")? == "untouched"
+    }
+}
+
+test "fixture load accepts no database overrides or payload and hides child output" {
+    let command = dispatch(["db", "fixtures", "load", "--json"])
+    assert command.json && command.action is .Database(_)
+    for flag in ["--database", "--environment", "--db"] {
+        assert exit_code(immediate(["db", "fixtures", "load", flag.clone(), "development"]).status) == 2
+    }
+    let ok = fixture_result(r#"{"labels":["post","comment"]}"#)
+    assert ok.body.ok && ok.body.data.count == .Some(2) && ok.body.data.labels == ["post", "comment"]
+    assert !fixture_result(r#"{"labels":["post","post"]}"#).body.ok
+    let broken = fixture_result(r#"{"labels":[],"failed":"test/fixtures/comments_tests.blood"}"#)
+    assert !broken.body.ok && broken.body.errors[0].path == .Some("test/fixtures/comments_tests.blood")
+    assert !render(fixture_result("sample private payload")).contains("private")
+}
