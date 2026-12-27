@@ -1,0 +1,122 @@
+namespace android_package
+
+// Only literal values and platform attributes. No resource table, DEX,
+// third-party payloads, user-supplied identifiers or signing inputs.
+priv const MANIFEST: str = """
+    <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+        package="dev.vampiric.reader" android:versionCode="1" android:versionName="0.0.1">
+        <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="34" />
+        <uses-permission android:name="android.permission.INTERNET" />
+        <uses-feature android:name="android.hardware.vulkan.version" android:version="0x00401000" android:required="true" />
+        <application android:label="Vampiric Reader" android:hasCode="false"
+            android:allowBackup="false" android:extractNativeLibs="true"
+            android:enableOnBackInvokedCallback="false">
+            <activity android:name="android.app.NativeActivity" android:exported="true">
+                <meta-data android:name="android.app.lib_name" android:value="reader" />
+                <intent-filter>
+                    <action android:name="android.intent.action.MAIN" />
+                    <category android:name="android.intent.category.LAUNCHER" />
+                </intent-filter>
+            </activity>
+        </application>
+    </manifest>
+    """
+
+priv const LIBRARY: str = "lib/arm64-v8a/libreader.so"
+priv const XML: str = "AndroidManifest.xml"
+
+@derive(std.Json)
+priv struct Report {
+    id: str = "dev.vampiric.reader"
+    abi: str = "arm64-v8a"
+    libraries: Vec<str>
+    packaging: str = "unsigned"
+    installation: str = "untested"
+    launch: str = "untested"
+}
+
+@derive(Copy)
+priv enum Problem { Library, Tool, Metadata, Output }
+
+priv fn aapt(move args: Vec<str>) -> str needs { std.sys.Process } fails { Problem } {
+    let command = std.sys.command("aapt2")
+    command.args = args
+    command.timeout_ns = 30_000_000_000
+    let result = std.sys.run_bytes(command, 65536) ?? fail .Tool
+    if result.timed_out || result.truncated || result.status != .Code(0) { fail .Tool }
+    std.text.from_utf8_lossy(result.stdout)
+}
+
+priv fn verify_badging(text: str) -> bool {
+    let id = false
+    let activity = false
+    let permission = false
+    let abi = false
+    let api = false
+    let target = false
+    for row in text.lines() {
+        if row.starts_with("package: name='dev.vampiric.reader' ") { id = true }
+        if row.starts_with("launchable-activity: name='android.app.NativeActivity'") { activity = true }
+        if row == "sdkVersion:'28'" { api = true }
+        if row == "targetSdkVersion:'34'" { target = true }
+        if row == "native-code: 'arm64-v8a'" { abi = true }
+        if row.starts_with("uses-permission") {
+            if permission || row != "uses-permission: name='android.permission.INTERNET'" { return false }
+            permission = true
+        }
+    }
+    id && activity && permission && abi && api && target
+}
+
+priv fn package_reader(platform: str, input: str, output: str) -> Report
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Problem } {
+    let library = std.sys.Fs.read_regular_bounded_nofollow(input, 67_108_864) ?? fail .Library
+    let libraries = inspect_library(library.view_of()) ?? fail .Library
+    let temp = std.r#test.TempDir.new() ?? fail .Output
+    defer temp.close_quiet()
+    let xml = temp.join(XML) ?? fail .Output
+    let base = temp.join("base.apk") ?? fail .Output
+    let check = temp.join("check.apk") ?? fail .Output
+    std.sys.write_text(xml, MANIFEST) ?? fail .Output
+    let _ = aapt(["link", "-I", platform.clone(), "--manifest", xml, "-o", base.clone()])?
+    let linked = std.sys.Fs.read_regular_bounded_nofollow(base, 1_048_576) ?? fail .Tool
+    let resources = zip.Archive.from_bytes(linked.view_of()) ?? fail .Metadata
+    let manifest = resources.bytes(XML, .{}) ?? fail .Metadata
+    let apk = zip.Archive.new()
+    apk.put(XML, manifest, .Deflated) ?? fail .Metadata
+    apk.put(LIBRARY, library.view_of(), .Deflated) ?? fail .Library
+    let bytes = apk.to_bytes()
+    std.sys.Fs.write(check, bytes) ?? fail .Output
+    let badging = aapt(["dump", "badging", check])?
+    if !verify_badging(badging) { fail .Metadata }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(output), .CreateNew, 384) ?? fail .Output
+    errdefer { let _ = try std.sys.Fs.remove(output) }
+    if (try std.sys.Fs.write_all(fd, bytes.view_of())) is .Err(_) {
+        std.sys.Fs.close_quiet(move fd)
+        fail .Output
+    }
+    std.sys.Fs.close(move fd) ?? fail .Output
+    Report { libraries }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 3 || !args[2].ends_with(".apk") {
+        std.sys.Stdio.write_err_bytes_no_sigpipe("Usage: android_package ANDROID_JAR LIBREADER_SO NEW_APK\n")?
+        return 2
+    }
+    let report = try { package_reader(args[0], args[1], args[2])? } catch {
+        err => {
+            let message = match err {
+                .Library => "Expected ARM64 libreader.so with NativeActivity, Blood callbacks and Android system imports.",
+                .Tool => "Check aapt2 on PATH and the Android platform resources (API 33 or newer).",
+                .Metadata => "Could not confirm the unsigned package metadata.",
+                .Output => "Use a writable directory and a new output filename.",
+            }
+            std.sys.Stdio.write_err_bytes_no_sigpipe("$message\n")?
+            return 1
+        },
+    }
+    std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(report)}\n")?
+    0
+}

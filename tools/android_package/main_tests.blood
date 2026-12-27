@@ -1,0 +1,126 @@
+namespace android_package
+
+// An inert ELF layout for exercising the parser, never a runnable activity.
+// One load segment covers the table, strings, symbols and empty text.
+priv fn fixture() -> Vec<u8> {
+    let out = binfmt.ByteSink.new()
+    out.zeros(1152)
+    let _ = out.patch_u32_le(0, binfmt.ELF_MAGIC)
+    let _ = out.patch_bytes(4, [2, 1, 1])
+    let _ = out.patch_u16_le(16, binfmt.ET_DYN)
+    let _ = out.patch_u16_le(18, binfmt.EM_AARCH64)
+    let _ = out.patch_u32_le(20, 1)
+    let _ = out.patch_u64_le(32, 64)
+    let _ = out.patch_u64_le(40, 832)
+    let _ = out.patch_bytes(52, [64, 0, 56, 0, 2, 0, 64, 0, 4, 0])
+    let _ = out.patch_u32_le(64, binfmt.PT_LOAD)
+    let _ = out.patch_u32_le(68, 5)
+    let _ = out.patch_u64_le(96, 1152)
+    let _ = out.patch_u64_le(104, 1152)
+    let _ = out.patch_u64_le(112, 16384)
+    let _ = out.patch_u32_le(120, binfmt.PT_DYNAMIC)
+    let _ = out.patch_u32_le(124, 4)
+    let _ = out.patch_u64_le(128, 176)
+    let _ = out.patch_u64_le(136, 176)
+    let _ = out.patch_u64_le(152, 112)
+    let _ = out.patch_u64_le(160, 112)
+    let _ = out.patch_u64_le(168, 8)
+    let _ = out.patch_u64_le(176, 5)
+    let _ = out.patch_u64_le(184, 288)
+    let _ = out.patch_u64_le(192, 10)
+    let _ = out.patch_u64_le(200, 256)
+    let _ = out.patch_u64_le(208, 1)
+    let _ = out.patch_u64_le(216, 1)
+    let _ = out.patch_u64_le(224, 1)
+    let _ = out.patch_u64_le(232, 9)
+    let _ = out.patch_u64_le(240, 14)
+    let _ = out.patch_u64_le(248, 23)
+    let _ = out.patch_bytes(289, "libc.so")
+    let _ = out.patch_bytes(297, "libandroid.so")
+    let _ = out.patch_bytes(311, "libreader.so")
+    let at = 568u64
+    let name_at = 328u64
+    for name in ["ANativeActivity_onCreate", "blood_android_open", "blood_android_close",
+                 "blood_android_event", "blood_android_snapshot"] {
+        let _ = out.patch_bytes(name_at, name)
+        let _ = out.patch_u32_le(at, (name_at - 288).to_u32())
+        let _ = out.patch_bytes(at + 4, [18, 0, 3, 0])
+        let _ = out.patch_u64_le(at + 8, 704)
+        name_at += name.len() + 1
+        at += 24
+    }
+    let _ = out.patch_u32_le(900, 3)
+    let _ = out.patch_u64_le(920, 288)
+    let _ = out.patch_u64_le(928, 256)
+    let _ = out.patch_u32_le(964, 11)
+    let _ = out.patch_u64_le(984, 544)
+    let _ = out.patch_u64_le(992, 144)
+    let _ = out.patch_u32_le(1000, 1)
+    let _ = out.patch_u64_le(1016, 24)
+    let _ = out.patch_u32_le(1028, 1)
+    let _ = out.patch_u64_le(1032, 6)
+    let _ = out.patch_u64_le(1040, 704)
+    let _ = out.patch_u64_le(1048, 704)
+    let _ = out.patch_u64_le(1056, 64)
+    out.into_vec()
+}
+
+test "Android packaging rejects wrong CPU, hidden or undefined exports and foreign runtime dependencies" {
+    let bytes = fixture()
+    let info = inspect_library(bytes) ?? fail std.NotFound {}
+    assert info == ["libc.so", "libandroid.so"]
+    assert inspect_library(bytes[0..64]) is .None
+    for offset in [16u64, 18, 113, 289, 297, 311, 328, 572, 574, 598, 622, 646, 670, 1000, 1016] {
+        let changed = bytes.clone()
+        changed[offset] = 0
+        std.r#test.assert_eq("offset $offset", inspect_library(changed) is .None, true)
+    }
+    bytes[573] = 2
+    assert inspect_library(bytes) is .None
+}
+
+test "package metadata requires the expected reader, launch activity, API, ABI and only INTERNET" {
+    let good = """
+        package: name='dev.vampiric.reader' versionCode='1'
+        sdkVersion:'28'
+        targetSdkVersion:'34'
+        uses-permission: name='android.permission.INTERNET'
+        launchable-activity: name='android.app.NativeActivity'
+        native-code: 'arm64-v8a'
+        """
+    assert verify_badging(good)
+    for part in ["dev.vampiric.reader", "28", "34", "INTERNET", "android.app.NativeActivity", "arm64-v8a"] {
+        assert !verify_badging(good.replace(part, "other"))
+    }
+    assert !verify_badging("$good\nuses-permission: name='android.permission.CAMERA'\n")
+}
+
+test "aapt2 links an unsigned NativeActivity package with one checked library and no extra payload" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let framework = std.sys.Env.var("VAMP_ANDROID_FRAMEWORK") ?? ""
+        if framework.is_empty() { std.r#test.skip("set VAMP_ANDROID_FRAMEWORK to a platform android.jar and put aapt2 on PATH") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let source = temp.join("libreader.so")?
+        let target = temp.join("reader-unsigned.apk")?
+        std.sys.write_text(source, "wrong library")?
+        assert (try package_reader(framework, source, target)) is .Err(_)
+        assert !std.sys.Fs.exists(target)?
+        let library = fixture()
+        std.sys.Fs.write(source, library)?
+        let report = package_reader(framework, source, target)?
+        assert report.packaging == "unsigned" && report.installation == "untested" && report.launch == "untested"
+        let bytes = std.sys.Fs.read(target)?
+        let apk = zip.Archive.from_bytes(bytes.view_of())?
+        assert apk.entries().len() == 2 && apk.find("AndroidManifest.xml") is .Some
+        assert apk.bytes("lib/arm64-v8a/libreader.so", .{})? == library
+        let tree = aapt(["dump", "xmltree", target.clone(), "--file", "AndroidManifest.xml"])?
+        assert tree.contains("android.app.lib_name") && tree.contains("=\"reader\"")
+        assert tree.contains("hasCode(0x0101000c)=false") && tree.contains("extractNativeLibs(0x010104ea)=true")
+        assert tree.contains("allowBackup(0x01010280)=false")
+        assert tree.contains("enableOnBackInvokedCallback(0x0101066c)=false")
+        assert tree.contains("android.hardware.vulkan.version") && tree.contains("0x00401000")
+        assert (try package_reader(framework, source, target)) is .Err(_)
+        assert std.sys.Fs.read(target)? == bytes
+    }
+}
