@@ -122,7 +122,7 @@ fn brief(tasks: Vec<Task>, task: Task) -> str fails { Problem } {
 }
 
 fn render(tasks: Vec<Task>, args: Vec<str>) -> str fails { Problem } {
-    let usage = "Usage: blood run tools/roadmap/main.blood -- ID | --list | --path ID | --ready [DONE ...] | --check"
+    let usage = "Usage: blood run tools/roadmap/main.blood -- ID | --list | --path ID | --ready [DONE ...] | --next | --check"
     let mode = args.get(0) ?? fail Problem { message: usage }
     if mode == "--path" {
         if args.len() != 2 { fail Problem { message: usage } }
@@ -163,9 +163,40 @@ fn render(tasks: Vec<Task>, args: Vec<str>) -> str fails { Problem } {
     std.text.join(lines, "\n")
 }
 
+/// Use only the reviewed checklist. Ignore examples and unchecked proposals.
+fn next_queue(tasks: Vec<Task>, log: str) -> str fails { Problem } {
+    let inside = false
+    let done: Vec<str> = []
+    for line in log.lines() {
+        if line.trim() == "## Verified work" {
+            inside = true
+            continue
+        }
+        if !inside { continue }
+        if line.starts_with("## ") { break }
+        let row = line.strip_prefix("- [x] ") ?? continue
+        let text = row.strip_prefix("[") ?? row
+        let id = text.split_whitespace().get(0) ?? ""
+        let _ = lookup(tasks, id)?
+        if done.contains(id) { fail Problem { message: "Duplicate completed task $id" } }
+        done.push(id.clone())
+    }
+    if !inside { fail Problem { message: "Missing Verified work section in ROADMAP.md" } }
+    let query: Vec<str> = ["--ready"]
+    for id in done { query.push(id.clone()) }
+    let queue = render(tasks, query)?
+    let header = "${done.len()}/${tasks.len()} verified"
+    if queue.is_empty() { header } else { "$header\n$queue" }
+}
+
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     try {
-        let result = render(load()?, std.os.args())?
+        let args = std.os.args()
+        let tasks = load()?
+        let result = if args == ["--next"] {
+            let log = std.sys.Fs.read_text("ROADMAP.md") ?? fail Problem { message: "Run from the repository root" }
+            next_queue(tasks, log)?
+        } else { render(tasks, args)? }
         if !result.is_empty() { std.sys.Stdio.write_out("$result\n")? }
         0
     } catch {
