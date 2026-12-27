@@ -4,6 +4,17 @@ The [verified checklist](../ROADMAP.md#verified-work) tracks complete tasks. The
 
 ## December 27, 2026 · HTTP performance
 
+[PR 252](https://github.com/maplepreneur/vampiric-web/pull/252) separates
+eligible Journal reads from the SQLite writer. All 112 Journal checks,
+including PostgreSQL and restart, passed in the release exercise workspace.
+The [write contention experiment](../bench/http/README.md#sqlite-read-isolation-on-2026-12-27)
+records all six blocked edits per build and both one- and two-worker controls.
+
+N02 raises the verified count to **78 of 98**. The [two-architecture
+test](../framework/test/target_release_tests.blood) ran against an x64 host
+and an emulated arm64 runtime with the same release sources. Physical
+arm64, mobile packages and remote deployment remain unverified.
+
 [PR 234](https://github.com/maplepreneur/vampiric-web/pull/234) added a bounded
 parallel listener group. [PR 235](https://github.com/maplepreneur/vampiric-web/pull/235)
 preserved the worker mode and connected the group's inline dispatch to the
