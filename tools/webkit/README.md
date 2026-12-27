@@ -159,4 +159,7 @@ releases the old input handler and pending work. The [callback](extension/behavi
 counts input events before checking ownership, so a leaked listener
 cannot hide behind the stale mount check. The second form stays mounted
 through all three cycles. The server must see only the page and module.
+The driver then leaves for a blank document and goes Back. A persisted
+return reuses the Wasm module and disconnected observer, mounts fresh
+listeners and handles another keystroke without a second HTTP request.
 The separate packaged Journal test checks ordinary form submission.

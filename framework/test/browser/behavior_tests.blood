@@ -120,6 +120,14 @@ priv fn exercise_behaviors(session: str, port: u16, requests: std.sync.Channel<u
     behavior_input_key(session, "#two", "A")?
     await_feedback(french, "", 2)?
     if !saw_only(requests, []) { fail vamp_browser.BrowserError.Unexpected("input or remount fetched a resource") }
+
+    // A persisted document gets pageshow without another document-loaded.
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"about:blank\"}")?
+    let _ = vamp_browser.webdriver("POST", "$session/back")?
+    let restored = behavior_output(session, "#one-hint", "ready")?
+    behavior_input_key(session, "#one", "B")?
+    await_feedback(restored, "", 2)?
+    if !saw_only(requests, []) { fail vamp_browser.BrowserError.Unexpected("expected a persisted editor") }
 }
 
 @timeout(ms: 180_000)

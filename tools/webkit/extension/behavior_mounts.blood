@@ -57,7 +57,7 @@ priv fn mount_behavior_root(root: u64, document: u64) needs { Dom, WasmApi, Beha
     behavior_set(document, c"vampSerial", page.serial)
 }
 
-priv fn reconcile_behaviors(document: u64, dispose: bool) needs { Dom, WasmApi, BehaviorApi } {
+priv fn reconcile_behaviors(document: u64, dispose: bool, persisted: bool = false) needs { Dom, WasmApi, BehaviorApi } {
     if document == 0 { return }
     // A static NodeList still holds removed elements until we have cancelled
     // their pending work and unregistered their exact callback identities.
@@ -82,7 +82,10 @@ priv fn reconcile_behaviors(document: u64, dispose: bool) needs { Dom, WasmApi, 
         let observer = wasm_object(document, c"vampObserver")
         defer wasm_unref(observer)
         wasm_unref(method(observer, c"disconnect", []))
-        for key in [c"vampRoots", c"vampObserver", c"vampModule"] { behavior_set(document, key) }
+        behavior_set(document, c"vampRoots")
+        if !persisted {
+            for key in [c"vampObserver", c"vampOptions", c"vampModule", c"vampStarting"] { behavior_set(document, key) }
+        }
         return
     }
     let roots = title_roots(document)
@@ -129,10 +132,21 @@ priv fn behavior_scan(records: u64, _tag: u64) needs { Dom, WasmApi, BehaviorApi
 }
 
 @c_fn("vamp_behavior_hide")
-priv fn behavior_hide(event: u64, _tag: u64) needs { Dom, WasmApi, BehaviorApi } {
+priv fn behavior_hide(event: u64, tag: u64) needs { Dom, WasmApi, BehaviorApi } {
     let document = Dom.global(WasmApi.context(event), c"document")
     defer wasm_unref(document)
-    reconcile_behaviors(document, true)
+    let persisted = take_flag(WasmApi.property(event, c"persisted"))
+    if tag == 0 { reconcile_behaviors(document, true, persisted); return }
+    if !persisted { return }
+    // A cached document does not run document-loaded again. Reuse its
+    // disconnected observer and module with fresh listener identities.
+    let observer = wasm_object(document, c"vampObserver")
+    let options = wasm_object(document, c"vampOptions")
+    defer wasm_unref(observer)
+    defer wasm_unref(options)
+    let watching = method(observer, c"observe", [document, options])
+    defer wasm_unref(watching)
+    if watching != 0 { reconcile_behaviors(document, false) }
 }
 
 priv fn bind_behaviors(ctx: u64, instance: u64, fixture: bool) needs { Dom, WasmApi, BehaviorApi, Page, Network } {
@@ -140,12 +154,14 @@ priv fn bind_behaviors(ctx: u64, instance: u64, fixture: bool) needs { Dom, Wasm
     let window = Dom.global(ctx, c"window")
     let cb = callback(ctx, BehaviorApi.scan_cb())
     let hide = callback(ctx, BehaviorApi.hide_cb())
+    let show = callback(ctx, BehaviorApi.hide_cb(), 1)
     let options = Network.object(ctx, 0, 0)
     let yes = BehaviorApi.flag(ctx, 1)
     defer wasm_unref(document)
     defer wasm_unref(window)
     defer wasm_unref(cb)
     defer wasm_unref(hide)
+    defer wasm_unref(show)
     defer wasm_unref(options)
     defer wasm_unref(yes)
     if document == 0 || window == 0 || cb == 0 || hide == 0 || options == 0 || yes == 0 { return }
@@ -157,8 +173,13 @@ priv fn bind_behaviors(ctx: u64, instance: u64, fixture: bool) needs { Dom, Wasm
     let watching = method(observer, c"observe", [document, options])
     defer wasm_unref(watching)
     if watching == 0 { return }
-    if !listen(window, c"pagehide", hide, true) { wasm_unref(method(observer, c"disconnect", [])); return }
+    if !listen(window, c"pagehide", hide, true) || !listen(window, c"pageshow", show, true) {
+        let _ = listen(window, c"pagehide", hide, false)
+        wasm_unref(method(observer, c"disconnect", []))
+        return
+    }
     Dom.set(document, c"vampObserver", observer)
+    Dom.set(document, c"vampOptions", options)
     Dom.set(document, c"vampModule", instance)
     reconcile_behaviors(document, false)
     if fixture { bind_behavior_fixture(ctx) }
