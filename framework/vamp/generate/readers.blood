@@ -37,7 +37,7 @@ priv fn __NAME___document(body: html.Html) -> http.Response needs { vamp_web.Ass
 priv fn render___PLURAL__(items: [__RECORD__]) -> http.Response needs { vamp_web.AssetUrls } {
     let rows: Vec<html.Html> = []
     for item in items {
-        rows.push(vamp_web.reader_row("/__PLURAL__/${item.id}", "__LABEL__", "__NAME___${item.id}") ?? return http.Response.status(500))
+__LIST_GUARD__        rows.push(vamp_web.reader_row("/__PLURAL__/${item.id}", "__LABEL__", "__NAME___${item.id}") ?? return http.Response.status(500))
     }
     let content = if rows.is_empty() {
         html"<p>No __PLURAL__ yet.</p>"
@@ -54,7 +54,7 @@ priv fn render___PLURAL__(items: [__RECORD__]) -> http.Response needs { vamp_web
 }
 
 priv fn render___NAME__(item: __RECORD__) -> http.Response needs { vamp_web.AssetUrls } {
-    __NAME___document(html"""
+__SHOW_GUARD__    __NAME___document(html"""
         <article id="__NAME___${item.id}">
           <h1 class="mb-6 font-serif text-4xl tracking-tight">__LABEL__</h1>
 __FIELDS__        </article>
@@ -74,6 +74,10 @@ __FIELDS__        </article>
     }
     let label = if heading == "id" { "__RECORD__ #$${item.id}" } else { "$${item.$heading}" }
     let title = if ctx.reader_heading.is_empty() { spec.names.plural.clone() } else { ctx.reader_heading.clone() }
+    let guard = "if !vamp_public.displayable_for(\"__PLURAL__\", item.id, item.title, item.body) { return http.Response.status(500) }\n"
+    let validate = uses_display_rule(ctx, spec)
+    source = source.replace("__LIST_GUARD__", if validate { "        $guard" } else { "" })
+                   .replace("__SHOW_GUARD__", if validate { "    $guard" } else { "" })
     render_component(source.replace("__LABEL__", label).replace("__FIELDS__", fields), ctx, spec)
         .replace("__INDEX_HEADING__", title)
 }

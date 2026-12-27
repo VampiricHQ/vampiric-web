@@ -57,6 +57,14 @@ Use the local editor only in a disposable development project with the
 `--editor` server option. A withdrawn post disappears on the next fetch.
 The app stores no offline copy.
 
+Generating the desktop client registers its resource in the display block of
+`shared/public.blood`. Edit `displayable` outside that block to change the
+HTML, public JSON and native readers together. The server checks only rows
+already selected by its visibility policy and page window. Invalid data fails
+the whole response with HTTP 500 and the native reader offers Retry. A missing
+or withdrawn row still returns 404. Other resources keep their own rendering.
+Earlier apps without the display block keep their original behavior.
+
 ## Find one change
 
 | Responsibility | File |
