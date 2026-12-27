@@ -102,3 +102,27 @@ The executable writes a single readiness line to stdout. For ordinary requests, 
 - `GET /ready` requires the reactor's ready state and a recent successful storage check. It returns 503 on failure. The SQLite owner checks migrations and the presence of both tables about every 250 ms. The last success expires after one second. Neither probe waits for a worker or produces a request log.
 
 From `framework/`, run `blood test web/instrumentation_tests.blood` and `blood test --engine native test/journal_smoke_tests.blood`. The smoke test renames a table in its own disposable database, checks a single correlated failure and restores the table to verify recovery. No metrics endpoint or external log service is required.
+
+## Local assets and complete navigation
+
+List browser-ready names in [the declaration](app/assets/manifest.json).
+Run [vamp assets build](../vamp/README.md#publish-a-local-asset-bundle)
+from the journal directory, then restart the server. It checks the manifest
+and file digests and loads at most 16 MiB at startup. Individual files may
+be up to 4 MiB. Only an exact fingerprint returns immutable bytes. A missing
+published manifest retains the ordinary local stylesheet. In development,
+`vamp dev` reloads current source assets and returns them with `no-store`.
+
+In a view use `vamp_web.AssetUrls.url("art/cover.png")` to look up a declared
+file and validate the result with `html.Url.parse_local`. An unknown name
+has no URL. Asset paths never come from a request parameter.
+
+[Navigation decisions](../web/navigation.blood) describe a matching frame,
+a correctable 422 and full navigation for redirects or incompatible results.
+The [Blood-only browser probe](../probes/wasm/README.md#chromium-host-probe)
+still blocks automatic partial updates, focus and history integration.
+No client script or Wasm payload is shipped. Native forms, links, browser
+history and accessible error anchors work without scripts.
+
+Run `blood test --engine native journal/test/navigation_tests.blood`
+from the workspace for lookup, caching, validation and fallback behavior.

@@ -69,7 +69,9 @@ priv fn source_snapshot(app: Project) -> Vec<Source> needs { std.sys.Fs } fails 
             let path = std.path.join(dir, name)
             if item.kind is .Dir {
                 dirs.push(path)
-            } else if item.kind is .File && (name.ends_with(".blood") || name.ends_with(".css") || name.ends_with(".html")) {
+            } else if item.kind is .File && (name.ends_with(".blood") || name.ends_with(".html")
+                || (name.ends_with(".css") && !path.starts_with("${app.root}/public/assets/vamp-"))
+                || (path.starts_with("${app.root}/app/assets/") && (vamp_web.asset_type(name) is .Some || name == "manifest.json"))) {
                 result.push(snapshot_entry(path)?)
             }
         }
@@ -220,10 +222,18 @@ priv fn compile_server(app: Project, signals: std.sys.SignalWatcher) -> Reply
     provide { ToolRunner.Watched(signals) } { build_app(app)? }
 }
 
+priv fn development_command(move cmd: std.sys.Command) -> std.sys.Command {
+    let env: Vec<str> = cmd.env ?? []
+    env.push("VAMP_ASSET_SOURCE=1")
+    cmd.env = .Some(env)
+    cmd
+}
+
 priv fn supervise(app: Project, request: ServerRequest, json: bool, signals: std.sys.SignalWatcher) -> Reply
     needs { std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Diagnostic } {
     let watching = request.name == "dev"
     let cmd = server_command(app, request.options)?
+    if watching { cmd = development_command(move cmd) }
     let snapshot: Vec<Source> = if watching { source_snapshot(app)? } else { [] }
     let initial = compile_server(app, signals)?
     if !initial.body.ok {

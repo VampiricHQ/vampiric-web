@@ -2,7 +2,7 @@ namespace journal
 
 priv const JOURNAL_BUSY_MS: u64 = 500
 
-priv fn start_journal(options: BootOptions, css: str) -> u8
+priv fn start_journal(options: BootOptions, move assets: vamp_server.AssetBundle) -> u8
     needs { sql.Db, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio,
             std.tasks.Tasks, std.sys.Random, http.SseHub, vamp_web.Events, vamp_server.StreamStats }
     fails { std.sys.IoError, http.RouteConflict } {
@@ -18,13 +18,14 @@ priv fn start_journal(options: BootOptions, css: str) -> u8
         ?? return report(1, "cannot bind journal loopback port")?
     defer handle.release()
     let config = try {
-        local_config(handle.port(), options.editor, css)?
+        local_config(handle.port(), options.editor, assets.stylesheet)?
     } catch {
         std.os.Errno { .. } => {
             server.close()
             return report(1, "cannot initialize editor")?
         },
     }
+    config.assets = assets
     config.workers = true
     if limits.sse { config.events = .Some(.{}) }
     let logs = std.sync.Channel.new<vamp_web.Completion>(64)

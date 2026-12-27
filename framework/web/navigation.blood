@@ -1,0 +1,41 @@
+namespace vamp_web
+
+/// A request eligible for a same-origin fragment. The browser owns all other navigations.
+pub struct Navigation {
+    pub path: str
+    pub target: Option<str> = .None
+    pub modified: bool = false
+    pub history: bool = false
+}
+
+pub struct FrameReply {
+    pub status: u16
+    pub target: str
+    pub media: str
+    pub invalid: Option<str> = .None
+    pub stale: bool = false
+}
+
+@derive(Eq)
+pub enum NavigationDecision { Browser, Ignore, Replace(str), Correct(str, str) }
+
+pub fn Navigation.frame_hint(request: Navigation) -> Option<str> {
+    if request.modified || request.history || !request.path.starts_with("/") || request.path.starts_with("//")
+        || request.path.contains("\\") || request.path.contains("#") { return .None }
+    let _ = html.Url.parse_local(request.path) ?? return .None
+    let id = request.target ?? return .None
+    check_control_id(id) ?? return .None
+    .Some(id.clone())
+}
+
+pub fn Navigation.decide(request: Navigation, reply: FrameReply) -> NavigationDecision {
+    if reply.stale { return .Ignore }
+    let target = request.frame_hint() ?? return .Browser
+    if target != reply.target || !reply.media.eq_ignore_ascii_case(HTML_CONTENT_TYPE) { return .Browser }
+    if reply.status == 200 { return .Replace(target) }
+    if reply.status == 422 && reply.invalid is .Some(field) {
+        check_control_id(field) ?? return .Browser
+        return .Correct(target, field.clone())
+    }
+    .Browser
+}

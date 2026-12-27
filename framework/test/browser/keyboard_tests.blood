@@ -34,17 +34,47 @@ priv fn exercise_editor(session: str, port: u16, mode: str) -> str
     background.as_str() ?? fail BrowserError.Unexpected("missing background color")
 }
 
+priv fn create_and_reject_edit(session: str, port: u16)
+    needs { http.Client } fails { BrowserError, http.ClientError } {
+    let base = "http://127.0.0.1:$port"
+    let _ = webdriver("POST", "$session/url", "{\"url\":\"$base/editor/posts/new\"}")?
+    let title = element(session, "input#title")?
+    let body = element(session, "textarea#body")?
+    let _ = webdriver("POST", "$session/element/$title/value", "{\"text\":\"Snow\"}")?
+    let _ = webdriver("POST", "$session/element/$body/value", "{\"text\":\"White\"}")?
+    let save = element(session, "button[type=submit]")?
+    let _ = webdriver("POST", "$session/element/$save/click")?
+    if webdriver("GET", "$session/url")? != .Str("$base/editor/posts/1/edit") {
+        fail BrowserError.Unexpected("create must redirect to edit")
+    }
+    let edit = element(session, "form[action='/editor/posts/1'] input#title")?
+    let _ = webdriver("POST", "$session/element/$edit/clear")?
+    let _ = webdriver("POST", "$session/element/$edit/value", "{\"text\":\" \\uE007\"}")?
+    let bad = element(session, "form[action='/editor/posts/1'] input[aria-invalid=true]")?
+    if element_id(webdriver("GET", "$session/element/active")?)? != bad {
+        fail BrowserError.Unexpected("invalid edit must focus the title")
+    }
+    let preserved = element(session, "textarea#body")?
+    if webdriver("GET", "$session/element/$preserved/property/value")? != .Str("White") {
+        fail BrowserError.Unexpected("invalid edit lost the body")
+    }
+    let back = element(session, "form a[href='/posts']")?
+    let _ = webdriver("POST", "$session/element/$back/click")?
+}
+
 priv fn refresh_links(session: str, port: u16)
     needs { http.Client, std.r#test.Asserts } fails { BrowserError, http.ClientError, http.InvalidHeader } {
     let form = fetch(port, "/editor/posts/new", 200)?
     let key = token(form) ?? fail BrowserError.Unexpected("missing form token")
-    let _ = submit(port, "/editor/posts", "token=$key&title=Snow&body=White")?
-    let _ = webdriver("POST", "$session/url", "{\"url\":\"http://127.0.0.1:$port/posts\"}")?
+    create_and_reject_edit(session, port)?
     let refresh = element(session, "#posts a[href='/posts']")?
     let _ = submit(port, "/editor/posts/1/publish", "token=$key")?
     let _ = webdriver("POST", "$session/element/$refresh/click")?
     let link = element(session, "#posts a[href='/posts/1']")?
     let _ = webdriver("POST", "$session/element/$link/click")?
+    let _ = webdriver("POST", "$session/back")?
+    let _ = element(session, "#posts a[href='/posts/1']")?
+    let _ = webdriver("POST", "$session/forward")?
     let detail = element(session, "#post_1 a[href='/posts/1']")?
     let _ = submit(port, "/editor/posts/1/withdraw", "token=$key")?
     let _ = webdriver("POST", "$session/element/$detail/click")?

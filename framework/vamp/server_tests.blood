@@ -110,3 +110,23 @@ test "an app with port-only readiness remains usable without server controls" {
         verify_controls(request, vamp_web.server_ready(2345, .Some(.{})))?
     } else { assert false }
 }
+
+test "dev watches all supported asset sources and declarations, excluding fingerprint output" {
+    provide { std.sys.MemFs } {
+        let app = Project { root: "/app", workspace: "/app", member: ".", name: "demo", entry: "demo.main", pin: "0.0.24" }
+        std.sys.Fs.make_dir_all("/app/app/assets/images")?
+        std.sys.Fs.make_dir_all("/app/public/assets")?
+        let initial = source_snapshot(app)?
+        std.sys.write_text("/app/public/assets/vamp-deadbeef.css", "ignored output")?
+        assert source_snapshot(app)? == initial
+        std.sys.write_text("/app/app/assets/images/logo.png", "changed")?
+        let changed = source_snapshot(app)?
+        assert changed != initial
+        std.sys.write_text("/app/app/assets/manifest.json", "[\"vamp.css\"]")?
+        assert source_snapshot(app)? != changed
+        let cmd = std.sys.command("app")
+        cmd.env = .Some(["HOME=/home"])
+        let env = development_command(move cmd)
+        assert env.env == .Some(["HOME=/home", "VAMP_ASSET_SOURCE=1"])
+    }
+}

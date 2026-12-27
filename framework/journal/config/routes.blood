@@ -19,6 +19,7 @@ priv const PAGES_ARCHIVE: u32 = 16
 priv const POSTS_EVENTS: u32 = 17
 priv const UP: u32 = 18
 priv const READY: u32 = 19
+priv const ASSET: u32 = 20
 
 priv struct Route {
     id: u32
@@ -48,7 +49,10 @@ priv fn journal_routes(css: bool, editor: bool, events: bool = false) -> Vec<Rou
             routes.push(Route { id: named.id, method: .Get, info: named.info })
         }
     }
-    if css { routes.push(route(STYLESHEET, .Get, "/assets/vamp.css", .{ resource: "", name: "stylesheet", handler: "Journal.handle" })) }
+    if css {
+        routes.push(route(STYLESHEET, .Get, "/assets/vamp.css", .{ resource: "", name: "stylesheet", handler: "Journal.handle" }))
+        routes.push(route(ASSET, .Get, "/assets/{file}", .{ resource: "", name: "fingerprint", handler: "vamp_server.asset_response" }))
+    }
     if editor {
         routes.push(route(POSTS_NEW, .Get, "/editor/posts/new", .{ resource: "Post", name: "posts_new", handler: "editor_request" }))
         routes.push(route(POSTS_EDIT, .Get, "/editor/posts/{id}/edit", .{ resource: "Post", name: "posts_edit", handler: "posts_edit" }))
@@ -77,7 +81,7 @@ priv fn register_routes(mut router: http.RouterBuilder, routes: [Route], workers
         if row.id == POSTS_EVENTS {
             policy.route_kind = .Sse
             policy.body_plan = .Discard
-        } else if workers && row.id != STYLESHEET && row.id != UP && row.id != READY { policy.body_plan = .Worker {} }
+        } else if workers && row.id != STYLESHEET && row.id != ASSET && row.id != UP && row.id != READY { policy.body_plan = .Worker {} }
         router.add(row.method, row.info.pattern, row.id, policy)?
     }
 }
@@ -92,11 +96,12 @@ priv layer Journal(config: AppConfig): http.App needs { sql.Db, std.sys.Clock, v
         if http.unmatched_response(req) is .Some(response) { return response }
         if req.route_id == UP { return http.Response.empty(200) }
         if req.route_id == READY { return http.Response.empty(if can_read_storage() { 200 } else { 503 }) }
+        if req.route_id == ASSET { return vamp_server.asset_response(config.assets, req.param(0) ?? "") }
         if req.route_id == STYLESHEET {
             return http.Response.text(200, config.css.clone()).with_header("Content-Type", "text/css; charset=utf-8")
         }
         // Blood falls back to inline dispatch if a Worker route has no attached lane.
-        if config.workers { return record_failure(.Busy) }
+        if config.workers { return provide { vamp_web.AssetUrls.Empty } { record_failure(.Busy) } }
         provide { InlineStore } { journal_action(req, config) }
     }
 }
@@ -107,10 +112,12 @@ priv fn journal_action(req: http.Request, config: AppConfig, request_id: u64 = 0
     if state.rejected is .Some(code) {
         return vamp_server.finish_request(state, .Ok(http.Response.status(code)))
     }
-    vamp_server.finish_request(state, .Ok(dispatch_action(req, config)))
+    provide { vamp_web.AssetUrls.From(config.assets.manifest) } {
+        vamp_server.finish_request(state, .Ok(dispatch_action(req, config)))
+    }
 }
 
-priv fn dispatch_action(req: http.Request, config: AppConfig) -> http.Response needs { Store } {
+priv fn dispatch_action(req: http.Request, config: AppConfig) -> http.Response needs { Store, vamp_web.AssetUrls } {
     if req.route_id == POSTS_INDEX { return posts_index(req.header("Vamp-Frame")) }
     if req.route_id == POSTS_SHOW {
         let can_edit = config.editor is .Some(local) && (req.header("Host") ?? "") == local.host
