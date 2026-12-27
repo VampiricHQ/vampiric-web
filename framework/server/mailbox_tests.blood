@@ -1,0 +1,99 @@
+namespace vamp_server
+
+priv fn inbox_setup() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([
+        sql.Migration { version: 1, name: "queue", up: vamp_web.job_schema(false) },
+        sql.Migration { version: 2, name: "storage", up: vamp_web.storage_schema(false) },
+        sql.Migration { version: 3, name: "inbound", up: vamp_web.inbound_schema(false) },
+    ])?
+}
+
+priv fn inbox_fixture() -> vamp_web.MailFixture {
+    vamp_web.MailFixture { delivery: "msg1", sender: "alex@example.invalid", verified: true,
+        recipient: "replies@example.invalid", raw: "Hello", attachments: [sample_blob()] }
+}
+
+priv fn inbox_grant() -> vamp_web.MailPermit {
+    vamp_web.MailPermit { owner: 8, sender: "alex@example.invalid", recipient: "replies@example.invalid" }
+}
+
+priv fn mail_routes() -> Vec<vamp_web.Mailbox> {
+    [vamp_web.Mailbox { recipient: "replies@example.invalid", job: "RouteReplies" }]
+}
+
+test "receipt, private files and one routing job commit together and expire without losing deduplication" {
+    provide { sql.sqlite.Memory, std.sys.Clock.Fixed, std.sys.Random.Live, BlobStorage.Memory, vamp_web.Events.Disabled } {
+        inbox_setup()?
+        let kinds = [vamp_web.JobKind { name: "RouteReplies" }]
+        let mail = inbox_fixture()
+        let id = receive_fixture(mail_routes(), kinds, mail, .Some(inbox_grant()), 100)?
+        assert receive_fixture(mail_routes(), kinds, mail, .Some(inbox_grant()), 101)? == id
+        assert sql"SELECT COUNT(*) FROM vamp_jobs".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM vamp_attachments WHERE owner_id < 0".scalar<i64>()? == 2
+        assert sql"SELECT COUNT(*) FROM vamp_blobs".scalar<i64>()? == 2
+        let lease = claim_job("inbound", 101)? ?? fail sql.Error.NotFound
+        assert lease.record(kinds)?.record_id == id
+        sql.tx_write(|mut tx: sql.Tx| {
+            assert read_inbound(tx, id, "Other")? is .None
+            let message = read_inbound(tx, id, "RouteReplies")? ?? fail sql.Error.NotFound
+            assert message.owner == 8 && message.raw == "Hello" && message.attachments.len() == 1
+            assert message.attachments[0].filename == "notes.txt"
+            assert resolve_inbound(tx, id, .Delivered)?
+            assert !resolve_inbound(tx, id, .Rejected)?
+            assert read_inbound(tx, id, "RouteReplies")? is .None
+        })?
+        assert finish_job(lease, .Complete, 102)?
+        assert sql"SELECT state FROM vamp_inbound".scalar<str>()? == "delivered"
+        assert expire_inbound(129, 30)? == 0 && expire_inbound(130, 30)? == 1 && expire_inbound(131, 30)? == 0
+        assert sql"SELECT COUNT(*) FROM vamp_inbound WHERE sender = '' AND recipient = '' AND expired = 1".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM vamp_attachments".scalar<i64>()? == 0
+        assert sql"SELECT COUNT(*) FROM vamp_blobs WHERE state = 'deleting'".scalar<i64>()? == 2
+        assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE kind = 'PurgeBlob'".scalar<i64>()? == 2
+        assert receive_fixture(mail_routes(), kinds, mail, .Some(inbox_grant()), 132)? == id
+        assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE kind = 'RouteReplies'".scalar<i64>()? == 1
+    }
+}
+
+test "invalid fixtures leave no writes and rejecting the job registry rolls back receipt and links" {
+    provide { sql.sqlite.Memory, std.sys.Clock.Fixed, std.sys.Random.Live, BlobStorage.Memory, vamp_web.Events.Disabled } {
+        inbox_setup()?
+        let mail = inbox_fixture()
+        let grant = inbox_grant()
+        let kinds = [vamp_web.JobKind { name: "RouteReplies" }]
+        let denied: Option<i64> = try receive_fixture(mail_routes(), kinds, mail, .None, 100)
+        assert denied is .None
+        let unknown: Option<i64> = try receive_fixture([], kinds, mail, .Some(grant.clone()), 100)
+        assert unknown is .None
+        mail.sender = "forged@example.invalid"
+        let forged: Option<i64> = try receive_fixture(mail_routes(), kinds, mail, .Some(grant.clone()), 100)
+        assert forged is .None
+        mail.verified = false
+        let unverified: Option<i64> = try receive_fixture(mail_routes(), kinds, mail, .Some(grant.clone()), 100)
+        assert unverified is .None
+        assert sql"SELECT COUNT(*) FROM vamp_blobs".scalar<i64>()? == 0
+        let unknown_job: Option<i64> = try receive_fixture(mail_routes(), [], inbox_fixture(), .Some(grant.clone()), 100)
+        assert unknown_job is .None
+        assert sql"SELECT COUNT(*) FROM vamp_inbound".scalar<i64>()? == 0
+        assert sql"SELECT COUNT(*) FROM vamp_attachments".scalar<i64>()? == 0
+        assert sql"SELECT COUNT(*) FROM vamp_jobs".scalar<i64>()? == 0
+        assert reclaim_blobs(130, 30)? == 2
+    }
+}
+
+test "terminal rejection and failure survive routing retries and never publish partial application work" {
+    provide { sql.sqlite.Memory, std.sys.Clock.Fixed, std.sys.Random.Live, BlobStorage.Memory, vamp_web.Events.Disabled } {
+        inbox_setup()?
+        let mail = inbox_fixture()
+        for (delivery, outcome) in [("rejected", vamp_web.InboundOutcome.Rejected), ("failed", vamp_web.InboundOutcome.Failed)] {
+            mail.delivery = delivery.clone()
+            let id = receive_fixture(mail_routes(), [vamp_web.JobKind { name: "RouteReplies" }], mail, .Some(inbox_grant()), 101)?
+            let rolled = try sql.tx_write(|mut tx: sql.Tx| -> bool {
+                assert resolve_inbound(tx, id, .Delivered)?
+                fail sql.Error.Transaction
+            })
+            assert rolled is .Err(sql.Error.Transaction)
+            sql.tx_write(|mut tx: sql.Tx| { assert resolve_inbound(tx, id, outcome)? })?
+            assert sql"SELECT state FROM vamp_inbound WHERE id = $id".scalar<str>()? == delivery
+        }
+    }
+}
