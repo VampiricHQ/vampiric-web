@@ -28,3 +28,30 @@ blood test --engine native probes/server/main_tests.blood probes/server/parallel
 One worker and two admission slots make the queue deterministic. A held request and a queued request fill both slots. Another worker GET must receive 503 with a one-second retry delay while ping still responds. Counters classify these bodyless GETs by subtracting overflow rejections from worker heads, and count handler entry and exit separately. A fresh worker request succeeds after release.
 
 Two more runs disconnect both admitted clients. One checks that new peers receive only their own replies, using two connection slots. The other asks for shutdown while the first worker is held, then checks that the queued handler never runs and no jobs remain after the active worker returns. A disconnected client cannot reliably interrupt a running handler.
+
+## S04 · CPU parallelism
+
+From `framework/`, run the worker comparison with cached test verdicts disabled to collect new measurements.
+
+```sh
+BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output probes/server/parallel_tests.blood -k "one and two worker children"
+```
+
+The [native driver](benchmark_tests.blood) builds one release binary in a temporary directory. It starts separate loopback servers with one and two workers and four admission slots each. After four warmup requests, each of three batches uses two concurrent clients sending twelve GETs apiece. Every request checks for status 200 and the exact body `972786`. The client sends SIGTERM after the last batch and checks a clean exit. Failures trigger scoped cleanup.
+
+Each `/cpu` request performs 8,388,608 iterations of bounded integer arithmetic. The handler checks the live request ID and a five-second deadline between chunks of 65,536 iterations. It distinguishes cancellation from timeout. Blood's initial cancellation flag is a snapshot. The reactor removes the live ID when it observes closure, which can be later than the physical disconnect.
+
+The [Linux scheduler counters](https://docs.kernel.org/scheduler/sched-stats.html) give nanoseconds spent on CPU per thread. The driver sums them for the server PID under `/proc/PID/task/*/schedstat` immediately before and after the batch. If counters are missing, fail to advance or the thread set changes, CPU parallelism is unverified for that batch. The client and compiler are separate processes. Timing has no CI threshold.
+
+Raw rows list request times in nanoseconds, first client then second. Each summary uses nearest-rank p50 and p95, wall time, server CPU time, requests per second scaled by 1,000 and CPU seconds per elapsed second scaled by 1,000. This synthetic worker workload exercises the HTTP runtime. SQLite throughput and browser latency require separate measurements.
+
+### Local result on 2026-12-26
+
+The [raw observations](worker-samples.txt) cover 144 measured requests with zero failures. The table reports the median of three batch values per configuration.
+
+| Workers | Requests/s | Server CPU cores used | p50 ms | p95 ms |
+|---|---:|---:|---:|---:|
+| 1 | 43.034 | 0.998 | 46.234 | 52.134 |
+| 2 | 83.934 | 1.941 | 23.446 | 26.244 |
+
+Two workers consumed more than one CPU core across all three runs and nearly doubled throughput on this workload. Hardware was an AMD Ryzen AI 9 HX 370 with 12 physical cores and 24 logical CPUs available, Linux 7.3.6-17-omarchy, no CPU quota on the test process cgroup, Blood 0.0.24 with `--release`, and a reported pool limit of 286 workers. An initial validation shared the host with other builds. For the recorded repeat, those builds were paused and no other Blood process was present at either boundary.

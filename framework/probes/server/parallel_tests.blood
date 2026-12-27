@@ -113,3 +113,39 @@ test "disconnected running and queued clients cannot send a late reply to the ne
         }
     }
 }
+
+test "CPU work checks the answer and keeps cancellation distinct from expiry" {
+    provide { ProbeGate, std.sys.Clock.Live } {
+        let deadline = http.read_deadline(std.sys.Clock.now(), 5_000)
+        Gate.track(17)
+        Gate.track(19)
+        assert calculate(17, deadline)? == 972786
+        Gate.untrack(17)
+        assert (try calculate(17, deadline)) is .Err(.Cancelled)
+        assert (try calculate(19, 0)) is .Err(.Deadline)
+        Gate.untrack(19)
+    }
+}
+
+@timeout(ms: 300_000)
+test "one and two worker children answer the same checked CPU batches" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+              std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(LOOPBACK_CLIENT) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let binary = temp.join("server_probe")?
+        let build = std.sys.command("blood")
+        build.args = ["build", "server_probe.main", "--slot", "probe-cpu-child", "--release", "-o", binary.clone()]
+        build.timeout_ns = 200_000_000_000
+        let output = std.sys.Process.run_status(build)?
+        std.r#test.assert_eq(output.stderr, output.status, .Code(0))
+        let capacity = http.WorkerPool.max_workers()
+        assert capacity >= 2
+        std.sys.Stdio.write_out("probe_version=1 max_workers=$capacity admission=4 parallel_clients=2\n")?
+        for workers in [1u64, 2u64] {
+            measure_child(binary, workers)?
+        }
+    }
+}

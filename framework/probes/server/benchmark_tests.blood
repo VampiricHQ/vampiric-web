@@ -1,0 +1,107 @@
+namespace server_probe
+
+@derive(std.Json)
+priv struct Ready { event: str, port: u16 }
+
+priv fn ready(mut child: std.sys.IoChild) -> u16
+    needs { std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let line = std.bytes.Bytes.new()
+    while line.len() < 256 {
+        if child.read_stdout_within(mut line, 5_000_000_000)? == 0 { break }
+        if line.view_of()[line.len() - 1] == 10 { break }
+    }
+    assert line.len() > 0 && line.len() < 256
+    let event = std.json.decode_bytes<Ready>(line.view_of())?
+    assert event.event == "ready" && event.port != 0
+    event.port
+}
+
+priv struct CpuSample {
+    ids: Vec<str>,
+    ns: u64,
+}
+
+// Linux scheduler counters are per thread. Never count the load generator or compiler.
+priv fn cpu_time(pid: u32) -> Option<CpuSample> needs { std.sys.Fs } {
+    if !std.os.linux() { return .None }
+    let dir = "/proc/$pid/task"
+    let entries = std.sys.Fs.list(dir) ?? return .None
+    let ids: Vec<str> = []
+    let ns: u64 = 0
+    for entry in entries {
+        let row = std.sys.Fs.read_text("$dir/${entry.name}/schedstat") ?? return .None
+        let pair = row.split_once(" ") ?? return .None
+        let cpu = std.text.parse_u64(pair.before) ?? return .None
+        ns += cpu
+        ids.push(entry.name.clone())
+    }
+    if ids.is_empty() { return .None }
+    ids.sort()
+    .Some(.{ ids, ns })
+}
+
+priv fn cpu_delta(before: Option<CpuSample>, after: Option<CpuSample>) -> Option<u64> {
+    let first = before ?? return .None
+    let last = after ?? return .None
+    if first.ids != last.ids || last.ns <= first.ns { return .None }
+    .Some(last.ns - first.ns)
+}
+
+priv struct Batch { times: Vec<u64>, failed: u64 }
+
+priv fn client_run(port: u16, count: u64) -> Batch needs { http.Client, std.sys.Clock } {
+    let times: Vec<u64> = []
+    let failed: u64 = 0
+    for _ in 0..count {
+        let start = std.sys.Clock.now()
+        if !get(port, "/cpu", "972786", 8_000) { failed += 1 }
+        times.push(std.sys.Clock.now() - start)
+        if failed != 0 { break }
+    }
+    Batch { times, failed }
+}
+
+priv fn batch(port: u16, count: u64) -> Batch needs { http.Client, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let a = fork { client_run(port, count) }
+        let b = fork { client_run(port, count) }
+        let first = std.tasks.Task.join_ok(move a)
+        let second = std.tasks.Task.join_ok(move b)
+        for time in second.times { first.times.push(time) }
+        Batch { times: first.times, failed: first.failed + second.failed }
+    }
+}
+
+priv fn measure_child(binary: str, workers: u64)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, http.Client, std.r#test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, std.os.Errno } {
+    let cmd = std.sys.command(binary)
+    cmd.args = ["--workers", "$workers"]
+    cmd.timeout_ns = 75_000_000_000
+    let child = std.sys.spawn_io(cmd, .{
+        stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true,
+    })?
+    defer child.abort()
+    let port = ready(mut child)?
+    let warmup = batch(port, 2)
+    assert warmup.failed == 0 && warmup.times.len() == 4
+    for run in 1..4 {
+        let before = cpu_time(child.pid())
+        let start = std.sys.Clock.now()
+        let result = batch(port, 12)
+        let elapsed = std.sys.Clock.now() - start
+        let cpu = cpu_delta(before, cpu_time(child.pid()))
+        let n = result.times.len()
+        let raw = std.text.show(result.times)
+        std.sys.Stdio.write_out("raw workers=$workers run=$run ns=$raw\n")?
+        assert result.failed == 0 && n == 24 && elapsed > 0
+        result.times.sort()
+        let median = result.times[(n - 1) / 2]
+        let tail = result.times[(n * 95 + 99) / 100 - 1]
+        let rate_milli = n * 1_000_000_000_000 / elapsed
+        let usage = if cpu is .Some(ns) { "cpu_ns=$ns cores_milli=${ns * 1000 / elapsed}" } else { "cpu_ns=unverified cores_milli=unverified" }
+        std.sys.Stdio.write_out("result workers=$workers run=$run requests=$n failed=${result.failed} elapsed_ns=$elapsed $usage rps_milli=$rate_milli p50_ns=$median p95_ns=$tail\n")?
+    }
+    std.sys.Process.kill(child.pid().to_u64(), std.os.SIGTERM)?
+    assert child.wait_within(6_000_000_000)? == .Some(.Code(0))
+}

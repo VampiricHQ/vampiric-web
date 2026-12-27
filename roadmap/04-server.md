@@ -55,6 +55,8 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 
 ## S04 Measure parallelism and exercise overload
 
+- [x] Verified [parallel CPU work on loopback](../framework/probes/server/README.md#local-result-on-2026-12-26). One and two workers served 43.034 and 83.934 requests per second with 144 correct responses. Database throughput is separate.
+
 **Requires** S03
 
 **Files** `framework/probes/server/main.blood`, `framework/probes/server/main_tests.blood`, `framework/probes/server/parallel_tests.blood`, `framework/web/http_worker.blood`

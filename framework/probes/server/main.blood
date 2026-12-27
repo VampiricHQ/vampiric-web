@@ -3,12 +3,14 @@ namespace server_probe
 priv const PING: u32 = 1
 priv const HOLD: u32 = 2
 priv const WORK: u32 = 3
+priv const CPU: u32 = 4
 
 priv layer Routes: http.Exchange needs { Gate } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Get, "/ping", PING, .Discard)?
         b.add_with_plan(.Get, "/hold", HOLD, .Worker {})?
         b.add_with_plan(.Get, "/work", WORK, .Worker {})?
+        b.add_with_plan(.Get, "/cpu", CPU, .Worker { max_bytes: .Some(0) })?
     }
 
     fn handle(meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -18,10 +20,12 @@ priv layer Routes: http.Exchange needs { Gate } {
 
     fn check_head(meta: http.RequestMeta, _req: http.Request) -> http.ExchangeHeadVerdict {
         if meta.body_plan is .Worker { Gate.requested() }
+        if meta.route_id == CPU { Gate.track(meta.request_id) }
         .Proceed
     }
 
     fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) {
+        if meta.route_id == CPU { Gate.untrack(meta.request_id) }
         if meta.body_plan is .Worker && reason == .Overflow { Gate.rejected() }
     }
 }
@@ -43,6 +47,9 @@ priv shareable service Gate {
     fn start();
     fn finish();
     fn counts() -> Counts;
+    fn track(id: u64);
+    fn untrack(id: u64);
+    fn live(id: u64) -> bool;
 }
 
 priv layer ProbeGate: Gate {
@@ -52,6 +59,11 @@ priv layer ProbeGate: Gate {
     let rejected_count: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     let active: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
     let finished: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let jobs: std.sync.Mutex<Vec<u64>> = std.sync.Mutex.new<Vec<u64>>([])
+
+    fn track(id: u64) { jobs.with(|mut ids: Vec<u64>| { ids.push(id) }) }
+    fn untrack(id: u64) { jobs.with(|mut ids: Vec<u64>| { ids.retain(|item| item != id) }) }
+    fn live(id: u64) -> bool { jobs.with(|mut ids: Vec<u64>| ids.contains(id)) }
 
     fn hold() -> bool {
         entered.notify_all()
@@ -77,10 +89,32 @@ priv layer ProbeGate: Gate {
     }
 }
 
-priv layer Workers: http.WorkerHandler needs { Gate } {
+@derive(Copy)
+priv enum Stopped { Cancelled, Deadline }
+
+// Repeated bounded integer arithmetic. Poll the live request set between chunks.
+priv fn calculate(id: u64, deadline: u64) -> u64 needs { Gate, std.sys.Clock } fails { Stopped } {
+    let value: u64 = 3
+    for _ in 0..128 {
+        if !Gate.live(id) { fail .Cancelled }
+        if std.sys.Clock.now() >= deadline { fail .Deadline }
+        for _ in 0..65_536 { value = (value * 17 + 41) % 1_000_003 }
+    }
+    value
+}
+
+priv layer Workers: http.WorkerHandler needs { Gate, std.sys.Clock } {
     fn handle(meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         Gate.start()
         defer Gate.finish()
+        if meta.route_id == CPU {
+            if meta.cancelled { return .Reply(http.Response.status(499)) }
+            match (try calculate(meta.request_id, http.read_deadline(meta.start_ns, 5_000))) {
+                .Ok(value) => return .Reply(http.Response.text(200, "$value")),
+                .Err(.Cancelled) => return .Reply(http.Response.status(499)),
+                .Err(.Deadline) => return .Reply(http.Response.status(504)),
+            }
+        }
         if meta.route_id == HOLD {
             if !Gate.hold() { return .Reply(http.Response.text(504, "gate timeout")) }
             return .Reply(http.Response.text(200, "released"))
@@ -156,7 +190,25 @@ fn probe() -> Observation
     }
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, ServerFailed, http.WorkerLimitExceeded } {
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, ServerFailed, http.WorkerLimitExceeded, http.RouteConflict } {
+    let args = std.os.args()
+    if !args.is_empty() {
+        if args.len() != 2 || args[0] != "--workers" || (args[1] != "1" && args[1] != "2") {
+            fail ServerFailed {}
+        }
+        let workers: u64 = if args[1] == "1" { 1 } else { 2 }
+        provide { Loopback } {
+            let signals = std.sys.Signals.open([.Int, .Term])?
+            defer { let _ = try signals.close() }
+            let pool = http.WorkerPool.new(.{ workers, offload: .{ max_in_flight: 4 } })?
+            defer pool.release()
+            let (server, handle) = vamp_server.bind(.{ drain_ms: 500 })?
+            defer handle.release()
+            vamp_server.serve_workers(move server, signals, pool)?
+            if pool.in_flight() != 0 || Gate.counts().active != 0 { fail ServerFailed {} }
+        }
+        return
+    }
     let observed = provide { Loopback, http.ClientFetch(LOOPBACK_CLIENT) } { probe()? }
     std.sys.Stdio.write_out("entered=${observed.entered} ping=${observed.ping} second_worker=${observed.second_worker} released=${observed.released}\n")?
     if !(observed.entered && observed.ping && observed.second_worker && observed.released) {
