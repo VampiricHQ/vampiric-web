@@ -136,6 +136,22 @@ From the journal app, run `vamp db status --json` for the ordered migration list
 
 The default database is `tmp/development.sqlite3`. Use `--environment test` for `tmp/test.sqlite3`. Each environment reserves its default file. `--database PATH` accepts a custom file relative to the app root or an absolute path. Use separate custom files for each environment. Writes announce the target on stderr before launching the app. If another prepare holds the database lock, retry when it finishes.
 
+## Validate fixtures in a generated app
+
+Run these commands from a fresh generated app. Each resource registers a typed builder and a dependency list under `test/fixtures/`.
+
+```sh
+vamp generate resource Post title:str
+vamp generate resource Comment post:references body:str
+vamp db fixtures load --json
+```
+
+Expect `data.labels` to contain `post` then `comment` and `data.count` to be 2. Running the last command again produces the same result. The comment uses the inserted post's ID. Edit sample inputs in `posts_tests.blood` and `comments_tests.blood`. Keep fixture payloads fictional. Leave the generator markers in `registry_tests.blood` intact.
+
+The command validates labels and dependencies before opening a new disposable SQLite database under `tmp/`. It applies migrations, then inserts every fixture in one transaction using the app's validations. Fixture effects record events without delivering anything. A failed child rolls back the parent. Follow the reported source path to repair a missing dependency, cycle or invalid input. The output omits fixture contents and process logs.
+
+The command removes its database on exit. It takes no database or environment overrides. It leaves both development and ordinary test data alone. Use `vamp db seed` for persistent sample rows in a prepared database.
+
 ## Verify and reproduce a SQLite schema
 
 From a migrated app, run `vamp db verify --json` and `vamp db schema dump`.

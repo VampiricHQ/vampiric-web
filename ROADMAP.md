@@ -98,6 +98,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] D07 · Opt-in protected fields, explicit access and verified resumable backfills.
 - [x] P03 · Local plugins expose a typed command and a reversible namespaced report generator.
 - [x] D08 · Plan and apply a new forward migration to reverse an index change.
+- [x] D09 · Generated fixture registries load into an isolated store and roll back invalid dependencies.
 - [x] S12 · Generated Post streams notify two Blood subscribers and reconcile a missed withdrawal.
 - [x] A01 · Experimental session and form protection in a test-only loopback fixture.
 - [x] A02 · Generated session routes, provider-backed sign-in and per-operation authorization with a disabled live adapter.
