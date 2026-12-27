@@ -47,7 +47,7 @@ Use `blood run -- --record PATH` for one object or `blood run -- --records PATH`
 
 Each attempt contains incremental counts. Set checks irrelevant to the task to true. Use `usage: null` when unavailable. The denominator is the number of accepted runs. The numerator sums input and output from **all** attempts, adding cached input only when the provider excludes it from input. Unknown usage, invalid runs or zero accepted solutions suppress the ratio. Discovery bytes stay separate from tokens. A run ends on acceptance, timeout, exhaustion or invalidation. Group order follows first appearance. Preserve the reported traces and per-run categories when reviewing differences and spread.
 
-For measured command latency and response size see the [Blood search experiment](../../benchmarks/search/README.md). A fast search alone says nothing about whether an agent fixed the bug.
+For measured command latency and response size see the [Blood search experiment](https://github.com/maplepreneur/vampiric.dev/blob/main/benchmarks/search/README.md). A fast search alone says nothing about whether an agent fixed the bug.
 
 ## Measure optional instructions and documentation
 

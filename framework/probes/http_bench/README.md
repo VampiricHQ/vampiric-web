@@ -1,6 +1,6 @@
 # HTTP benchmark probe
 
-Minimal Vampiric app used by the [HTTP framework benchmark](../../../benchmarks/http/README.md).
+Minimal Vampiric app used by the [HTTP framework benchmark](https://github.com/maplepreneur/vampiric.dev/blob/main/benchmarks/http/README.md).
 Both modes use the same route IDs and response functions.
 
 - Default of six [parallel listeners](../../server/README.md#parallel-listeners-for-short-requests) with 256 connections each
@@ -11,15 +11,16 @@ Both modes use the same route IDs and response functions.
 Build from `framework/`:
 
 ```sh
-blood build --release http_bench.main -o ../benchmarks/http/apps/vampiric_bench/vampiric_bench
+mkdir -p tmp
+blood build --release http_bench.main -o tmp/http_bench
 ```
 
 Run either command from the framework workspace. Stop one with SIGTERM or
 Ctrl-C before starting the next.
 
 ```sh
-../benchmarks/http/apps/vampiric_bench/vampiric_bench --port 4101 --reactors 6
-../benchmarks/http/apps/vampiric_bench/vampiric_bench --port 4101 --workers 8 --max-in-flight 256
+tmp/http_bench --port 4101 --reactors 6
+tmp/http_bench --port 4101 --workers 8 --max-in-flight 256
 ```
 
 The first keeps routing and rendering on the listener tasks. Set

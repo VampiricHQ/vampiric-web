@@ -209,7 +209,7 @@ packaging and device checks.
 
 The [browser samples](../BENCHMARKS.md#browser-page-observations) cover
 one cold and warm visit per app. The separate [HTTP
-verification](../benchmarks/http/README.md#verify-saved-results) checked
+verification](https://github.com/maplepreneur/vampiric.dev/blob/main/benchmarks/http/README.md#verify-saved-results) checked
 210 timed samples and 154,145,744 successful responses with zero errors.
 The 49 CLI and browser checks above overlap the final framework run.
 
@@ -313,7 +313,7 @@ At [the merge of PR 196](https://github.com/maplepreneur/vampiric-web/pull/196),
 | --- | --- | --- |
 | Concurrent HTTP | The native worker pool keeps a second lane available, limits admission and drains on shutdown. | [Run the held-worker and multicore probes](../framework/probes/server/README.md). |
 | Live updates | S12 brings publish, withdrawal and missed-event recovery to a generated app with two Blood clients. | [Generated stream test](../framework/test/generated_stream_tests.blood). Automatic updates in ordinary browser tabs still depend on H03. |
-| Agent workflow | Compact guidance, focused test selection, offline docs and a paired exercise are available. Scoring now counts retries in both groups. | [Replay instructions](../bench/agents/README.md) and [Blood search measurements](../benchmarks/search/README.md). The replay is synthetic. No JetBrains session was used. |
+| Agent workflow | Compact guidance, focused test selection, offline docs and a paired exercise are available. Scoring now counts retries in both groups. | [Replay instructions](../bench/agents/README.md) and [Blood search measurements](https://github.com/maplepreneur/vampiric.dev/blob/main/benchmarks/search/README.md). The replay is synthetic. No JetBrains session was used. |
 | Background jobs | [B01](https://github.com/maplepreneur/vampiric-web/pull/194) verifies two typed jobs sharing a queue migration. | [Fresh app checks](../framework/test/jobs_smoke_tests.blood). B02 owns claims, retries and worker shutdown. |
 | Authentication | [A02 policy types](https://github.com/maplepreneur/vampiric-web/pull/191) are available. | [Policy tests](../framework/web/policy_tests.blood). Verify generation and all entry points before counting A02. |
 | Fixtures | [Graph loading](https://github.com/maplepreneur/vampiric-web/pull/195) and typed scaffold registration landed. | Finish [D09](05-data.md#d09-load-isolated-test-fixtures) with a generated app and check isolation. |

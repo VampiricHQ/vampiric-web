@@ -1,4 +1,4 @@
-![Vampiric Web. The agentic-first web framework. An open-source experiment in Blood.](brand/previews/project.png)
+![Vampiric Web. The agentic-first web framework. An open-source experiment in Blood.](https://raw.githubusercontent.com/maplepreneur/vampiric.dev/main/brand/previews/project.png)
 
 # Vampiric Web
 
@@ -6,9 +6,9 @@
 
 We’re building Vampiric in [Blood](https://blood-lang.org/) to be great for coding agents, fast for clients and easy for builders to maintain.
 
-[Website](https://vampiric-web.voxel-north-technologies-inc.workers.dev/) · [Documentation](https://vampiric-web.voxel-north-technologies-inc.workers.dev/docs/) · [Try Night Journal](https://vampiric-web.voxel-north-technologies-inc.workers.dev/demo/) · [Website source](site/)
+[Website](https://vampiric-web.voxel-north-technologies-inc.workers.dev/) · [Documentation](https://vampiric-web.voxel-north-technologies-inc.workers.dev/docs/) · [Try Night Journal](https://vampiric-web.voxel-north-technologies-inc.workers.dev/demo/) · [Website source](https://github.com/maplepreneur/vampiric.dev/tree/main/site)
 
-**Status · Open-source design experiment.** The [Blood example](examples/visibility/) and [interactive mockup](demo/) work today. The [development workspace](framework/) includes the `vamp` CLI, a tested SQLite model and a loopback server probe. The full journal server and generator are in development. Blood itself is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.24). Use fictional data locally.
+**Status · Open-source design experiment.** The [Blood example](examples/visibility/) and [interactive mockup](https://github.com/maplepreneur/vampiric.dev/tree/main/demo) work today. The [development workspace](framework/) includes the `vamp` CLI, a tested SQLite model and a loopback server probe. The full journal server and generator are in development. Blood itself is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.24). Use fictional data locally.
 
 ## Build the framework
 
@@ -52,7 +52,7 @@ Both pages should use one rule. A draft has the same reader response as a missin
 
 ### Try it without a compiler
 
-Open [demo/index.html](demo/index.html) from a local copy in any browser. Publish the post. Return it to drafts. Turn off the shared rule and run the checks. The test catches the one URL that still shows a draft. Expand the proposed scaffold command to see what files it would write.
+Open [the online demo](https://vampiric-web.voxel-north-technologies-inc.workers.dev/demo/) in any browser. Publish the post. Return it to drafts. Turn off the shared rule and run the checks. The test catches the one URL that still shows a draft. Expand the proposed scaffold command to see what files it would write.
 
 ### Run it in Blood
 
@@ -75,9 +75,9 @@ Draft   /posts []   /posts/42 404
 
 ## Benchmarks and AI efficiency
 
-[![Under construction. Vampiric loading.](brand/previews/benchmarks.svg)](https://vampiric-web.voxel-north-technologies-inc.workers.dev/benchmarks/)
+[![Benchmarks. Measured HTTP baselines.](https://raw.githubusercontent.com/maplepreneur/vampiric.dev/main/brand/previews/benchmarks.svg)](https://vampiric-web.voxel-north-technologies-inc.workers.dev/benchmarks/)
 
-The framework comparison and model leaderboard are **coming soon**. We’ll evaluate application performance separately from model accuracy, token use and time to a working change. The [benchmark plan](BENCHMARKS.md) includes an experiment with a coding skill and a documentation MCP server.
+Local HTTP and browser measurements are recorded in [BENCHMARKS.md](BENCHMARKS.md), evaluated separately from model accuracy, token use and time to a working change. The matched model leaderboard stays empty until reproducible matched model runs exist; T03 and T04 verify the scoring and replay harness offline with synthetic transcripts.
 
 ## What the framework would do
 
@@ -87,6 +87,6 @@ We’ll borrow the [Rails scaffold workflow](https://guides.rubyonrails.org/comm
 2. **Test the actual responses.** Check both URLs across all three states. A hidden post must leave no text in the response body. Break the detail lookup and make the failure easy to understand.
 3. **Build a second resource.** Add pages with a different visibility rule. Extract only the repeated pieces into a scaffold. Keep the publishing rule editable in the app.
 
-[Read the proposed workflow](DESIGN.md) · [Contribute an experiment](CONTRIBUTING.md) · [Brand guide](brand/README.md) · [Printable reference](brand/guide.pdf) · [Omarchy theme](https://github.com/maplepreneur/omarchy-vampiric-theme) · [Read the Blood primer](https://publish.obsidian.md/maplepreneur/blog/what-can-blood-replace-today)
+[Read the proposed workflow](DESIGN.md) · [Contribute an experiment](CONTRIBUTING.md) · [Brand guide](https://github.com/maplepreneur/vampiric.dev/blob/main/brand/README.md) · [Printable reference](https://github.com/maplepreneur/vampiric.dev/blob/main/brand/guide.pdf) · [Omarchy theme](https://github.com/maplepreneur/omarchy-vampiric-theme) · [Read the Blood primer](https://publish.obsidian.md/maplepreneur/blog/what-can-blood-replace-today)
 
 An independent [Maplepreneur](https://github.com/maplepreneur) project at Voxel North. Released under the [MIT License](LICENSE).

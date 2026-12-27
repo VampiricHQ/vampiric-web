@@ -14,4 +14,4 @@ Work from `framework/` for compiler queries. Ask one focused question first.
 - Locate a definition with `bgrep -j1 -nF 'fn visible_posts(' journal/app`. Drop the `fn ` prefix when you actually need every occurrence. Limit the path before expanding scope.
 - Check semantics with `blood show journal.visible_posts --sig` or `blood show journal.visible_posts --callers`. Use `blood map 'journal.*' --sig` for unfamiliar modules.
 - Filter a machine response with `bjq`. Prefer a precise file, symbol and focused test over pasting entire listings or logs.
-- If these standalone tools are absent, use `blood map` and `blood show`. See the [lookup experiment](benchmarks/search/README.md) for setup and comparisons. Reserve GNU grep for the controlled comparison.
+- If these standalone tools are absent, use `blood map` and `blood show`. See the [lookup experiment](https://github.com/maplepreneur/vampiric.dev/blob/main/benchmarks/search/README.md) for setup and comparisons. Reserve GNU grep for the controlled comparison.
