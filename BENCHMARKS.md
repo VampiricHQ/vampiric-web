@@ -98,6 +98,23 @@ successful requests over one and two workers. The guide reports the
 variation across batches and the limits of that comparison. HTTP response
 bytes and post text arrival are separate from browser paint and agent costs.
 
+#### Reading a published post while a writer waits
+
+With two HTTP workers and an external SQLite write lock, the median read
+fell from **401.868 ms to 1.403 ms**. The reader returned the same 1,061-byte
+detail before the blocked edit finished in all three trials. One worker
+still serialized the requests (400.875 ms before, 401.333 ms after). Every
+blocked edit returned the expected retryable 503 and left the draft unchanged.
+
+The [held-writer experiment](bench/http/README.md#sqlite-read-isolation-on-2026-12-27)
+starts each GET 100 ms after launching the POST. It uses the editor-enabled
+detail path, which bypasses the fragment cache. Cache operations can still
+wait for a write. Each build passed 576 ordinary requests and the SSE checks.
+The regular batches varied in both directions on this busy host and the
+two-worker process used more memory with the additional readers.
+See the [baseline](bench/http/held-writer-before.txt) and
+[reader results](bench/http/held-writer-after.txt) for all measurements.
+
 ## AI efficiency and accuracy
 
 The [evaluation and showcase plan](roadmap/10-proof.md) specifies the fixtures, failure cases, scoring checks and a public walkthrough. Compare ordinary repository search with [focused app context](roadmap/09-agents.md) on the same task and starter. Publish a trace only after review. Keep illustrative transcripts separate from recorded results.

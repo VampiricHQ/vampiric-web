@@ -43,3 +43,17 @@ test "the mixed batch has eight requests per operation and excludes idle SSE han
     }
     assert html == 8 && detail == 8 && writes == 8
 }
+
+test "a held writer comparison requires the actual retry and the complete public response" {
+    let retry = Page { status: 503, retry_after: "1", body: "Service Unavailable\n" }
+    let detail = Page { status: 200, body: "First snow By morning &lt;dawn&gt;" }
+    assert accepted_overlap(retry, detail, detail.body)
+    let wrong = retry.clone()
+    wrong.retry_after = ""
+    assert !accepted_overlap(wrong, detail, detail.body)
+    wrong = retry.clone()
+    wrong.status = 303
+    assert !accepted_overlap(wrong, detail, detail.body)
+    assert !accepted_overlap(retry, detail, "Different content")
+    assert !accepted_overlap(retry, .{ status: 503 }, detail.body)
+}
