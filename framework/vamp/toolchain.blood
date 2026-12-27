@@ -34,9 +34,10 @@ priv fn tool_command(cwd: str, program: str, move args: Vec<str>) -> std.sys.Com
     cmd.cwd = cwd.clone()
     cmd.args = args
     cmd.timeout_ns = 120_000_000_000
-    // A cold native link can outlast an ordinary application command on shared hosts.
-    if program == "blood" && cmd.args.len() >= 2 && cmd.args[0] == "--json" && cmd.args[1] == "build" {
-        cmd.timeout_ns = 240_000_000_000
+    // Cold test binaries need the same bounded link budget as a release.
+    if program == "blood" && cmd.args.len() >= 2 && cmd.args[0] == "--json" &&
+        (cmd.args[1] == "build" || (cmd.args[1] == "test" && !cmd.args.contains("--list"))) {
+        cmd.timeout_ns = 600_000_000_000
     }
     let env: Vec<str> = ["BLOOD_TOOLCHAIN_AUTO=0"]
     if program == "blood" && std.sys.Env.var("BLOOD_JOBS") is .Some(value) {

@@ -127,6 +127,20 @@ test "cold compiler builds get a bounded allowance independent of app commands" 
         let build = tool_command("/app", "blood", ["--json", "build", "app.main"])
         let status = tool_command("/app", "/app/tmp/bin/app", ["metadata"])
         assert build.timeout_ns > status.timeout_ns
-        assert status.timeout_ns > 0 && build.timeout_ns < 300_000_000_000
+        assert status.timeout_ns > 0 && build.timeout_ns < 660_000_000_000
+    }
+}
+
+test "cold native test and build commands have a bounded compile budget without extending app commands" {
+    provide { std.sys.Env.Test } {
+        for verb in ["test", "build"] {
+            let cmd = tool_command("/app", "blood", ["--json", verb.clone()])
+            assert cmd.timeout_ns == 600_000_000_000
+        }
+        let status = tool_command("/app", "tmp/bin/app", ["--json", "test"])
+        let listing = tool_command("/app", "blood", ["--json", "test", "--list"])
+        let check = tool_command("/app", "blood", ["--json", "check"])
+        assert status.timeout_ns == 120_000_000_000
+        assert listing.timeout_ns == status.timeout_ns && check.timeout_ns == status.timeout_ns
     }
 }
