@@ -1,0 +1,77 @@
+namespace vamp_web
+
+test "one socket has independent subscriptions and only fresh successful reads make data ready" {
+    let client = ChannelClient {}
+    assert (try client.subscribe(1, "Posts")) is .Err(.Offline)
+    assert client.connect("session one", 0)?.is_empty()
+    let first = client.generation()
+    assert client.subscribe(1, "Posts")?.action == .Subscribe
+    assert client.subscribe(2, "Pages")?.id == 2
+    assert (try client.subscribe(1, "Pages")) is .Err(.Conflict)
+    assert (try client.subscribe(1, "Posts")) is .Err(.Conflict)
+    assert !client.ready(1) && !client.ready(2) && !client.fetched(1, first)
+    assert client.refresh(1)?.action == .Refresh && client.fetched(1, first)
+    assert client.ready(1) && !client.ready(2)
+    let _ = client.refresh(2)?
+    assert client.disconnect(100)
+    assert !client.ready(1) && !client.fetched(2, first)
+    assert (try client.refresh(1)) is .Err(.Offline)
+    assert client.retry_at() == .Some(600)
+    assert (try client.connect("session one", 599)) is .Err(.Backoff)
+    let restored = client.connect("session one", 600)?
+    assert restored.len() == 2 && restored[0].id == 1 && restored[1].id == 2
+    for command in restored { assert command.action == .Subscribe }
+    assert !client.ready(1) && !client.ready(2)
+    let _ = client.refresh(1)?
+    assert !client.fetched(1, first) && client.fetched(1, client.generation())
+    assert client.unsubscribe(2)?.action == .Unsubscribe
+    assert (try client.refresh(2)) is .Err(.Unknown)
+    assert client.disconnect(1_000)
+    let remaining = client.connect("session one", 1_500)?
+    assert remaining.len() == 1 && remaining[0].id == 1
+    assert client.connect("session two", 1_501)?.is_empty()
+    assert client.count() == 0 && !client.ready(1)
+    assert (try client.refresh(1)) is .Err(.Unknown)
+    assert (try client.connect("", 1_502)) is .Err(.Invalid)
+}
+
+test "only bounded subscriptions and bounded reconnect attempts survive a disconnect" {
+    let client = ChannelClient {}
+    let _ = client.connect("one", 0)?
+    assert (try client.subscribe(0, "Posts")) is .Err(.Invalid)
+    for i in 1u64..CHANNEL_MAX_SUBSCRIPTIONS + 1 { let _ = client.subscribe(i, "Rows$i")? }
+    assert (try client.subscribe(111, "Extra")) is .Err(.Limit)
+    let now = 0u64
+    for delay in [500u64, 1_000u64, 2_000u64, 4_000u64, 8_000u64] {
+        assert client.disconnect(now)
+        now += delay
+        assert client.retry_at() == .Some(now)
+        assert client.connect("one", now)?.len() == CHANNEL_MAX_SUBSCRIPTIONS
+    }
+    assert !client.disconnect(now) && client.retry_at() is .None
+    assert (try client.connect("one", now + 100_000)) is .Err(.Limit)
+    assert client.connect("two", now)?.is_empty()
+    assert client.disconnect(std.u64.MAX - 5)
+    assert client.retry_at() == .Some(std.u64.MAX)
+}
+
+test "a removed ID cannot adopt delayed callbacks or mutate another subscription" {
+    let client = ChannelClient.new()
+    let _ = client.connect("one", 0)?
+    let first = client.generation()
+    let _ = client.subscribe(4, "Posts")?
+    let _ = client.subscribe(5, "Pages")?
+    assert client.matches(4, "Posts") && !client.matches(4, "Pages")
+    let _ = client.refresh(4)?
+    let _ = client.unsubscribe(4)?
+    assert !client.matches(4, "Posts") && client.matches(5, "Pages")
+    assert (try client.subscribe(4, "Posts")) is .Err(.Conflict)
+    let _ = client.subscribe(6, "Posts")?
+    let _ = client.refresh(6)?
+    assert !client.fetched(4, first) && !client.ready(6)
+    assert client.fetched(6, first) && client.ready(6)
+    assert client.connect("different", 100)?.is_empty()
+    let _ = client.subscribe(4, "Posts")?
+    let _ = client.refresh(4)?
+    assert !client.fetched(4, first) && client.fetched(4, client.generation())
+}

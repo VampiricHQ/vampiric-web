@@ -1,0 +1,145 @@
+namespace vamp_web
+
+pub const CHANNEL_MAX_SUBSCRIPTIONS: u64 = 8
+
+@derive(Copy, Eq)
+pub enum ChannelAction { Subscribe, Unsubscribe, Refresh }
+
+@derive(Copy, Eq, Show)
+pub enum ChannelIssue { Disabled, Denied, Unknown, Conflict, Limit, Invalid, Offline, Backoff }
+
+/// The application owns this registry. Clients can name a route but cannot supply a path or owner.
+@derive(Eq)
+pub struct ChannelRoute { pub name: str, pub path: str }
+
+@derive(Eq)
+pub struct ChannelRequest { pub id: u64, pub channel: str, pub action: ChannelAction }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ChannelWire { id: u64, channel: str, action: str }
+
+@derive(std.Json)
+priv struct ChannelEvent {
+    id: u64
+    channel: str
+    event: str
+    @std.Json(omit_empty) path: str = ""
+}
+
+priv fn channel_key(id: u64, name: str) -> bool {
+    id > 0 && job_name(name) && std.text.is_ascii_alpha(name.byte(0))
+}
+
+pub fn ChannelRequest.encode(request: ChannelRequest) -> str fails { ChannelIssue } {
+    if !channel_key(request.id, request.channel) { fail .Invalid }
+    let action = match request.action {
+        .Subscribe => "subscribe",
+        .Unsubscribe => "unsubscribe",
+        .Refresh => "refresh",
+    }
+    std.json.encode(ChannelWire { id: request.id, channel: request.channel.clone(), action })
+}
+
+pub fn channel_request(payload: [u8]) -> ChannelRequest fails { ChannelIssue } {
+    if payload.len() > CHANNEL_MAX_BYTES { fail .Limit }
+    let _ = api_object("application/json", payload, ["id", "channel", "action"]) ?? fail ChannelIssue.Invalid
+    let wire = std.json.decode_bytes<ChannelWire>(payload) ?? fail ChannelIssue.Invalid
+    if !channel_key(wire.id, wire.channel) { fail .Invalid }
+    let action: ChannelAction = match wire.action {
+        "subscribe" => .Subscribe,
+        "unsubscribe" => .Unsubscribe,
+        "refresh" => .Refresh,
+        _ => fail ChannelIssue.Unknown,
+    }
+    ChannelRequest { id: wire.id, channel: wire.channel, action }
+}
+
+/// A channel-specific grant is required in addition to the session's application policy.
+pub shareable service ChannelPolicy default ChannelPolicy.Deny {
+    fn allows(channel: str, owner: u64, op: Access) -> bool
+}
+
+pub layer ChannelPolicy.Deny: ChannelPolicy {
+    fn allows(_channel: str, _owner: u64, _op: Access) -> bool { false }
+}
+
+priv struct ChannelBinding { id: u64, route: ChannelRoute }
+
+/// Allocate a fresh mux for each authenticated socket. Never transfer it between sessions.
+pub struct ChannelMux {
+    priv handle: str = ""
+    priv bindings: Vec<ChannelBinding> = []
+}
+
+pub fn ChannelMux.new() -> ChannelMux { ChannelMux {} }
+pub fn ChannelMux.count(mux: ChannelMux) -> u64 { mux.bindings.len() }
+
+priv fn channel_granted(session: ChannelSession, name: str, op: Access) -> bool
+    needs { Sessions, Identities, AccessPolicy, ChannelPolicy } {
+    permitted(session.handle, session.owner, op) && ChannelPolicy.allows(name, session.owner, op)
+}
+
+pub fn ChannelMux.active(mux: ChannelMux, session: ChannelSession) -> bool
+    needs { Sessions, Identities, AccessPolicy, ChannelPolicy } {
+    if !session.active() || (!mux.handle.is_empty() && session.handle != mux.handle) { return false }
+    for binding in mux.bindings {
+        if !channel_granted(session, binding.route.name, .Subscribe) ||
+           !channel_granted(session, binding.route.name, .Deliver) { return false }
+    }
+    true
+}
+
+priv fn channel_route(routes: [ChannelRoute], name: str) -> ChannelRoute fails { ChannelIssue } {
+    let found: Option<ChannelRoute> = .None
+    for route in routes {
+        if route.name != name { continue }
+        if found is .Some { fail .Conflict }
+        if route.path.len() > 256 || !route.path.starts_with("/") { fail .Invalid }
+        let tail = route.path.strip_prefix("/") ?? fail ChannelIssue.Invalid
+        for part in tail.split("/") {
+            if !job_name(part) { fail .Invalid }
+        }
+        found = .Some(route.clone())
+    }
+    found ?? fail ChannelIssue.Unknown
+}
+
+/// An error never produces application bytes. The transport closes on denial or protocol error.
+pub fn ChannelMux.receive(mut mux: ChannelMux, session: ChannelSession, routes: [ChannelRoute],
+    request: ChannelRequest, experimental: bool) -> str
+    needs { Sessions, Identities, AccessPolicy, ChannelPolicy } fails { ChannelIssue } {
+    if !experimental { fail .Disabled }
+    if !channel_key(request.id, request.channel) { fail .Invalid }
+    if !mux.active(session) { fail .Denied }
+    let route = channel_route(routes, request.channel)?
+    let index: Option<u64> = .None
+    for i in 0..mux.bindings.len() {
+        let item = mux.bindings[i]
+        if item.id == request.id {
+            if item.route != route { fail .Conflict }
+            index = .Some(i)
+        } else if item.route.name == request.channel { fail .Conflict }
+    }
+    if request.action != .Subscribe && index is .None { fail .Unknown }
+    if request.action == .Subscribe && index is .None && mux.count() >= CHANNEL_MAX_SUBSCRIPTIONS { fail .Limit }
+    let op: Access = if request.action == .Subscribe { .Subscribe } else { .Command }
+    if !channel_granted(session, route.name, op) || !channel_granted(session, route.name, .Deliver) { fail .Denied }
+    let event = match request.action {
+        .Subscribe => {
+            if index is .None {
+                mux.handle = session.handle.clone()
+                mux.bindings.push(ChannelBinding { id: request.id, route: route.clone() })
+            }
+            "subscribed"
+        },
+        .Refresh => "refresh",
+        .Unsubscribe => {
+            let at = index ?? fail ChannelIssue.Unknown
+            let _ = mux.bindings.swap_remove(at) ?? fail ChannelIssue.Unknown
+            "unsubscribed"
+        },
+    }
+    let path = if request.action == .Refresh { route.path.clone() } else { "" }
+    std.json.encode(ChannelEvent { id: request.id, channel: route.name, event, path })
+}

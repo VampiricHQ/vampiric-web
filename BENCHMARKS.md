@@ -37,6 +37,11 @@ including 50,699,868 handled by Vampiric. The runner checked the content type,
 exact 27-byte JSON and 128-byte HTML responses and missing-route behavior
 before timing each server. The raw byte totals agree with the request counts.
 
+From [the harness](benchmarks/http/harness), run `blood run -- --verify` and
+`blood run -- --dispatch --verify` to check both saved comparisons without
+starting servers. The [read-only checks](benchmarks/http/README.md#verify-saved-results)
+cover 210 samples and 154,145,744 successful responses in total.
+
 The [parallel server](framework/server/README.md#parallel-listeners-for-short-requests)
 uses six Blood tasks to accept and handle connections on one port. Short
 requests avoid a round trip through a worker queue. This run used the

@@ -44,8 +44,32 @@ priv fn posts_frame(fd: std.os.Fd, frame: http.WsFrame, mut session: vamp_web.Ch
     channel_send(fd, 1, message)
 }
 
-priv fn run_channel(queue: std.sync.Channel<ChannelJob>, move job: ChannelJob)
-    needs { std.sys.Net, std.sys.Clock, ChannelStats, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy } {
+// The loopback listener chooses exactly one protocol. The keyed protocol
+// never falls through to the single-topic handler on a malformed frame.
+priv fn multiplex_frame(fd: std.os.Fd, frame: http.WsFrame, session: vamp_web.ChannelSession,
+    mut mux: vamp_web.ChannelMux) -> bool
+    needs { std.sys.Net, std.sys.Clock, ChannelStats, vamp_web.Sessions, vamp_web.Identities,
+            vamp_web.AccessPolicy, vamp_web.ChannelPolicy } {
+    let routes = [vamp_web.ChannelRoute { name: "Posts", path: "/posts" },
+                  vamp_web.ChannelRoute { name: "Pages", path: "/pages" }]
+    let previous = mux.count()
+    let message = try {
+        let request = vamp_web.channel_request(frame.payload)?
+        mux.receive(session, routes, request, true)?
+    } catch {
+        issue => {
+            channel_end(fd, match issue { .Denied => 1008, .Limit => 1009, _ => 1007 })
+            return false
+        },
+    }
+    if mux.count() > previous { ChannelStats.subscribe() }
+    if mux.count() < previous { ChannelStats.unsubscribe() }
+    channel_send(fd, 1, message)
+}
+
+priv fn run_channel(queue: std.sync.Channel<ChannelJob>, move job: ChannelJob, multiplex: bool)
+    needs { std.sys.Net, std.sys.Clock, ChannelStats, vamp_web.Sessions, vamp_web.Identities,
+            vamp_web.AccessPolicy, vamp_web.ChannelPolicy } {
     let ChannelJob { socket, session } = move job
     let (fd, buffered) = http.DetachedConn.into_fd(move socket)
     defer ChannelStats.finish()
@@ -55,11 +79,13 @@ priv fn run_channel(queue: std.sync.Channel<ChannelJob>, move job: ChannelJob)
     let limit = vamp_web.CHANNEL_MAX_BYTES + 14
     let subscribed = false
     defer { if subscribed { ChannelStats.unsubscribe() } }
+    let mux = vamp_web.ChannelMux.new()
+    defer { for _ in 0u64..mux.count() { ChannelStats.unsubscribe() } }
     let pong_due = false
     let next = http.read_deadline(std.sys.Clock.now(), 5_000)
     while !queue.is_closed() {
         if rx.len() > limit { channel_end(fd, 1009); return }
-        if !session.active() { channel_end(fd, 1008); return }
+        if !mux.active(session) { channel_end(fd, 1008); return }
         let now = std.sys.Clock.now()
         if now >= next {
             if pong_due { channel_end(fd, 1001); return }
@@ -97,17 +123,20 @@ priv fn run_channel(queue: std.sync.Channel<ChannelJob>, move job: ChannelJob)
                     continue
                 }
                 if frame.opcode != 1 { channel_end(fd, 1003); return }
-                if !posts_frame(fd, frame, mut session, mut subscribed) { return }
+                if multiplex {
+                    if !multiplex_frame(fd, frame, session, mut mux) { return }
+                } else if !posts_frame(fd, frame, mut session, mut subscribed) { return }
             },
         }
     }
     channel_end(fd, 1001)
 }
 
-priv fn channel_worker(queue: std.sync.Channel<ChannelJob>)
-    needs { std.sys.Net, std.sys.Clock, ChannelStats, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy } {
+priv fn channel_worker(queue: std.sync.Channel<ChannelJob>, multiplex: bool)
+    needs { std.sys.Net, std.sys.Clock, ChannelStats, vamp_web.Sessions, vamp_web.Identities,
+            vamp_web.AccessPolicy, vamp_web.ChannelPolicy } {
     loop {
         let job = queue.recv() ?? return
-        run_channel(queue, move job)
+        run_channel(queue, move job, multiplex)
     }
 }
