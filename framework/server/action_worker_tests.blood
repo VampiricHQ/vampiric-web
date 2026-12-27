@@ -1,0 +1,34 @@
+namespace vamp_server
+
+priv layer Echo: http.App {
+    fn routes(mut _router: http.RouterBuilder) fails { http.RouteConflict } {}
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.route_id != 11 || req.param(0) != .Some("7") { return http.Response.status(404) }
+        http.Response.text(200, std.bytes.to_str(req.body_bytes()) ?? "")
+    }
+}
+
+priv layer Proxy(queue: std.sync.Channel<ActionJob>): http.App {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } { router.add(.Post, "/posts/{id}", 11)? }
+    fn handle(mut req: http.Request) -> http.Response { dispatch_action(queue, req) }
+}
+
+test "a worker transfers a bounded independent request and stops accepting work after close" {
+    provide { std.tasks.PoolTasks, Echo } {
+        let queue = std.sync.Channel.new<ActionJob>(1)
+        defer queue.close_drain(discard_action)
+        scope {
+            let task = fork { handle_actions(queue) }
+            defer std.tasks.Task.join_ok(move task)
+            defer queue.close()
+            provide { Proxy(queue) } {
+                let first = http.call(.Post, "/posts/7", "", "title=Fresh")
+                assert first.status == 200
+                assert first.body is .Text(value) && value == "title=Fresh"
+                queue.close()
+                assert http.call(.Post, "/posts/7", "", "title=Fresh").status == 503
+            }
+        }
+    }
+}
