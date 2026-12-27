@@ -12,7 +12,7 @@ priv struct CommandInfo {
 }
 
 @derive(Copy)
-priv enum Handler { Version, Help, Commands, Docs, Tool, Generate, Server, Database, Inspect, New, Destroy, Expand, Runner, Assets }
+priv enum Handler { DocsServer, Version, Help, Commands, Docs, Tool, Generate, Server, Database, Inspect, New, Destroy, Expand, Runner, Assets }
 
 priv struct Command {
     info: CommandInfo
@@ -48,6 +48,7 @@ priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
     entries.push(api_command())
     entries.push(new_command())
     entries.push(docs_command())
+    entries.push(docs_server_command())
     entries.push(destroy_command())
     for info in move generator_help(available) { entries.push(Command { info, handler: .Generate }) }
     entries
@@ -101,7 +102,7 @@ priv struct HelpArgs {
 @derive(cli.Command, Copy)
 priv struct NoArgs {}
 
-priv enum Action { Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), Server(ServerRequest), Database(DatabaseRequest), Inspect(InspectRequest), New(NewRequest), Destroy(DestroyRequest), Expand(ExpandRequest), Runner(RunnerRequest), Assets(str) }
+priv enum Action { DocsServer, Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), Server(ServerRequest), Database(DatabaseRequest), Inspect(InspectRequest), New(NewRequest), Destroy(DestroyRequest), Expand(ExpandRequest), Runner(RunnerRequest), Assets(str) }
 priv struct Invocation { json: bool, action: Action }
 
 priv fn help_topic(entries: Vec<Command>, topic: Vec<str>) -> Reply {
@@ -152,6 +153,10 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                     let _ = cli.parse<NoArgs>(args)?
                 }
                 inspect_action(move req)
+            },
+            .DocsServer => {
+                let _ = cli.parse<NoArgs>(args)?
+                .DocsServer
             },
             .Docs => .Print(documentation(discovery(entries), cli.parse<DocOptions>(args)?)),
             .Help => .Print(help_topic(entries, cli.parse<HelpArgs>(args)?.command)),
@@ -245,6 +250,9 @@ priv fn dispatch_with(entries: Vec<Command>, argv: Vec<str>) -> Invocation {
         let help: Vec<str> = ["help"]
         for i in 0..(words.len() - 1) { help.push(words[i].clone()) }
         words = help
+    }
+    if json && words == ["docs", "serve"] {
+        return Invocation { json, action: .Print(usage_error("docs serve", code: "VAMP_INVALID_ARGUMENT", message: "MCP uses its own stdio framing.", next: "vamp docs serve")) }
     }
     Invocation { json, action: parse_action(entries, words) }
 }
