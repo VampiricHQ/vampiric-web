@@ -1,7 +1,7 @@
 namespace vamp_host_extension
 
 priv fn fetch_reader(window: u64, id: u64, path: str) -> bool needs { Reader, Dom, WasmApi, Network, Page } {
-    if !reader_path(path) { return false }
+    if live_target(path) is .None { return false }
     let ctx = WasmApi.context(window)
     let url = js_string(ctx, path)
     let options = Network.object(ctx, 0, 0)
@@ -97,7 +97,7 @@ priv fn reader_body(html: u64, id: u64) needs { Reader, Dom, WasmApi, Network, P
     defer wasm_unref(doc)
     let main = reader_main(doc)
     defer wasm_unref(main)
-    if main != 0 && reader_revision(doc) is .Some(revision) && inert_reader(main, request.path) {
+    if main != 0 && reader_revision(doc) is .Some(revision) && inert_reader(main, request.path.split("?")[0]) {
         // approved_reply already checked status, exact URL and HTML media type.
         let page = VisitPage {
             status: 200, origin: request.shell.origin.clone(), path: request.path.clone(), revision: revision.clone(),

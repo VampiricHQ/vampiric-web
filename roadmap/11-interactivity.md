@@ -146,7 +146,7 @@ Journal's [reader tests](../framework/journal/test/visit_tests.blood) verify a s
 
 ## H08 Reconcile live HTML updates without leaking drafts
 
-**In progress** · The [reader planner](../framework/client/RECONCILE.md) bounds each mounted region to one active read and one queued refresh. Eleven tests cover replay over 256 pairs of ordered lists, stale completions, a burst of 500 signals and immediate clearing on loss of access. Browser transport, mounted DOM updates and the two-reader trial remain open.
+**Verified on Linux in the dedicated WebKitGTK host** · The [reader planner](../framework/client/RECONCILE.md) bounds each mounted region to one active read and one queued refresh. Eleven tests cover replay over 256 pairs of ordered lists, stale completions, a burst of 500 signals and immediate clearing on loss of access. The [two-reader trial](../tools/webkit/README.md#test-live-reader-updates) verifies changes against fresh GETs, retained DOM identity, recovery after a missed event, editor removal and server subscription counts.
 
 **Requires** H07 S07 D01
 
@@ -157,7 +157,7 @@ Journal's [reader tests](../framework/journal/test/visit_tests.blood) verify a s
 3. Follow [keyed page refresh](https://turbo.hotwired.dev/handbook/page_refreshes) behavior. Keep unchanged elements, selection, scroll and dirty fields outside the reader region. Remove withdrawn content immediately on the fresh 404. A changed permission always overrides preserved UI. Reject stale responses by visit and region revision.
 4. Bound the number of queued refreshes. Close subscriptions on removal and drain. Revalidate after reconnect, tab restoration and missed final events. Make local application of the same refresh twice harmless.
 
-**Verify** Run `blood test client/reconcile_tests.blood` and `blood test --engine native test/browser/live_posts_tests.blood`. Use separate list and detail tabs plus an editor. Publish, edit, withdraw, drop the last event and reconnect. Compare both pages to fresh GETs. Check no private bytes on the stream, no duplicate row, no stale title and no leaked subscriber.
+**Verify** Run `blood test --engine native client/reconcile_tests.blood journal/test/reader_stream_tests.blood` and `VAMP_TEST_WEBKIT=1 xvfb-run -a dbus-run-session -- blood test --engine native test/browser/live_posts_tests.blood`. Use separate list and detail tabs plus an editor. Publish, edit, withdraw, drop the last event and reconnect. Compare both pages to fresh GETs. Check no private bytes on the stream, no duplicate row, no stale title and no leaked subscriber.
 
 **Stop** A fixed signal plus an authorized read is the public transport. Never broadcast editor fragments or let incoming text select arbitrary DOM targets.
 

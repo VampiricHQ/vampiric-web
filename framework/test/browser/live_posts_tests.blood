@@ -1,0 +1,231 @@
+namespace vamp_test
+
+priv fn live_server(bin: str, db: str, port: u16, editor: bool = true) -> std.sys.IoChild
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let args: Vec<str> = ["server", "--database", db.clone(), "--port", "$port",
+        "--realtime", "sse", "--drain-ms", "250"]
+    if editor { args.push("--editor") }
+    let cmd = journal_command(bin, args)
+    cmd.timeout_ns = 120_000_000_000
+    std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+}
+
+@derive(Copy, std.Json)
+priv struct ReaderCount { open_streams: u64 }
+
+// An unrelated ordinary request samples the stream count on Journal's reactor.
+// Keep the two sessions alive until after the last measurement.
+priv fn live_streams(mut server: std.sys.IoChild, port: u16, expected: u64)
+    needs { http.Client, std.r#test.Asserts, std.sys.Clock }
+    fails { http.ClientError, std.sys.IoError, std.json.Bad, vamp_browser.BrowserError } {
+    let marker = "\"route\":\"/pages\""
+    let start = std.sys.Clock.now()
+    loop {
+        let _ = fetch(port, "/pages", 200)?
+        let bytes = std.bytes.Bytes.new()
+        while bytes.len() < 65_536 {
+            if server.read_stderr_within(mut bytes, 2_000_000_000)? == 0 { break }
+            let lines = bytes.to_str() ?? ""
+            if lines.contains(marker) && lines.ends_with("\n") { break }
+        }
+        let records = bytes.to_str() ?? ""
+        if !records.contains(marker) { fail vamp_browser.BrowserError.Unexpected("missing Journal stream log") }
+        for line in records.lines() {
+            if line.contains(marker) && std.json.decode<ReaderCount>(line)?.open_streams == expected { return }
+        }
+        if std.sys.Clock.now() - start > 5_000_000_000 {
+            fail vamp_browser.BrowserError.Unexpected("expected $expected open Journal streams")
+        }
+        std.sys.Clock.sleep(std.time.millis(40))
+    }
+}
+
+priv fn live_text(session: str, selector: str, expected: str)
+    needs { http.Client, std.sys.Clock } fails { vamp_browser.BrowserError } {
+    let start = std.sys.Clock.now()
+    loop {
+        let element: Option<str> = try vamp_browser.element(session, selector)
+        if element is .Some(id) {
+            let text: Option<std.json.Value> = try vamp_browser.webdriver("GET", "$session/element/$id/text")
+            if text is .Some(value) && value.as_str() == .Some(expected.clone()) { return }
+        }
+        if std.sys.Clock.now() - start > 6_000_000_000 {
+            fail vamp_browser.BrowserError.Unexpected("expected $selector to read $expected")
+        }
+        std.sys.Clock.sleep(std.time.millis(35))
+    }
+}
+
+priv struct LiveReaders {
+    list: str
+    story: str
+    row: str
+    header: str
+}
+
+priv fn open_live(session: str, port: u16, path: str)
+    needs { http.Client } fails { http.ClientError, vamp_browser.BrowserError } {
+    let _ = vamp_browser.webdriver("POST", "$session/timeouts", "{\"implicit\":5000}")?
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"http://127.0.0.1:$port$path\"}")?
+    let _ = vamp_browser.element(session, "main[data-vamp-live=connected] [data-vamp-stream='/posts/events']")?
+    let _ = vamp_browser.webdriver("POST", "$session/timeouts", "{\"implicit\":0}")?
+}
+
+priv fn live_agrees(readers: LiveReaders, port: u16, title: str, body: str)
+    needs { http.Client, std.r#test.Asserts, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let list = fetch(port, "/posts", 200)?
+    let visible = !title.is_empty()
+    let detail = fetch(port, "/posts/1", if visible { 200 } else { 404 })?
+    let article = readers.story
+    let index = readers.list
+    if visible {
+        assert list.contains("href=\"/posts/1\">$title</a>") && detail.contains(">$title</h1>") && detail.contains(">$body</p>")
+        live_text(index, "main[data-vamp-live=connected] $STORY_LINK", title)?
+        live_text(article, "main[data-vamp-live=connected] #post_1 article h1", title)?
+        live_text(article, "#post_1 article p", body)?
+        client_elements(index, "#posts #post_1", 1)?
+        client_elements(article, "#post_1", 1)?
+        assert vamp_browser.webdriver("GET", "$article/title")? == .Str("$title · Night Journal")
+    } else {
+        assert !list.contains("href=\"/posts/1\"") && detail == fetch(port, "/posts/999", 404)?
+        live_text(index, "#posts:not(:has(#post_1)) #post_2 a", "Unchanged")?
+        live_text(article, "main[data-vamp-live=missing] h1", "Page not found")?
+        assert vamp_browser.webdriver("GET", "$article/title")? == .Str("Page not found · Night Journal")
+        client_elements(index, "#post_1", 0)?
+        client_elements(article, "article, #post_1 form, #post_1 [name=token]", 0)?
+    }
+    assert list.count("id=\"post_2\"") == 1 && list.contains("href=\"/posts/2\">Unchanged</a>")
+    client_elements(index, "#posts #post_2", 1)?
+    assert vamp_browser.element(index, "#posts #post_2")? == readers.row
+    assert vamp_browser.element(article, "header")? == readers.header
+    assert vamp_browser.webdriver("GET", "$article/url")? == .Str("http://127.0.0.1:$port/posts/1")
+}
+
+priv fn exercise_live(bin: str, db: str, index: str, detail: str)
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.r#test.Asserts, http.Client }
+    fails { std.sys.IoError, std.json.Bad, std.os.Errno, std.NotFound, http.ClientError, http.InvalidHeader,
+            vamp_browser.BrowserError, sql.Error } {
+    let server = live_server(bin, db, 0)?
+    defer server.abort()
+    let ready = ready_settings(mut server)?
+    let port = ready.port
+    assert ready.realtime == .Some("sse")
+    let key = token(fetch(port, "/editor/posts/1/edit", 200)?)?
+    open_live(index, port, "/posts")?
+    open_live(detail, port, "/posts/1")?
+    live_streams(mut server, port, 2)?
+    let readers = LiveReaders { list: index.clone(), story: detail.clone(),
+        row: vamp_browser.element(index, "#posts #post_2")?, header: vamp_browser.element(detail, "header")? }
+    live_agrees(readers, port, "First snow", "Cold morning")?
+
+    let link = vamp_browser.element(detail, "#post_1 a[data-vamp-target=post_editor]")?
+    let _ = vamp_browser.webdriver("POST", "$detail/timeouts", "{\"implicit\":5000}")?
+    let _ = vamp_browser.webdriver("POST", "$detail/element/$link/click")?
+    let dirty = vamp_browser.element(detail, "#post_editor textarea#body")?
+    let _ = vamp_browser.webdriver("POST", "$detail/timeouts", "{\"implicit\":0}")?
+    let _ = vamp_browser.webdriver("POST", "$detail/element/$dirty/clear")?
+    let _ = vamp_browser.webdriver("POST", "$detail/element/$dirty/value", "{\"text\":\"My unsaved draft\"}")?
+    let caret = vamp_browser.webdriver("GET", "$detail/element/$dirty/property/selectionStart")?
+
+    // Saving a draft withdraws the previous publication. No client may see the new content until publish.
+    let edit = "/editor/posts/1/edit"
+    assert submit(port, "/editor/posts/1", "title=Solstice&body=Bright+afternoon&token=$key")? == edit
+    live_agrees(readers, port, "", "")?
+    assert submit(port, "/editor/posts/1/publish", "token=$key")? == edit
+    live_agrees(readers, port, "Solstice", "Bright afternoon")?
+    assert submit(port, "/editor/posts/1/withdraw", "token=$key")? == edit
+    live_agrees(readers, port, "", "")?
+    assert vamp_browser.element(detail, "#post_editor textarea#body")? == dirty
+    assert vamp_browser.element_id(vamp_browser.webdriver("GET", "$detail/element/active")?)? == dirty
+    assert vamp_browser.webdriver("GET", "$detail/element/$dirty/property/value")? == .Str("My unsaved draft")
+    assert vamp_browser.webdriver("GET", "$detail/element/$dirty/property/selectionStart")? == caret
+    live_streams(mut server, port, 2)?
+
+    // Make a committed change while no process can broadcast the final event.
+    stop(mut server)?
+    for session in [index.clone(), detail.clone()] {
+        let _ = vamp_browser.webdriver("POST", "$session/timeouts", "{\"implicit\":5000}")?
+        let _ = vamp_browser.element(session, "main[data-vamp-live=retrying]")?
+    }
+    provide { sql.sqlite.Open(db, .{ busy_ms: 500 }) } {
+        let _ = sql"UPDATE posts SET title='Thaw', body='Longer days', published=1 WHERE id=1".exec()?
+    }
+    // This server has no editor. Even a previously hidden story must lose its draft.
+    let resumed = live_server(bin, db, port, false)?
+    defer resumed.abort()
+    assert ready_port(mut resumed)? == port
+    for session in [index.clone(), detail.clone()] {
+        let _ = vamp_browser.element(session, "main[data-vamp-live=connected]")?
+        let _ = vamp_browser.webdriver("POST", "$session/timeouts", "{\"implicit\":0}")?
+    }
+    live_agrees(readers, port, "Thaw", "Longer days")?
+    client_elements(detail, "#post_editor, form, [name=token]", 0)?
+    live_streams(mut resumed, port, 2)?
+
+    // A soft visit replaces the reader region while retaining this document.
+    // The previous list subscription must disappear when the new one opens.
+    let shell = vamp_browser.element(index, "header")?
+    let story_link = vamp_browser.element(index, STORY_LINK)?
+    let _ = vamp_browser.webdriver("POST", "$index/element/$story_link/click")?
+    live_text(index, "main[data-vamp-live=connected] #post_1 article h1", "Thaw")?
+    assert vamp_browser.element(index, "header")? == shell
+    assert vamp_browser.webdriver("GET", "$index/url")? == .Str("http://127.0.0.1:$port/posts/1")
+    live_streams(mut resumed, port, 2)?
+    vamp_browser.navigate(index, "$index/url", "{\"url\":\"about:blank\"}")?
+    live_streams(mut resumed, port, 1)?
+    vamp_browser.navigate(detail, "$detail/url", "{\"url\":\"about:blank\"}")?
+    live_streams(mut resumed, port, 0)?
+    stop(mut resumed)?
+}
+
+@timeout(ms: 900_000)
+test "two WebKit readers reconcile Journal posts, recover a missed event and close streams on navigation" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        if std.sys.Env.var("VAMP_TEST_WEBKIT") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_WEBKIT=1 to verify live Journal updates")
+        }
+        let driver = std.sys.which("WebKitWebDriver", .BinaryOnly) ?? ""
+        if driver.is_empty() || std.sys.Env.var("DISPLAY") is .None {
+            std.r#test.fail_msg("VAMP_TEST_WEBKIT=1 needs WebKitWebDriver on PATH and a private X display")
+        }
+        let temp = std.r#test.TempDir.new_in("/tmp", "vamp-live")?
+        defer temp.close_quiet()
+        let bin = temp.join("journal")?
+        let db = temp.join("posts.db")?
+        let host = temp.join("vamp-webkit")?
+        let extension = temp.join("extension")?
+        std.sys.Fs.create_dir(extension)?
+        build_example("journal.main", bin, "live-posts-journal")?
+        webkit_build("vamp_webkit_host.main", host, false, "live-host")?
+        webkit_build("vamp_host_extension.main", "$extension/libvamp.so", true, "live-host")?
+        let migrate = std.sys.Process.run_status(journal_command(bin, ["db", "migrate", "--database", db.clone()]))?
+        std.r#test.assert_eq(migrate.stderr, migrate.status, .Code(0))
+        provide { sql.sqlite.Open(db, .{ busy_ms: 500 }) } {
+            let _ = sql"INSERT INTO posts (id, title, body, published) VALUES (1,'First snow','Cold morning',1),(2,'Unchanged','Still here',1)".exec()?
+        }
+        let list_home = std.r#test.TempDir.new_in("/tmp", "vamp-list")?
+        defer list_home.close_quiet()
+        let story_home = std.r#test.TempDir.new_in("/tmp", "vamp-story")?
+        defer story_home.close_quiet()
+        let (first, list_origin) = start_webkit_driver(driver, list_home.path(), extension)?
+        defer first.abort()
+        let list = webkit_session(mut first, list_origin, host)?
+        defer { let _ = vamp_browser.webdriver("DELETE", list) ?? .Str("") }
+        let (second, story_origin) = start_webkit_driver(driver, story_home.path(), extension)?
+        defer second.abort()
+        let story = webkit_session(mut second, story_origin, host)?
+        defer { let _ = vamp_browser.webdriver("DELETE", story) ?? .Str("") }
+        try {
+            exercise_live(bin, db, list, story)?
+        } catch {
+            vamp_browser.BrowserError.Unexpected(reason) => std.r#test.fail_msg(reason),
+            vamp_browser.BrowserError.Request(reason) => std.r#test.fail_msg(reason),
+            _ => ?,
+        }
+    }
+}
