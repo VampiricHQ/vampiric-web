@@ -45,7 +45,9 @@ pub fn PgFixture.stop(pg: PgFixture) needs { std.sys.Process } fails { FixtureEr
 }
 
 pub fn PgFixture.stop_quiet(pg: PgFixture) needs { std.sys.Process } {
-    if pg.running() { let _ = try pg.stop() }
+    if pg.running() && (try pg.stop()) is .Err(_) {
+        let _ = pg_success(pg_command(pg.manager, ["-D", "${pg.root}/data", "-m", "immediate", "-w", "-t", "10", "stop"], pg.root))
+    }
 }
 
 priv struct PgTools { init: str, manager: str, create: str }
