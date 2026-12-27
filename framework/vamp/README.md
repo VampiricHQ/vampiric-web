@@ -339,3 +339,17 @@ in the language files and return `vamp_web.check_locales(keys, catalogs)`
 as the optional `locales` field of `vamp_web.Metadata`. Read
 [locales and civil time](../web/LOCALES.md) for placeholder and timezone
 handling.
+
+## Find a change without reading every resource
+
+Use `vamp docs change-field`, `vamp docs visibility` or `vamp docs test-selection`.
+Search an exact diagnostic with `vamp docs --search VAMP_STALE_FIELD`.
+For broken generated route bindings `vamp doctor --json` names the registry,
+declaration and repair. It leaves application files unchanged.
+
+New applications provide `config/inspector.blood`. Inspection checks current
+sources and builds the small metadata entry in its own development slot.
+It keeps `tmp/bin/APP-inspect` separate from the application binary.
+Older workspaces use the ordinary entry for metadata. The
+[scale exercise](../../bench/agents/README.md#how-much-context-does-a-growing-application-return)
+shows how to compare one resource with 100 using native Blood tests.

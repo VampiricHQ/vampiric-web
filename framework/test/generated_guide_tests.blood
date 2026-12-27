@@ -1,0 +1,84 @@
+namespace vamp_test
+
+priv fn owned_count(root: str) -> u64 needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError } {
+    let count = 0u64
+    for child in std.sys.Fs.list(root)? {
+        if child.name == "tmp" || child.name == "vendor" || child.name == ".blood" { continue }
+        let path = "$root/${child.name}"
+        if child.kind == .Dir { count += owned_count(path)? }
+        if child.kind == .File {
+            count += 1
+            if child.name.ends_with(".blood") { assert std.sys.Fs.read(path)?.len() > 0 }
+        }
+    }
+    count
+}
+
+@derive(std.Json)
+priv struct GuideSample { resources: u64, files: u64, lines: u64, guide_bytes: u64, context_bytes: Option<u64> }
+
+priv fn sample_guide(root: str, guide: str, resources: u64, context: Option<u64>) -> GuideSample
+    needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    assert std.sys.Fs.read_text("$root/AGENTS.md")? == guide
+    assert !std.sys.Fs.exists("$root/app/helpers")?
+    GuideSample { resources, files: owned_count(root)?, lines: guide.lines().len(), guide_bytes: guide.len(), context_bytes: context }
+}
+
+@timeout(ms: 3_600_000)
+test "grow one generated guide from empty to one and one hundred resources" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "guide-scale", 600_000_000_000)?
+        let root = temp.join("garden")?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "garden", "--local", web.clone()])?
+        let guide = std.sys.Fs.read_text("$root/AGENTS.md")?
+        assert guide.lines().len() < 40
+        let rows: Vec<GuideSample> = [sample_guide(root, guide, 0, .None)?]
+        for file in ["AGENTS.md", ".vamp", ".agents"] {
+            std.sys.Fs.rename("$root/$file", temp.join(file)?)?
+        }
+        let _ = scaffold_ok(bin, root, ["test", "test/boot_tests.blood"])?
+        for file in ["AGENTS.md", ".vamp", ".agents"] {
+            std.sys.Fs.rename(temp.join(file)?, "$root/$file")?
+        }
+        let _ = scaffold_ok(bin, root, ["generate", "scaffold", "Post", "title:str"])?
+        let first = scaffold_ok(bin, root, ["context", "Post", "--json"])?
+        assert first.len() <= 2048 && first.contains("app/models/post.blood")
+        rows.push(sample_guide(root, guide, 1, .Some(first.len()))?)
+        let registry = "$root/config/routes.blood"
+        let valid = std.sys.Fs.read_text(registry)?
+        let broken = valid.replace("resources.push(posts_routes())", "resources.push(stale_routes())")
+        assert valid != broken
+        std.sys.write_text(registry, broken)?
+        let diagnostic = app_invoke(bin, root, ["doctor", "--json"])?
+        std.r#test.assert_eq(diagnostic.stdout, diagnostic.status, .Code(1))
+        assert diagnostic.stdout.contains("config/routes/posts.blood") && diagnostic.stdout.contains("config/routes.blood")
+        assert diagnostic.stdout.contains("posts_routes()") && std.sys.Fs.read_text(registry)? == broken
+        std.sys.write_text(registry, valid)?
+        let labels: Vec<str> = ["Red", "Blue", "Gray", "Gold", "Green", "Pink", "White", "Black", "Silver", "Orange"]
+        let count = 1u64
+        for label in labels {
+            for noun in ["House", "Room", "Door", "Wall", "Lamp", "Window", "Desk", "Rug", "Plant", "Book"] {
+                if count == 100 { break }
+                let _ = scaffold_ok(bin, root, ["generate", "scaffold", "$label$noun", "title:str"])?
+                count += 1
+            }
+        }
+        assert count == 100
+        let last = scaffold_ok(bin, root, ["context", "Post", "--json"])?
+        assert last == first
+        rows.push(sample_guide(root, guide, count, .Some(last.len()))?)
+        let custom = "${guide}\nLocal rule for this garden.\n"
+        std.sys.write_text("$root/AGENTS.md", custom)?
+        let _ = scaffold_ok(bin, root, ["generate", "task", "CountPosts"])?
+        assert std.sys.Fs.read_text("$root/AGENTS.md")? == custom
+        let _ = scaffold_ok(bin, root, ["doctor", "--json"])?
+        if std.sys.Env.var("VAMP_GUIDE_REPORT") == .Some("1") {
+            std.sys.Fs.make_dir_all("tmp")?
+            std.sys.write_text("tmp/guide-report.json", "${std.json.encode(rows)}\n")?
+        }
+    }
+}
