@@ -1,0 +1,23 @@
+namespace tiny_journal
+
+test "external rejection preserves the escaped body without a write" {
+    let origin = "Host: 127.0.0.1:3000\r\nOrigin: http://127.0.0.1:3000\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+    let config = AppConfig { editor: .Some(LocalEditor { host: "127.0.0.1:3000", token: "safe" }) }
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(config, app_routes(true)) } {
+        let _ = sql.migrate(migrations())?
+        let payload = "token=safe&body=%3Ctime%3E+%26+paper&title="
+        let response = http.call(.Post, "/editor/posts", origin, payload)
+        assert response.status == 422
+        match move response.body {
+            .Text(html) => {
+                assert html.count("&lt;time&gt; &amp; paper") == 1
+                assert !html.contains("<time>") && html.contains("aria-invalid=\"true\"")
+            },
+            _ => std.r#test.fail_msg("Expected the returned form"),
+        }
+        assert sql"SELECT COUNT(*) FROM posts".scalar<i64>()? == 0
+        assert http.call(.Post, "/editor/posts", origin, "${payload}Morning").status == 303
+        assert sql"SELECT COUNT(*) FROM posts".scalar<i64>()? == 1
+        assert sql"SELECT body FROM posts".scalar<str>()? == "<time> & paper"
+    }
+}

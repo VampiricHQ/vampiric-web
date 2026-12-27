@@ -57,3 +57,30 @@ priv fn run_pairs(task: str) -> Vec<ResultRow> fails { Unmatched } {
     for policy in [a.clone(), b.clone(), b, a] { rows.push(offline(sample(task, policy))?) }
     rows
 }
+
+/// One condition can contain any positive number of repeated trials. A paired
+/// import must come in complete, counterbalanced A B B A blocks.
+priv fn recorded_batch(text: str) -> Summary fails { Unmatched } {
+    let records = std.json.decode<Vec<Record>>(text) ?? fail Unmatched {}
+    if records.is_empty() || records.len() > 10_000 { fail Unmatched {} }
+    let rows: Vec<ResultRow> = []
+    let first: Vec<ResultRow> = []
+    let second: Vec<ResultRow> = []
+    let job = records[0].job.clone()
+    for record in records {
+        if !matched(job, record.job) { fail Unmatched {} }
+        let row = read_record(std.json.encode(record))?
+        if record.job.policy == job.policy { first.push(row.clone()) } else { second.push(row.clone()) }
+        rows.push(row)
+    }
+    let groups: Vec<Totals> = [aggregate(first)?]
+    if !second.is_empty() {
+        if rows.len() % 4 != 0 { fail Unmatched {} }
+        for i in 0..rows.len() {
+            let same = i % 4 == 0 || i % 4 == 3
+            if (rows[i].job.policy == job.policy) != same { fail Unmatched {} }
+        }
+        groups.push(aggregate(second)?)
+    }
+    Summary { kind: "local-unverified-records", task: job.task.clone(), brief: "tasks/${job.task}.md", runs: rows, groups }
+}
