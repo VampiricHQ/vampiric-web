@@ -1,0 +1,60 @@
+namespace vamp_web
+
+test "typed profile settings reject ambiguous, unknown or unsafe overrides" {
+    let dev = configure_profile("development", false, [], [])?
+    assert dev.environment == .Development && !dev.editor
+    assert configure_profile("development", false, [("max_bytes", "256")], [("max_bytes", "72"), ("editor", "true")])?.max_bytes == 72
+    assert configure_profile("development", false, [], [("editor", "true")])?.editor
+    let release = configure_profile("release", true, [], [])?
+    assert release.environment == .Release && !release.editor
+    for profile in ["staging", "", "Development", "test", "development"] {
+        assert (try configure_profile(profile, true, [], [])) is .Err(_)
+    }
+    for setting in [("???", "1"), ("editor", "true"), ("editor", "yes"), ("max_bytes", "0"),
+                    ("max_bytes", "999999999"), ("requests_per_minute", "xyz"), ("hosts", ""),
+                    ("hosts", "x:db"), ("hosts", "*.example.test"), ("trusted_proxies", "0.0.0.0/0")] {
+        assert (try configure_profile("release", true, [setting.clone()], [])) is .Err(_)
+    }
+    assert (try configure_profile("development", false, [("max_bytes", "128"), ("max_bytes", "64")], [])) is .Err(_)
+    assert (try configure_profile("release", false, [], [("editor", "true")])) is .Err(_)
+}
+
+test "authority matching, proxy trust, browser headers, body and traffic budgets" {
+    let cfg = configure_profile("test", false, [("hosts", "reader.example.test,localhost"), ("trusted_proxies", "127.0.0.1"),
+                           ("max_bytes", "128"), ("requests_per_minute", "2")], [])?
+    assert cfg.accepts_host("reader.example.test:443") && cfg.accepts_host("LOCALHOST")
+    for host in ["", "reader.example.test.invalid", "localhost:abc", "localhost:65536", "localhost:0", "localhost:443:", "localhost,localhost"] {
+        assert !cfg.accepts_host(host)
+    }
+    assert !cfg.trusts_proxy("10.0.0.1") && cfg.trusts_proxy("127.0.0.1")
+    assert cfg.frame_policy == "DENY" && cfg.referrer_policy == "same-origin"
+    let window = TrafficWindow {}
+    assert cfg.admit(mut window, "localhost", 128, 0) is .None
+    assert cfg.admit(mut window, "localhost", 129, 1) == .Some(413)
+    assert cfg.admit(mut window, "foreign", 0, 1) == .Some(400)
+    assert cfg.admit(mut window, "localhost", 0, 2) is .None
+    assert cfg.admit(mut window, "localhost", 0, 59_999) == .Some(429)
+    assert cfg.admit(mut window, "localhost", 0, 60_000) is .None
+    assert cfg.admit(mut window, "localhost", 0, 59_999) == .Some(429)
+}
+
+test "secret names are the only data in the missing list" {
+    let refs = ["VAMP_SECRET_ALPHA", "VAMP_SECRET_BETA"]
+    provide { Secrets.Memory([("VAMP_SECRET_ALPHA", "fixture-secret-placeholder"), ("VAMP_SECRET_BETA", "")]) } {
+        assert secret("VAMP_SECRET_ALPHA")? == "fixture-secret-placeholder"
+        assert missing_secrets(refs)? == ["VAMP_SECRET_BETA"]
+        assert (try secret("VAMP_SECRET_BETA")) is .Err(.Missing)
+        for key in ["HOME", "VAMP_SECRET_", "VAMP_SECRET_a", "VAMP_SECRET_A=plain", "VAMP_SECRET_A\nB"] {
+            assert (try secret(key)) is .Err(.Invalid)
+            assert (try missing_secrets([key.clone()])) is .Err(.Invalid)
+        }
+        assert (try missing_secrets(["VAMP_SECRET_A", "VAMP_SECRET_A"])) is .Err(.Invalid)
+    }
+}
+
+test "a deployment validates credential references without loading an identity service" {
+    assert credential_names("[\"VAMP_SECRET_SIGN\"]")? == ["VAMP_SECRET_SIGN"]
+    for text in ["", "[]!", "[\"VAMP_SECRET_SIGN=bad\"]", "[\"VAMP_SECRET_AUTH\",\"VAMP_SECRET_AUTH\"]"] {
+        assert (try credential_names(text)) is .Err(.Invalid)
+    }
+}

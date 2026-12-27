@@ -1,0 +1,39 @@
+namespace vamp_server
+
+priv fn release_traffic(move guard: std.sync.Mutex<vamp_web.TrafficWindow>) {
+    let _ = std.sync.Mutex.into_inner<vamp_web.TrafficWindow>(move guard)
+}
+
+/// Apply the same budget before an inline response, SSE subscription or worker handoff.
+/// The listener uses the transport Host and never promotes a forwarding header.
+pub layer Guarded(settings: vamp_web.Profile): http.Exchange needs { http.Exchange } {
+    let traffic: std.sync.Mutex<vamp_web.TrafficWindow> = std.sync.Mutex.new(vamp_web.TrafficWindow.new())
+    defer release_traffic(move traffic)
+
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        if !unambiguous(req) { return .Reply(http.Response.status(400)) }
+        let host = req.header("Host") ?? return .Reply(http.Response.status(400))
+        let size = req.body_bytes().len()
+        if req.header("Content-Length") is .Some(length) {
+            let expected = length.parse_u64() ?? return .Reply(http.Response.status(400))
+            size = std.num.max<u64>(size, expected)
+        }
+        // The head gate cannot bound the final length of a chunked body.
+        if req.head.chunked || req.header("Transfer-Encoding") is .Some {
+            return .Reply(http.Response.status(413))
+        }
+        let denied = std.sync.Mutex.with<vamp_web.TrafficWindow, Option<u16>>(traffic,
+            |mut window: vamp_web.TrafficWindow| { settings.admit(mut window, host, size, meta.start_ns / 1_000_000) })
+        if denied is .Some(status) { return .Reply(http.Response.status(status)) }
+        http.Exchange.check_head(meta, req)
+    }
+
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        http.Exchange.on_send(meta, mut head)
+        let _ = head.headers.set("X-Frame-Options", settings.frame_policy) ?? return
+        let _ = head.headers.set("Referrer-Policy", settings.referrer_policy) ?? return
+        let _ = head.headers.set("X-Content-Type-Options", "nosniff") ?? return
+    }
+
+    ..
+}
