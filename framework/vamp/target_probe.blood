@@ -34,12 +34,6 @@ priv fn target_tools(app: Project) -> TargetTools needs { ToolRunner, std.sys.En
             }
         }
     }
-    let ndk = false
-    for key in ["ANDROID_NDK_HOME", "ANDROID_HOME"] {
-        if std.sys.Env.var(key) is .Some(root) && !root.is_empty() && (std.sys.Fs.exists(root) ?? false) {
-            ndk = true
-        }
-    }
     let wasm_ld = std.sys.Env.var("BLOOD_WASM_LD") ?? "wasm-ld"
     TargetTools {
         host, blood: local is .Some(info) && info.compiler == app.pin && app.pin == "0.0.24",
@@ -48,7 +42,7 @@ priv fn target_tools(app: Project) -> TargetTools needs { ToolRunner, std.sys.En
         linker: std.sys.which("ld", .BinaryOnly) is .Some,
         wasm_ld: std.sys.which(wasm_ld, .BinaryOnly) is .Some,
         lld_link: std.sys.which("lld-link", .BinaryOnly) is .Some,
-        ndk, apple_sdks,
+        ndk: android_ndk_ready(), apple_sdks,
     }
 }
 
@@ -98,10 +92,11 @@ priv fn compile_target(cwd: str, spec: BuildTarget, tools: TargetTools) -> Targe
         "--target", spec.target.clone(), "--emit", spec.output.clone(), "-o", path.clone(),
     ])
     let env = cmd.env.clone() ?? []
-    for key in ["BLOOD_CC", "BLOOD_WASM_LD", "ANDROID_NDK_HOME", "ANDROID_HOME", "BLOOD_IOS_SDK",
+    for key in ["BLOOD_CC", "BLOOD_WASM_LD", "BLOOD_IOS_SDK",
                 "BLOOD_IOS_SIMULATOR_SDK", "DEVELOPER_DIR", "SDKROOT", "LD_LIBRARY_PATH"] {
         if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
     }
+    if spec.os == "android" { android_environment(mut env) }
     cmd.env = .Some(env)
     let compiled = ToolRunner.run(cmd)?
     if compiled.status != 0 { return target_build_failure(spec, compiled.stdout) }
