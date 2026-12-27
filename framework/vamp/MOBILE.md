@@ -64,6 +64,19 @@ reader is in the background and checks that a delayed success cannot restore
 the body before or after the fresh 404. The probe delays delivery of a
 completed read. Cancelling an in-flight worker still requires host testing.
 
+## Check the local Android toolchain
+
+Run `vamp doctor --target android-arm64 --json` from an app. The
+[Blood 0.0.24 lookup](https://github.com/anomalyco/blood/blob/v0.0.24/compiler/drive_core/toolchain/android_ndk.blood)
+accepts `ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT` and `NDK_HOME` for an NDK
+root. It also considers versioned `ndk/` installations under `ANDROID_HOME`,
+`ANDROID_SDK_ROOT` and the platform defaults. The CLI looks for executable
+Clang and ld.lld, sysroot headers and the API 28 arm64 startup object.
+The compiler probe still has to produce the expected library.
+
+Run `blood test --engine native vamp/android_tests.blood` from `framework/`
+to test discovery with complete and incomplete directory fixtures on Linux.
+
 ## Evidence required before enabling a platform
 
 1. Record the compiler pin, SDK, architecture, toolkit and dependency lock.
