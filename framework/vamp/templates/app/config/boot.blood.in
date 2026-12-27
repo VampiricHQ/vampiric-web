@@ -8,6 +8,7 @@ priv struct BootOptions {
     database: str,
     port: u16,
     editor: bool,
+    limits: vamp_web.ServerLimits,
 }
 
 @derive(Copy)
@@ -33,6 +34,10 @@ priv fn boot_options(args: [str]) -> BootOptions fails { Usage } {
     let database = ""
     let port: Option<u16> = .None
     let editor = false
+    let workers: Option<u64> = .None
+    let max_in_flight: Option<u64> = .None
+    let drain_ms: Option<u64> = .None
+    let realtime: Option<str> = .None
     while i < args.len() {
         let flag = args[i]
         i += 1
@@ -49,10 +54,19 @@ priv fn boot_options(args: [str]) -> BootOptions fails { Usage } {
         } else if flag == "--port" && action == .Serve && port is .None {
             port = try std.num.parse_u16(value)
             if port is .None { fail Usage {} }
+        } else if flag == "--workers" && action == .Serve && workers is .None {
+            workers = .Some(std.num.parse_u64(value) ?? fail Usage {})
+        } else if flag == "--max-in-flight" && action == .Serve && max_in_flight is .None {
+            max_in_flight = .Some(std.num.parse_u64(value) ?? fail Usage {})
+        } else if flag == "--drain-ms" && action == .Serve && drain_ms is .None {
+            drain_ms = .Some(std.num.parse_u64(value) ?? fail Usage {})
+        } else if flag == "--realtime" && action == .Serve && realtime is .None {
+            realtime = .Some(value.clone())
         } else {
             fail Usage {}
         }
     }
     if database.is_empty() { fail Usage {} }
-    BootOptions { action, database, port: port ?? 3000, editor }
+    let limits = vamp_web.server_limits(workers, max_in_flight, drain_ms, realtime) ?? fail Usage {}
+    BootOptions { action, database, port: port ?? 3000, editor, limits }
 }

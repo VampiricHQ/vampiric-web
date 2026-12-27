@@ -4,6 +4,9 @@ test "JSON mode excludes editor flags, views and asset boot" {
     assert API_ONLY
     let options = boot_options(["server", "--database", "tmp/site.db", "--port", "0"])?
     assert options.port == 0
+    let workers = boot_options(["server", "--database", "tmp/site.db", "--workers", "2", "--realtime", "off"])?
+    assert workers.limits.workers == 2 && !workers.limits.sse
+    assert (try boot_options(["server", "--database", "tmp/site.db", "--workers", "0"])) is .Err(_)
     assert (try boot_options(["server", "--database", "tmp/site.db", "--editor"])) is .Err(_)
     let info = app_metadata(.None)?
     assert info.middleware[0].name == "request_id"

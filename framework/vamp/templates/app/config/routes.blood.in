@@ -88,7 +88,7 @@ priv fn app_routes(editor: bool) -> RouteTable {
     table
 }
 
-priv fn register_routes(mut router: http.RouterBuilder, table: RouteTable) fails { http.RouteConflict } {
+priv fn register_routes(mut router: http.RouterBuilder, table: RouteTable, workers: bool = false) fails { http.RouteConflict } {
     let names: Vec<str> = []
     for resource in table.resources {
         if names.contains(resource.name) {
@@ -104,15 +104,13 @@ priv fn register_routes(mut router: http.RouterBuilder, table: RouteTable) fails
     for i in 0..table.routes.len() {
         let row = table.routes[i]
         let id = (i + 1).to_u32()
-        if row.info.pattern.starts_with("/api/v1/") {
-            router.add(row.method, row.info.pattern, id, .{ max_body: .Some(vamp_web.MAX_API_BYTES) })?
-            continue
+        let policy = http.RoutePolicy {}
+        if row.method == .Post { policy.max_body = .Some(vamp_web.MAX_FORM_BYTES) }
+        if row.info.pattern.starts_with("/api/v1/") { policy.max_body = .Some(vamp_web.MAX_API_BYTES) }
+        if workers && row.info.name != "stylesheet" && row.info.name != "fingerprint" && row.info.name != "up" {
+            policy.body_plan = .Worker {}
         }
-        if row.method == .Post {
-            router.add(row.method, row.info.pattern, id, .{ max_body: .Some(vamp_web.MAX_FORM_BYTES) })?
-        } else {
-            router.add(row.method, row.info.pattern, id)?
-        }
+        router.add(row.method, row.info.pattern, id, policy)?
     }
 }
 
@@ -134,7 +132,7 @@ priv fn editor_allowed(req: http.Request, editor: LocalEditor) -> bool {
 
 priv layer Application(config: AppConfig, table: RouteTable): http.App needs { sql.Db, std.sys.Clock } {
     fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
-        register_routes(mut router, table)?
+        register_routes(mut router, table, config.workers)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
