@@ -1,0 +1,42 @@
+namespace vamp_browser
+
+test "an incorrect body cannot contribute a browser sample, even with a matching title" {
+    let invalid = "<h1>First snow</h1><p>another post</p>"
+    assert (try accepted_page(invalid, "cold", 10)) is .Err(_)
+    let correct = "<h1>First snow</h1><p>body · By morning &lt;dawn&gt; &amp; snow</p>"
+    assert (try accepted_page(correct, "warm", 0)) is .Err(_)
+    let sample = accepted_page(correct, "warm", 17)?
+    assert sample.html_bytes == correct.len() && sample.visible_ns == 17
+    assert sample.transfer_bytes is .None
+}
+
+test "the app receives a private database and none of the parent process environment" {
+    let command = application(Setup { browser: "", driver: "", binary: "/private/app", root: "/workspace",
+        scratch: "/private", post: true }, ["db", "prepare"])
+    assert command.args == ["db", "prepare", "--database", "/private/system.sqlite3"]
+    assert command.env == .Some(["VAMP_ENV=test", "VAMP_PROFILE=development", "VAMP_ASSET_SOURCE=1"])
+}
+
+priv fn log_message(content: str) -> str {
+    "{\"message\":${std.json.encode("{\"message\":$content}")}}"
+}
+
+test "document transfer comes only from the matching completed navigation" {
+    let response = log_message(r#"{"method":"Network.responseReceived","params":{"type":"Document","requestId":"a","response":{"url":"http://127.0.0.1:9090/posts/1","status":200}}}"#)
+    let unrelated = log_message(r#"{"method":"Network.loadingFinished","params":{"requestId":"b","encodedDataLength":314159}}"#)
+    let complete = log_message(r#"{"method":"Network.loadingFinished","params":{"requestId":"a","encodedDataLength":2048}}"#)
+    let all = std.json.Value.parse("[$response,$unrelated,$complete]")?
+    let target = "http://127.0.0.1:9090/posts/1"
+    assert document_transfer(all, target) == .Some(2048)
+    assert document_transfer(all, "http://127.0.0.1:9090/posts/2") is .None
+    assert document_transfer(std.json.Value.parse("[$response,$unrelated]")?, target) is .None
+}
+
+test "retry only a pre-session port collision, ignoring partial driver output" {
+    assert driver_banner("Starting ChromeDriver on port 0\n") == .Pending
+    assert driver_banner("ChromeDriver was started successfully on port 431") == .Pending
+    assert driver_banner("ChromeDriver was started successfully on port 43187.\n") == .Ready(43187)
+    assert driver_banner("IPv4 port not available. Exiting...\n") == .Busy
+    assert driver_banner("ChromeDriver was started successfully on port 0.\n") == .Invalid
+    assert driver_banner("ChromeDriver was started successfully on port 99999.\n") == .Invalid
+}

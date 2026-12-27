@@ -1,0 +1,66 @@
+namespace vamp_browser
+
+// ChromeDriver delivers performance events in JSON envelopes. Only count the
+// document response for this URL, including a cached zero-byte response.
+// Never export raw events, headers, other resources or ambiguous byte counts.
+priv fn document_transfer(events: std.json.Value, url: str) -> Option<u64> {
+    if !events.is_array() || events.len() > 2048 { return .None }
+    let id = ""
+    for index in 0..events.len() {
+        let entry = events.at(index) ?? continue
+        let encoded = entry.get("message") ?? continue
+        let envelope = std.json.Value.parse(encoded.as_str() ?? "") ?? continue
+        let message = envelope.get("message") ?? continue
+        let method = message.get("method") ?? continue
+        let params = message.get("params") ?? continue
+        let request = params.get("requestId") ?? continue
+        if method == .Str("Network.responseReceived") {
+            let kind = params.get("type") ?? continue
+            if kind != .Str("Document") { continue }
+            let response = params.get("response") ?? continue
+            let current = response.get("url") ?? continue
+            let status = response.get("status") ?? continue
+            if current != .Str(url.clone()) || status.as_u64() != .Some(200) { continue }
+            id = request.as_str() ?? ""
+        } else if method == .Str("Network.loadingFinished") && !id.is_empty() && request == .Str(id.clone()) {
+            let size = params.get("encodedDataLength") ?? return .None
+            return size.as_u64()
+        }
+    }
+    .None
+}
+
+priv fn transferred(session: str, url: str) -> Option<u64> needs { http.Client } {
+    let events = webdriver("POST", "$session/se/log", r#"{"type":"performance"}"#) ?? return .None
+    document_transfer(events, url)
+}
+
+priv fn accepted_page(html: str, cache: str, elapsed: u64) -> Page fails { Rejected } {
+    if elapsed == 0 || !html.contains(TITLE) || !html.contains("By morning &lt;dawn&gt; &amp; snow") {
+        fail Rejected {}
+    }
+    Page { cache: cache.clone(), visible_ns: elapsed, html_bytes: html.len() }
+}
+
+// A second profile has never seen the article or its stylesheet. A repeat
+// navigation in that same profile gives a warm observation. Time includes the
+// WebDriver round trips needed to observe the expected visible text.
+priv fn measure_post(cfg: Setup, origin: str) -> Vec<Page>
+    needs { std.sys.Process, std.sys.Clock, http.Client } fails { Rejected } {
+    let (driver, endpoint) = start_driver(cfg.driver, cfg.scratch) ?? fail Rejected {}
+    defer driver.abort()
+    let session = open_session(endpoint, cfg.browser, "${cfg.scratch}/measurement", .Measure) ?? fail Rejected {}
+    defer close_session(session)
+    let pages: Vec<Page> = []
+    for cache in ["cold", "warm"] {
+        let start = std.sys.Clock.now()
+        visit(session, "$origin/posts/1")?
+        check_detail(session)?
+        let elapsed = std.sys.Clock.now() - start
+        let html = page(origin, "/posts/1", 200)?
+        let sample = accepted_page(html, cache, elapsed)?
+        sample.transfer_bytes = transferred(session, "$origin/posts/1")
+        pages.push(sample)
+    }
+    pages
+}

@@ -80,6 +80,39 @@ hard-coded file.
 
 Use a Blood 0.0.24 app with one quoted `name` and an `entry` of `NAME.main`, each on its own line in `package.blood`. Keep the quoted `toolchain` pin there for standalone apps or in the enclosing `workspace.blood` with an explicit one-line `members` list. The CLI accepts this limited layout and asks Blood to resolve dependencies. Each tool invocation has a two-minute deadline and a 4 MiB output limit.
 
+### Run an isolated browser check
+
+Install matching `chromium` and `chromedriver` executables on the Linux host.
+Run either command from a generated app.
+
+```sh
+vamp test system --json
+vamp ci --system --json
+```
+
+The first command builds a temporary executable with frozen dependencies.
+The second runs the normal CI checks and exercises the resulting executable.
+Both prepare a private database, launch the app on loopback, open Chromium,
+restart the server and require it to become ready again. The default
+scenario navigates the health routes. An explicit request fails if the
+browser or driver is missing. Ordinary `vamp test` and `vamp ci` remain
+independent of Chromium.
+
+To exercise the full [Post workflow](../test/browser/README.md#generated-app-system-checks),
+use an HTML app with the local editor, these generators and a
+`visible_posts` reader scoped to `sql"published = 1"`.
+
+```sh
+vamp generate scaffold Post title:str body:str published:bool
+vamp generate stream Post
+```
+
+The generated `stream Post` registration selects the full scenario.
+The suite leaves the reader policy under application control. A closed
+policy or incompatible form fails the scenario. Check `data.system.scenario`
+for `post`, `data.system.pages` for cold and warm observations and
+`errors[].evidence` for the last completed phases of a failed journey.
+
 ## Focus on a failure
 
 `vamp test`, `check`, `lint` and `build` show the first distinct failure by default. Use `--verbose` for up to 20 issues and compiler stage details, or `--limit N` for 1 through 100. In JSON, `data.failed` counts failures, `distinct` counts unique ones and `truncated` counts additional unique issues when the list is shortened. Start with the focused replay in `next`.

@@ -7,7 +7,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         .DocsServer => return serve_docs(),
         .Print(output) => output,
         .Generate(request) => generate_in_project(request),
-        .Tool(tool) => provide { ToolRunner.Local } { execute_tool(tool) },
+        .Tool(tool) => provide { ToolRunner.Local } {
+            if tool.system {
+                provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+                          std.sys.Dns.Live, std.sys.TlsRoots.Live } { execute_system(tool) }
+            } else { execute_tool(tool) }
+        },
         .Server(request) => provide { std.sys.Signals.Live } { run_server(request, plan.json) },
         .Database(request) => provide { ToolRunner.Local, std.sys.Clock.Live } { execute_database(request) },
         .Assets(name) => execute_assets(name),

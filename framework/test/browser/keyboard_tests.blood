@@ -1,99 +1,99 @@
 namespace vamp_test
 
 priv fn exercise_editor(session: str, port: u16, mode: str) -> str
-    needs { http.Client } fails { http.ClientError, BrowserError } {
+    needs { http.Client } fails { http.ClientError, vamp_browser.BrowserError } {
     let media = """
         {"cmd":"Emulation.setEmulatedMedia","params":{"features":[{"name":"prefers-color-scheme","value":"$mode"}]}}
         """
-    let _ = webdriver("POST", "$session/goog/cdp/execute", media)?
-    let _ = webdriver("POST", "$session/url", "{\"url\":\"http://127.0.0.1:$port/editor/posts/new\"}")?
-    let root = element(session, "html")?
-    let scheme = webdriver("GET", "$session/element/$root/css/color-scheme")?
-    if !(scheme.as_str() ?? "").contains(mode) { fail BrowserError.Unexpected("expected $mode theme") }
-    let background = webdriver("GET", "$session/element/$root/css/background-color")?
-    let summary = element(session, "details[open] summary")?
-    let _ = webdriver("POST", "$session/element/$summary/value", "{\"text\":\"\\uE007\"}")?
-    let _ = element(session, "details:not([open])")?
-    let _ = webdriver("POST", "$session/element/$summary/value", "{\"text\":\" \"}")?
-    let _ = element(session, "details[open]")?
-    let title = element(session, "#title")?
-    let _ = webdriver("POST", "$session/element/$title/value", "{\"text\":\" \\uE007\"}")?
-    let invalid = element(session, "details[open] #title[aria-invalid=true]")?
-    let active = element_id(webdriver("GET", "$session/element/active")?)?
-    if active != invalid { fail BrowserError.Unexpected("invalid title must receive focus") }
-    let _ = element(session, "#title-error")?
-    let _ = element(session, "label[for='title']")?
-    let _ = element(session, "label[for='body']")?
-    let _ = element(session, "textarea#body[name='body']")?
+    let _ = vamp_browser.webdriver("POST", "$session/goog/cdp/execute", media)?
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"http://127.0.0.1:$port/editor/posts/new\"}")?
+    let root = vamp_browser.element(session, "html")?
+    let scheme = vamp_browser.webdriver("GET", "$session/element/$root/css/color-scheme")?
+    if !(scheme.as_str() ?? "").contains(mode) { fail vamp_browser.BrowserError.Unexpected("expected $mode theme") }
+    let background = vamp_browser.webdriver("GET", "$session/element/$root/css/background-color")?
+    let summary = vamp_browser.element(session, "details[open] summary")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$summary/value", "{\"text\":\"\\uE007\"}")?
+    let _ = vamp_browser.element(session, "details:not([open])")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$summary/value", "{\"text\":\" \"}")?
+    let _ = vamp_browser.element(session, "details[open]")?
+    let title = vamp_browser.element(session, "#title")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$title/value", "{\"text\":\" \\uE007\"}")?
+    let invalid = vamp_browser.element(session, "details[open] #title[aria-invalid=true]")?
+    let active = vamp_browser.element_id(vamp_browser.webdriver("GET", "$session/element/active")?)?
+    if active != invalid { fail vamp_browser.BrowserError.Unexpected("invalid title must receive focus") }
+    let _ = vamp_browser.element(session, "#title-error")?
+    let _ = vamp_browser.element(session, "label[for='title']")?
+    let _ = vamp_browser.element(session, "label[for='body']")?
+    let _ = vamp_browser.element(session, "textarea#body[name='body']")?
     check_form_bounds(session)?
-    let correction = element(session, "[role=alert] a[href='#title']")?
-    let _ = webdriver("POST", "$session/element/$correction/click")?
-    if element_id(webdriver("GET", "$session/element/active")?)? != invalid {
-        fail BrowserError.Unexpected("error summary link must focus its field")
+    let correction = vamp_browser.element(session, "[role=alert] a[href='#title']")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$correction/click")?
+    if vamp_browser.element_id(vamp_browser.webdriver("GET", "$session/element/active")?)? != invalid {
+        fail vamp_browser.BrowserError.Unexpected("error summary link must focus its field")
     }
-    background.as_str() ?? fail BrowserError.Unexpected("missing background color")
+    background.as_str() ?? fail vamp_browser.BrowserError.Unexpected("missing background color")
 }
 
 priv fn create_and_reject_edit(session: str, port: u16)
-    needs { http.Client } fails { BrowserError, http.ClientError } {
+    needs { http.Client } fails { vamp_browser.BrowserError, http.ClientError } {
     let base = "http://127.0.0.1:$port"
-    let _ = webdriver("POST", "$session/url", "{\"url\":\"$base/editor/posts/new\"}")?
-    let title = element(session, "input#title")?
-    let body = element(session, "textarea#body")?
-    let _ = webdriver("POST", "$session/element/$title/value", "{\"text\":\"Snow\"}")?
-    let _ = webdriver("POST", "$session/element/$body/value", "{\"text\":\"White\"}")?
-    let save = element(session, "button[type=submit]")?
-    let _ = webdriver("POST", "$session/element/$save/click")?
-    if webdriver("GET", "$session/url")? != .Str("$base/editor/posts/1/edit") {
-        fail BrowserError.Unexpected("create must redirect to edit")
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$base/editor/posts/new\"}")?
+    let title = vamp_browser.element(session, "input#title")?
+    let body = vamp_browser.element(session, "textarea#body")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$title/value", "{\"text\":\"Snow\"}")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$body/value", "{\"text\":\"White\"}")?
+    let save = vamp_browser.element(session, "button[type=submit]")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$save/click")?
+    if vamp_browser.webdriver("GET", "$session/url")? != .Str("$base/editor/posts/1/edit") {
+        fail vamp_browser.BrowserError.Unexpected("create must redirect to edit")
     }
-    let edit = element(session, "form[action='/editor/posts/1'] input#title")?
-    let _ = webdriver("POST", "$session/element/$edit/clear")?
-    let _ = webdriver("POST", "$session/element/$edit/value", "{\"text\":\" \\uE007\"}")?
-    let bad = element(session, "form[action='/editor/posts/1'] input[aria-invalid=true]")?
-    if element_id(webdriver("GET", "$session/element/active")?)? != bad {
-        fail BrowserError.Unexpected("invalid edit must focus the title")
+    let edit = vamp_browser.element(session, "form[action='/editor/posts/1'] input#title")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$edit/clear")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$edit/value", "{\"text\":\" \\uE007\"}")?
+    let bad = vamp_browser.element(session, "form[action='/editor/posts/1'] input[aria-invalid=true]")?
+    if vamp_browser.element_id(vamp_browser.webdriver("GET", "$session/element/active")?)? != bad {
+        fail vamp_browser.BrowserError.Unexpected("invalid edit must focus the title")
     }
-    let preserved = element(session, "textarea#body")?
-    if webdriver("GET", "$session/element/$preserved/property/value")? != .Str("White") {
-        fail BrowserError.Unexpected("invalid edit lost the body")
+    let preserved = vamp_browser.element(session, "textarea#body")?
+    if vamp_browser.webdriver("GET", "$session/element/$preserved/property/value")? != .Str("White") {
+        fail vamp_browser.BrowserError.Unexpected("invalid edit lost the body")
     }
-    let back = element(session, "form a[href='/posts']")?
-    let _ = webdriver("POST", "$session/element/$back/click")?
+    let back = vamp_browser.element(session, "form a[href='/posts']")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$back/click")?
 }
 
 priv fn refresh_links(session: str, port: u16)
-    needs { http.Client, std.r#test.Asserts } fails { BrowserError, http.ClientError, http.InvalidHeader } {
+    needs { http.Client, std.r#test.Asserts } fails { vamp_browser.BrowserError, http.ClientError, http.InvalidHeader } {
     let form = fetch(port, "/editor/posts/new", 200)?
-    let key = token(form) ?? fail BrowserError.Unexpected("missing form token")
+    let key = token(form) ?? fail vamp_browser.BrowserError.Unexpected("missing form token")
     create_and_reject_edit(session, port)?
-    let refresh = element(session, "#posts a[href='/posts']")?
+    let refresh = vamp_browser.element(session, "#posts a[href='/posts']")?
     let _ = submit(port, "/editor/posts/1/publish", "token=$key")?
-    let _ = webdriver("POST", "$session/element/$refresh/click")?
-    let link = element(session, "#posts a[href='/posts/1']")?
-    let _ = webdriver("POST", "$session/element/$link/click")?
-    let _ = webdriver("POST", "$session/back")?
-    let _ = element(session, "#posts a[href='/posts/1']")?
-    let _ = webdriver("POST", "$session/forward")?
-    let detail = element(session, "#post_1 a[href='/posts/1']")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$refresh/click")?
+    let link = vamp_browser.element(session, "#posts a[href='/posts/1']")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$link/click")?
+    let _ = vamp_browser.webdriver("POST", "$session/back")?
+    let _ = vamp_browser.element(session, "#posts a[href='/posts/1']")?
+    let _ = vamp_browser.webdriver("POST", "$session/forward")?
+    let detail = vamp_browser.element(session, "#post_1 a[href='/posts/1']")?
     let _ = submit(port, "/editor/posts/1/withdraw", "token=$key")?
-    let _ = webdriver("POST", "$session/element/$detail/click")?
-    let heading = element(session, "h1")?
-    let text = webdriver("GET", "$session/element/$heading/text")?
-    if text != .Str("Page not found") { fail BrowserError.Unexpected("withdrawn post remained visible") }
+    let _ = vamp_browser.webdriver("POST", "$session/element/$detail/click")?
+    let heading = vamp_browser.element(session, "h1")?
+    let text = vamp_browser.webdriver("GET", "$session/element/$heading/text")?
+    if text != .Str("Page not found") { fail vamp_browser.BrowserError.Unexpected("withdrawn post remained visible") }
 }
 
 priv fn keyboard_check(browser: str, driver_path: str, profile: str, port: u16)
-    needs { http.Client, std.sys.Process, std.r#test.Asserts }
-    fails { std.sys.IoError, BrowserError, http.ClientError, http.InvalidHeader } {
-    let driver = start_driver(driver_path)?
+    needs { http.Client, std.sys.Process, std.sys.Clock, std.r#test.Asserts }
+    fails { std.sys.IoError, vamp_browser.BrowserError, http.ClientError, http.InvalidHeader } {
+    let (driver, endpoint) = vamp_browser.start_driver(driver_path)?
     defer driver.abort()
-    let session = open_session(mut driver, browser, profile, false)?
+    let session = vamp_browser.open_session(endpoint, browser, profile, .Html)?
     let light = exercise_editor(session, port, "light")?
     let dark = exercise_editor(session, port, "dark")?
     refresh_links(session, port)?
-    let _ = webdriver("DELETE", session)?
-    if light == dark { fail BrowserError.Unexpected("theme change did not affect the page background") }
+    let _ = vamp_browser.webdriver("DELETE", session)?
+    if light == dark { fail vamp_browser.BrowserError.Unexpected("theme change did not affect the page background") }
 }
 
 @timeout(ms: 240_000)
@@ -128,9 +128,9 @@ test "keyboard disclosure, title focus and ordinary reader refresh without scrip
                 keyboard_check(browser, driver, temp.join("profile")?, port)?
                 ""
             } catch {
-                BrowserError.Startup => "ChromeDriver did not report a usable port or session",
-                BrowserError.Request(reason) => "WebDriver request failed $reason",
-                BrowserError.Unexpected(reason) => reason,
+                vamp_browser.BrowserError.Startup => "ChromeDriver did not report a usable port or session",
+                vamp_browser.BrowserError.Request(reason) => "WebDriver request failed $reason",
+                vamp_browser.BrowserError.Unexpected(reason) => reason,
                 _ => ?,
             }
             stop(mut server)?
@@ -140,21 +140,21 @@ test "keyboard disclosure, title focus and ordinary reader refresh without scrip
     }
 }
 
-priv fn check_form_bounds(session: str) needs { http.Client } fails { BrowserError, http.ClientError } {
+priv fn check_form_bounds(session: str) needs { http.Client } fails { vamp_browser.BrowserError, http.ClientError } {
     for width in [390u64, 1024u64] {
         let size = """
             {"cmd":"Emulation.setDeviceMetricsOverride","params":{"width":$width,"height":840,"deviceScaleFactor":1,"mobile":false}}
             """
-        let _ = webdriver("POST", "$session/goog/cdp/execute", size)?
+        let _ = vamp_browser.webdriver("POST", "$session/goog/cdp/execute", size)?
         let viewport = if width == 390 { 390.0 } else { 1024.0 }
         for selector in ["main", "[role=alert]", "input#title", "textarea#body", "button[type=submit]"] {
-            let id = element(session, selector)?
-            let box = webdriver("GET", "$session/element/$id/rect")?
-            let missing = BrowserError.Unexpected("missing bounds for $selector")
+            let id = vamp_browser.element(session, selector)?
+            let box = vamp_browser.webdriver("GET", "$session/element/$id/rect")?
+            let missing = vamp_browser.BrowserError.Unexpected("missing bounds for $selector")
             let x = (box.get("x") ?? fail missing).as_f64() ?? fail missing
             let w = (box.get("width") ?? fail missing).as_f64() ?? fail missing
             if x < 0.0 || w <= 0.0 || x + w > viewport {
-                fail BrowserError.Unexpected("$selector outside $width pixel viewport")
+                fail vamp_browser.BrowserError.Unexpected("$selector outside $width pixel viewport")
             }
         }
     }

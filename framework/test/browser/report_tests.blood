@@ -1,41 +1,41 @@
 namespace vamp_test
 
 priv fn offline_walkthrough(session: str, path: str)
-    needs { http.Client } fails { BrowserError, http.ClientError } {
+    needs { http.Client } fails { vamp_browser.BrowserError, http.ClientError } {
     let address = std.json.encode("file://$path")
-    let _ = webdriver("POST", "$session/url", "{\"url\":$address}")?
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":$address}")?
     let size = r#"{"cmd":"Emulation.setDeviceMetricsOverride","params":{"width":390,"height":844,"deviceScaleFactor":1,"mobile":false}}"#
-    let _ = webdriver("POST", "$session/goog/cdp/execute", size)?
-    let missing = BrowserError.Unexpected("Missing or overflowing evidence at phone width")
+    let _ = vamp_browser.webdriver("POST", "$session/goog/cdp/execute", size)?
+    let missing = vamp_browser.BrowserError.Unexpected("Missing or overflowing evidence at phone width")
     for selector in ["h1", "nav", "#brief", "blockquote", "article pre", ".plot", "#replay pre", "#replay .meta"] {
-        let id = element(session, selector)?
-        let box = webdriver("GET", "$session/element/$id/rect")?
+        let id = vamp_browser.element(session, selector)?
+        let box = vamp_browser.webdriver("GET", "$session/element/$id/rect")?
         let x = (box.get("x") ?? fail missing).as_f64() ?? fail missing
         let w = (box.get("width") ?? fail missing).as_f64() ?? fail missing
         if x < 0.0 || w <= 0.0 || x + w > 390.0 { fail missing }
     }
-    let body = element(session, "body")?
-    let _ = webdriver("POST", "$session/element/$body/value", "{\"text\":\"\\uE004\"}")?
+    let body = vamp_browser.element(session, "body")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$body/value", "{\"text\":\"\\uE004\"}")?
     for id in ["brief", "method", "replay"] {
-        let target = element(session, "nav a[href='#$id']")?
-        let _ = element(session, "#$id")?
-        if element_id(webdriver("GET", "$session/element/active")?)? != target {
-            fail BrowserError.Unexpected("Unexpected tab order at $id")
+        let target = vamp_browser.element(session, "nav a[href='#$id']")?
+        let _ = vamp_browser.element(session, "#$id")?
+        if vamp_browser.element_id(vamp_browser.webdriver("GET", "$session/element/active")?)? != target {
+            fail vamp_browser.BrowserError.Unexpected("Unexpected tab order at $id")
         }
-        let _ = webdriver("POST", "$session/element/$target/value", "{\"text\":\"\\uE004\"}")?
+        let _ = vamp_browser.webdriver("POST", "$session/element/$target/value", "{\"text\":\"\\uE004\"}")?
     }
-    let toggle = element(session, "details:not([open]) summary")?
-    if element_id(webdriver("GET", "$session/element/active")?)? != toggle {
-        fail BrowserError.Unexpected("Keyboard cannot reach scheduling")
+    let toggle = vamp_browser.element(session, "details:not([open]) summary")?
+    if vamp_browser.element_id(vamp_browser.webdriver("GET", "$session/element/active")?)? != toggle {
+        fail vamp_browser.BrowserError.Unexpected("Keyboard cannot reach scheduling")
     }
-    let _ = webdriver("POST", "$session/element/$toggle/value", "{\"text\":\"\\uE007\"}")?
-    let _ = element(session, "details[open] pre")?
-    let _ = webdriver("POST", "$session/element/$toggle/value", "{\"text\":\" \"}")?
-    let _ = element(session, "details:not([open]) summary")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$toggle/value", "{\"text\":\"\\uE007\"}")?
+    let _ = vamp_browser.element(session, "details[open] pre")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$toggle/value", "{\"text\":\" \"}")?
+    let _ = vamp_browser.element(session, "details:not([open]) summary")?
     for link in ["../fixtures/draft.json", "../../agents/README.md", "../../agents/observations/guide-scale.json"] {
-        let item = element(session, "a[href='$link']")?
-        let target = webdriver("GET", "$session/element/$item/property/href")?
-        if !(target.as_str() ?? "").starts_with("file://") { fail BrowserError.Unexpected("Non-local evidence") }
+        let item = vamp_browser.element(session, "a[href='$link']")?
+        let target = vamp_browser.webdriver("GET", "$session/element/$item/property/href")?
+        if !(target.as_str() ?? "").starts_with("file://") { fail vamp_browser.BrowserError.Unexpected("Non-local evidence") }
     }
 }
 
@@ -59,19 +59,19 @@ test "the offline walkthrough supports keyboard-only replay on a phone-width scr
         }
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
-        let driver = start_driver(binary)?
+        let (driver, endpoint) = vamp_browser.start_driver(binary)?
         defer driver.abort()
-        let session = open_session(mut driver, browser, temp.join("profile")?, false)?
+        let session = vamp_browser.open_session(endpoint, browser, temp.join("profile")?, .Html)?
         let message = try {
             offline_walkthrough(session, std.sys.Fs.resolve("$directory/index.html")?)?
             ""
         } catch {
-            BrowserError.Startup => "Browser session failed",
-            BrowserError.Request(reason) => "WebDriver request failed $reason",
-            BrowserError.Unexpected(reason) => reason,
+            vamp_browser.BrowserError.Startup => "Browser session failed",
+            vamp_browser.BrowserError.Request(reason) => "WebDriver request failed $reason",
+            vamp_browser.BrowserError.Unexpected(reason) => reason,
             _ => ?,
         }
-        let _ = webdriver("DELETE", session)?
+        let _ = vamp_browser.webdriver("DELETE", session)?
         if !message.is_empty() { std.r#test.fail_msg(message) }
     }
 }

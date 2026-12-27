@@ -1,0 +1,162 @@
+namespace vamp_browser
+
+pub struct Setup {
+    pub root: str
+    pub binary: str
+    pub scratch: str
+    pub browser: str
+    pub driver: str
+    pub post: bool
+}
+
+// Only fixed phase labels cross the command boundary. Never copy a page,
+// request, token, system path, browser log or child stderr into a failure.
+pub struct Trace {
+    pub phase: str = ""
+    pub completed: Vec<str> = []
+}
+
+priv fn stage(mut log: Trace, label: str) {
+    if !log.phase.is_empty() { log.completed.push(log.phase.clone()) }
+    log.phase = label.clone()
+}
+
+@derive(Copy)
+pub struct Rejected {}
+
+@derive(std.Json, Eq)
+pub struct Page {
+    pub cache: str
+    pub visible_ns: u64
+    pub html_bytes: u64
+    pub transfer_bytes: Option<u64> = .None
+}
+
+@derive(std.Json, Eq)
+pub struct Report {
+    pub scenario: str
+    pub restarts: u64 = 1
+    pub subscribers: u64 = 0
+    pub slow_reader: bool = false
+    pub refresh: str = "none"
+    pub automatic_updates: str = "unavailable"
+    pub pages: Vec<Page> = []
+}
+
+@derive(std.Json)
+priv struct Ready { event: str, port: u16, workers: u64, realtime: str }
+
+priv fn application(cfg: Setup, move args: Vec<str>) -> std.sys.Command {
+    let command = std.sys.command(cfg.binary)
+    command.cwd = cfg.root.clone()
+    command.args = args
+    command.args.push("--database")
+    command.args.push("${cfg.scratch}/system.sqlite3")
+    // A development-only local editor is required for the HTML journey.
+    // Give it a fresh DB and no ambient secrets, profile, or connection URL.
+    command.env = .Some(["VAMP_ENV=test", "VAMP_PROFILE=development", "VAMP_ASSET_SOURCE=1"])
+    command.timeout_ns = 120_000_000_000
+    command
+}
+
+priv fn launch(cfg: Setup) -> std.sys.IoChild needs { std.sys.Process } fails { Rejected } {
+    let args: Vec<str> = ["server", "--port", "0", "--workers", "2", "--max-in-flight", "8", "--drain-ms", "1000"]
+    if cfg.post {
+        args.push("--editor")
+        args.push("--realtime")
+        args.push("sse")
+    }
+    std.sys.spawn_io(application(cfg, move args), .{
+        stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
+    }) ?? fail Rejected {}
+}
+
+priv fn endpoint(mut child: std.sys.IoChild, posts: bool) -> str needs { http.Client } fails { Rejected } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 512 {
+        let count = child.read_stdout_within(mut bytes, 5_000_000_000) ?? fail Rejected {}
+        if count == 0 { fail Rejected {} }
+        if bytes.view_of()[bytes.len() - 1] == 10 { break }
+    }
+    let ready = std.json.decode_bytes<Ready>(bytes.view_of()) ?? fail Rejected {}
+    if ready.event != "ready" || ready.port == 0 || ready.workers != 2 || (posts && ready.realtime != "sse") {
+        fail Rejected {}
+    }
+    let origin = "http://127.0.0.1:${ready.port}"
+    let _ = page(origin, "/ready", 200)?
+    origin
+}
+
+priv fn stop(mut child: std.sys.IoChild) needs { std.sys.Process } fails { Rejected } {
+    std.sys.Process.kill(child.pid().to_u64(), std.os.SIGTERM) ?? fail Rejected {}
+    let result = child.wait_within(6_000_000_000) ?? fail Rejected {}
+    if result != .Some(.Code(0)) { fail Rejected {} }
+}
+
+priv fn page(origin: str, path: str, expected: u16) -> str needs { http.Client } fails { Rejected } {
+    let request = http.ClientRequest.get("$origin$path").with_timeout(.{ total_ms: 3_000 })
+    let reply = http.Client.execute(request) ?? fail Rejected {}
+    if reply.status != expected { fail Rejected {} }
+    reply.text() ?? fail Rejected {}
+}
+
+priv fn close_session(session: str) needs { http.Client } {
+    let _ = webdriver("DELETE", session) ?? return
+}
+
+priv fn exercise(cfg: Setup, mut log: Trace) -> Report
+    needs { std.sys.Process, std.sys.Clock, http.Client, std.sys.Poll, std.sys.Net, http.HostLookup, http.Tls }
+    fails { Rejected } {
+    stage(mut log, "isolated database preparation")
+    let db = std.sys.Process.run_status(application(cfg, ["db", "prepare"])) ?? fail Rejected {}
+    if db.status != .Code(0) { fail Rejected {} }
+    stage(mut log, "ChromeDriver startup")
+    let (child, driver_url) = start_driver(cfg.driver, cfg.scratch) ?? fail Rejected {}
+    defer child.abort()
+    let session = open_session(driver_url, cfg.browser, "${cfg.scratch}/profile", .Html) ?? fail Rejected {}
+    defer close_session(session)
+    stage(mut log, "initial readiness")
+    let first = launch(cfg)?
+    defer first.abort()
+    let base = endpoint(mut first, cfg.post)?
+    if cfg.post {
+        create_draft(session, base, mut log)?
+        stage(mut log, "two subscriptions before restart")
+        let left = subscribe(base)?
+        defer left.close()
+        let right = subscribe(base)?
+        defer right.close()
+        // Both readers stay connected until the server initiates shutdown.
+        stage(mut log, "stream interruption during graceful shutdown")
+        stop(mut first)?
+    } else {
+        stage(mut log, "initial browser navigation")
+        visit(session, "$base/up")?
+        stop(mut first)?
+    }
+    stage(mut log, "readiness after restart")
+    let second = launch(cfg)?
+    defer second.abort()
+    let origin = endpoint(mut second, cfg.post)?
+    let report = if cfg.post {
+        verify_posts(session, origin, mut log)?
+        stage(mut log, "measure verified post")
+        let samples = measure_post(cfg, origin)?
+        Report { scenario: "post", subscribers: 2, slow_reader: true, refresh: "html", pages: samples }
+    } else {
+        stage(mut log, "browser navigation after restart")
+        visit(session, "$origin/ready")?
+        Report { scenario: "health" }
+    }
+    stage(mut log, "final shutdown")
+    stop(mut second)?
+    report
+}
+
+pub fn run(cfg: Setup, mut log: Trace) -> Report
+    needs { std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Dns, std.sys.TlsRoots }
+    fails { Rejected } {
+    provide { http.DnsLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+        exercise(cfg, mut log)?
+    }
+}

@@ -21,3 +21,43 @@ edit, rejects a blank edit and checks that the body survives and title takes
 focus. It follows the reader link, uses browser back and forward, and checks
 the correction link, associated labels and control bounds at 390 and 1024
 pixel viewport widths.
+
+## Generated app system checks
+
+With Blood 0.0.24, Chromium and its matching ChromeDriver on PATH, run this
+separate profile from `framework/`.
+
+```sh
+VAMP_TEST_SYSTEM=1 blood test --engine native test/browser/browser_tests.blood
+```
+
+Set `VAMP_TEST_SYSTEM_CI=1` in addition to run the generated app's full
+`vamp ci --system --json` profile in the same fixture.
+
+The native [fixture](browser_tests.blood) creates a new application, generates
+`Post title:str body:str published:bool` with `vamp generate scaffold`, runs
+`vamp generate stream Post` and sets its own reader predicate to
+`sql"published = 1"`. It checks the missing-driver error using an empty PATH,
+then runs `vamp test system --json`. The explicit CLI command always requires
+the driver. Only the outer framework integration test has an opt-in flag.
+
+The [shared Blood driver](../../browser/driver.blood) speaks WebDriver over
+loopback. It opens a temporary Chromium profile with scripting disabled and
+uses native navigation, element and tab commands. The server runs with a
+private SQLite database, two workers and an OS-selected port. A ready event
+and successful `/ready` request precede navigation. Failures report the
+current phase and completed checks. The report omits process output, page
+contents, paths, request headers, form tokens and raw driver logs.
+
+The Post journey rejects a whitespace title, verifies that the body survives,
+creates a draft and restarts with two Blood readers connected. Both reconnect.
+It publishes from the editor and follows **Refresh** in a separate reader
+tab. A third SSE connection leaves its data unread while a normal request
+must complete within three seconds. It disconnects one reader through
+withdrawal, reconciles from the current routes, clicks the detail refresh
+link and verifies another publication reaches both readers.
+
+The two tabs use ordinary HTML. Automatic updates are unavailable pending
+the [Wasm host probe](../../probes/wasm/README.md#chromium-host-probe).
+The CLI reports the [cold and warm observations](../../../BENCHMARKS.md#browser-page-observations)
+only after the acceptance journey succeeds.

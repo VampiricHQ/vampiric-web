@@ -39,6 +39,7 @@ priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
         } },
     ]
     for command in move tool_commands() { entries.push(command) }
+    entries.push(system_command())
     for command in move server_commands() { entries.push(command) }
     for command in move asset_commands() { entries.push(command) }
     for command in move credential_commands() { entries.push(command) }
@@ -216,11 +217,13 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                     return .Tool(ToolRequest { name: name.clone(), options: .{}, target })
                 }
                 let package_release = false
+                let system = name == "test system"
                 let release_target: Option<str> = .None
                 let options = if name == "test" {
                     cli.parse<TestOptions>(args)?
                 } else if name == "ci" {
                     let opts = cli.parse<CiOptions>(args)?
+                    system = opts.system
                     TestOptions { parallel: opts.parallel }
                 } else if name == "check" {
                     let report = cli.parse<CheckOptions>(args)?
@@ -253,7 +256,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                 if options.failed && (options.list || options.path is .Some(_) || options.filter is .Some(_)) {
                     return .Print(usage_error(name, code: "VAMP_INVALID_ARGUMENT", message: "Use --failed alone.", next: "vamp help test"))
                 }
-                .Tool(ToolRequest { name: name.clone(), options, package_release, target: release_target })
+                .Tool(ToolRequest { name: name.clone(), options, package_release, target: release_target, system })
             },
         }
     } catch {

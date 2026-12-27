@@ -115,6 +115,27 @@ two-worker process used more memory with the additional readers.
 See the [baseline](bench/http/held-writer-before.txt) and
 [reader results](bench/http/held-writer-after.txt) for all measurements.
 
+## Browser page observations
+
+Run [the generated Post journey](framework/test/browser/README.md#generated-app-system-checks)
+with `vamp test system --json` in the application. After form validation,
+restart and the publish and withdraw checks pass, the driver opens a fresh
+Chromium profile at 1280 by 800 with scale factor 1 on loopback and
+navigates to the published detail twice. The first
+navigation is cold and the second reuses the same profile.
+
+Read `data.system.pages` for each observation. `visible_ns` is monotonic
+time from navigation through WebDriver reading the expected visible title
+and body. It includes the local driver round trips. `html_bytes` counts the
+decoded UTF-8 body of a separate validated GET. `transfer_bytes` records
+Chrome's encoded length for the matching document request alone. A missing
+network event yields `null`. CSS and other subresources are excluded.
+The [negative test](framework/browser/measurement_tests.blood) deliberately
+supplies a wrong post body. A failed assertion publishes no timing report.
+
+These paired observations describe one local browser session. Keep them
+separate from the server throughput samples and model token counts.
+
 ## AI efficiency and accuracy
 
 The [evaluation and showcase plan](roadmap/10-proof.md) specifies the fixtures, failure cases, scoring checks and a public walkthrough. Compare ordinary repository search with [focused app context](roadmap/09-agents.md) on the same task and starter. Publish a trace only after review. Keep illustrative transcripts separate from recorded results.

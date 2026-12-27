@@ -1,0 +1,179 @@
+namespace vamp_browser
+
+priv const TITLE: str = "First snow"
+priv const BODY: str = "By morning <dawn> & snow"
+
+priv fn drive(method: str, url: str, data: str = "{}") -> std.json.Value needs { http.Client } fails { Rejected } {
+    webdriver(method, url, data) ?? fail Rejected {}
+}
+
+priv fn visit(session: str, url: str) needs { http.Client } fails { Rejected } {
+    let _ = drive("POST", "$session/url", "{\"url\":${std.json.encode(url)}}")?
+    if drive("GET", "$session/url")? != .Str(url.clone()) { fail Rejected {} }
+}
+
+priv fn control(session: str, selector: str) -> str needs { http.Client } fails { Rejected } {
+    let id = element(session, selector) ?? fail Rejected {}
+    "$session/element/$id"
+}
+
+priv fn click(session: str, selector: str) needs { http.Client } fails { Rejected } {
+    let button = control(session, selector)?
+    let _ = drive("POST", "$button/click")?
+}
+
+// A click can return while Chromium is still showing the previous document.
+// Wait for a new root element, including when a redirect ends at the same URL.
+// Never repeat a form submission while waiting.
+priv fn follow(session: str, button: str) needs { http.Client, std.sys.Clock } fails { Rejected } {
+    let old = control(session, "html")?
+    let _ = drive("POST", "$button/click")?
+    let started = std.sys.Clock.now()
+    while std.sys.Clock.now() - started < 5_000_000_000 {
+        if (try control(session, "html")) is .Ok(root) && root != old { return }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    fail Rejected {}
+}
+
+priv fn enter(session: str, selector: str, text: str) needs { http.Client } fails { Rejected } {
+    let field = control(session, selector)?
+    let _ = drive("POST", "$field/clear")?
+    let _ = drive("POST", "$field/value", "{\"text\":${std.json.encode(text)}}")?
+}
+
+priv fn saved_body(session: str) needs { http.Client } fails { Rejected } {
+    let field = control(session, "textarea#body")?
+    if drive("GET", "$field/property/value")? != .Str(BODY) { fail Rejected {} }
+}
+
+priv fn save(session: str, origin: str, mut log: Trace) needs { http.Client, std.sys.Clock } fails { Rejected } {
+    follow(session, control(session, "form button[type=submit]")?)?
+    stage(mut log, "validate form submission")
+    if drive("GET", "$session/url")? != .Str("$origin/editor/posts/1/edit") { fail Rejected {} }
+    stage(mut log, "check saved body")
+    saved_body(session)?
+}
+
+priv fn create_draft(session: str, origin: str, mut log: Trace) needs { http.Client, std.sys.Clock } fails { Rejected } {
+    stage(mut log, "reject blank title")
+    visit(session, "$origin/editor/posts/new")?
+    // Whitespace satisfies the browser's required attribute but must fail on the server.
+    enter(session, "textarea#title", " ")?
+    enter(session, "textarea#body", BODY)?
+    follow(session, control(session, "form button[type=submit]")?)?
+    stage(mut log, "validate form submission")
+    let _ = control(session, "textarea#title[aria-invalid=true]")?
+    stage(mut log, "preserve rejected body")
+    saved_body(session)?
+    stage(mut log, "create private draft")
+    enter(session, "textarea#title", TITLE)?
+    save(session, origin, mut log)?
+    let _ = page(origin, "/posts/1", 404)?
+}
+
+priv fn subscribe(origin: str) -> http.HttpStream
+    needs { http.HostLookup, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Rejected } {
+    let request = http.ClientRequest.get("$origin/posts/events")
+        .with_timeout(.{ headers_ms: 4_000, total_ms: 90_000, idle_ms: 5_000 })
+    let stream = http.HttpStream.open(request, .{ allow_http: true, allow_private_ips: true }) ?? fail Rejected {}
+    if stream.status() != 200 {
+        stream.close()
+        fail Rejected {}
+    }
+    stream
+}
+
+priv fn signal(mut stream: http.HttpStream, mut parser: http.SseParser)
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Rejected } {
+    let next = stream.next_sse(mut parser) ?? fail Rejected {}
+    let frame = next ?? fail Rejected {}
+    if frame.event != "posts_changed" || frame.data != "refresh" { fail Rejected {} }
+}
+
+priv fn switch_tab(session: str, handle: str) needs { http.Client } fails { Rejected } {
+    let _ = drive("POST", "$session/window", "{\"handle\":${std.json.encode(handle)}}")?
+}
+
+priv fn refresh(session: str, path: str) needs { http.Client, std.sys.Clock } fails { Rejected } {
+    let link = control(session, "a[href='$path']")?
+    if drive("GET", "$link/text")? != .Str("Refresh") { fail Rejected {} }
+    follow(session, link)?
+}
+
+priv fn check_detail(session: str) needs { http.Client } fails { Rejected } {
+    let heading = control(session, "article#post_1 h1")?
+    let body = control(session, "article#post_1 p")?
+    if drive("GET", "$heading/text")? != .Str(TITLE) || drive("GET", "$body/text")? != .Str("body · $BODY") {
+        fail Rejected {}
+    }
+}
+
+priv fn verify_posts(session: str, origin: str, mut log: Trace)
+    needs { http.Client, std.sys.Clock, std.sys.Net, std.sys.Poll, http.HostLookup, http.Tls } fails { Rejected } {
+    stage(mut log, "persist draft across restart")
+    visit(session, "$origin/editor/posts/1/edit")?
+    saved_body(session)?
+    let _ = page(origin, "/posts/1", 404)?
+    let editor = drive("GET", "$session/window")?.as_str() ?? fail Rejected {}
+    let tab = drive("POST", "$session/window/new", r#"{"type":"tab"}"#)?
+    let id = tab.get("handle") ?? fail Rejected {}
+    let reader = id.as_str() ?? fail Rejected {}
+    switch_tab(session, reader)?
+    visit(session, "$origin/posts")?
+    let list = control(session, "main")?
+    let draft_text = drive("GET", "$list/text")?.as_str() ?? fail Rejected {}
+    if draft_text.contains(TITLE) { fail Rejected {} }
+    stage(mut log, "reconnect two Blood subscribers")
+    let first = subscribe(origin)?
+    defer first.close()
+    let parser = http.SseParser.new()
+    let slow = subscribe(origin)?
+    defer slow.close()
+    {
+        let second = subscribe(origin)?
+        defer second.close()
+        let other = http.SseParser.new()
+        stage(mut log, "publish from editor")
+        switch_tab(session, editor)?
+        stage(mut log, "check the publish checkbox")
+        click(session, "#published")?
+        stage(mut log, "save publication")
+        save(session, origin, mut log)?
+        stage(mut log, "publication on both subscribers")
+        signal(mut first, mut parser)?
+        signal(mut second, mut other)?
+        // The third connection has pending data and never reads its stream.
+        stage(mut log, "normal request with unread subscriber")
+        if !page(origin, "/posts/1", 200)?.contains(TITLE) { fail Rejected {} }
+        stage(mut log, "refresh list and open article")
+        switch_tab(session, reader)?
+        refresh(session, "/posts")?
+        follow(session, control(session, "a[href='/posts/1']")?)?
+        check_detail(session)?
+    }
+    stage(mut log, "withdraw while one subscriber is offline")
+    switch_tab(session, editor)?
+    click(session, "#published")?
+    save(session, origin, mut log)?
+    signal(mut first, mut parser)?
+    stage(mut log, "reconcile missed event from current reader routes")
+    let resumed = subscribe(origin)?
+    defer resumed.close()
+    if page(origin, "/posts", 200)?.contains(TITLE) { fail Rejected {} }
+    let _ = page(origin, "/posts/1", 404)?
+    switch_tab(session, reader)?
+    stage(mut log, "refresh withdrawn detail")
+    refresh(session, "/posts/1")?
+    let old = drive("POST", "$session/elements", r#"{"using":"css selector","value":"article#post_1"}"#)?
+    if std.json.encode(old) != "[]" { fail Rejected {} }
+    stage(mut log, "republish and confirm both subscribers recovered")
+    switch_tab(session, editor)?
+    click(session, "#published")?
+    save(session, origin, mut log)?
+    let again = http.SseParser.new()
+    signal(mut first, mut parser)?
+    signal(mut resumed, mut again)?
+    visit(session, "$origin/posts/1")?
+    check_detail(session)?
+}
