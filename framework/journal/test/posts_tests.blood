@@ -14,7 +14,7 @@ fn reader(path: str, expected: u16) -> str needs { http.App, std.r#test.Asserts 
 }
 
 test "draft 42 is absent from the list and indistinguishable from an unknown post" {
-    provide { TestDatabase, Journal } {
+    provide { TestDatabase, Journal(.{}) } {
         seed_posts(false)?
         let list = reader("/posts", 200)
         let detail = reader("/posts/42", 404)
@@ -28,7 +28,7 @@ test "draft 42 is absent from the list and indistinguishable from an unknown pos
 }
 
 test "published 42 appears on both reader routes until withdrawn" {
-    provide { TestDatabase, Journal } {
+    provide { TestDatabase, Journal(.{}) } {
         seed_posts(true)?
         let _ = publish_post(42)?
         let list = reader("/posts", 200)
@@ -48,7 +48,7 @@ test "published 42 appears on both reader routes until withdrawn" {
 }
 
 test "invalid and overflowing ids have the same response as an unknown post" {
-    provide { TestDatabase, Journal } {
+    provide { TestDatabase, Journal(.{}) } {
         seed_posts(false)?
         let _ = publish_post(42)?
         let missing = reader("/posts/999", 404)
@@ -59,7 +59,7 @@ test "invalid and overflowing ids have the same response as an unknown post" {
 }
 
 test "unknown paths and unsupported methods preserve router responses" {
-    provide { TestDatabase, Journal } {
+    provide { TestDatabase, Journal(.{}) } {
         let missing = http.call(.Get, "/missing")
         vamp_web.assert_status("GET", "/missing", 404, missing.status)
         let wrong_method = http.call(.Post, "/posts")
@@ -69,7 +69,7 @@ test "unknown paths and unsupported methods preserve router responses" {
 }
 
 test "an unavailable posts table returns one neutral server error" {
-    provide { TestDatabase, Journal } {
+    provide { TestDatabase, Journal(.{}) } {
         let error = reader("/posts", 500)
         assert reader("/posts/42", 500) == error
         assert error.contains("Something went wrong")
@@ -79,7 +79,7 @@ test "an unavailable posts table returns one neutral server error" {
 }
 
 test "the reader layout is complete with an empty journal and no scripts" {
-    provide { TestDatabase, Journal } {
+    provide { TestDatabase, Journal(.{}) } {
         let _ = sql.migrate(migrations())?
         let list = reader("/posts", 200)
         assert list.contains("<!doctype html>")
@@ -93,7 +93,7 @@ test "the reader layout is complete with an empty journal and no scripts" {
 }
 
 test "post markup remains text in the list, title and article" {
-    provide { TestDatabase, Journal } {
+    provide { TestDatabase, Journal(.{}) } {
         let _ = sql.migrate(migrations())?
         let post = save_draft(.None, Draft { title: "<em>Snow & ice</em>", body: "<b>Cold</b>" })?
         let _ = publish_post(post.id)?
@@ -107,5 +107,39 @@ test "post markup remains text in the list, title and article" {
         assert !detail.contains("<b>")
         assert detail.contains("href=\"/posts\"")
         assert detail.contains("<article>")
+    }
+}
+
+test "editor routes are absent by default" {
+    provide { TestDatabase, Journal(.{}) } {
+        let new_post = http.call(.Get, "/editor/posts/new")
+        vamp_web.assert_status("GET", "/editor/posts/new", 404, new_post.status)
+        let create = http.call(.Post, "/editor/posts")
+        vamp_web.assert_status("POST", "/editor/posts", 404, create.status)
+    }
+}
+
+test "only the exact local stylesheet path serves the configured CSS" {
+    provide { TestDatabase, Journal(css: ".list { display: block }") } {
+        let stylesheet = http.call(.Get, "/assets/vamp.css")
+        vamp_web.assert_status("GET", "/assets/vamp.css", 200, stylesheet.status)
+        assert stylesheet.content_type == "text/css; charset=utf-8"
+        assert stylesheet.body == .Text(".list { display: block }")
+        assert http.call(.Get, "/assets/other.css").status == 404
+    }
+}
+
+test "editing is opt-in on a bound loopback port and uses the supplied token source" {
+    provide { std.sys.Random.Fixed } {
+        assert local_config(3000, false, "")?.editor is .None
+        assert local_config(0, true, "")?.editor is .None
+        let config = local_config(3000, true, "")?
+        if config.editor is .Some(local) {
+            assert local.host == "127.0.0.1:3000"
+            assert local.token.len() == 64
+            assert local.token == std.enc.hex_str(std.sys.Random.bytes(32)?)
+        } else {
+            std.r#test.fail_msg("expected an editor for a bound development port")
+        }
     }
 }

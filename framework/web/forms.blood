@@ -1,0 +1,35 @@
+namespace vamp_web
+
+pub const MAX_FORM_BYTES: u64 = 65536
+
+@derive(Copy, Eq, Show)
+pub enum FormError { Unsupported, Invalid, TooLarge }
+
+/// Bound the bytes before allocating the form text or decoding individual fields.
+pub fn form_text(content_type: str, body: [u8]) -> str fails { FormError } {
+    if body.len() > MAX_FORM_BYTES { fail .TooLarge }
+    let media = content_type.trim()
+    if !media.eq_ignore_ascii_case("application/x-www-form-urlencoded")
+        && !media.eq_ignore_ascii_case("application/x-www-form-urlencoded; charset=utf-8") {
+        fail .Unsupported
+    }
+    std.bytes.to_str(body) ?? fail FormError.Invalid
+}
+
+/// Return values in the declared order. Exact cardinality rejects extra and repeated keys.
+pub fn checked_fields(pairs: [(str, str)], names: [str]) -> Vec<str> fails { FormError } {
+    if pairs.len() != names.len() { fail .Invalid }
+    let values: Vec<str> = []
+    for name in names {
+        let found = false
+        for pair in pairs {
+            if pair.0 == name {
+                if found { fail .Invalid }
+                values.push(pair.1.clone())
+                found = true
+            }
+        }
+        if !found { fail .Invalid }
+    }
+    values
+}

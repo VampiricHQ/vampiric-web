@@ -1,0 +1,20 @@
+namespace vamp_web
+
+test "form decoding is bounded and requires URL-encoded UTF-8" {
+    assert form_text("application/x-www-form-urlencoded; charset=UTF-8", "title=ok")? == "title=ok"
+    assert (try form_text("text/plain", "title=ok")) == .Err(FormError.Unsupported)
+    assert (try form_text("application/x-www-form-urlencoded", [255u8])) == .Err(FormError.Invalid)
+    let limit = std.text.repeat("a", MAX_FORM_BYTES)
+    assert form_text("application/x-www-form-urlencoded", limit)? == limit
+    let large = "${limit}a"
+    assert (try form_text("application/x-www-form-urlencoded", large)) == .Err(FormError.TooLarge)
+}
+
+test "a form accepts each allowed field exactly once" {
+    let names = ["title", "body", "token"]
+    let values = checked_fields([("body", "notes"), ("token", "test"), ("title", "")], names)?
+    assert values == ["", "notes", "test"]
+    assert (try checked_fields([("title", "a"), ("title", "b"), ("token", "test")], names)) == .Err(FormError.Invalid)
+    assert (try checked_fields([("title", "a"), ("published", "1"), ("token", "test")], names)) == .Err(FormError.Invalid)
+    assert (try checked_fields([("title", "a"), ("body", "notes")], names)) == .Err(FormError.Invalid)
+}
