@@ -1,33 +1,38 @@
 namespace vamp
 
-/// Compare generated HTML route declarations to their registry even if a
-/// maintainer temporarily removes the receipts. Never compile or edit an app.
+/// Check both generated profiles without requiring receipts or executing the app.
 priv fn route_issue(root: str) -> Option<Diagnostic> needs { std.sys.Fs } {
-    let registry = "config/routes.blood"
-    let source = context_source(root, registry) ?? ""
-    let files = state_entries(root, "config/routes", ".blood") ?? return .Some(plan_problem("config/routes", "Check local route declarations"))
-    let names: Vec<str> = []
-    for file in files {
-        let plural = file.strip_suffix(".blood") ?? continue
-        if !valid_identifier(plural) { continue }
-        let text = context_source(root, "config/routes/$file") ?? ""
-        if text.contains("fn ${plural}_routes() -> ResourceRoutes") { names.push(plural.clone()) }
-    }
-    for line in source.lines() {
-        let key = line.trim().strip_prefix("// vamp:key GET /") ?? continue
-        if valid_identifier(key) && !names.contains(key) { names.push(key.clone()) }
-    }
-    for plural in names {
-        let path = "config/routes/$plural.blood"
-        let content = context_source(root, path) ?? ""
-        let call = "resources.push(${plural}_routes())"
-        if source.count(call) != 1 || content.count("fn ${plural}_routes() -> ResourceRoutes") != 1 ||
-            source.count("${plural}_handle(req, action, config)") != 1 || !content.contains("fn ${plural}_handle(") {
-            return .Some(Diagnostic {
-                code: "VAMP_REGISTRATION_CONFLICT", path: .Some(registry.clone()),
-                message: "Registration in $registry disagrees with $path.",
-                hint: .Some("Restore one $call and its ${plural}_handle dispatch from $path. Run vamp doctor again."),
-            })
+    let source = context_source(root, "config/routes.blood") ?? ""
+    for api in [false, true] {
+        let dir = if api { "app/api" } else { "config/routes" }
+        let prefix = if api { "// vamp:key GET /api/v1/" } else { "// vamp:key GET /" }
+        let suffix = if api { "_api" } else { "" }
+        let args = if api { "req, action" } else { "req, action, config" }
+        let files = state_entries(root, dir, ".blood") ?? return .Some(plan_problem(dir, "Check local route declarations"))
+        let names: Vec<str> = []
+        for file in files {
+            let plural = file.strip_suffix(".blood") ?? continue
+            if !valid_identifier(plural) { continue }
+            let text = context_source(root, "$dir/$file") ?? ""
+            if text.contains("fn $plural${suffix}_routes() -> ResourceRoutes") { names.push(plural.clone()) }
+        }
+        for line in source.lines() {
+            let key = line.trim().strip_prefix(prefix) ?? continue
+            if valid_identifier(key) && !names.contains(key) { names.push(key.clone()) }
+        }
+        for plural in names {
+            let path = "$dir/$plural.blood"
+            let content = context_source(root, path) ?? ""
+            let call = "resources.push($plural${suffix}_routes())"
+            let handler = "$plural${suffix}_handle"
+            if source.count(call) != 1 || content.count("fn $plural${suffix}_routes() -> ResourceRoutes") != 1 ||
+                source.count("return $handler($args)") != 1 || !content.contains("fn $handler(") {
+                return .Some(Diagnostic {
+                    code: "VAMP_REGISTRATION_CONFLICT", path: .Some("config/routes.blood"),
+                    message: "Registration in config/routes.blood disagrees with $path.",
+                    hint: .Some("Restore one $call and its $handler dispatch from $path. Run vamp doctor again."),
+                })
+            }
         }
     }
     .None

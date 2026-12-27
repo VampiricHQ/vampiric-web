@@ -32,3 +32,20 @@ test "a route registration check names its declaration and registry without repa
         assert route_issue("/project") is .Some(_)
     }
 }
+
+test "checking an API and an HTML resource together reports the missing API dispatch" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        assert generate_component("scaffold", "Post", false).body.ok
+        assert generate_post_api(false).body.ok
+        assert route_issue("/project") is .None
+        let path = "/project/config/routes.blood"
+        let registry = std.sys.Fs.read_text(path)?
+        let broken = registry.replace("posts_api_handle(req, action)", "wrong_api_handle(req, action)")
+        assert broken != registry
+        std.sys.write_text(path, broken)?
+        let issue = route_issue("/project") ?? plan_problem("", "")
+        assert issue.message.contains("app/api/posts.blood") && issue.message.contains("config/routes.blood")
+        assert std.sys.Fs.read_text(path)? == broken
+    }
+}
