@@ -118,3 +118,29 @@ test "a failed write transaction does not publish a draft" {
         assert visible_posts(.Some(42))?.is_empty()
     }
 }
+
+test "a rejected edit leaves the row intact and a valid title is stored verbatim" {
+    provide { TestDatabase } {
+        let _ = sql.migrate(migrations())?
+        let existing = save_draft(.None, Draft { title: "Original", body: "First version" })?
+        for example in journal_rules.title_examples() {
+            let before = post_for_editor(existing.id)?
+            let draft = Draft { title: example.title.clone(), body: "Edited" }
+            match example.expected {
+                .Blank => {
+                    let rejected = try {
+                        let _ = save_draft(.Some(existing.id), draft)?
+                        false
+                    } catch { DraftError.BlankTitle => true, _ => ? }
+                    assert rejected
+                    assert post_for_editor(existing.id)? == before
+                },
+                .Valid => {
+                    let saved = save_draft(.Some(existing.id), draft)?
+                    assert saved.title == example.title
+                    assert post_for_editor(existing.id)?.title == example.title
+                },
+            }
+        }
+    }
+}
