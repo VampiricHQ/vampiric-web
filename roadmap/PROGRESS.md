@@ -2,6 +2,21 @@
 
 The [verified checklist](../ROADMAP.md#verified-work) tracks complete tasks. The dated entries here record intermediate work too. To pick up one task, run `blood run tools/roadmap/main.blood -- --next` at the repository root, then replace `--next` with the chosen ID. Run the listed evidence checks from their package directories.
 
+## December 27, 2026 · Private channels
+
+S11 raises the verified count to **88 of 98**. The [socket
+exercise](../framework/journal/test/multiplex_tests.blood) closed all five
+sessions, including the revoked owner and the shutdown path. The
+[channel generator](../framework/vamp/README.md#generate-a-private-channel-for-a-local-native-fixture)
+requires authentication, starts with access denied and opens no listener.
+The native client discards old replies and fetches current state after
+reconnecting. Public sockets and browser bindings remain disabled.
+
+The first combined run found that stream instructions exceeded the
+2 KiB agent guide budget. The [guide fix](https://github.com/maplepreneur/vampiric-web/pull/268)
+kept the skill references. The rerun passed all 76 checks including
+the [fresh two-channel app](../framework/test/channel_smoke_tests.blood).
+
 ## December 27, 2026 · Shared readers
 
 N03 raises the verified count to **87 of 98**. The [shared display
