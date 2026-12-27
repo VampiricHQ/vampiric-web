@@ -137,6 +137,45 @@ snapshot never supplies executable SQL. Existing targets, PostgreSQL, views,
 triggers, generated columns, expression or partial indexes and migrations
 that leave rows in the replay are refused. Keep fixture data in seeds.
 
+## Select a database
+
+`vamp db prepare --db primary` uses the same writer as `vamp db prepare`.
+The Journal example also registers an archive in `config/databases.blood`.
+Run `vamp db status --db archive --json` to see its name and pending versions.
+Selecting `--environment test` keeps both writers out of the development files.
+Use either `--db NAME` or `--database PATH` in a command. A path override
+always uses the primary registry.
+
+| Journal writer | Development file | Registry | Snapshot |
+| --- | --- | --- | --- |
+| primary | `tmp/development.sqlite3` | `db/migrations.blood` | `db/schema.json` |
+| archive | `tmp/archive_development.sqlite3` | `db/archive_migrations.blood` | `db/archive_schema.json` |
+
+Each writer has an independent lock and applied history. Archives in the
+Journal example support schema operations on SQLite. The server and seed
+commands use the primary writer. Leave PostgreSQL settings in private files.
+The CLI never routes a migration to a replica.
+
+Select a group once per request or job. Pass the selection through related
+operations. Writes and transactions pin later reads to the writer for that
+operation. Authorization and schema checks always use the writer. Only a
+named stale-tolerant read can choose a replica. Configure a read-only
+database identity before using that endpoint. The live PostgreSQL test
+checks read privileges and proves an insert fails at the database. A grouped
+query or transaction spanning writers or shards must fail before issuing SQL.
+
+For another app, return the declarations as JSON from the internal
+`metadata databases` command. Register the selected migrations before opening
+the writer. The app receives the resolved path with `--database` and, for
+a secondary registry, the validated name with `--db`. Start with the Journal
+files above and `journal/config/boot.blood`. New apps use `primary` without
+extra declarations.
+
+From the framework root, run `blood test vamp/databases_tests.blood` and
+`blood test --engine native journal/test/databases_tests.blood`. With the
+[PostgreSQL test tools](../README.md#database-adapter-checks), run
+`VAMP_TEST_PG=1 blood test --engine native web/databases_tests.blood`.
+
 ## Run a task in a generated app
 
 With a Post model in a new app, register and run a reader count.

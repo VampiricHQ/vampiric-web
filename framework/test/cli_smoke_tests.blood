@@ -367,3 +367,54 @@ test "a clean generated app verifies, dumps and loads a data-free SQLite schema 
         assert drift.status == .Code(1) && drift.stdout.contains("table posts") && drift.stdout.contains("db/migrate/001_create_posts.blood")
     }
 }
+
+/// Copy source files only. Database commands must never target a developer's Journal data.
+priv fn copy_database_sources(source: str, dest: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dest)?
+    for item in std.sys.Fs.list(source)? {
+        let name = item.name
+        if name == "tmp" || name == "test" || name.starts_with(".") || name.ends_with("_tests.blood") { continue }
+        let path = "$source/$name"
+        if item.kind == .Dir { copy_database_sources(path, "$dest/$name")? }
+        else if item.kind == .File && name.ends_with(".blood") {
+            let _ = std.sys.Fs.copy_file_with(path, "$dest/$name", .{})?
+        }
+    }
+}
+
+@timeout(ms: 1_500_000)
+test "Journal CLI resolves named writers and replays a separate archive snapshot in a clean workspace" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "named-databases", 600_000_000_000)?
+        let repo = temp.join("workspace")?
+        for member in ["web", "server", "journal", "journal_rules", "vamp", "test", "probes"] {
+            copy_database_sources(member, "$repo/$member")?
+        }
+        for file in ["workspace.blood", "package.lock"] {
+            let _ = std.sys.Fs.copy_file_with(file, "$repo/$file", .{})?
+        }
+        let root = "$repo/journal"
+        let live = scaffold_ok(bin, root, ["db", "prepare", "--db", "primary", "--json"])?
+        assert std.json.decode<CliResponse>(live)?.data.get("db")? == .Str("primary")
+        let pending = scaffold_ok(bin, root, ["db", "status", "--db", "archive", "--json"])?
+        let response = std.json.decode<CliResponse>(pending)?
+        assert response.data.get("db")? == .Str("archive")
+        assert pending.contains("create_archive_entries") && !pending.contains("create_posts")
+        assert !std.sys.Fs.exists("$root/tmp/archive_development.sqlite3")?
+        let unknown = app_invoke(bin, root, ["db", "prepare", "--db", "unknown", "--json"])?
+        assert unknown.status == .Code(1) && unknown.stdout.contains("VAMP_DATABASE_NAME")
+        assert !std.sys.Fs.exists("$root/tmp/unknown_development.sqlite3")?
+        let _ = scaffold_ok(bin, root, ["db", "prepare", "--db", "archive"])?
+        let _ = scaffold_ok(bin, root, ["db", "schema", "dump", "--db", "archive"])?
+        let snapshot = std.sys.Fs.read_text("$root/db/archive_schema.json")?
+        assert snapshot.contains("archive_entries") && !snapshot.contains("create_posts")
+        assert !std.sys.Fs.exists("$root/db/schema.json")?
+        let _ = scaffold_ok(bin, root, ["db", "schema", "load", "--db", "archive", "--environment", "test"])?
+        let _ = scaffold_ok(bin, root, ["db", "verify", "--db", "archive", "--environment", "test"])?
+        assert std.sys.Fs.exists("$root/tmp/archive_test.sqlite3")? && !std.sys.Fs.exists("$root/tmp/test.sqlite3")?
+        let _ = scaffold_ok(bin, root, ["db", "verify"])?
+    }
+}
