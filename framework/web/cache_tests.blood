@@ -1,0 +1,86 @@
+namespace vamp_web
+
+priv fn public_fragment() -> FragmentKey {
+    FragmentKey {
+        app: "journal", environment: "development", generation: 1, locale: "en", format: "html",
+        template: "posts-v1", target: "posts/4", versions: ["post:4:1", "assets:ab"],
+    }
+}
+
+test "public keys cover every dependency and disable caching without a known revision" {
+    let key = public_fragment()
+    let first = key.digest()?
+    let variant = public_fragment()
+    variant.app = "another"
+    assert variant.digest()? != first
+    variant = public_fragment()
+    variant.environment = "test"
+    assert variant.digest()? != first
+    variant = public_fragment()
+    variant.generation = 2
+    assert variant.digest()? != first
+    variant = public_fragment()
+    variant.locale = "fr"
+    assert variant.digest()? != first
+    variant = public_fragment()
+    variant.format = "frame"
+    assert variant.digest()? != first
+    variant = public_fragment()
+    variant.template = "posts-v2"
+    assert variant.digest()? != first
+    variant = public_fragment()
+    variant.target = "posts"
+    assert variant.digest()? != first
+    variant = public_fragment()
+    variant.versions[1] = "assets:cd"
+    assert variant.digest()? != first
+    variant.versions = ["post:4:1", ""]
+    assert (try variant.digest()) is .Err(_)
+    variant.versions = []
+    assert (try variant.digest()) is .Err(_)
+}
+
+test "expiry and scheduled visibility use the earlier boundary and late renders never replace newer keys" {
+    let cache = MemoryFragments {}
+    let key = public_fragment()
+    let policy = FragmentLifetime { ttl_ms: 60, transition_ms: .Some(40) }
+    assert cache.fetch(key, 10, policy, || "first") == "first"
+    assert cache.fetch(key, 39, policy, || "unneeded") == "first"
+    assert cache.get(key, 40) is .None
+    assert cache.fetch(key, 40, policy, || "uncached") == "uncached"
+    assert cache.get(key, 40) is .None
+    let current = public_fragment()
+    current.versions[0] = "post:4:2"
+    cache.put(current, 50, .{ ttl_ms: 20 }, "latest")
+    cache.put(key, 55, .{ ttl_ms: 20 }, "late")
+    assert cache.get(current, 60) == .Some("latest")
+    cache.delete(current)
+    assert cache.get(current, 60) is .None
+    assert cache.get(key, 75) is .None
+    assert cache.get(key, 45) is .None
+}
+
+test "a known visibility transition and an unavailable clock override earlier cache hits" {
+    let cache = MemoryFragments {}
+    let key = public_fragment()
+    cache.put(key, 10, .{ ttl_ms: 9_000 }, "earlier")
+    assert cache.get(key, -1) is .None
+    assert cache.fetch(key, 40, .{ transition_ms: .Some(40) }, || "fresh") == "fresh"
+    assert cache.get(key, 40) is .None
+    assert cache.fetch(key, 40, .{ ttl_ms: 0 }, || "not stored") == "not stored"
+    assert cache.get(key, 40) is .None
+    let policy = FragmentLifetime { ttl_ms: 10 }
+    assert policy.until(9_223_372_036_854_775_800) is .None
+}
+
+test "a hit shortens expiry when a future transition becomes known and an invalid put clears an old entry" {
+    let cache = MemoryFragments {}
+    let key = public_fragment()
+    cache.put(key, 10, .{ ttl_ms: 9_000 }, "earlier")
+    assert cache.fetch(key, 20, .{ transition_ms: .Some(40) }, || "unused") == "earlier"
+    assert cache.get(key, 39) == .Some("earlier")
+    assert cache.get(key, 40) is .None
+    cache.put(key, 41, .{ ttl_ms: 9_000 }, "later")
+    cache.put(key, 50, .{ transition_ms: .Some(49) }, "expired")
+    assert cache.get(key, 50) is .None
+}
