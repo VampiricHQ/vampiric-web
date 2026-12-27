@@ -5,6 +5,7 @@ priv struct DatabaseOptions {
     @cli.Command(default: "development")
     environment: str
     database: Option<str>
+    db: Option<str> = .None
 }
 
 priv struct DatabaseRequest { name: str, options: DatabaseOptions }
@@ -18,13 +19,13 @@ priv fn database_commands() -> Vec<Command> {
             "migrate" => "Apply pending migrations.",
             "prepare" => "Create the database and apply pending migrations.",
             "verify" => "Compare migration history and the live SQLite schema against a fresh replay.",
-            "schema dump" => "Verify and atomically write db/schema.json.",
+            "schema dump" => "Verify and atomically write the writer schema snapshot.",
             "schema load" => "Rebuild an absent SQLite database from verified migrations.",
             _ => "Insert fictional sample data.",
         }
         let info = CommandInfo {
-            path: "db $verb", usage: "vamp db $verb [--environment NAME] [--database PATH]",
-            description, arguments: ["[--environment development|test]", "[--database PATH]"],
+            path: "db $verb", usage: "vamp db $verb [--environment NAME] [--db NAME | --database PATH]",
+            description, arguments: ["[--environment development|test]", "[--db NAME | --database PATH]"],
             requires_app: true, mutating: verb != "status" && verb != "verify", examples: ["vamp db $verb --environment test"],
         }
         entries.push(Command { info, handler: .Database })
@@ -33,6 +34,9 @@ priv fn database_commands() -> Vec<Command> {
 }
 
 priv fn parse_database(name: str, move options: DatabaseOptions) -> Action {
+    if options.db is .Some(db) && (!vamp_web.database_name(db) || options.database is .Some) {
+        return .Print(usage_error(name, code: "VAMP_DATABASE_NAME", message: "Choose one writer name or one database path.", next: "vamp help $name"))
+    }
     if options.environment != "development" && options.environment != "test" {
         return .Print(usage_error(name, code: "VAMP_ENVIRONMENT", message: "Choose development or test.", next: "vamp help $name"))
     }
@@ -40,6 +44,12 @@ priv fn parse_database(name: str, move options: DatabaseOptions) -> Action {
 }
 
 priv fn database_target(app: Project, options: DatabaseOptions) -> str fails { Diagnostic } {
+    if options.db is .Some(db) && db != "primary" {
+        if !vamp_web.database_name(db) || options.database is .Some {
+            fail Diagnostic { code: "VAMP_DATABASE_NAME", message: "Choose one registered database." }
+        }
+        return "${app.root}/tmp/${db}_${options.environment}.sqlite3"
+    }
     let other = if options.environment == "development" { "test" } else { "development" }
     let path = database_path(app, options.database, options.environment)?
     if path == database_path(app, .None, other)? {
@@ -64,6 +74,10 @@ priv fn database_reply(name: str, environment: str, path: str, child: ChildRepor
 }
 
 priv fn execute_database(request: DatabaseRequest) -> Reply needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, ToolRunner } {
+    database_result(request.options.db ?? "primary", run_database(request))
+}
+
+priv fn run_database(request: DatabaseRequest) -> Reply needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, ToolRunner } {
     let name = request.name
     try {
         let app = locate_project(std.sys.Fs.resolve(".")?)?
@@ -77,15 +91,17 @@ priv fn execute_database(request: DatabaseRequest) -> Reply needs { std.sys.Env,
             return build
         }
         let environment = request.options.environment
+        let executable = "${app.root}/${build.body.data.binary}"
+        let group = database_group_for(app, executable, request.options.db ?? "primary")?
         if name != "db status" && name != "db verify" {
-            let target = if name == "db schema dump" { "${app.root}/db/schema.json" } else { path }
+            let target = if name == "db schema dump" { "${app.root}/${group.snapshot}" } else { path }
             std.sys.Stdio.write_err_bytes_no_sigpipe("$name  $environment  $target\n")?
         }
         if name == "db verify" || name.starts_with("db schema ") {
-            return run_schema(app, build.body.data.binary, path, request)?
+            return run_schema(app, executable, path, request, group)?
         }
-        let args: Vec<str> = ["db", name.split(" ")[1].clone(), "--database", path.clone()]
-        let cmd = tool_command(app.root, "${app.root}/${build.body.data.binary}", move args)
+        let args = database_args(name.split(" ")[1], path, group)
+        let cmd = tool_command(app.root, executable, move args)
         database_reply(name, environment, path, ToolRunner.run(cmd)?)
     } catch {
         std.sys.IoError { path, .. } => failure(name, Diagnostic { code: "VAMP_IO", message: "Could not access $path." }),
