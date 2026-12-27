@@ -84,6 +84,8 @@ Build one card at a time. Paths start at the repository root. Run `vamp` example
 
 ## B06 Attach private files
 
+- [x] [Storage](../framework/web/STORAGE.md) passed both provider contracts. A [fresh application](../framework/test/storage_smoke_tests.blood) ran its queue worker, deleted a private disk object and retired the matching database row. Remote providers remain disabled.
+
 **Requires** A02 B02
 
 **Files** `framework/web/storage.blood`, `framework/web/storage_tests.blood`, `framework/vamp/storage_generator.blood`, `framework/vamp/commands.blood`
@@ -97,6 +99,8 @@ Build one card at a time. Paths start at the repository root. Run `vamp` example
 **Stop** Gate remote object stores on a maintained SDK passing the same contract. Keep untrusted files private.
 
 ## B07 Route inbound mail
+
+- [x] The [mailbox adapter](../framework/web/MAILBOX.md) passed delivery, replay, rejection and retention tests with private storage. The [generated app](../framework/test/storage_smoke_tests.blood) shares its queue and receipt migrations. Public ingress and MIME parsing remain disabled.
 
 **Requires** B05 B06
 
@@ -112,6 +116,8 @@ Build one card at a time. Paths start at the repository root. Run `vamp` example
 
 ## B08 Derive bounded file variants
 
+- [x] [Variant generation](../framework/web/VARIANTS.md) passed the [generated app exercise](../framework/vamp/variants_smoke_tests.blood) and the [native processor checks](../framework/server/variants_tests.blood). Without a supported processor, original files remain available through the private policy.
+
 **Requires** B06
 
 **Files** `framework/web/variants.blood`, `framework/web/variants_tests.blood`, `framework/vamp/storage_generator.blood`
@@ -124,6 +130,8 @@ Build one card at a time. Paths start at the repository root. Run `vamp` example
 **Stop** Without a bounded [processor](https://guides.rubyonrails.org/active_storage_overview.html), expose only original downloads and a capability diagnostic.
 
 ## B09 Edit rich text with attachments
+
+- [x] [Rich text](../framework/web/RICH_TEXT.md) passed structured round trips, escaping and revoked access tests. The [generated application](../framework/test/storage_smoke_tests.blood) migrated, linted and tested a Post with a separate body document. HTML import stays disabled.
 
 **Requires** B06 W01
 
