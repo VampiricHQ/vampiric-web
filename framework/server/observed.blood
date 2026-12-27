@@ -1,0 +1,57 @@
+namespace vamp_server
+
+pub fn request_key(meta: http.RequestMeta) -> vamp_web.RequestKey {
+    vamp_web.RequestKey { slot: meta.conn_id.slot, id: meta.request_id }
+}
+
+priv fn start_record(meta: http.RequestMeta, req: http.Request) needs { vamp_web.Instrumentation } {
+    vamp_web.Instrumentation.begin(request_key(meta), meta.route_id, req.method().name(), meta.trace, std.perf.now_ns())
+}
+
+/// Start the worker wait timer after the request body has arrived, including on rejected admission.
+priv layer Admission: http.WorkerLane needs { http.WorkerLane, vamp_web.Instrumentation } {
+    fn try_submit(reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request,
+        move body: http.CompletedBody) -> std.Result<(), (http.Overloaded, http.Request)> {
+        start_record(meta, req)
+        http.WorkerLane.try_submit(reactor_id, conn, meta, move req, move body)
+    }
+
+    ..
+}
+
+/// At on_send both inline and worker outcomes have their final response headers.
+pub layer Observed(stream: u32): http.Exchange needs { http.Exchange, vamp_web.Instrumentation } {
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        let decision = http.Exchange.check_head(meta, req)
+        if decision is .Reply { start_record(meta, req) }
+        decision
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        start_record(meta, req)
+        http.Exchange.handle(meta, mut req, body)
+    }
+
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        http.Exchange.on_send(meta, mut head)
+        let key = request_key(meta)
+        let _ = head.headers.set("X-Request-ID", "${key.id}") ?? return
+        vamp_web.Instrumentation.sent(key, head.status, std.perf.now_ns(), meta.route_id == stream && head.status == 200)
+    }
+
+    fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) {
+        if meta.route_id == stream { vamp_web.Instrumentation.close_stream(request_key(meta)) }
+        http.Exchange.on_close(meta, reason)
+    }
+
+    ..
+}
+
+/// Run in a separate task so stderr backpressure never blocks request handling.
+pub fn write_logs(logs: std.sync.Channel<vamp_web.Completion>) needs { std.sys.Stdio } {
+    loop {
+        let item = logs.recv() ?? return
+        let line = std.json.encode(item)
+        let _ = std.sys.Stdio.write_err_bytes_no_sigpipe("$line\n") ?? return
+    }
+}

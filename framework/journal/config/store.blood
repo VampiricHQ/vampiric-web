@@ -42,6 +42,8 @@ priv layer InlineStore: Store needs { sql.Db, std.sys.Clock, vamp_web.Events } {
 priv struct StoreJob {
     query: Query,
     reply: std.sync.Sink<std.Result<Records, sql.Error>>,
+    trace: Option<vamp_web.RequestKey> = .None,
+    queued_ns: u64 = 0,
 }
 
 priv fn drop_job(move job: StoreJob) {
@@ -49,22 +51,26 @@ priv fn drop_job(move job: StoreJob) {
     reply.release()
 }
 
-priv fn serve_store(queue: std.sync.Channel<StoreJob>) needs { sql.Db, std.sys.Clock, vamp_web.Events } {
+priv fn serve_store(queue: std.sync.Channel<StoreJob>) needs { sql.Db, std.sys.Clock, vamp_web.Events, vamp_web.Instrumentation } {
     loop {
         let next: Option<StoreJob> = try queue.recv()
         let job = next ?? return
-        let StoreJob { query, reply } = move job
+        let StoreJob { query, reply, trace, queued_ns } = move job
+        let start = std.perf.now_ns()
         let result = try execute_query(move query)
+        if trace is .Some(key) {
+            vamp_web.Instrumentation.database(key, start - queued_ns, std.perf.now_ns() - start)
+        }
         let _ = reply.try_send(move result)
         reply.release()
     }
 }
 
-priv layer QueuedStore(queue: std.sync.Channel<StoreJob>): Store {
+priv layer QueuedStore(queue: std.sync.Channel<StoreJob>, trace: Option<vamp_web.RequestKey>): Store {
     fn query(move op: Query) -> Records fails { sql.Error } {
         let reply = std.sync.Channel.new<std.Result<Records, sql.Error>>(1)
         defer reply.release()
-        let job = StoreJob { query: move op, reply: reply.sink() }
+        let job = StoreJob { query: move op, reply: reply.sink(), trace, queued_ns: std.perf.now_ns() }
         match queue.try_send(move job) {
             .Ok(_) => (),
             .Err(.Full { item }) => {

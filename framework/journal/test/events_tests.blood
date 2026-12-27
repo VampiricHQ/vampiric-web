@@ -82,7 +82,7 @@ test "a dropped notification leaves the successful editor response and write int
 }
 
 test "queued writes finish commit and notify before the worker receives a reply" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true), std.tasks.PoolTasks } {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true), std.tasks.PoolTasks, vamp_web.Instrumentation.Silent } {
         seed_posts(false)?
         let queue = std.sync.Channel.new<StoreJob>(2)
         defer queue.close_drain(drop_job)
@@ -90,7 +90,7 @@ test "queued writes finish commit and notify before the worker receives a reply"
             let owner = fork { serve_store(queue) }
             defer std.tasks.Task.join_ok(move owner)
             defer queue.close()
-            provide { QueuedStore(queue) } {
+            provide { QueuedStore(queue, .None) } {
                 let _ = Store.query(.Publish(42))?
                 assert Observed.sent() == 1 && Observed.visible()
                 let _ = Store.query(.Withdraw(42))?

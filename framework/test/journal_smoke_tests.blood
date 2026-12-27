@@ -53,13 +53,14 @@ priv struct Ready {
     realtime: Option<str> = .None,
 }
 
-priv fn launch(bin: str, path: str, editor: bool) -> std.sys.IoChild
+priv fn launch(bin: str, path: str, editor: bool, capture_logs: bool = false) -> std.sys.IoChild
     needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = journal_command(bin, ["server", "--database", path.clone(), "--port", "0"])
     if editor { cmd.args.push("--editor") }
     cmd.timeout_ns = 180_000_000_000
     std.sys.spawn_io(cmd, .{
-        stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true,
+        stdin: .Null, stdout: .Capture, stderr: if capture_logs { .Capture } else { .Inherit },
+        own_group: true, reset_sigpipe: true,
     })?
 }
 
@@ -123,6 +124,51 @@ priv fn readers(port: u16, id: str, visible: bool)
     if !visible { assert detail == fetch(port, "/posts/999999", 404)? }
 }
 
+@derive(std.Json)
+priv struct RecordedSpan { operation: str, elapsed_ns: u64, parent_id: u64 }
+
+@derive(std.Json)
+priv struct RecordedRequest {
+    request_id: u64
+    trace_id: str
+    parent_id: str
+    method: str
+    route: str
+    elapsed_ns: u64
+    status: u16
+    error: str
+    operation: str = ""
+    source: str = ""
+    spans: Vec<RecordedSpan>
+}
+
+priv fn traced_request(mut child: std.sys.IoChild, port: u16, path: str, status: u16) -> RecordedRequest
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, http.InvalidHeader, std.sys.IoError, std.json.Bad } {
+    let trace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    let request = http.ClientRequest.get("http://127.0.0.1:$port$path?token=private-sentinel")
+        .with_timeout(.{ total_ms: 3_000 })
+        .with_header("traceparent", trace)?
+        .with_header("Cookie", "private-sentinel")?
+    let result = http.Client.execute(request)?
+    assert result.status == status
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 4_096 {
+        if child.read_stderr_within(mut bytes, 3_000_000_000)? == 0 { break }
+        if bytes.view_of()[bytes.len() - 1] == 10 { break }
+    }
+    let line = bytes.to_str() ?? ""
+    assert line.lines().len() == 1 && !line.contains("private-sentinel")
+    let row = std.json.decode<RecordedRequest>(line)?
+    assert row.trace_id == "4bf92f3577b34da6a3ce929d0e0e4736" && row.parent_id == "00f067aa0ba902b7"
+    assert row.status == status && row.method == "GET" && row.elapsed_ns > 0
+    assert result.headers.get("X-Request-ID") == .Some("${row.request_id}")
+    assert row.spans.len() == 3
+    assert row.spans[0].operation == "worker_wait" && row.spans[1].operation == "database_wait"
+    assert row.spans[2].operation == "database" && row.spans[2].elapsed_ns > 0
+    for span in row.spans { assert span.parent_id == row.request_id }
+    row
+}
+
 @timeout(ms: 240_000)
 test "journal survives a graceful restart and keeps draft visibility consistent on real sockets" {
     provide {
@@ -138,12 +184,14 @@ test "journal survives a graceful restart and keeps draft visibility consistent 
         build_example("journal.main", bin, "journal-smoke")?
         check_commands(bin, path)?
 
-        let disabled = launch(bin, path, false)?
+        let disabled = launch(bin, path, false, true)?
         defer disabled.abort()
         let defaults = ready_settings(mut disabled)?
         assert defaults.workers == .Some(1) && defaults.max_in_flight == .Some(4)
         assert defaults.drain_ms == .Some(5_000) && defaults.realtime == .Some("off")
         let port = defaults.port
+        let missing = traced_request(mut disabled, port, "/posts/99999", 404)?
+        assert missing.route == "/posts/{id}" && missing.error == "not_found"
         let _ = fetch(port, "/posts/events", 404)?
         let _ = fetch(port, "/editor/posts/new", 404)?
         assert fetch(port, "/assets/vamp.css", 200)?.contains(".list-row")

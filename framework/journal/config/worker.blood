@@ -27,16 +27,41 @@ priv fn start_journal(options: BootOptions, css: str) -> u8
     }
     config.workers = true
     if limits.sse { config.events = .Some(.{}) }
-    provide { http.Ticker.None, http.WorkerLane.None, http.PipeLane.None } {
-        serve_journal(move server, signals, config, pool, .Some(limits))?
-        0
+    let logs = std.sync.Channel.new<vamp_web.Completion>(64)
+    defer logs.release()
+    scope {
+        let writer = fork { vamp_server.write_logs(logs) }
+        defer std.tasks.Task.join_ok(move writer)
+        defer logs.close()
+        provide { http.Ticker.None, http.WorkerLane.None, http.PipeLane.None,
+                  vamp_web.Instrumentation.Recording(logs, trace_catalog(config)) } {
+            serve_journal(move server, signals, config, pool, .Some(limits))?
+            0
+        }
     }
 }
 
-priv layer Actions(config: AppConfig, queue: std.sync.Channel<StoreJob>): http.WorkerHandler {
+priv fn trace_catalog(config: AppConfig) -> Vec<vamp_web.TraceRoute> {
+    let catalog: Vec<vamp_web.TraceRoute> = []
+    for route in move journal_routes(!config.css.is_empty(), config.editor is .Some, config.events is .Some) {
+        let source = match route.info.resource {
+            "Post" => "app/controllers/posts.blood",
+            "Page" => "app/controllers/pages.blood",
+            _ => "config/routes.blood",
+        }
+        catalog.push(vamp_web.TraceRoute { id: route.id, pattern: route.info.pattern,
+            operation: route.info.handler, source })
+    }
+    catalog
+}
+
+priv layer Actions(config: AppConfig, queue: std.sync.Channel<StoreJob>): http.WorkerHandler needs { vamp_web.Instrumentation } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let key = vamp_server.request_key(meta)
+        vamp_web.Instrumentation.worker(key, std.perf.now_ns())
+        defer vamp_web.Instrumentation.release_worker()
         if meta.cancelled { return .Reply(http.Response.status(503)) }
-        provide { QueuedStore(queue) } { .Reply(journal_action(req, config)) }
+        provide { QueuedStore(queue, .Some(key)) } { .Reply(journal_action(req, config)) }
     }
 }
 
@@ -44,10 +69,11 @@ priv fn serve_journal(move server: http.BoundServer, signals: std.sys.SignalWatc
     limits: Option<vamp_web.ServerLimits> = .None)
     needs { sql.Db, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio,
             std.tasks.Tasks, http.WorkerLane, http.Ticker, http.SseHub, http.PipeLane,
-            vamp_web.Events, vamp_server.StreamStats }
+            vamp_web.Events, vamp_server.StreamStats, vamp_web.Instrumentation }
     fails { std.sys.IoError, http.RouteConflict } {
     let stream = config.events ?? vamp_server.StreamPolicy {}
-    provide { Journal(config), http.Exchange.FromApp, vamp_server.Stream(POSTS_EVENTS, POSTS_TOPIC, stream) } {
+    provide { Journal(config), http.Exchange.FromApp, vamp_server.Stream(POSTS_EVENTS, POSTS_TOPIC, stream),
+              vamp_server.Observed(POSTS_EVENTS) } {
         if !config.workers {
             vamp_server.serve(move server, signals)?
             return

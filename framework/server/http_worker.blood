@@ -4,13 +4,13 @@ namespace vamp_server
 /// The caller allocates the pool before binding and releases it after this call.
 pub fn serve_workers(move server: http.BoundServer, signals: std.sys.SignalWatcher, pool: http.WorkerPool,
     limits: Option<vamp_web.ServerLimits> = .None)
-    needs { http.Exchange, http.Ticker, http.SseHub, http.WorkerHandler, http.PipeLane,
+    needs { http.Exchange, http.Ticker, http.SseHub, http.WorkerHandler, http.PipeLane, vamp_web.Instrumentation,
             std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError, http.RouteConflict } {
     scope {
         let workers = fork { pool.run() }
         defer std.tasks.Task.join_ok(move workers)
         defer pool.close()
-        provide { http.WorkerLane.FromPool(pool) } { serve(move server, signals, limits)? }
+        provide { http.WorkerLane.FromPool(pool), Admission } { serve(move server, signals, limits)? }
     }
 }
