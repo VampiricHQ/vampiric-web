@@ -1,0 +1,23 @@
+namespace vamp
+
+test "generated SQLite apps parse bounded worker controls and offload resource requests" {
+    let files = bundled_app("garden")
+    let found: u64 = 0
+    for file in files {
+        if file.path == "config/boot.blood" {
+            assert file.content.contains("vamp_web.server_limits(")
+            found += 1
+        }
+        if file.path == "main.blood" {
+            assert file.content.contains("vamp_server.serve_workers(")
+            assert file.content.contains("vamp_server.ActionWorkers(")
+            assert file.content.contains("limits.max_in_flight")
+            found += 1
+        }
+        if file.path == "config/routes.blood" {
+            assert file.content.contains("policy.body_plan = .Worker")
+            found += 1
+        }
+    }
+    assert found == 3
+}

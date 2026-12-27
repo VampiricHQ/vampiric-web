@@ -1,0 +1,28 @@
+namespace __APP__
+
+// Share the immutable catalog and bounded queue. Each task opens and closes its own SQLite layer.
+priv fn action_loop(config: AppConfig, table: RouteTable, path: str,
+    queue: std.sync.Channel<vamp_server.ActionJob>, ready: std.sync.Channel<bool>)
+    needs { sql.Db, sql.sqlite.Sqlite, http.App, std.sys.Fs, std.sys.Clock } {
+    try {
+        provide { sql.sqlite.Open(path, .{ busy_ms: 500 }), Application(config, table) } {
+            let _ = ready.try_send(true)
+            vamp_server.handle_actions(queue)
+        }
+    } catch {
+        _ => { let _ = ready.try_send(false) },
+    }
+}
+
+priv fn run_actions(config: AppConfig, table: RouteTable, path: str, count: u64,
+    queue: std.sync.Channel<vamp_server.ActionJob>, ready: std.sync.Channel<bool>)
+    needs { sql.Db, sql.sqlite.Sqlite, http.App, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0u64..count {
+            let task = fork { action_loop(config, table, path, queue, ready) }
+            tasks.push_linear(move task)
+        }
+        for task in move tasks { std.tasks.Task.join_ok<()>(move task) }
+    }
+}

@@ -13,6 +13,12 @@ test "readiness reflects pending migrations and liveness stays independent" {
 test "the command parser requires a database and supports an assigned loopback port" {
     let options = boot_options(["server", "--database", "tmp/test.sqlite3", "--port", "0"])?
     assert options.action == .Serve && options.port == 0 && !options.editor
+    let workers = boot_options(["server", "--database", "tmp/test.sqlite3", "--workers", "2",
+                                "--max-in-flight", "8", "--drain-ms", "2000", "--realtime", "off"])?
+    assert workers.limits == vamp_web.ServerLimits { workers: 2, max_in_flight: 8, drain_ms: 2000 }
+    assert (try boot_options(["server", "--database", "tmp/test.sqlite3", "--workers", "0"])) is .Err(_)
+    assert (try boot_options(["server", "--database", "tmp/test.sqlite3", "--workers", "5"])) is .Err(_)
+    assert (try boot_options(["db", "prepare", "--database", "tmp/test.sqlite3", "--realtime", "off"])) is .Err(_)
     assert (try boot_options(["server", "--port", "0"])) is .Err(_)
     assert boot_options(["db", "prepare", "--database", "tmp/test.sqlite3"])?.action == .Prepare
 }
