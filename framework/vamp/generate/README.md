@@ -176,3 +176,35 @@ topics. Delivery misses do not roll back committed data.
 
 Check generated cases with `vamp test test/posts_tests.blood` in the app.
 The reader test asserts default denial. Update it when changing that policy.
+
+## Associations
+
+Generate the parent first. The child resolves its table through the parent
+receipt and checks that the migration and model both use a single integer ID.
+
+```sh
+vamp generate resource Post title:str
+vamp generate resource Comment post:references body:str --dry-run --json
+vamp generate resource Comment post:references body:str
+vamp db migrate
+vamp test test/comments_tests.blood
+```
+
+`post:references` reserves `post_id`, indexes it and restricts deletion
+of referenced posts. Use `post:references:unique` for one-to-one records.
+A join model uses two marked keys, for example
+`vamp generate resource Tagging post:references:join tag:references:join`
+after generating Post and Tag. The pair is unique. A chain of references
+uses the parent fixture in generated tests.
+
+A foreign key never enters `CommentInput`. Use `create_comment` with the
+parent ID and an explicit application predicate. Updates through
+`save_comment` preserve the link. Use `comment_post` for a lookup or
+`posts_with_comments` to group children in parent order. Each side needs
+an authorized SQL predicate without a leading WHERE. Keep request text out
+of the SQL source. A page contains at most 100 parents and one child query
+per 64 distinct IDs. An empty page skips the child query.
+
+Generate a resource for a reference, then wire its authorized creation to
+the editor explicitly. The ordinary scaffold cannot choose a parent policy.
+The generated tests demonstrate permitted, hidden and missing links.

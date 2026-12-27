@@ -77,3 +77,31 @@ test "association fixtures use explicit parent authorization and ordinary inputs
         assert tests.contains("comment_post(") && tests.contains("sql.Error.NotFound")
     }
 }
+
+test "a parent edit after planning invalidates a child generation without touching registrations" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        assert association_plan(["Post", "title:str"]).body.ok
+        let resource = resolve_associations("/project", "generate resource", parse_resource(["Comment", "post:references", "body:str"])?)?
+        let ctx = context_for("/project", "generate resource", resource)?
+        let batch = Batch { name: "generate resource", resource: resource.clone(), proposals: resource_files(resource, ctx), migration: .Some(2) }
+        let work = prepare("/project", batch)?
+        let before = std.sys.Fs.read_text("/project/db/migrations.blood")?
+        std.sys.write_text("/project/app/models/post.blood", "namespace blog\n")?
+        assert (try apply_plan("/project", work)) is .Err(_)
+        assert !std.sys.Fs.exists("/project/app/models/comment.blood")?
+        assert std.sys.Fs.read_text("/project/db/migrations.blood")? == before
+    }
+}
+
+test "a child may itself become a referenced parent via its generated fixture" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        assert association_plan(["Post", "title:str"]).body.ok
+        assert association_plan(["Comment", "post:references", "body:str"]).body.ok
+        assert association_plan(["Vote", "comment:references", "score:i64"]).body.ok
+        let tests = std.sys.Fs.read_text("/project/test/votes_tests.blood")?
+        assert tests.contains("comment_fixture()")
+        assert !association_plan(["Reply", "post:references"], true, "scaffold").body.ok
+    }
+}

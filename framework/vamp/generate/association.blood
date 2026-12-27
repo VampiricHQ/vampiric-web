@@ -2,7 +2,7 @@ namespace vamp
 
 /// Read the canonical name from the parent registration, including a custom plural.
 /// Neither hand-edited SQL identifiers nor the caller's spelling are interpolated directly.
-priv fn registered_parent(root: str, key: str) -> ResourceSpec needs { std.sys.Fs } fails { Diagnostic } {
+priv fn registered_parent(root: str, key: str) -> (ResourceSpec, str) needs { std.sys.Fs } fails { Diagnostic } {
     let model = "app/models/$key.blood"
     let invalid = plan_problem(model, "Generate the parent model and its registered single id migration first")
     let paths: Vec<str> = ["db/migrations.blood", model.clone()]
@@ -35,7 +35,7 @@ priv fn registered_parent(root: str, key: str) -> ResourceSpec needs { std.sys.F
     let ddl = original(db, migration)? ?? fail invalid
     if !ddl.contains("id INTEGER PRIMARY KEY") || !source.contains("struct ${parent.names.record} {\n    id: i64,") ||
        !source.contains("fn visible_${parent.names.plural}_scope(") { fail invalid }
-    parent
+    (parent, migration)
 }
 
 priv fn resolve_associations(root: str, generator: str, spec: ResourceSpec) -> ResourceSpec
@@ -46,19 +46,26 @@ priv fn resolve_associations(root: str, generator: str, spec: ResourceSpec) -> R
         if generator == "generate scaffold" {
             fail plan_problem(spec.names.model, "Generate a resource with references, then wire its authorized create operation to the editor")
         }
-        let parent = registered_parent(root, link.key)?
+        let (parent, migration) = registered_parent(root, link.key)?
         if parent.names.singular == resource.names.singular || parent.names.plural == resource.names.plural {
             fail plan_problem(parent.names.model, "The child and parent must be distinct registered resources")
         }
         let sample = ""
-        for field in parent.fields {
-            if field.reference is .Some(_) {
-                fail plan_problem(parent.names.model, "Use an explicit fixture for a parent that also requires an authorized association")
+        let fixture = ""
+        if associated(parent) {
+            fixture = "test/fixtures/${parent.names.plural}_tests.blood"
+            let state = snapshot(root, [fixture.clone()])?
+            if !(original(state, fixture)? ?? "").contains("fn ${link.key}_fixture()") {
+                fail plan_problem(fixture, "Generate the parent fixture before adding another association")
             }
-            if field.initial is .None { sample.push("${field.name}: ${example_literal(field)}, ") }
+        } else {
+            for field in parent.fields {
+                if field.initial is .None { sample.push("${field.name}: ${example_literal(field)}, ") }
+            }
         }
         resource.fields[index].reference = .Some(Reference { key: link.key.clone(), kind: link.kind,
-            parent: .Some(parent.names.clone()), parent_input: "${parent.names.record}Input { $sample}" })
+            parent: .Some(parent.names.clone()), parent_input: "${parent.names.record}Input { $sample}",
+            parent_fixture: fixture, parent_migration: migration })
     }
     resource
 }
@@ -164,7 +171,8 @@ priv fn parent_setup(spec: ResourceSpec, indent: str) -> str {
     let source = ""
     for field in spec.fields {
         if field.reference is .Some(link) {
-            source.push("${indent}let parent_${link.key} = save_${link.key}(.None, ${link.parent_input}) ?? fail sql.Error.Usage\n")
+            let create = if link.parent_fixture.is_empty() { "save_${link.key}(.None, ${link.parent_input})" } else { "${link.key}_fixture()" }
+            source.push("${indent}let parent_${link.key} = $create ?? fail sql.Error.Usage\n")
         }
     }
     source

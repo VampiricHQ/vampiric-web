@@ -22,6 +22,8 @@ Keep the editable rules in `app/models/`. Build on Blood's [SQL layers](https://
 
 ## D02 Generate associations and bound query counts
 
+- [x] Verified [grouped loading](../framework/web/associations_tests.blood) for 0, 20 and 66 parents, [generator contracts](../framework/vamp/generate/association_tests.blood) and real Post, Comment, Profile, Tag and Tagging fixtures.
+
 **Requires** D01
 
 **Files** `framework/web/{associations,associations_tests}.blood`, `framework/vamp/generate/{spec,components,association_tests}.blood`, `framework/vamp/templates/components/`
