@@ -31,6 +31,10 @@ priv fn reject_overlap(state: Snapshot, receipt: str, expected: Receipt) fails {
             continue
         }
         let other = std.json.decode<Receipt>(saved) ?? fail invalid
+        if expected.generator == "generate authentication" &&
+            (other.generator == "generate channel" || (other.generator == "generate scaffold" && other.fields.contains("--owned"))) {
+            fail plan_problem(file.path, "Remove dependent channels and owned scaffolds before authentication")
+        }
         if expected.generator == "generate storage" &&
             (other.generator == "generate mailbox" || other.generator == "generate rich_text") {
             fail plan_problem(file.path, "Remove dependent services before private storage")
@@ -227,6 +231,14 @@ priv fn registered_batch(root: str, app: str, req: DestroyRequest) -> Batch need
                 for api_only in modes {
                     candidates.push(RenderContext { api_only, app: ctx.app.clone(), number: number.clone(),
                         install_queue: generator == "generate storage" && installs_queue(prior), shared: ctx.shared, reader_heading: ctx.reader_heading.clone() })
+                    // Existing apps can predate the shared display registration. Only the
+                    // exact receipt digest determines which renderer owns these files.
+                    if generator == "generate scaffold" || generator == "generate view" ||
+                        generator == "generate api" || generator == "generate client" {
+                        let guarded = candidates[candidates.len() - 1].clone()
+                        guarded.display_rule = true
+                        candidates.push(guarded)
+                    }
                 }
             }
             for candidate in candidates {

@@ -23,6 +23,13 @@ test "one public API drives a separate desktop package and edits block regenerat
         assert record.contains("pub struct PublicPost") && !record.contains("staff_note")
         assert !record.contains("sql.") && !record.contains("vamp_web")
         let api = std.sys.Fs.read_text("/project/app/api/posts.blood")?
+        let view = std.sys.Fs.read_text("/project/app/views/posts.blood")?
+        assert view.count("vamp_public.displayable_for(\"posts\", item.id, item.title, item.body)") == 2
+        assert api.count("vamp_public.displayable_for(\"posts\", row.id, row.title, row.body)") == 2
+        assert api.contains("page_visible_posts(.None, window)") && !api.contains(".filter(")
+        let rules = "/project/shared/public.blood"
+        let initial = std.sys.Fs.read_text(rules)?
+        assert !initial.contains("selected = \"posts\"")
         assert api.contains("vamp_public.PublicPost") && !api.contains("struct PublicPost")
         assert api.contains("database record.\npriv fn public_post(")
         assert api.contains("api_schema<vamp_public.PublicPost>(contract, \"PublicPost\")")
@@ -39,10 +46,15 @@ test "one public API drives a separate desktop package and edits block regenerat
         assert !std.sys.Fs.exists("/project/clients/desktop/package.blood")?
         let applied = desktop_plan(false)
         assert applied.body.ok && applied.body.data.changes == preview.body.data.changes
+        let enabled = std.sys.Fs.read_text(rules)?
+        assert enabled.count("selected = \"posts\"") == 1
+        let custom = enabled.replace("id > 0", "title != \"Muted\" && id > 0")
+        std.sys.write_text(rules, custom)?
         assert applied.body.data.summary.contains("GET /api/v1/posts")
         assert applied.body.data.summary.contains("clients/desktop/view.blood")
         assert applied.body.data.summary.contains("shared/reader_tests.blood")
         assert desktop_plan(false).body.ok
+        assert std.sys.Fs.read_text(rules)? == custom
         for file in ["shared/reader.blood", "shared/reader_tests.blood", "clients/desktop/main.blood",
                      "clients/desktop/client.blood", "clients/desktop/view.blood", "clients/desktop/view_tests.blood",
                      "clients/desktop/AGENTS.md"] {
@@ -54,6 +66,9 @@ test "one public API drives a separate desktop package and edits block regenerat
         let reversal = registered_batch("/project", "blog", .{ kind: "client", record: "Post" })?
         assert reversal.resource.names.plural == "posts"
         let _ = inverse_batch("/project", reversal)?
+        for kind in ["api", "scaffold"] {
+            let _ = registered_batch("/project", "blog", .{ kind: kind.clone(), record: "Post" })?
+        }
         let dependency = registered_batch("/project", "blog", .{ kind: "api", record: "Post" })?
         assert (try inverse_batch("/project", dependency)) is .Err
         std.sys.write_text("/project/clients/desktop/view.blood", "custom")?

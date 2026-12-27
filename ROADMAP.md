@@ -63,6 +63,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] S05 · Public invalidations after the outer transaction commits
 - [x] N01 · Target discovery, isolated builds and host execution checks
 - [x] N02 · One locked app ran from separate Linux x64 and emulated arm64 bundles.
+- [x] N03 · A generated Blood UI reader follows HTML and JSON through publication and withdrawal.
 - [x] S06 · Bounded live post stream with two real subscribers
 - [x] G05 · Nine standalone generators with checked registration and field reuse
 - [x] L03 · Bounded, redacted failures with focused reruns
@@ -88,6 +89,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] T02 · Clock-driven scheduled publication and an independent maintainer trial
 - [x] S09 · Cross-process public refresh through PostgreSQL revisions
 - [x] S10 · Experimental loopback WebSocket refresh with bounded sessions and drain.
+- [x] S11 · Generated private channels support two authorized subscriptions and bounded native reconnect.
 - [x] D04 · SQLite migration verification and data-free schema snapshots
 - [x] T03 · Independent agent exercises and offline, paired scoring
 - [x] P02 · Frozen Linux x64 packages with a movable executable and verified assets

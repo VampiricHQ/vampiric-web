@@ -51,6 +51,8 @@ Blood renders ordinary HTML elements styled by Tailwind and daisyUI. The same UR
 
 ## H03 Prove access to real HTML elements from Blood
 
+**In progress** · The [Chromium host probe](../framework/probes/wasm/README.md#chromium-host-probe) repeated on December 27 with Chromium and ChromeDriver 159.0.8154.112. The browser rejected the module script. Both ordinary form submissions passed. The test recorded a skip for the unsupported binding. H05–H11 and automatic browser updates remain open.
+
 **Requires** H02 J02
 
 **Files** `framework/probes/wasm/browser.blood`, `framework/probes/wasm/README.md`, `framework/test/browser/wasm_host_tests.blood`. Use the journal's typed views as a markup reference.

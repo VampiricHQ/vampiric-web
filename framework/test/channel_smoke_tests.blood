@@ -1,0 +1,64 @@
+namespace vamp_test
+
+@timeout(ms: 1_800_000)
+test "a generated native channel denies by default then accepts an explicit owner fixture" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemFs } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "channel-smoke")?
+        let root = temp.join("signals")?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "signals", "--local", web])?
+        assert app_invoke(bin, root, ["generate", "channel", "Posts"])?.status != .Code(0)
+        let _ = scaffold_ok(bin, root, ["generate", "authentication"])?
+        let preview = scaffold_ok(bin, root, ["generate", "channel", "Posts", "--dry-run", "--json"])?
+        let path = "$root/app/channels/posts.blood"
+        assert !std.sys.Fs.exists(path)?
+        assert scaffold_ok(bin, root, ["generate", "channel", "Posts", "--json"])? == preview
+        assert scaffold_ok(bin, root, ["generate", "channel", "Posts", "--json"])?.contains("unchanged")
+        let _ = scaffold_ok(bin, root, ["generate", "channel", "Comments"])?
+        let _ = scaffold_ok(bin, root, ["check"])?
+        assert scaffold_ok(bin, root, ["lint", "--json"])?.contains("\"count\":0")
+        let focused: Vec<str> = ["test", "test/posts_channel_tests.blood"]
+        let _ = scaffold_ok(bin, root, focused)?
+        let original = std.sys.Fs.read_text(path)?
+        let grant = original.replace("_owner: u64, _op:", "owner: u64, op:")
+            .replace("    false\n", "    owner == 1 && (op == .Subscribe || op == .Deliver || op == .Command)\n")
+        assert grant != original && grant.contains("owner == 1")
+        std.sys.write_text(path, grant)?
+        let _ = scaffold_ok(bin, root, focused)?
+        let _ = scaffold_ok(bin, root, ["test", "test/comments_channel_tests.blood"])?
+        let other = "$root/app/channels/comments.blood"
+        let comments = std.sys.Fs.read_text(other)?
+        std.sys.write_text(other, comments.replace("_owner: u64, _op:", "owner: u64, op:")
+            .replace("    false\n", "    owner == 1 && (op == .Subscribe || op == .Deliver || op == .Command)\n"))?
+        std.sys.write_text("$root/test/pair_tests.blood", r#"namespace signals
+
+test "the second channel rechecks the first grant and never refreshes the wrong topic" {
+    provide { FixtureClock, FixtureTokens, FixtureIdentities, vamp_web.Sessions.Memory(.{ secure: false }),
+              vamp_web.Attempts.Window(20, 60_000), PostsChannelOwner } {
+        let visit = vamp_web.sign_in(vamp_web.Sessions.create()?.handle, "Lee", "test-proof")?
+        let session = vamp_web.channel_open(visit.handle) ?? fail std.NotFound {}
+        let mux = vamp_web.ChannelMux.new()
+        let client = vamp_web.ChannelClient.new()
+        let _ = client.connect(visit.handle, 0)?
+        let first = posts_subscribe(mut client, 1)?
+        let second = comments_subscribe(mut client, 2)?
+        let _ = posts_receive(mut mux, session, first, true)?
+        let _ = comments_receive(mut mux, session, second, true)?
+        assert mux.count() == 2
+        assert (try posts_refresh(mut client, 2)) is .Err(.Conflict)
+        let current = comments_refresh(mut client, 2)?
+        assert comments_receive(mut mux, session, current, true)?.contains("/comments")
+        let stop = posts_unsubscribe(mut client, 1)?
+        let _ = posts_receive(mut mux, session, stop, true)?
+        assert mux.count() == 1 && client.count() == 1
+    }
+}
+"#)?
+        let _ = scaffold_ok(bin, root, ["test", "test/pair_tests.blood"])?
+        assert app_invoke(bin, root, ["destroy", "channel", "Posts"])?.status != .Code(0)
+        assert std.sys.Fs.read_text(path)? == grant
+    }
+}

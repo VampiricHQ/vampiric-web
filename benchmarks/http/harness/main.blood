@@ -164,6 +164,19 @@ priv fn result_dir(dispatch: bool) -> str {
     if dispatch { "../results/dispatch" } else { "../results" }
 }
 
+priv fn full_sweep(plan: Plan) -> bool {
+    plan.rounds == ROUND_COUNT && plan.duration_s == DURATION_SECONDS
+}
+
+priv fn output_root(plan: Plan, dispatch: bool) -> str {
+    if full_sweep(plan) { return result_dir(dispatch) }
+    if dispatch { "../tmp/smoke/dispatch" } else { "../tmp/smoke/comparison" }
+}
+
+priv fn report_path(plan: Plan) -> str {
+    if full_sweep(plan) { "../report/index.html" } else { "${output_root(plan, false)}/index.html" }
+}
+
 priv fn dispatch_modes() -> Vec<FrameworkInfo> {
     let versions = initial_frameworks()
     let direct = versions[0]
@@ -332,7 +345,8 @@ priv fn measure_framework(mut data: ResultFile, framework: str, round: u64, roun
     needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Stdio }
     fails { std.sys.IoError, BenchmarkFailed } {
     let port = port_for(framework)
-    let log_path = "../results/logs/${framework}-round-${round + 1}.log"
+    let logs = if full_sweep(plan) { "../results/logs" } else { "$round_dir/logs" }
+    let log_path = "$logs/${framework}-round-${round + 1}.log"
     let cmd = launch_command(framework, port)
     let started = std.sys.Clock.now()
     let child = std.sys.spawn_io(cmd, .{
@@ -408,10 +422,9 @@ priv fn measure_framework(mut data: ResultFile, framework: str, round: u64, roun
 pub fn run_all(plan: Plan, dispatch: bool = false) -> ResultFile
     needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Stdio }
     fails { std.sys.IoError, BenchmarkFailed } {
-    let root = result_dir(dispatch)
+    let root = output_root(plan, dispatch)
     std.sys.Fs.make_dir_all("$root/raw")?
-    std.sys.Fs.make_dir_all("../results/logs")?
-    std.sys.Fs.make_dir_all("../report")?
+    if full_sweep(plan) { std.sys.Fs.make_dir_all("../results/logs")? }
     let load_before = load_text()
     let host = collect_host(load_before)?
     let oha_version = command_output("oha", ["--version"])?
@@ -445,6 +458,7 @@ pub fn run_all(plan: Plan, dispatch: bool = false) -> ResultFile
     for round in 0..plan.rounds {
         let round_dir = "$root/raw/round-${round + 1}"
         std.sys.Fs.make_dir_all(round_dir)?
+        if !full_sweep(plan) { std.sys.Fs.make_dir_all("$round_dir/logs")? }
         for slot in 0..order.len() {
             let framework = order[(slot + round) % order.len()].clone()
             measure_framework(mut data, framework, round, round_dir, plan)?
@@ -469,7 +483,8 @@ pub fn main() -> u8
         if args.len() != (if dispatch { 2 } else { 1 }) { return 2 }
         return verify_results(dispatch)?
     }
-    let root = result_dir(dispatch)
+    let plan = if smoke { Plan { rounds: 1, duration_s: 1 } } else { Plan { rounds: ROUND_COUNT, duration_s: DURATION_SECONDS } }
+    let root = output_root(plan, dispatch)
     if report_only {
         let source = std.sys.Fs.read_text("$root/latest.json")?
         let data = std.json.decode<ResultFile>(source)?
@@ -481,7 +496,6 @@ pub fn main() -> u8
         }
         return 0
     }
-    let plan = if smoke { Plan { rounds: 1, duration_s: 1 } } else { Plan { rounds: ROUND_COUNT, duration_s: DURATION_SECONDS } }
     let data = run_all(plan, dispatch)?
     std.sys.write_text("$root/latest.json", "${std.json.encode(data)}\n")?
     if !dispatch { build_report(data)? }

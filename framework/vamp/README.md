@@ -146,7 +146,7 @@ vamp db prepare
 vamp server --editor --workers 2 --max-in-flight 8 --drain-ms 5000 --realtime sse
 ```
 
-Journal defaults to one worker, four slots, a five-second drain and `--realtime off`. Choose 1–256 slots, 1–60000 milliseconds and at most one worker per slot. The host scheduler may allow fewer workers. Read the effective settings and bound port from the readiness line. Each request still uses the shared SQLite owner for storage.
+Journal defaults to one worker, four slots, a five-second drain and `--realtime off`. Choose 1–256 slots, 1–60000 milliseconds and at most one worker per slot. The host scheduler may allow fewer workers. Read the effective settings and bound port from the readiness line. With multiple workers, eligible reads of file-backed SQLite posts and pages can use [independent readers](../../bench/http/README.md#sqlite-read-isolation-on-2026-12-27) alongside the writer.
 
 Generated HTML and API servers support the same worker and drain settings. Each HTTP worker hands a complete request to a task with its own SQLite connection. The scheduler reserves capacity for both tasks. An unavailable queue returns 503. A timed-out write may have committed, so check stored state before retrying. API-only apps serve with realtime off. The CLI forwards only requested flags and rejects a child that fails to confirm its settings.
 
@@ -164,6 +164,32 @@ vamp server --editor --workers 2 --realtime sse
 Each registered resource gets a local stream. The native `post_stream()` client connects to `/posts/events`, fetches `/posts` and refetches on a `posts_changed` hint. Use `post_stream(.Some(7))` for one detail. The editor signals only after a successful visible change. Browsers use the ordinary Refresh link. Restart with `--realtime off` to disable streams. This SQLite adapter has no cross-process delivery.
 
 `vamp dev` accepts the same arguments. It watches Blood, CSS and HTML files, keeps the previous build serving on compiler errors and restarts after a successful build. Stop with Ctrl-C. With `--json`, readiness and progress go to stderr and one final result goes to stdout.
+
+### Generate a private channel for a local native fixture
+
+Start in a new full-stack app. Skip the first command if authentication is
+already installed. Use the channel's name directly, including the final s.
+
+```sh
+vamp generate authentication
+vamp generate channel Posts --dry-run --json
+vamp generate channel Posts
+vamp test test/posts_channel_tests.blood
+```
+
+The generator adds one keyed registration in `config/routes.blood`, an
+owner policy in `app/channels/posts.blood` and native helpers in
+`app/clients/posts_channel.blood`. Access starts denied. The local test
+must pass the experimental flag explicitly. Grant only an authenticated
+owner the required subscribe, deliver and command operations. Rerun the
+focused test after editing the policy. Use `vamp destroy channel Posts --dry-run`
+to preview removal of an untouched channel.
+
+Share a `vamp_web.ChannelClient` across topics. Allocate increasing IDs,
+discard stale callbacks, and GET the authorized HTTP resource after each
+reconnection before showing any data. Use the [loopback example](../journal/app/channels/README.md)
+for backoff, message formats and a two-topic exercise. The generator opens
+no socket and installs no public route. Browsers keep the HTML refresh link.
 
 ## Manage a local database
 

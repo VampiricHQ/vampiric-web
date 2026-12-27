@@ -437,8 +437,14 @@ footer a{color:var(--cyan);text-decoration:none;border-bottom:1px solid var(--cy
 }
 
 pub fn build_report(data: ResultFile) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all("../report")?
-    std.sys.write_text("../report/index.html", render_report(data))?
+    let plan = Plan { rounds: data.config.rounds, duration_s: data.config.duration_s }
+    let page = render_report(data)
+    if full_sweep(plan) { std.sys.Fs.make_dir_all("../report")? }
+    else {
+        std.sys.Fs.make_dir_all(output_root(plan, false))?
+        page = page.replace("href=\"../results/", "href=\"./")
+    }
+    std.sys.write_text(report_path(plan), page)?
 }
 
 pub fn summary_csv(data: ResultFile) -> str {

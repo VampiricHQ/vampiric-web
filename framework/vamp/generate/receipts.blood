@@ -172,9 +172,9 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
     if batch.name.contains("/") { observed.push(PLUGIN_REGISTRY.clone()) }
     if batch.name == "generate field" { observed.push(batch.resource.names.model.clone()) }
     if batch.name == "generate authentication" { observed.push("config/api_only.blood") }
-    if batch.resource.owned {
+    if batch.resource.owned || batch.name == "generate channel" {
         for path in owned_dependencies() { observed.push(path.clone()) }
-        if batch.name == "generate scaffold" { observed.push("config/api_only.blood") }
+        if batch.name == "generate scaffold" || batch.name == "generate channel" { observed.push("config/api_only.blood") }
     }
     if batch.name == "generate stream" {
         let names = batch.resource.names
@@ -184,7 +184,9 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
         observed.push(names.view.clone())
         observed.push("config/routes/${names.plural}.blood")
     }
-    if batch.name == "generate api" || batch.name == "generate client" || batch.name == "generate mobile" {
+    if batch.name == "generate api" || batch.name == "generate client" || batch.name == "generate mobile" ||
+       batch.name == "generate scaffold" || batch.name == "generate view" {
+        observed.push("shared/public.blood")
         observed.push("shared/package.blood")
         observed.push("package.blood")
         observed.push("workspace.blood")
@@ -195,7 +197,6 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
     }
     if batch.name == "generate client" || batch.name == "generate mobile" {
         observed.push(receipt_path("generate api", batch.resource)?)
-        observed.push("shared/public.blood")
         observed.push("shared/${batch.resource.names.plural}.blood")
         observed.push("app/api/${batch.resource.names.plural}.blood")
     }
@@ -233,11 +234,15 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
     if batch.reader_template is .Some(selected) && template_use(original(state, READER_OVERRIDE)?)? != selected {
         fail plan_problem(READER_OVERRIDE, "Reader template changed during preview. Retry the preview")
     }
-    if batch.resource.owned {
+    if batch.resource.owned || batch.name == "generate channel" {
         for path in owned_dependencies() {
             if original(state, path)? is .None {
+                if batch.name == "generate channel" { fail plan_problem(path, "Run vamp generate authentication before adding a channel") }
                 fail plan_problem(path, "Run vamp generate authentication before an owned scaffold")
             }
+        }
+        if batch.name == "generate channel" && original(state, "config/api_only.blood")? is .Some {
+            fail plan_problem("config/api_only.blood", "Use a full-stack application for session channels")
         }
     }
     if (batch.name == "generate mailbox" || batch.name == "generate rich_text") &&

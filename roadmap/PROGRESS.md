@@ -2,6 +2,38 @@
 
 The [verified checklist](../ROADMAP.md#verified-work) tracks complete tasks. The dated entries here record intermediate work too. To pick up one task, run `blood run tools/roadmap/main.blood -- --next` at the repository root, then replace `--next` with the chosen ID. Run the listed evidence checks from their package directories.
 
+## December 27, 2026 · Private channels
+
+S11 raises the verified count to **88 of 98**. The [socket
+exercise](../framework/journal/test/multiplex_tests.blood) closed all five
+sessions, including the revoked owner and the shutdown path. The
+[channel generator](../framework/vamp/README.md#generate-a-private-channel-for-a-local-native-fixture)
+requires authentication, starts with access denied and opens no listener.
+The native client discards old replies and fetches current state after
+reconnecting. Public sockets and browser bindings remain disabled.
+
+The first combined run found that stream instructions exceeded the
+2 KiB agent guide budget. The [guide fix](https://github.com/maplepreneur/vampiric-web/pull/268)
+kept the skill references. The rerun passed all 76 checks including
+the [fresh two-channel app](../framework/test/channel_smoke_tests.blood).
+
+## December 27, 2026 · Shared readers
+
+N03 raises the verified count to **87 of 98**. The [shared display
+rule](https://github.com/maplepreneur/vampiric-web/pull/265) was checked
+with 45 native tests. In the live exercise, a change to one app file,
+`shared/public.blood`, made a selected title invalid in all readers.
+The app still returned an empty second page and a 404 for withdrawn content.
+The 6,089,512-byte Linux development executable reached its three visible
+states in 431, 478 and 483 ms on a busy host. These are individual launches.
+
+The [mobile surfaces](../framework/vamp/MOBILE.md) passed host-side tests.
+Their combined run with CLI and generation checks passed 57 of 57.
+Packaging, installation and launch on iOS and Android remain open.
+The [browser probe](../framework/probes/wasm/README.md#chromium-host-probe)
+again recorded a blocked Wasm startup. Keep the HTML refresh link and
+native subscribers until a Blood-only browser binding passes H03.
+
 ## December 27, 2026 · Generated applications
 
 W05, A03 and P07 raise the verified count to **86 of 98**.
