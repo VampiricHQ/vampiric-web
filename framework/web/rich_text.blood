@@ -32,7 +32,10 @@ priv fn checked_rich_url(value: str) -> html.Url fails { RichIssue } {
         return html.Url.parse_local(value) ?? fail RichIssue.Url
     }
     let address = value.strip_prefix("https://") ?? fail RichIssue.Url
-    let host = (address.split_once("/") ?? .{ before: address.clone(), after: "" }).before
+    let host = address.clone()
+    for separator in ["/", "?", "#"] {
+        if (try host.split_once(separator)) is .Ok(parts) { host = parts.before.clone() }
+    }
     if host.is_empty() || host.contains("@") || host.starts_with(".") || host.ends_with(".") { fail .Url }
     for i in 0..host.len() {
         let c = host.byte(i)
@@ -46,7 +49,7 @@ pub fn encode_rich_text(doc: RichDocument) -> str fails { RichIssue } {
     if doc.paragraphs.is_empty() { fail .Document }
     if doc.paragraphs.len() > 64 { fail .Size }
     let count = 0u64
-    let remaining = 65536u64
+    let remaining = MAX_FORM_BYTES
     for paragraph in doc.paragraphs {
         if paragraph.spans.is_empty() { fail .Document }
         count += paragraph.spans.len()
@@ -66,6 +69,7 @@ pub fn encode_rich_text(doc: RichDocument) -> str fails { RichIssue } {
             }
         }
     }
+    check_editor_size(doc)?
     let encoded = std.json.encode(doc)
     if encoded.len() > 65536 { fail .Size }
     encoded

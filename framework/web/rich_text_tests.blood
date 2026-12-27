@@ -62,3 +62,64 @@ test "server editor round trips all controls and plain conversion is opt-in" {
     assert render_rich_text(plain, [])?.plain == "Hello\n\nWorld"
     assert plain_edit(plain, "Hello\n\nWorld")? == plain
 }
+
+test "HTTPS links may begin their query or fragment immediately after the host" {
+    let doc = sample_rich_text()
+    for href in ["https://example.invalid?x=1&y=2", "https://example.invalid#frag",
+                 "https://example.invalid?q=/a#ref", "https://example.invalid#u@example.invalid"] {
+        doc.paragraphs[0].spans[2].href = href.clone()
+        assert parse_rich_text(encode_rich_text(doc)?)? == doc
+        assert render_rich_text(doc, [])?.markup.as_str().contains("https://example.invalid")
+    }
+    for href in ["https://?x=1", "https://#fragment", "https://name@host.invalid?x=1", "https://.invalid#frag"] {
+        doc.paragraphs[0].spans[2].href = href.clone()
+        assert (try encode_rich_text(doc)) is .Err(.Url)
+    }
+}
+
+test "the editor budget counts escaped bytes CRLF controls field names action and surrounding form fields" {
+    let doc = RichDocument { paragraphs: [RichParagraph { spans: [RichSpan { text: "" }] }] }
+    for value in [std.text.repeat("+", 30000), std.text.repeat("\n", 10900),
+                  std.text.repeat("雪", 8000), std.text.repeat("&", 21800)] {
+        doc.paragraphs[0].spans[0].text = value.clone()
+        let json = std.json.encode(doc)
+        assert json.len() < MAX_FORM_BYTES
+        assert (try encode_rich_text(doc)) is .Err(.Size)
+        assert (try parse_rich_text(json)) is .Err(.Size)
+    }
+    let field = std.text.repeat("a", 64)
+    for value in [std.text.repeat("a", 64900), std.text.repeat(" ", 64900),
+                  std.text.repeat("aB9*_-. ", 8000), std.text.repeat("+", 21000)] {
+        doc.paragraphs[0].spans[0].text = value.clone()
+        assert edit_rich_text(doc, field, rich_inputs(doc, field)?)? == doc
+    }
+    let token = std.text.repeat("t", 128)
+    let key = "${field}_0_0"
+    let body = "form_token=$token&revision=9223372036854775807&_method=PATCH&${field}_action=add_paragraph&${key}_kind=text&${key}_text=&${key}_href=&${key}_blob="
+    let limit = std.text.repeat("a", MAX_FORM_BYTES - body.len())
+    doc.paragraphs[0].spans[0].text = limit.clone()
+    assert edit_rich_text(doc, field, rich_inputs(doc, field)?)? == doc
+    doc.paragraphs[0].spans[0].text = "${limit}a"
+    assert (try encode_rich_text(doc)) is .Err(.Size)
+    let href = "https://example.invalid/${std.text.repeat("+", 600)}"
+    doc.paragraphs[0].spans[0] = .{ kind: "link", text: std.text.repeat("a", 63800), href }
+    assert std.json.encode(doc).len() < MAX_FORM_BYTES
+    assert (try encode_rich_text(doc)) is .Err(.Size)
+    doc.paragraphs[0].spans[0] = .{ text: std.text.repeat("x", 280) }
+    for _ in 0..127 { doc.paragraphs[0].spans.push(.{ text: std.text.repeat("x", 280) }) }
+    assert std.json.encode(doc).len() < MAX_FORM_BYTES
+    assert (try encode_rich_text(doc)) is .Err(.Size)
+}
+
+test "removing the last text or attachment leaves one editable empty paragraph" {
+    let empty = RichDocument { paragraphs: [RichParagraph { spans: [RichSpan { text: "" }] }] }
+    for last in [RichSpan { text: "erase" }, RichSpan { kind: "attachment", text: "file", blob: 8 }] {
+        let doc = RichDocument { paragraphs: [RichParagraph { spans: [last.clone()] }] }
+        let fields = rich_inputs(doc, "body")?
+        fields.push(("body_action", "remove_0_0"))
+        let cleared = edit_rich_text(doc, "body", fields)?
+        assert cleared == empty && render_rich_text(cleared, [8])?.plain == ""
+        assert edit_rich_text(cleared, "body", rich_inputs(cleared, "body")?)? == empty
+        assert rich_form(cleared, "body", true)?.as_str().contains("body_0_0_text")
+    }
+}

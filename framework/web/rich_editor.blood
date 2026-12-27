@@ -1,5 +1,43 @@
 namespace vamp_web
 
+// HTML form submission normalizes textarea LF to CRLF before percent
+// encoding. Count UTF-8 bytes, including literal '+' as %2B and space as '+'.
+priv fn rich_value_bytes(value: str) -> u64 {
+    let size = 0u64
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if std.text.is_ascii_alnum(c) || c == '*' || c == '-' || c == '.' || c == '_' || c == ' ' {
+            size += 1
+        } else if c == '\n' {
+            size += 6
+        } else {
+            size += 3
+        }
+    }
+    size
+}
+
+// Documents have no field name in storage. Allow every prefix accepted by
+// job_name, the largest valid session token, a revision, the method override
+// and one clicked submit button. add_paragraph and remove_63_127 tie for
+// longest action. Plain conversion uses fewer controls than this form.
+priv fn check_editor_size(doc: RichDocument) fails { RichIssue } {
+    let prefix = 64u64
+    let bytes = "form_token=".len() + 128 + "&revision=9223372036854775807&_method=PATCH".len()
+    bytes += 1 + prefix + "_action=add_paragraph".len()
+    for i in 0..doc.paragraphs.len() {
+        let row = doc.paragraphs[i]
+        for j in 0..row.spans.len() {
+            let span = row.spans[j]
+            // Each key ends in one of the four-byte suffixes kind, text, href or blob.
+            bytes += 4 * (1 + prefix + "_${i}_${j}_kind=".len())
+            bytes += span.kind.len() + rich_value_bytes(span.text) + rich_value_bytes(span.href)
+            if span.blob > 0 { bytes += "${span.blob}".len() }
+            if bytes > MAX_FORM_BYTES { fail .Size }
+        }
+    }
+}
+
 priv fn rich_formatting(doc: RichDocument) -> bool {
     for paragraph in doc.paragraphs {
         if paragraph.spans.len() != 1 || paragraph.spans[0].kind != "text" ||
@@ -75,6 +113,9 @@ pub fn edit_rich_text(doc: RichDocument, field: str, submitted: [(str, str)]) ->
         result.paragraphs.push(.{ spans: [RichSpan { text: "" }] })
     }
     if !recognized { fail .Document }
+    if result.paragraphs.is_empty() {
+        result.paragraphs.push(.{ spans: [RichSpan { text: "" }] })
+    }
     let _ = encode_rich_text(result)?
     result
 }
