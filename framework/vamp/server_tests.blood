@@ -63,3 +63,50 @@ test "server and dev dispatch preserve flags, port zero and JSON output" {
     let error = immediate(["server", "--port", "65536", "--json"])
     assert exit_code(error.status) == 2
 }
+
+test "server controls validate before build and dev forwards only requested flags" {
+    for name in ["server", "dev"] {
+        let invocation = dispatch([name.clone(), "--port", "0", "--workers", "2", "--max-in-flight", "8",
+                                   "--drain-ms", "1750", "--realtime", "sse", "--json"])
+        assert invocation.json
+        let .Server(request) = invocation.action else {
+            assert false
+            return
+        }
+        assert request.limits == vamp_web.ServerLimits { workers: 2, max_in_flight: 8, drain_ms: 1_750, sse: true }
+        provide { std.sys.MemFs, std.sys.Env.Test } {
+            std.sys.Fs.make_dir_all("/app/tmp")?
+            std.sys.write_text("/app/tmp/development.sqlite3", "fixture")?
+            let app = Project { root: "/app", workspace: "/", member: "app", name: "demo", entry: "demo.main", pin: "0.0.24" }
+            let cmd = server_command(app, request.options)?
+            assert cmd.args == ["server", "--port", "0", "--database", "/app/tmp/development.sqlite3",
+                                "--workers", "2", "--max-in-flight", "8", "--drain-ms", "1750", "--realtime", "sse"]
+            let explicit_off = cli.parse<ServerOptions>(["--realtime", "off"])?
+            assert server_command(app, explicit_off)?.args == ["server", "--port", "3000", "--database",
+                                                               "/app/tmp/development.sqlite3", "--realtime", "off"]
+        }
+        assert (try verify_controls(request, vamp_web.server_ready(1234, .None))) is .Err
+        assert (try verify_controls(request, vamp_web.server_ready(1234, .Some(.{})))) is .Err
+        verify_controls(request, vamp_web.server_ready(1234, .Some(request.limits)))?
+    }
+    for flag in ["--workers", "--max-in-flight", "--drain-ms"] {
+        let rejected = immediate(["server", flag.clone(), "0", "--json"])
+        assert exit_code(rejected.status) == 2 && rejected.body.errors[0].code == "VAMP_SERVER_LIMITS"
+    }
+    assert exit_code(immediate(["server", "--max-in-flight", "257"]).status) == 2
+    assert exit_code(immediate(["server", "--workers", "5"]).status) == 2
+    assert exit_code(immediate(["server", "--drain-ms", "60001"]).status) == 2
+    assert exit_code(immediate(["server", "--realtime", "ws"]).status) == 2
+}
+
+test "an app with port-only readiness remains usable without server controls" {
+    let bytes = "{\"event\":\"ready\",\"port\":2345}"
+    let ready = std.json.decode<vamp_web.ServerReady>(bytes)?
+    assert ready == vamp_web.server_ready(2345, .None)
+    assert std.json.encode(ready) == bytes
+    let defaults = dispatch(["server"])
+    if defaults.action is .Server(request) {
+        verify_controls(request, ready)?
+        verify_controls(request, vamp_web.server_ready(2345, .Some(.{})))?
+    } else { assert false }
+}
