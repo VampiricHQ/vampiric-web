@@ -57,6 +57,8 @@ Use [Night Journal](../DESIGN.md) and the [benchmark rules](../BENCHMARKS.md). R
 
 ## T04 Give visitors a reproducible agent walkthrough
 
+- [x] [Exporter](../bench/report/README.md) passed five tests, a clean four-task replay and two offline Chromium checks at 390 pixels. S12 adds a separate subscriber walkthrough. Matched model counts remain unavailable.
+
 **Requires** T03 L06
 
 **Files** `bench/report/{package,main,export,export_tests}.blood`, `bench/report/fixtures/`, `bench/report/README.md`. Local output goes under `bench/report/tmp/`.

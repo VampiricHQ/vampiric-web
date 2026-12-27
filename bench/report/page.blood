@@ -52,6 +52,20 @@ vamp test</pre>
 <p>One handoff passed eight app tests in 7 minutes 44 seconds. Token usage was unavailable. The separate reference case exercises the HTML refresh link.</p>
 <pre>blood test --engine native test/schedule_tests.blood</pre>
 </details>
+<details><summary>Live change · Two subscribers and a withdrawal</summary>
+<p>Start a new app on the current framework. Generate the private Post resource and inspect the proposed event stream.</p>
+<pre>vamp generate scaffold Post title:str body:str published:bool
+vamp generate stream Post --dry-run --json
+vamp generate stream Post --json</pre>
+<p>In app/models/post.blood, change the default reader restriction from <code>sql"1 = 0"</code> to <code>sql"published = 1"</code>. Make this policy decision explicitly.</p>
+<pre>vamp db prepare
+vamp assets build
+vamp test test/posts_stream_tests.blood
+vamp server --port 0 --editor --workers 2 --max-in-flight 8 --realtime sse</pre>
+<p>Connect a Blood list reader and a detail reader to <code>/posts/events</code>. Saving a draft leaves the list quiet. Publishing sends both subscribers <code>posts_changed</code> with the value <code>refresh</code>. Each reads the public URL again. Browser readers use the Refresh link.</p>
+<p>Disconnect the detail reader and withdraw the post. The list updates. On reconnect, refetch the detail and expect 404 even though the subscriber missed the change. Replay with two real subscribers from the current framework directory.</p>
+<pre>blood test --engine native test/generated_stream_tests.blood</pre>
+</details>
 </section>
 "##
 }

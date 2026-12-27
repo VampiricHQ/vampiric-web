@@ -98,6 +98,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] D08 · Plan and apply a new forward migration to reverse an index change.
 - [x] S12 · Generated Post streams notify two Blood subscribers and reconcile a missed withdrawal.
 - [x] A01 · Experimental session and form protection in a test-only loopback fixture.
+- [x] T04 · Offline agent exercise with pinned replay, reviewed evidence and two live readers.
 
 ## What to ship first
 
