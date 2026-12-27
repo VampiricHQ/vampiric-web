@@ -64,6 +64,7 @@ priv struct Data {
     @std.Json(omit_empty) impact: Option<Impact> = .None
     @std.Json(omit_empty) expansion: Option<Expansion> = .None
     @std.Json(omit_empty) tasks: Vec<vamp_web.TaskInfo> = []
+    @std.Json(omit_empty) jobs: Option<vamp_web.JobReport> = .None
 }
 
 @derive(std.Json, Eq)
@@ -154,6 +155,12 @@ priv fn render(reply: Reply) -> str {
             let label = if count == 1 { "failure" } else { "failures" }
             text.push("$count additional $label omitted. Use --limit N or --verbose.\n")
         } else { text.push("$count additional routes omitted.\n") }
+    }
+    if body.data.jobs is .Some(report) {
+        for job in report.jobs {
+            let error = job.last_error_code.clone() ?? ""
+            text.push("${job.id}  ${job.kind}  ${job.queue}  ${job.state}  attempts ${job.attempts}  due ${job.due_at}  $error\n")
+        }
     }
     for task in body.data.tasks {
         let permission = if task.writes { "write" } else { "read" }
