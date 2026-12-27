@@ -98,3 +98,35 @@ The [component tests](components_tests.blood) cover registration conflicts,
 numbering and edited outputs. Run
 `blood test --engine native test/component_smoke_tests.blood` from the
 framework workspace to compile and exercise a fresh app.
+
+## Choose a resource or a scaffold
+
+Run `vamp generate resource Post title:str` in a fresh app for a private
+model, typed operations, migration, fixture and tests. There are no routes.
+
+Use the following commands in a **different** fresh app for a list, detail,
+form and request tests as well. Each generator publishes one receipt. The
+preview shows the editable reader function and focused test command.
+
+```sh
+vamp generate scaffold Post title:str body:str published:bool=false --dry-run --json
+vamp generate scaffold Post title:str body:str published:bool=false
+vamp db migrate
+vamp test test/posts_tests.blood
+vamp context Post --json
+vamp server --editor --port 0
+```
+
+Open `/editor/posts/new` on the reported loopback address. Save a post
+and confirm it stays off `/posts` and `/posts/1`. The form accepts only
+required fields with no defaults. The app validates the host, origin and
+form token. Unknown, extra and repeated inputs are rejected. Invalid field
+values are escaped and redisplayed with a validation message.
+
+To let readers see published posts, first test the desired policy. Edit
+`visible_posts` in `app/models/post.blood` and give the editor explicit
+publish and withdraw actions. Keep those actions out of general form binding.
+See [the executable example](../../test/scaffold_smoke_tests.blood) and
+[policy fixtures](../../test/fixtures/scaffold/) for both Post and Page.
+A true Boolean value alone never opens a generated reader. Run the example
+with `blood test --engine native test/scaffold_smoke_tests.blood`.

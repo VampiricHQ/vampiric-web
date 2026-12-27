@@ -1,0 +1,46 @@
+namespace tiny_journal
+
+priv fn check_reader(url: str, status: u16, visible: bool) needs { http.App, std.r#test.Asserts } {
+    let result = http.call(.Get, url)
+    assert result.status == status
+    match move result.body {
+        .Text(html) => {
+            assert html.contains("First &lt;light&gt;") == visible
+            assert !html.contains("<light>")
+            assert !html.contains("Secret heading") && !html.contains("Hidden text")
+            if url == "/posts/1" { assert html.contains("Public body") == visible }
+        },
+        _ => { assert !visible && status == 404 },
+    }
+}
+
+test "the app explicitly publishes and withdraws one post without exposing its neighbor" {
+    let headers = "Host: 127.0.0.1:3000\r\nOrigin: http://127.0.0.1:3000\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+    let config = AppConfig { editor: .Some(LocalEditor { host: "127.0.0.1:3000", token: "local" }) }
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(config, app_routes(true)) } {
+        let _ = sql.migrate(migrations())?
+        let rejected = http.call(.Post, "/editor/posts", headers, "title=++&body=%3Cem%3E&token=local")
+        assert rejected.status == 422
+        match move rejected.body {
+            .Text(html) => {
+                assert html.contains("&lt;em&gt;") && !html.contains("<em>")
+                assert html.contains("role=\"alert\"") && html.contains("aria-invalid=\"true\"")
+            },
+            _ => std.r#test.fail_msg("Expected the invalid form"),
+        }
+        let draft = "title=First+%3Clight%3E&body=Public+body&token=local"
+        assert http.call(.Post, "/editor/posts", headers, "$draft&published=true").status == 400
+        assert http.call(.Post, "/editor/posts", headers, draft).status == 303
+        let _ = save_post(.None, PostInput { title: "Secret heading", body: "Hidden text" })?
+        check_reader("/posts", 200, false)
+        check_reader("/posts/1", 404, false)
+        assert http.call(.Post, "/editor/posts/1/publish", headers, "token=invalid").status == 403
+        assert http.call(.Post, "/editor/posts/1/publish", headers, "token=local").status == 303
+        check_reader("/posts", 200, true)
+        check_reader("/posts/1", 200, true)
+        check_reader("/posts/2", 404, false)
+        assert http.call(.Post, "/editor/posts/1/withdraw", headers, "token=local").status == 303
+        check_reader("/posts", 200, false)
+        check_reader("/posts/1", 404, false)
+    }
+}

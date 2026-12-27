@@ -105,6 +105,8 @@ These are future checks. Run framework tests from `framework/`. Build the CLI th
 
 ## G06 Compose resource and scaffold generators
 
+- [x] Verified [independent app acceptance](../framework/test/scaffold_smoke_tests.blood). A stored true flag stayed private. Opt-in publish and withdraw, forbidden fields, escaped validation errors and a different Page policy passed in a generated app.
+
 **Requires** G05
 
 **Files** `framework/vamp/generate/resource.blood`, `framework/vamp/generate/scaffold.blood`, `framework/vamp/generate/scaffold_tests.blood`, `framework/vamp/templates/components/`
