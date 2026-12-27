@@ -51,6 +51,7 @@ priv fn component_generators() -> Vec<Generator> {
         client_generator(),
         mobile_generator(),
         stream_generator(),
+        behavior_generator(),
         channel_generator(),
         authentication_generator(),
         storage_generator(),
@@ -107,7 +108,7 @@ priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
         }
     }
     if name == "generate api" || name == "generate scaffold" || name == "generate route" ||
-       name == "generate view" || name == "generate stream" || name == "generate channel" ||
+       name == "generate view" || name == "generate stream" || name == "generate behavior" || name == "generate channel" ||
        name == "generate authentication" || name == "generate engine" || name == "generate rich_text" {
         let marker = "config/api_only.blood"
         let state = snapshot(root, [marker.clone()])?
@@ -140,12 +141,18 @@ priv fn context_for(root: str, name: str, spec: ResourceSpec) -> RenderContext
     }
     if needs_migration(name) {
         let receipt = receipt_path(name, spec)?
-        let state = snapshot(root, [receipt.clone(), "db/migrations.blood"])?
+        let files: Vec<str> = [receipt.clone(), "db/migrations.blood"]
+        if name == "generate scaffold" { files.push(BEHAVIOR_CONFIG.clone()) }
+        let state = snapshot(root, files)?
+        if name == "generate scaffold" {
+            ctx.behavior_forms = (original(state, BEHAVIOR_CONFIG)? ?? "").contains("fn editor_behavior(")
+        }
         let source = original(state, "db/migrations.blood")? ?? fail plan_problem("db/migrations.blood", "Missing migration registry")
         let number: Option<u64> = .None
         if original(state, receipt)? is .Some(bytes) {
             let previous = std.json.decode<Receipt>(bytes) ?? fail plan_problem(receipt, "Cannot read migration receipt")
             number = previous.migration
+            if name == "generate scaffold" && previous.template == 11 { ctx.behavior_forms = false }
             if name == "generate storage" { ctx.install_queue = installs_queue(previous) }
         }
         let next = migration_number(state.migrations, source, number)?
@@ -200,6 +207,7 @@ priv fn policy_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
 }
 
 priv fn existing_spec(record: Receipt, path: str) -> ResourceSpec fails { Diagnostic } {
+    if record.generator == "generate behavior" { return recorded_behavior(record, path)? }
     let invalid = plan_problem(path, "Review invalid resource fields in the receipt")
     let args: Vec<str> = [record.model.clone(), "--plural", record.plural.clone()]
     for token in record.fields {
@@ -219,6 +227,7 @@ priv fn linked_spec(root: str, name: str, input: ResourceSpec) -> ResourceSpec
     if name == "generate api" { return public_spec(root, input)? }
     if name == "generate client" || name == "generate mobile" { return desktop_resource(root, input)? }
     if name == "generate stream" { return stream_spec(root, input)? }
+    if name == "generate behavior" { return behavior_spec(root, input)? }
     if name == "generate field" { return field_target(root, input)? }
     if name == "generate rich_text" { return field_target(root, input, true)? }
     let names = input.names

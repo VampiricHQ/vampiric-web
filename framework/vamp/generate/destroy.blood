@@ -31,6 +31,12 @@ priv fn reject_overlap(state: Snapshot, receipt: str, expected: Receipt) fails {
             continue
         }
         let other = std.json.decode<Receipt>(saved) ?? fail invalid
+        if expected.generator == "generate scaffold" && other.generator == "generate behavior" {
+            let spec = recorded_behavior(other, file.path)?
+            if spec.behavior is .Some(target) && target.owner.record == expected.model {
+                fail plan_problem(file.path, "Remove the registered behavior before its scaffold")
+            }
+        }
         if expected.generator == "generate authentication" &&
             (other.generator == "generate channel" || (other.generator == "generate scaffold" && other.fields.contains("--owned"))) {
             fail plan_problem(file.path, "Remove dependent channels and owned scaffolds before authentication")
@@ -63,7 +69,7 @@ priv fn reject_overlap(state: Snapshot, receipt: str, expected: Receipt) fails {
             let plugin = resource_names(expected.model, .None) ?? fail invalid
             if other.generator.starts_with("generate ${plugin.singular}/") { fail invalid }
         }
-        if other.version != expected.version || other.template != generator_template(other.generator) { fail invalid }
+        if other.version != expected.version || !known_template(other) { fail invalid }
         // A field receipt is independent of the model's own receipt: only a
         // competing owner of the same migration number blocks its removal.
         if expected.migration is .Some(n) &&
@@ -150,7 +156,7 @@ priv fn destroy_command() -> Command {
 priv fn destroy_resource(name: str, record: str) -> ResourceSpec fails { SpecError } {
     if name == "generate variants" && record == "BlobVariant" { return component_resource(name, [])? }
     if name == "generate storage" && record == "Blob" { return component_resource(name, [])? }
-    if name == "generate client" { return parse_resource([record.clone()])? }
+    if name == "generate client" || name == "generate behavior" { return parse_resource([record.clone()])? }
     if name == "generate authentication" && record == "Identity" { return component_resource(name, [])? }
     component_resource(name, [record.clone()])?
 }
@@ -196,7 +202,7 @@ priv fn registered_batch(root: str, app: str, req: DestroyRequest) -> Batch need
     let snapshot_before = snapshot(root, [path.clone()])?
     let saved = original(snapshot_before, path)? ?? fail invalid
     let prior = std.json.decode<Receipt>(saved) ?? fail invalid
-    if prior.template != generator_template(generator) {
+    if prior.generator != generator || !known_template(prior) {
         fail plan_problem(path, "Generator template changed. Use the matching vamp version or review the recorded files manually")
     }
     if prior.version != 1 || prior.generator != generator || prior.model != requested.names.record ||
@@ -230,6 +236,7 @@ priv fn registered_batch(root: str, app: str, req: DestroyRequest) -> Batch need
             for number in numbers {
                 for api_only in modes {
                     candidates.push(RenderContext { api_only, app: ctx.app.clone(), number: number.clone(),
+                        behavior_forms: generator == "generate scaffold" && prior.template >= 12,
                         install_queue: generator == "generate storage" && installs_queue(prior), shared: ctx.shared, reader_heading: ctx.reader_heading.clone() })
                     // Existing apps can predate the shared display registration. Only the
                     // exact receipt digest determines which renderer owns these files.

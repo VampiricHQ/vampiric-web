@@ -1,8 +1,25 @@
 namespace vamp
 
+priv fn behavior_form_hook(record: str) -> str {
+    let hook = r#"    let binding = editor_behavior("__RECORD__")
+    let attrs = html.Attrs.new()
+    let feedback = html.Html.empty()
+    let local = ""
+    if binding is .Some(item) && vamp_web.AssetUrls.url(vamp_web.CLIENT_ASSET) is .Some(asset) {
+        local = item.source.clone()
+        attrs = html.Attrs.new().set("id", item.frame).flag("data-vamp-frame")
+            .set("data-vamp-behavior", item.name).set("data-vamp-client", asset)
+        feedback = html"""
+            <output id="${item.output}" for="${item.source}" aria-live="polite" data-vamp-local="${item.output}" data-vamp-blank="Check this field."></output>
+            """
+    }
+"#
+    hook.replace("__RECORD__", record)
+}
+
 /// Let the shared HTML helper typecheck each generated field and keep request
 /// values in escaped holes. Never derive writable fields from stored rows.
-priv fn form_source(app: str, spec: ResourceSpec) -> str {
+priv fn form_source(app: str, spec: ResourceSpec, behaviors: bool = false) -> str {
     let controls = ""
     let index = 0u64
     for field in spec.fields {
@@ -12,7 +29,8 @@ priv fn form_source(app: str, spec: ResourceSpec) -> str {
             .Integer => "Integer",
             .Boolean => "Checkbox",
         }
-        controls.push("        vamp_web.form_control(\"${field.name}\", .$kind, values[$index], invalid == \"${field.name}\") ?? return http.Response.status(500),\n")
+        let local = if behaviors && kind == "Text" { ", local" } else { "" }
+        controls.push("        vamp_web.form_control(\"${field.name}\", .$kind, values[$index], invalid == \"${field.name}\"$local) ?? return http.Response.status(500),\n")
         index += 1
     }
     let header = if spec.key.is_empty() {
@@ -29,19 +47,20 @@ priv fn __PLURAL___form(key: __RECORD__Key, creating: bool, values: [str], token
     let heading = if creating { "New __RECORD__" } else { "Edit __RECORD__" }
 "#
     }
-    let source = r#"__HEADER__    let fields: Vec<html.Html> = [
+    let hook = if behaviors { behavior_form_hook(spec.names.record) } else { "" }
+    let source = r#"__HEADER____HOOK__    let fields: Vec<html.Html> = [
 __CONTROLS__    ]
     let summary = if invalid.is_empty() { html.Html.empty() } else {
         vamp_web.error_summary(invalid, invalid.replace("_", " ")) ?? return http.Response.status(500)
     }
     let form = html"""
         <h1 class="mb-6 font-serif text-4xl tracking-tight">$heading</h1>
-        <form method="post" action="$action">
+        <form method="post" action="$action"__ATTRS__>
           <input type="hidden" name="token" value="$token">
           $summary
           <fieldset class="fieldset">
             <legend class="fieldset-legend">__RECORD__ details</legend>
-            ${html.Html.concat(fields)}
+            ${html.Html.concat(fields)}__OUTPUT__
           </fieldset>
           <div class="mt-6 flex flex-wrap gap-3 sm:gap-4">
             <button class="btn" type="submit">Save __RECORD__</button>
@@ -53,5 +72,8 @@ __CONTROLS__    ]
     http.Response.html(if invalid.is_empty() { 200 } else { 422 }, move page)
 }
 "#
-    render_component(source.replace("__HEADER__", header).replace("__CONTROLS__", controls), .{ app: app.clone() }, spec)
+    let form = source.replace("__HEADER__", header).replace("__CONTROLS__", controls).replace("__HOOK__", hook)
+        .replace("__ATTRS__", if behaviors { " $$attrs" } else { "" })
+        .replace("__OUTPUT__", if behaviors { "\n            $$feedback" } else { "" })
+    render_component(form, .{ app: app.clone() }, spec)
 }

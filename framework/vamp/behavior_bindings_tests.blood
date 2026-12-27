@@ -1,0 +1,140 @@
+namespace vamp
+
+priv fn behavior_fixture() needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError } {
+    behavior_root()?
+    assert generate_component("scaffold", "Post", false).body.ok
+    assert plan_behavior("TitleFeedback", "Post", false).body.ok
+}
+
+test "explanations report only the requested behavior and keep the context budget" {
+    provide { std.sys.MemFs } {
+        behavior_fixture()?
+        assert generate_component("scaffold", "Page", false).body.ok
+        assert plan_behavior("PageHint", "Page", false).body.ok
+        let app = locate_project("/project")?
+        let req = InspectRequest { name: "context", resource: .Some("Post") }
+        assert !render(detailed_context(app, req, sample_index(), verified_post())?).contains("title_feedback")
+        req.explain = true
+        let result = detailed_context(app, req, sample_index(), verified_post())?
+        let text = render(result)
+        let json = std.json.encode(result.body)
+        for term in ["title_feedback", "post_editor", "app/views/posts.blood", "title_feedback_hint",
+                     "test/title_feedback_tests.blood", "input", "wasm"] {
+            assert text.contains(term) && json.contains(term)
+        }
+        assert !json.contains("page_hint") && !json.contains("Page") && !json.contains("false }")
+        assert json.len() < 2048 && text.lines().len() <= 12
+        req.resource = .Some("Page")
+        let other = detailed_context(app, req, sample_index(), verified_post())?
+        assert render(other).contains("page_hint")
+        assert !std.json.encode(other.body).contains("title_feedback")
+    }
+}
+
+priv layer BehaviorCheck: ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        if cmd.program == "git" { return ChildReport { status: 1, stdout: "" } }
+        if cmd.program != "blood" || cmd.args != ["--json", "check", "."] {
+            fail Diagnostic { code: "UNEXPECTED", message: "Only a static check may run." }
+        }
+        ChildReport { status: 0, stdout: r#"{"ok":true}"# }
+    }
+}
+
+test "both check modes locate a renamed field without running the application" {
+    provide { std.sys.MemFs, EngineProject, std.sys.Env.Empty, BehaviorCheck } {
+        behavior_fixture()?
+        let view = "app/views/posts.blood"
+        let original = std.sys.Fs.read_text("/project/$view")?
+        for changed in [false, true] {
+            std.sys.write_text("/project/$view", original)?
+            let checked = engine_check(changed)
+            assert checked.body.ok && render(checked).contains("title_feedback_hint")
+            std.sys.write_text("/project/$view", original.replace("\"title\"", "\"headline\""))?
+            let renamed = engine_check(changed)
+            assert !renamed.body.ok && renamed.body.errors[0].code == "VAMP_BEHAVIOR_BINDING"
+            assert renamed.body.errors[0].path == .Some(view.clone())
+            assert render(renamed).contains("title") && render(renamed).contains("vamp docs interactivity")
+        }
+    }
+}
+
+test "interactivity help explains native form fallback and recovery offline" {
+    let result = doc_result(["docs", "interactivity"])
+    let help = render(result)
+    assert result.body.ok && help.len() < 650
+    assert help.contains("vamp context Post --explain") && help.contains("vamp check")
+    assert help.contains("HTML") && help.contains("vamp test test/title_feedback_tests.blood")
+}
+
+test "changing the rule expires context cursors without publishing its source" {
+    provide { std.sys.MemFs } {
+        behavior_fixture()?
+        let app = locate_project("/project")?
+        let req = InspectRequest { name: "context", resource: .Some("Post"), explain: true, limit: 1 }
+        let first = detailed_context(app, req, sample_index(), verified_post())?
+        let focus = first.body.data.focus ?? fail std.NotFound {}
+        req.cursor = focus.cursor.clone()
+        assert req.cursor is .Some
+        let file = "/project/app/behaviors/title_feedback.blood"
+        let declaration = std.sys.Fs.read_text(file)?
+        let changed = declaration.replace("{ false }", "{ _value.trim().is_empty() }")
+        assert changed != declaration
+        std.sys.write_text(file, changed)?
+        assert (try detailed_context(app, req, sample_index(), verified_post())) is .Err(d) && d.code == "VAMP_STALE_CURSOR"
+        req.cursor = .None
+        let result = detailed_context(app, req, sample_index(), verified_post())?
+        assert !std.json.encode(result.body).contains("_value")
+    }
+}
+
+test "checks reject missing output, duplicate fields, absent tests and edited declarations" {
+    provide { std.sys.MemFs } {
+        behavior_fixture()?
+        let path = "/project/app/views/posts.blood"
+        let view_text = std.sys.Fs.read_text(path)?
+        for bad in [view_text.replace("item.output", "item.source"),
+                    view_text.replace(", local)", ")"),
+                    view_text.replace("data-vamp-local=", "data-other="),
+                    view_text.replace("$$feedback", ""),
+                    view_text.replace("$$attrs", ""),
+                    view_text.replace("editor_behavior(\"Post\")", "editor_behavior(\"Page\")"),
+                    view_text.replace(".Text,", ".Integer,"),
+                    view_text.replace("vamp_web.form_control(", "vamp_web.form_control(\"title\", .Text,\n        vamp_web.form_control(")] {
+            assert view_text != bad
+            std.sys.write_text(path, bad)?
+            assert (try behavior_bindings("/project")) is .Err(d) && d.path == .Some("app/views/posts.blood")
+            assert behavior_bindings("/project", false)?.len() == 1
+        }
+        std.sys.write_text(path, view_text)?
+        let file = "/project/app/behaviors/title_feedback.blood"
+        let original = std.sys.Fs.read_text(file)?
+        for bad in [original.replace("app/views/posts.blood", "../outside.blood"),
+                    original.replace("frame: \"post_editor\"", "frame: \"page_editor\""),
+                    original.replace("output: \"feedback\"", "output: \"title\""),
+                    original.replace("title_feedback_hint", "unknown_hint")] {
+            assert original != bad
+            std.sys.write_text(file, bad)?
+            assert (try behavior_bindings("/project")) is .Err(d) && d.path == .Some("app/behaviors/title_feedback.blood")
+        }
+        std.sys.write_text(file, original)?
+        std.sys.Fs.remove("/project/test/title_feedback_tests.blood")?
+        assert (try behavior_bindings("/project")) is .Err(d) && d.path == .Some("test/title_feedback_tests.blood")
+    }
+}
+
+test "registration markers cannot select unknown names or register a behavior twice" {
+    provide { std.sys.MemFs } {
+        behavior_fixture()?
+        let path = "/project/config/behaviors.blood"
+        let text = std.sys.Fs.read_text(path)?
+        let call = "behaviors.push(title_feedback_behavior())"
+        let again = fragment("behavior TitleFeedback", "    $call")
+        for bad in [text.replace(call, "behaviors.push(other_behavior())"),
+                    text.replace("// vamp:end behaviors", "$again// vamp:end behaviors"),
+                    text.replace("// vamp:begin behaviors", ""), text.replace("TitleFeedback", "../outside")] {
+            std.sys.write_text(path, bad)?
+            assert (try behavior_bindings("/project")) is .Err(d) && d.path == .Some("config/behaviors.blood")
+        }
+    }
+}

@@ -1,0 +1,163 @@
+namespace vamp
+
+priv const BEHAVIOR_CONFIG: str = "config/behaviors.blood"
+
+priv struct BehaviorTarget {
+    owner: ResourceNames
+    source: str = ""
+    manual: bool = false
+}
+
+priv fn behavior_generator() -> Generator {
+    Generator { info: CommandInfo {
+        path: "generate behavior", usage: "vamp generate behavior NAME --resource MODEL [--dry-run]",
+        description: "Register a local input hint for one scaffold editor.",
+        requires_app: true, mutating: true, arguments: ["NAME", "--resource MODEL", "[--dry-run]"],
+        examples: ["vamp generate behavior TitleFeedback --resource Post --dry-run --json"],
+    }, plan: behavior_files }
+}
+
+priv fn behavior_arguments(args: Vec<str>) -> ResourceSpec fails { SpecError } {
+    if args.len() != 3 || args[1] != "--resource" {
+        fail bad_field(std.text.join(args, " "), "Use TitleFeedback --resource Post")
+    }
+    let spec = parse_resource([args[0].clone()])?
+    if spec.names.singular == "editor" || spec.names.singular.len() > 48 {
+        fail bad_field(args[0], "Choose a name other than Editor, at most 48 bytes including separators")
+    }
+    let owner = parse_resource([args[2].clone()])?
+    spec.behavior = .Some(BehaviorTarget { owner: owner.names.clone() })
+    spec
+}
+
+// Destroy reconstructs filenames from checked inputs, never from an output path.
+priv fn recorded_behavior(record: Receipt, path: str) -> ResourceSpec fails { Diagnostic } {
+    let invalid = plan_problem(path, "Review the recorded behavior and owner")
+    let fields = record.fields
+    if fields.len() != 6 || !valid_identifier(fields[5]) { fail invalid }
+    let spec = behavior_arguments([record.model.clone(), "--resource", fields[1].clone()]) ?? fail invalid
+    let owner = resource_names(fields[1], .Some(fields[3].clone())) ?? fail invalid
+    spec.behavior = .Some(BehaviorTarget { owner, source: fields[5].clone() })
+    if normalized_fields(spec) != fields || spec.names.plural != record.plural { fail invalid }
+    spec
+}
+
+priv fn behavior_spec(root: str, input: ResourceSpec) -> ResourceSpec needs { std.sys.Fs } fails { Diagnostic } {
+    let target = input.behavior ?? fail plan_problem(BEHAVIOR_CONFIG, "Supply --resource MODEL")
+    let path = ".vamp/generators/scaffold-${target.owner.singular}.json"
+    let state = snapshot(root, [path.clone(), BEHAVIOR_CONFIG, target.owner.model.clone()])?
+    let invalid = plan_problem(path, "Generate a scaffold with an editable text field for ${target.owner.record} first")
+    let receipt = std.json.decode<Receipt>(original(state, path)? ?? fail invalid) ?? fail invalid
+    if receipt.version != 1 || receipt.generator != "generate scaffold" || receipt.model != target.owner.record ||
+       !known_template(receipt) || original(state, target.owner.model)? is .None { fail invalid }
+    let scaffold = existing_spec(receipt, path)?
+    let owner = scaffold.names
+    let registry = original(state, BEHAVIOR_CONFIG)? ?? ""
+    if !registry.contains("fn editor_behavior(") || registry.count("// vamp:begin behaviors") != 1 ||
+       registry.count("// vamp:end behaviors") != 1 {
+        fail plan_problem(BEHAVIOR_CONFIG, "Restore the behavior registry from a new full-stack app. See vamp docs interactivity")
+    }
+    if scaffold.owned || !scaffold.key.is_empty() { fail invalid }
+    let source = ""
+    for field in scaffold.fields {
+        if field.initial is .Some || field.reference is .Some { continue }
+        if field.name == "feedback" { fail plan_problem(owner.view, "The form already has a feedback target") }
+        if field.kind == .Text && field.name != "token" && (source.is_empty() || field.name == "title") {
+            source = field.name.clone()
+        }
+    }
+    if source.is_empty() { fail invalid }
+    let view_state = snapshot(root, [owner.view.clone()])?
+    let markup = original(view_state, owner.view)? ?? fail plan_problem(owner.view, "Restore the scaffold editor view")
+    for prior in behavior_bindings(root, false)? {
+        if prior.resource == owner.record && prior.name != input.names.singular {
+            fail plan_problem(BEHAVIOR_CONFIG, "${owner.record} already uses ${prior.name}")
+        }
+        if prior.name == input.names.singular && prior.resource != owner.record {
+            fail plan_problem(BEHAVIOR_CONFIG, "${prior.name} already belongs to ${prior.resource}")
+        }
+    }
+    let manual = !complete_binding(markup, owner.record, .{ source: source.clone(), output: "feedback" })
+    let spec = input.clone()
+    spec.behavior = .Some(BehaviorTarget { owner: owner.clone(), source, manual })
+    spec
+}
+
+priv fn behavior_edit(target: BehaviorTarget) -> AppEdit {
+    AppEdit {
+        path: target.owner.view.clone(), symbol: "${target.owner.plural}_form",
+        reason: "Pass local as the fifth argument to the ${target.source} text control. Put $$attrs on the opening form and $$feedback after that control. Insert before the fields\n${behavior_form_hook(target.owner.record)}",
+    }
+}
+
+priv fn behavior_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
+    let target = spec.behavior ?? return []
+    let id = spec.names.singular
+    let source = r#"namespace __APP__
+
+priv fn __NAME___behavior() -> BehaviorBinding {
+    BehaviorBinding {
+        name: "__NAME__",
+        resource: "__OWNER__",
+        frame: "__FRAME__",
+        owner_view: "__VIEW__",
+        source: "__SOURCE__",
+        output: "feedback",
+        rule: "__NAME___hint",
+    }
+}
+
+// Bind an application rule here. A hint never blocks ordinary submission.
+priv fn __NAME___hint(_value: str) -> bool { false }
+
+@derive(Copy)
+priv struct __RECORD__Mount { root: u64 = 0 }
+
+priv fn __NAME___connect(mut mount: __RECORD__Mount, root: u64) -> bool {
+    if root == 0 || mount.root != 0 { return false }
+    mount.root = root
+    true
+}
+
+priv fn __NAME___input(mount: __RECORD__Mount, root: u64, value: str) -> Option<bool> {
+    if root == 0 || root != mount.root { return .None }
+    .Some(__NAME___hint(value))
+}
+
+priv fn __NAME___disconnect(mut mount: __RECORD__Mount, root: u64) -> bool {
+    if root == 0 || root != mount.root { return false }
+    mount.root = 0
+    true
+}
+"#
+    let checks = r#"namespace __APP__
+
+test "__RECORD__ only handles input from the connected __OWNER__ editor" {
+    let binding = editor_behavior("__OWNER__")
+    assert binding is .Some(item) && item.name == "__NAME__" && item.source == "__SOURCE__"
+    let mount = __RECORD__Mount {}
+    assert !__NAME___connect(mut mount, 0)
+    assert __NAME___connect(mut mount, 1)
+    assert !__NAME___connect(mut mount, 1)
+    for sample in [" ", "Café"] {
+        assert __NAME___input(mount, 1, sample) == .Some(__NAME___hint(sample))
+    }
+    assert !__NAME___disconnect(mut mount, 2)
+    assert __NAME___disconnect(mut mount, 1)
+    assert !__NAME___disconnect(mut mount, 1)
+    assert __NAME___input(mount, 1, "late") is .None
+    assert __NAME___connect(mut mount, 2)
+    assert __NAME___input(mount, 1, "late") is .None
+}
+"#
+    let code = render_component(source, ctx, spec).replace("__OWNER__", target.owner.record)
+        .replace("__SOURCE__", target.source).replace("__FRAME__", "${target.owner.singular}_editor")
+        .replace("__VIEW__", target.owner.view)
+    let suite = render_component(checks, ctx, spec).replace("__OWNER__", target.owner.record).replace("__SOURCE__", target.source)
+    [
+        Proposal { path: "app/behaviors/$id.blood", content: code },
+        Proposal { path: "test/${id}_tests.blood", content: suite },
+        Proposal { path: BEHAVIOR_CONFIG, registration: .Some("behavior ${spec.names.record}"),
+            content: "    behaviors.push(${id}_behavior())" },
+    ]
+}
