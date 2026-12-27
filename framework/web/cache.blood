@@ -1,0 +1,89 @@
+namespace vamp_web
+
+/// Public representations only. Each dependency must have a known stable version.
+@derive(std.Json, Eq)
+pub struct FragmentKey {
+    pub app: str,
+    pub environment: str,
+    pub generation: i64,
+    pub locale: str,
+    pub format: str,
+    pub template: str,
+    pub target: str,
+    pub versions: Vec<str>,
+}
+
+@derive(Copy)
+pub struct UnknownFragment {}
+
+pub fn FragmentKey.digest(key: FragmentKey) -> str fails { UnknownFragment } {
+    if key.generation < 1 || key.app.is_empty() || key.environment.is_empty() || key.locale.is_empty() ||
+       key.format.is_empty() || key.template.is_empty() || key.target.is_empty() || key.versions.is_empty() {
+        fail UnknownFragment {}
+    }
+    for version in key.versions { if version.is_empty() { fail UnknownFragment {} } }
+    std.enc.hex_32(std.crypto.sha256(std.json.encode(key)))
+}
+
+@derive(Copy)
+pub struct FragmentLifetime {
+    pub ttl_ms: i64 = 60_000,
+    pub transition_ms: Option<i64> = .None,
+}
+
+pub fn FragmentLifetime.until(policy: FragmentLifetime, now_ms: i64) -> Option<i64> {
+    if now_ms < 0 || policy.ttl_ms <= 0 || now_ms > 9_223_372_036_854_775_807 - policy.ttl_ms { return .None }
+    let expiry = now_ms + policy.ttl_ms
+    if policy.transition_ms is .Some(time) {
+        if time <= now_ms { return .None }
+        if time < expiry { return .Some(time) }
+    }
+    .Some(expiry)
+}
+
+priv struct MemoryFragment { digest: str, value: str, expires_ms: i64 }
+
+/// Tests supply explicit clock ticks. Reading expired data removes it.
+pub struct MemoryFragments { priv entries: Vec<MemoryFragment> = [] }
+
+pub fn MemoryFragments.get(mut cache: MemoryFragments, key: FragmentKey, now_ms: i64) -> Option<str> {
+    cache.lookup(key, now_ms, .None)
+}
+
+priv fn MemoryFragments.lookup(mut cache: MemoryFragments, key: FragmentKey, now_ms: i64, until: Option<i64>) -> Option<str> {
+    if now_ms < 0 { return .None }
+    let digest = key.digest() ?? return .None
+    for i in 0..cache.entries.len() {
+        if cache.entries[i].digest != digest { continue }
+        if cache.entries[i].expires_ms <= now_ms {
+            let _ = cache.entries.swap_remove(i) ?? return .None
+            return .None
+        }
+        if until is .Some(limit) && limit < cache.entries[i].expires_ms { cache.entries[i].expires_ms = limit }
+        return .Some(cache.entries[i].value.clone())
+    }
+    .None
+}
+
+pub fn MemoryFragments.delete(mut cache: MemoryFragments, key: FragmentKey) {
+    let digest = key.digest() ?? return
+    for i in 0..cache.entries.len() {
+        if cache.entries[i].digest == digest { let _ = cache.entries.swap_remove(i) ?? return; return }
+    }
+}
+
+pub fn MemoryFragments.put(mut cache: MemoryFragments, key: FragmentKey, now_ms: i64, policy: FragmentLifetime, value: str) {
+    let digest = key.digest() ?? return
+    let .Some(expires_ms) = policy.until(now_ms) else { cache.delete(key); return }
+    cache.delete(key)
+    cache.entries.push(MemoryFragment { digest, value: value.clone(), expires_ms })
+}
+
+pub fn MemoryFragments.fetch(mut cache: MemoryFragments, key: FragmentKey, now_ms: i64, policy: FragmentLifetime, render: () -> str) -> str {
+    let expiry = policy.until(now_ms)
+    if expiry is .None { cache.delete(key); return render() }
+    if cache.lookup(key, now_ms, expiry) is .Some(hit) { return hit.clone() }
+    let value = render()
+    cache.put(key, now_ms, policy, value)
+    value
+}

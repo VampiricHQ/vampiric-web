@@ -131,6 +131,8 @@ Build one card at a time. Paths start at the repository root. Run `vamp` example
 
 ## B10 Cache public fragments across workers
 
+**In progress** · [Public fragment keys and expiry](../framework/web/cache_tests.blood) are covered in memory, including a shortened visibility window. Shared storage, invalidation and the clear command are next.
+
 **Requires** D01 W01 S05
 
 **Files** `framework/web/cache.blood`, `framework/web/cache_tests.blood`, `framework/vamp/cache.blood`, `framework/vamp/commands.blood`
