@@ -1,0 +1,46 @@
+namespace vamp_test
+
+@timeout(ms: 2_700_000)
+test "host resource and mounted reader stay distinct through a mount move and a rejected collision" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "engine-cli", 600_000_000_000)?
+        let root = temp.join("ledger")?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "ledger", "--local", web])?
+        let _ = scaffold_ok(bin, root, ["generate", "resource", "Reports", "title:str"])?
+        let preview = scaffold_ok(bin, root, ["generate", "engine", "Reports", "--dry-run", "--json"])?
+        assert !std.sys.Fs.exists("$root/app/engines/reports")?
+        assert preview == scaffold_ok(bin, root, ["generate", "engine", "Reports", "--json"])?
+        assert scaffold_ok(bin, root, ["docs", "engines"])?.contains("routes.blood")
+        let registration = "$root/app/engines/reports/routes.blood"
+        let original = std.sys.Fs.read_text(registration)?
+        for prefix in ["/reports", "/weekly"] {
+            if prefix == "/weekly" {
+                std.sys.write_text(registration, original.replace("prefix: \"/reports\"", "prefix: \"/weekly\""))?
+                std.sys.write_text("$root/test/old_mount_tests.blood", r#"namespace ledger
+
+test "the first mount has gone" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)), http.Call.Loopback } {
+        assert http.call(.Get, "/reports").status == 404
+        assert http.call(.Get, "/reports/api/v1/items").status == 404
+    }
+}
+"#)?
+            }
+            let _ = scaffold_ok(bin, root, ["check"])?
+            let context = scaffold_ok(bin, root, ["context", "--route", "GET $prefix", "--json"])?
+            assert context.contains("ReportsEngineItem") && context.contains("\"valid\":true")
+            assert context.contains("reports_engine_handle") && context.contains("app/engines/reports/controller.blood")
+            assert context.contains("app/engines/reports/routes.blood") && context.contains("\"kind\":\"mount\"")
+            let routes = scaffold_ok(bin, root, ["routes", "--json"])?
+            assert routes.contains("$prefix/api/v1/items") && routes.contains("app/engines/reports/routes.blood")
+            let _ = scaffold_ok(bin, root, ["test"])?
+        }
+        std.sys.write_text(registration, original.replace("prefix: \"/reports\"", "prefix: \"/up\""))?
+        let conflict = app_invoke(bin, root, ["check", "--json"])?
+        assert conflict.status != .Code(0)
+    }
+}
