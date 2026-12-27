@@ -21,6 +21,8 @@ Use [Night Journal](../DESIGN.md) and the [benchmark rules](../BENCHMARKS.md). R
 
 ## T02 Show that another maintainer can extend the rule
 
+- [x] Verified [three external timing cases and the reference mutation](../framework/test/schedule_tests.blood). A [fresh agent](../framework/test/cases/schedule/README.md) applied the date-only brief in 7 minutes 44 seconds. Its app passed all eight tests. The reference fixture covers the separate HTML refresh link.
+
 **Requires** T01 S07
 
 **Files** `framework/test/cases/schedule/`, `framework/test/schedule_tests.blood`, generated `db/migrate/`, `app/models/post.blood`, `app/views/posts.blood`, `test/posts_tests.blood`. Keep the original starter fixture unchanged.
