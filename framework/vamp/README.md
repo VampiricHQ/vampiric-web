@@ -34,6 +34,28 @@ From `framework/journal/`, run the binary built above. These commands also work 
 
 `vamp test PATH` selects a file or directory. `vamp test --failed` intersects the last saved Blood test failures with this app. An empty selection exits 1. The compiler's suggested replay appears in `next` when available. The build publishes `tmp/bin/APP` inside the app only after compilation succeeds.
 
+### Choose a focused test
+
+```sh
+vamp test --changed --list --json
+vamp test --changed
+vamp test --changed --base main
+vamp test --route 'GET /posts/42'
+vamp check --changed
+```
+
+The first two commands use the same selection. The default baseline is
+HEAD. The CLI includes staged, unstaged and untracked app paths. It asks
+the current app for resource ownership and passes the registered suite
+and changed source to Blood. New tests select themselves. The route
+selector runs its resource's entire request suite.
+
+Read `data.impact.paths`, `suites` and `fallback` to see what changed and
+why. Shared files, missing files, unknown consumers and unavailable Git
+history widen the run. Review the baseline spelling if an explicit
+`--base` fails. Type checking always covers the full app. Run `vamp ci`
+before relying on a focused green result.
+
 ### Verify the application
 
 ```sh

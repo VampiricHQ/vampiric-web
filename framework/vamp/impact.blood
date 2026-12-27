@@ -21,9 +21,10 @@ priv fn valid_base(base: str) -> bool {
 
 priv fn changed_paths(first: str, second: str) -> Vec<str> {
     let paths: Vec<str> = []
+    let seen: std.Set<str> = std.Set.new()
     for records in [first.clone(), second.clone()] {
         for path in records.split("\0") {
-            if !path.is_empty() && !paths.contains(path) { paths.push(path.clone()) }
+            if !path.is_empty() && seen.insert(path.clone()) { paths.push(path.clone()) }
         }
     }
     paths.sort_by { a, b => a.cmp(b) }
@@ -78,11 +79,15 @@ priv fn git_changes(app: Project, base: Option<str>) -> Impact
     let extra = git_paths(app, ["ls-files", "--others", "--exclude-standard", "--full-name", "-z"])?
     let prefix = git_paths(app, ["rev-parse", "--show-prefix"])?.trim()
     let raw = changed_paths(staged, "${unstaged}${extra}")
+    let index: std.Set<str> = std.Set.new()
+    let work: std.Set<str> = std.Set.new()
+    for file in staged.split("\0") { let _ = index.insert(file.clone()) }
+    for file in unstaged.split("\0") { let _ = work.insert(file.clone()) }
     let result = Impact {}
     for record in raw {
         let path = record.strip_prefix(prefix) ?? record
         if !prefix.is_empty() && !record.starts_with(prefix) { result.fallback = "change outside the app" }
-        if !staged.is_empty() && staged.split("\0").contains(record) && unstaged.split("\0").contains(record) {
+        if index.contains(record) && work.contains(record) {
             result.fallback = "different staged and working copies"
         }
         if !path.ends_with(".blood") && path != "package.lock" && !path.starts_with("config/") &&
@@ -94,6 +99,15 @@ priv fn git_changes(app: Project, base: Option<str>) -> Impact
         }
     }
     result
+}
+
+priv fn current_changes(app: Project, base: Option<str>) -> Impact
+    needs { ToolRunner, std.sys.Env, std.sys.Fs } fails { Diagnostic } {
+    if (try git_changes(app, base)) is .Ok(changes) { return changes }
+    if base is .Some {
+        fail Diagnostic { code: "VAMP_BASE", message: "Cannot verify the requested Git baseline.", hint: .Some("Check the revision or run without --base.") }
+    }
+    Impact { fallback: "Git or revision unavailable" }
 }
 
 @derive(cli.Command)
@@ -120,7 +134,7 @@ priv fn diff_selection(app: Project, opts: TestOptions) -> Impact
     needs { ToolRunner, std.sys.Env, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
     let changes = Impact {}
     if opts.changed {
-        changes = git_changes(app, opts.base) ?? Impact { fallback: "Git or revision unavailable" }
+        changes = current_changes(app, opts.base)?
         if !changes.fallback.is_empty() { return changes }
         if changes.paths.is_empty() { return Impact { fallback: "no changed source files" } }
     }
@@ -162,7 +176,7 @@ priv fn diff_selection(app: Project, opts: TestOptions) -> Impact
 priv fn run_selection(app: Project, tool: ToolRequest, opts: ReportOptions) -> Reply
     needs { ToolRunner, std.sys.Env, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
     if tool.name == "check" {
-        let changes = git_changes(app, tool.options.base) ?? Impact { fallback: "Git or revision unavailable" }
+        let changes = current_changes(app, tool.options.base)?
         if changes.fallback.is_empty() { changes.fallback = "full type and ownership check" }
         let child = run_blood(app, ["check", app.member.clone()])?
         let checked = adapt_report(app, tool.name, child, opts)

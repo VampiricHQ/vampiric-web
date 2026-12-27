@@ -34,3 +34,20 @@ test "uncertain coverage widens even if one changed path has a known test" {
     }
     assert !select_suites(sample_index(), [], .None).fallback.is_empty()
 }
+
+priv layer ToolRunner.MissingBase: ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport {
+        ChildReport { status: 128, stdout: "" }
+    }
+}
+
+test "a typo in an explicit baseline is actionable and the default works without Git" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.MissingBase } {
+        let app = context_app()
+        let opts = TestOptions { changed: true, base: .Some("nonexistent") }
+        let failure: Option<Impact> = try diff_selection(app, opts)
+        assert failure is .None
+        opts.base = .None
+        assert diff_selection(app, opts)?.fallback == "Git or revision unavailable"
+    }
+}
