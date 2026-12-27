@@ -44,7 +44,18 @@ test "two isolated apps survive a compiler-guided rename and a forward migration
         std.r#test.assert_eq(result.stderr, result.status, .Code(0))
         let expected = std.json.decode<ExpectedStale>(acceptance_file("stale.json")?)?
         let paths = acceptance_file("paths.txt")?.lines()
-        let web = std.sys.Fs.resolve("web")?
+        // Both trials must see the same local dependencies even if another
+        // maintainer adds a server or web module between the two builds.
+        let packages: Vec<Proposal> = []
+        for member in ["web", "server"] {
+            vendor_files(std.sys.Fs.resolve(member)?, member, mut packages)?
+        }
+        for file in packages {
+            let path = temp.join(file.path)?
+            std.sys.Fs.make_dir_all(std.path.parent(path) ?? temp.path())?
+            exclusive(path, file.content)?
+        }
+        let web = temp.join("web")?
         let first: Vec<str> = []
         for iteration in ["one", "two"] {
             let work = temp.join(iteration)?
@@ -100,7 +111,12 @@ test "two isolated apps survive a compiler-guided rename and a forward migration
             assert std.sys.Fs.read_text(original)? == ddl
             assert std.sys.Fs.read_text(model)? == changed
             assert std.sys.Fs.list(work)?.len() == 1
-            if iteration == "one" { first = evidence.clone() } else { assert first == evidence }
+            if iteration == "one" { first = evidence.clone() } else {
+                assert first.len() == evidence.len()
+                for i in 0..first.len() {
+                    std.r#test.assert_eq("The two isolated apps differ at step $i", first[i], evidence[i])
+                }
+            }
         }
     }
 }
