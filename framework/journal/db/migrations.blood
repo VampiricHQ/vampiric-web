@@ -3,3 +3,28 @@ namespace journal
 priv fn migrations() -> Vec<sql.Migration> {
     [create_posts_001()]
 }
+
+@derive(sql.Row)
+priv struct AppliedMigration {
+    version: i64,
+    name: str,
+    checksum: str,
+}
+
+/// Read the migration ledger without invoking the mutating migrator on server startup.
+priv fn schema_ready() -> bool needs { sql.Db } fails { sql.Error } {
+    if sql"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'".scalar<i64>()? == 0 {
+        return false
+    }
+    let applied = sql"SELECT version, name, checksum FROM schema_migrations ORDER BY version".query_as<AppliedMigration>()?
+    let expected = migrations()
+    if applied.len() != expected.len() { return false }
+    for i in 0..expected.len() {
+        let entry = expected[i]
+        if applied[i].version != entry.version || applied[i].name != entry.name ||
+            applied[i].checksum != sql.Migration.checksum(entry.up) {
+            return false
+        }
+    }
+    true
+}

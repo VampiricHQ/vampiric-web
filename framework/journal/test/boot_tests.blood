@@ -1,0 +1,24 @@
+namespace journal
+
+test "startup checks the migration registry without changing it" {
+    provide { TestDatabase } {
+        assert !schema_ready()?
+        assert sql.migrate(migrations())? == 1
+        assert schema_ready()?
+        let _ = sql"UPDATE schema_migrations SET checksum = 'changed' WHERE version = 1".exec()?
+        assert !schema_ready()?
+        assert sql"SELECT checksum FROM schema_migrations WHERE version = 1".scalar<str>()? == "changed"
+    }
+}
+
+test "server command accepts an OS assigned port and requires one database path" {
+    let start = boot_options(["server", "--editor", "--port", "0", "--database", "data/my journal.db"])?
+    assert start.action == .Serve
+    assert start.editor
+    assert start.port == 0
+    assert start.database == "data/my journal.db"
+    assert (try boot_options(["server", "--port", "0"])) is .Err
+    assert (try boot_options(["server", "--database", "a", "--database", "b"])) is .Err
+    assert (try boot_options(["server", "--database", "a", "--port", "0", "--port", "1"])) is .Err
+    assert (try boot_options(["server", "--database", "a", "--editor", "--editor"])) is .Err
+}
