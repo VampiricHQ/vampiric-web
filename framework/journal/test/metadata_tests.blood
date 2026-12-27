@@ -1,0 +1,28 @@
+namespace journal
+
+test "metadata uses the live router and excludes request values without opening a database" {
+    let index = app_metadata(.None)?
+    assert index.resources.len() == 2
+    assert index.resources[1].migrations == ["db/migrate/001_create_posts.blood"]
+    assert index.routes.len() == 16
+    let posts = app_metadata(.Some("GET /posts/42?token=secret"))?
+    assert posts.routes.len() == 1
+    let found = posts.routes[0]
+    assert found.resource == "Post" && found.handler == "posts_show"
+    assert found.pattern == "/posts/{id}" && found.origin == "config/routes.blood"
+    assert !std.json.encode(posts).contains("secret")
+    assert app_metadata(.Some("POST /posts/42"))?.routes.is_empty()
+    assert app_metadata(.Some("GET /posts/a%2Fb"))?.routes.is_empty()
+    assert app_metadata(.Some("GET /missing"))?.routes.is_empty()
+    let page = app_metadata(.Some("GET /pages/42"))?
+    assert page.routes[0].resource == "Page" && page.routes[0].handler == "pages_show"
+    let archive = app_metadata(.Some("POST /editor/pages/42/archive"))?
+    assert archive.routes[0].editor && archive.routes[0].handler == "pages_archive"
+}
+
+test "duplicate route names fail at registration" {
+    let routes = journal_routes(true, true)
+    routes[1].info.name = routes[0].info.name.clone()
+    let builder = http.RouterBuilder.new()
+    assert (try register_routes(mut builder, routes)) is .Err(_)
+}

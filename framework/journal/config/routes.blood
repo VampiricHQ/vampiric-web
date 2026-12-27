@@ -17,27 +17,64 @@ priv const PAGES_CREATE: u32 = 14
 priv const PAGES_UPDATE: u32 = 15
 priv const PAGES_ARCHIVE: u32 = 16
 
+priv struct Route {
+    id: u32
+    method: http.Method
+    info: vamp_web.RouteInfo
+}
+
+priv struct Endpoint { resource: str, name: str, handler: str }
+
+priv fn route(id: u32, method: http.Method, pattern: str, move endpoint: Endpoint) -> Route {
+    let info = vamp_web.RouteInfo {
+        method: method.name(), pattern: pattern.clone(), resource: endpoint.resource, name: endpoint.name,
+        handler: endpoint.handler, editor: pattern.starts_with("/editor/"), origin: "config/routes.blood",
+    }
+    Route { id, method, info }
+}
+
+priv fn journal_routes(css: bool, editor: bool) -> Vec<Route> {
+    let routes: Vec<Route> = [
+        route(POSTS_INDEX, .Get, "/posts", .{ resource: "Post", name: "posts_index", handler: "posts_index" }),
+        route(POSTS_SHOW, .Get, "/posts/{id}", .{ resource: "Post", name: "posts_show", handler: "posts_show" }),
+        route(PAGES_INDEX, .Get, "/pages", .{ resource: "Page", name: "pages_index", handler: "pages_index" }),
+        route(PAGES_SHOW, .Get, "/pages/{id}", .{ resource: "Page", name: "pages_show", handler: "pages_show" }),
+    ]
+    if css { routes.push(route(STYLESHEET, .Get, "/assets/vamp.css", .{ resource: "", name: "stylesheet", handler: "Journal.handle" })) }
+    if editor {
+        routes.push(route(POSTS_NEW, .Get, "/editor/posts/new", .{ resource: "Post", name: "posts_new", handler: "editor_request" }))
+        routes.push(route(POSTS_EDIT, .Get, "/editor/posts/{id}/edit", .{ resource: "Post", name: "posts_edit", handler: "posts_edit" }))
+        routes.push(route(POSTS_CREATE, .Post, "/editor/posts", .{ resource: "Post", name: "posts_create", handler: "save_editor_draft" }))
+        routes.push(route(POSTS_UPDATE, .Post, "/editor/posts/{id}", .{ resource: "Post", name: "posts_update", handler: "save_editor_draft" }))
+        routes.push(route(POSTS_PUBLISH, .Post, "/editor/posts/{id}/publish", .{ resource: "Post", name: "posts_publish", handler: "posts_transition" }))
+        routes.push(route(POSTS_WITHDRAW, .Post, "/editor/posts/{id}/withdraw", .{ resource: "Post", name: "posts_withdraw", handler: "posts_transition" }))
+        routes.push(route(PAGES_NEW, .Get, "/editor/pages/new", .{ resource: "Page", name: "pages_new", handler: "editor_request" }))
+        routes.push(route(PAGES_EDIT, .Get, "/editor/pages/{id}/edit", .{ resource: "Page", name: "pages_edit", handler: "pages_edit" }))
+        routes.push(route(PAGES_CREATE, .Post, "/editor/pages", .{ resource: "Page", name: "pages_create", handler: "save_editor_page" }))
+        routes.push(route(PAGES_UPDATE, .Post, "/editor/pages/{id}", .{ resource: "Page", name: "pages_update", handler: "save_editor_page" }))
+        routes.push(route(PAGES_ARCHIVE, .Post, "/editor/pages/{id}/archive", .{ resource: "Page", name: "pages_archive", handler: "pages_archive" }))
+    }
+    routes
+}
+
+priv fn register_routes(mut router: http.RouterBuilder, routes: [Route]) fails { http.RouteConflict } {
+    let names: Vec<str> = []
+    for row in routes {
+        if names.contains(row.info.name) {
+            fail .InvalidPattern { index: names.len(), path: row.info.pattern.clone(), reason: "duplicate route name" }
+        }
+        names.push(row.info.name.clone())
+        if row.method == .Post {
+            router.add(row.method, row.info.pattern, row.id, .{ max_body: .Some(vamp_web.MAX_FORM_BYTES) })?
+        } else {
+            router.add(row.method, row.info.pattern, row.id)?
+        }
+    }
+}
+
 priv layer Journal(config: AppConfig): http.App needs { sql.Db, std.sys.Clock } {
     fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
-        router.add(.Get, "/posts", POSTS_INDEX)?
-        router.add(.Get, "/posts/{id}", POSTS_SHOW)?
-        router.add(.Get, "/pages", PAGES_INDEX)?
-        router.add(.Get, "/pages/{id}", PAGES_SHOW)?
-        if !config.css.is_empty() { router.add(.Get, "/assets/vamp.css", STYLESHEET)? }
-        if config.editor is .Some {
-            let policy = http.RoutePolicy { max_body: .Some(vamp_web.MAX_FORM_BYTES) }
-            router.add(.Get, "/editor/posts/new", POSTS_NEW)?
-            router.add(.Get, "/editor/posts/{id}/edit", POSTS_EDIT)?
-            router.add(.Post, "/editor/posts", POSTS_CREATE, policy)?
-            router.add(.Post, "/editor/posts/{id}", POSTS_UPDATE, policy)?
-            router.add(.Post, "/editor/posts/{id}/publish", POSTS_PUBLISH, policy)?
-            router.add(.Post, "/editor/posts/{id}/withdraw", POSTS_WITHDRAW, policy)?
-            router.add(.Get, "/editor/pages/new", PAGES_NEW)?
-            router.add(.Get, "/editor/pages/{id}/edit", PAGES_EDIT)?
-            router.add(.Post, "/editor/pages", PAGES_CREATE, policy)?
-            router.add(.Post, "/editor/pages/{id}", PAGES_UPDATE, policy)?
-            router.add(.Post, "/editor/pages/{id}/archive", PAGES_ARCHIVE, policy)?
-        }
+        register_routes(mut router, journal_routes(!config.css.is_empty(), config.editor is .Some))?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
