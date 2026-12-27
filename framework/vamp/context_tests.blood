@@ -85,6 +85,37 @@ priv fn verified_post() -> SourceProof {
     SourceProof { reader: true, fields: ["title"], effects: ["sql.Db"] }
 }
 
+test "context resumes after the last returned hit when the output budget shrinks a page" {
+    provide { std.sys.MemFs } {
+        context_example()?
+        let index = sample_index()
+        let migration = "db/migrate/002_more.blood"
+        index.resources[0].migrations.push(migration.clone())
+        std.sys.write_text("/app/$migration", "title TEXT\n")?
+        let file = "/app/app/models/post.blood"
+        std.sys.write_text(file, "${std.sys.Fs.read_text(file)?}title\ntitle\ntitle\ntitle\ntitle\ntitle\n")?
+        let req = InspectRequest { name: "context", resource: .Some("Post"), field: .Some("title"), explain: true }
+        let observed: Vec<SourcePoint> = []
+        for _ in 0..12 {
+            let page = detailed_context(context_app(), req, index, verified_post())?
+            assert std.json.encode(page.body).len() < 2048 && render(page).lines().len() <= 12
+            let focus = page.body.data.focus ?? fail std.NotFound {}
+            if observed.is_empty() { assert focus.locations.len() < 5 }
+            assert !focus.locations.is_empty()
+            for hit in focus.locations {
+                assert !observed.contains(hit)
+                observed.push(hit.clone())
+            }
+            assert observed.len() + focus.remaining == 12
+            req.cursor = focus.cursor.clone()
+            if req.cursor is .None { break }
+        }
+        assert observed.len() == 12 && req.cursor is .None
+        for _ in 0..10 { index.resources[0].migrations.push(migration.clone()) }
+        assert (try detailed_context(context_app(), req, index, verified_post())) is .Err(Diagnostic { code: "VAMP_CONTEXT_LIMIT", .. })
+    }
+}
+
 test "field context starts with one location in each affected layer and resolves split route declarations" {
     provide { std.sys.MemFs } {
         context_example()?
