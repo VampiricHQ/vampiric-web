@@ -55,3 +55,14 @@ The [raw observations](worker-samples.txt) cover 144 measured requests with zero
 | 2 | 83.934 | 1.941 | 23.446 | 26.244 |
 
 Two workers consumed more than one CPU core across all three runs and nearly doubled throughput on this workload. Hardware was an AMD Ryzen AI 9 HX 370 with 12 physical cores and 24 logical CPUs available, Linux 7.3.6-17-omarchy, no CPU quota on the test process cgroup, Blood 0.0.24 with `--release`, and a reported pool limit of 286 workers. An initial validation shared the host with other builds. For the recorded repeat, those builds were paused and no other Blood process was present at either boundary.
+
+## P06 · Probe a local release
+
+The test harness can mount this executable as a read-only file inside a
+disposable network namespace. Its private mode accepts a path, the expected
+HTTP status and a body marker. For example, run
+`/probe --rehearse /posts 200 Camellia` inside the test container.
+The target is fixed to loopback port 3000. An empty marker checks status
+alone. A single asterisk requires a nonempty body. The probe retries startup
+for six seconds with a five-second deadline per request. It prints only
+the verified path and status. No probe is added to the release image.
