@@ -44,3 +44,38 @@ priv fn policy_test_source(app: str, spec: ResourceSpec) -> str {
     source.push("    }\n    assert !can_read_${spec.names.singular}(row)\n}\n")
     source
 }
+
+/// Use the registered parent's persisted ID. The ordinary fixture creates its
+/// own private parents and is still available for independent model tests.
+priv fn fixture_registration(spec: ResourceSpec) -> Vec<Proposal> {
+    let name = spec.names.singular
+    let origin = "test/fixtures/${spec.names.plural}_tests.blood"
+    let dependencies: Vec<str> = []
+    let args = ""
+    for field in spec.fields {
+        if field.reference is .Some(link) {
+            dependencies.push(link.key.clone())
+            args.push(", fixture_id(saved, \"${link.key}\")?, sql\"1 = 1\"")
+        }
+    }
+    let code = "    if label == \"$name\" {\n"
+    if !spec.key.is_empty() {
+        let key = example_key(spec, 1)
+        if spec.tuple is .Some(link) {
+            dependencies.push(link.names.singular.clone())
+            args.push(", sql\"1 = 1\"")
+        }
+        code.push("        let _ = create_$name($key, ${name}_input()$args)?\n        return .None\n")
+    } else {
+        let call = if associated(spec) { "create_${name}_with_events(${name}_input()$args)" } else {
+            "save_${name}_with_events(.None, ${name}_input())"
+        }
+        code.push("        let row = $call ?? fail sql.Error.Usage\n        return .Some(row.id)\n")
+    }
+    code.push("    }")
+    let entry = "        vamp_web.FixtureInfo { label: \"$name\", depends: ${std.json.encode(dependencies)}, origin: \"$origin\" },"
+    [
+        Proposal { path: FIXTURE_REGISTRY.clone(), registration: .Some("fixture $name"), content: entry },
+        Proposal { path: FIXTURE_REGISTRY.clone(), registration: .Some("load $name"), content: code },
+    ]
+}
