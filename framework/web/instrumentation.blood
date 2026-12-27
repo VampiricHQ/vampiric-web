@@ -1,0 +1,226 @@
+namespace vamp_web
+
+/// Accept only route IDs from the transport. Patterns and source locations come from the app catalog.
+pub struct TraceRoute {
+    pub id: u32
+    pub pattern: str
+    pub operation: str
+    pub source: str
+}
+
+@derive(Copy, Eq)
+pub struct RequestKey {
+    pub slot: u32
+    pub id: u64
+}
+
+@derive(std.Json, Eq)
+pub struct Span {
+    pub operation: str
+    pub parent_id: u64
+    pub elapsed_ns: u64
+}
+
+@derive(std.Json, Eq)
+pub struct Completion {
+    pub request_id: u64
+    pub trace_id: str
+    @std.Json(omit_empty) pub parent_id: str = ""
+    pub method: str
+    pub route: str
+    pub status: u16
+    pub elapsed_ns: u64
+    @std.Json(omit_empty) pub error: str = ""
+    @std.Json(omit_empty) pub operation: str = ""
+    @std.Json(omit_empty) pub source: str = ""
+    @std.Json(omit_empty) pub spans: Vec<Span> = []
+}
+
+@derive(Eq)
+pub struct RouteCount {
+    pub route: str
+    pub status_class: u16
+    pub count: u64
+}
+
+pub struct Metrics {
+    pub counts: Vec<RouteCount> = []
+    pub rejected: u64 = 0
+    pub occupied: u64 = 0
+    pub streams: u64 = 0
+    pub dropped: u64 = 0
+}
+
+pub shareable service Instrumentation default Instrumentation.Silent {
+    fn begin(key: RequestKey, route: u32, method: str, trace: Option<std.log.SpanContext>, now: u64)
+    fn worker(key: RequestKey, now: u64)
+    fn release_worker()
+    fn database(key: RequestKey, wait_ns: u64, elapsed_ns: u64)
+    fn sent(key: RequestKey, status: u16, now: u64, stream: bool)
+    fn close_stream()
+    fn snapshot() -> Metrics
+}
+
+pub layer Instrumentation.Silent: Instrumentation {
+    fn begin(_key: RequestKey, _route: u32, _method: str, _trace: Option<std.log.SpanContext>, _now: u64) {}
+    fn worker(_key: RequestKey, _now: u64) {}
+    fn release_worker() {}
+    fn database(_key: RequestKey, _wait_ns: u64, _elapsed_ns: u64) {}
+    fn sent(_key: RequestKey, _status: u16, _now: u64, _stream: bool) {}
+    fn close_stream() {}
+    fn snapshot() -> Metrics { Metrics {} }
+}
+
+priv struct Pending {
+    key: RequestKey
+    route: u32
+    method: str
+    trace: Option<std.log.SpanContext>
+    start: u64
+    wait_ns: Option<u64> = .None
+    database_wait: u64 = 0
+    database_ns: Option<u64> = .None
+}
+
+priv struct Recorder {
+    active: Vec<Pending> = []
+    metrics: Metrics = .{}
+}
+
+priv fn elapsed(start: u64, end: u64) -> u64 {
+    if end < start { 0 } else { end - start }
+}
+
+priv fn method_name(method: str) -> str {
+    for name in ["GET", "POST", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"] {
+        if method == name { return name.clone() }
+    }
+    "OTHER"
+}
+
+priv fn status_code(status: u16) -> str {
+    match status {
+        400 => "bad_request",
+        403 => "forbidden",
+        404 => "not_found",
+        405 => "method_not_allowed",
+        422 => "invalid",
+        503 => "unavailable",
+        _ => if status >= 500 { "internal" } else if status >= 400 { "client_error" } else { "" },
+    }
+}
+
+priv fn completed(item: Pending, catalog: [TraceRoute], status: u16, now: u64) -> Completion {
+    let id = item.key.id
+    let row = Completion { request_id: id, trace_id: "local-${item.start}-$id", method: item.method.clone(),
+        route: "unmatched", status, elapsed_ns: elapsed(item.start, now), error: status_code(status) }
+    if item.trace is .Some(remote) {
+        row.trace_id = remote.trace_id.to_hex()
+        row.parent_id = remote.span_id.to_hex()
+    }
+    for route in catalog {
+        if route.id != item.route { continue }
+        row.route = route.pattern.clone()
+        if status >= 500 {
+            row.operation = route.operation.clone()
+            row.source = route.source.clone()
+        }
+        break
+    }
+    if item.wait_ns is .Some(ns) {
+        row.spans.push(Span { operation: "worker_wait", parent_id: id, elapsed_ns: ns })
+    }
+    if item.database_ns is .Some(ns) {
+        row.spans.push(Span { operation: "database_wait", parent_id: id, elapsed_ns: item.database_wait })
+        row.spans.push(Span { operation: "database", parent_id: id, elapsed_ns: ns })
+    }
+    row
+}
+
+priv fn count(mut metrics: Metrics, row: Completion, stream: bool) {
+    if row.status == 503 { metrics.rejected += 1 }
+    if stream { metrics.streams += 1 }
+    let category = row.status / 100
+    for i in 0..metrics.counts.len() {
+        if metrics.counts[i].route == row.route && metrics.counts[i].status_class == category {
+            metrics.counts[i].count += 1
+            return
+        }
+    }
+    metrics.counts.push(RouteCount { route: row.route.clone(), status_class: category, count: 1 })
+}
+
+priv fn forget(move state: std.sync.Mutex<Recorder>) {
+    let _ = std.sync.Mutex.into_inner<Recorder>(move state)
+}
+
+/// One active request per connection slot. A stale worker cannot change the next occupant's trace.
+/// A full or closed output queue drops records without delaying the reactor.
+pub layer Instrumentation.Recording(logs: std.sync.Channel<Completion>, catalog: Vec<TraceRoute>): Instrumentation {
+    let state: std.sync.Mutex<Recorder> = std.sync.Mutex.new(Recorder {})
+    defer forget(move state)
+
+    fn begin(key: RequestKey, route: u32, method: str, trace: Option<std.log.SpanContext>, now: u64) {
+        std.sync.Mutex.with<Recorder, ()>(state, |mut st: Recorder| {
+            for i in 0..st.active.len() {
+                if st.active[i].key == key { return }
+                if st.active[i].key.slot == key.slot {
+                    let _ = st.active.swap_remove(i) ?? return
+                    break
+                }
+            }
+            if st.active.len() < SERVER_CONNECTIONS {
+                st.active.push(Pending { key, route, method: method_name(method), trace, start: now })
+            }
+        })
+    }
+
+    fn worker(key: RequestKey, now: u64) {
+        std.sync.Mutex.with<Recorder, ()>(state, |mut st: Recorder| {
+            st.metrics.occupied += 1
+            for i in 0..st.active.len() {
+                if st.active[i].key == key { st.active[i].wait_ns = .Some(elapsed(st.active[i].start, now)) }
+            }
+        })
+    }
+
+    fn release_worker() {
+        std.sync.Mutex.with<Recorder, ()>(state, |mut st: Recorder| {
+            if st.metrics.occupied > 0 { st.metrics.occupied -= 1 }
+        })
+    }
+
+    fn database(key: RequestKey, wait_ns: u64, elapsed_ns: u64) {
+        std.sync.Mutex.with<Recorder, ()>(state, |mut st: Recorder| {
+            for i in 0..st.active.len() {
+                if st.active[i].key != key { continue }
+                st.active[i].database_wait += wait_ns
+                let total = st.active[i].database_ns ?? 0
+                st.active[i].database_ns = .Some(total + elapsed_ns)
+            }
+        })
+    }
+
+    fn sent(key: RequestKey, status: u16, now: u64, stream: bool) {
+        std.sync.Mutex.with<Recorder, ()>(state, |mut st: Recorder| {
+            for i in 0..st.active.len() {
+                if st.active[i].key != key { continue }
+                let item = st.active.swap_remove(i) ?? return
+                let row = completed(item, catalog, status, now)
+                count(mut st.metrics, row, stream)
+                if logs.try_send(move row) is .Err(_) { st.metrics.dropped += 1 }
+                return
+            }
+        })
+    }
+
+    fn close_stream() {
+        std.sync.Mutex.with<Recorder, ()>(state, |mut st: Recorder| {
+            if st.metrics.streams > 0 { st.metrics.streams -= 1 }
+        })
+    }
+
+    fn snapshot() -> Metrics {
+        std.sync.Mutex.with<Recorder, Metrics>(state, |mut st: Recorder| -> Metrics { st.metrics.clone() })
+    }
+}
