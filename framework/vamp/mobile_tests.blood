@@ -1,7 +1,7 @@
 namespace vamp
 
 test "pinned mobile adapters report packaging separately from an available compiler" {
-    assert generator_template("generate mobile") == 3
+    assert generator_template("generate mobile") == 4
     assert generator_template("generate client") == 1
     let ios = mobile_adapter("ios") ?? fail std.NotFound {}
     let android = mobile_adapter("android") ?? fail std.NotFound {}
@@ -61,6 +61,10 @@ test "experimental mobile surfaces require an existing public reader and never o
         let client = std.sys.Fs.read_text("$transport/client.blood")?
         assert !client.contains("editor") && !client.contains("ClientRequest.post") && !client.contains("Redirects")
         assert client.contains("http.LiteralLookup") && !client.contains("http.HostLookup")
+        assert client.contains("pub fn read_with_cancel(")
+        assert client.contains("http.HttpStream.open_with_cancel") && client.contains("read_all_bytes_with_cancel")
+        assert client.count("http.ClientRequest.get(") == 1
+        assert client.count("127.0.0.1:") == 1 && client.contains("total_ms: 2500")
         for path in ["shared", "clients/ios", "clients/android", "clients/mobile"] {
             let manifest = std.sys.Fs.read_text("/project/$path/package.blood")?
             assert manifest.contains("caps: []") && !manifest.contains("\"http\"") && !manifest.contains(".Net")

@@ -28,8 +28,11 @@ pub layer ReaderHttp.Loopback(port: u16): ReaderHttp needs {
     }
 }
 
-priv fn fetch(port: u16, client: vamp_public.Mobile, load: vamp_public.MobileLoad) -> Option<Reply>
-    needs { http.Client } {
+priv const BODY_LIMIT: u64 = 1_048_576
+
+// Both adapters build the same literal loopback request and reject stale
+// tickets before any connection attempt.
+priv fn request_for(port: u16, client: vamp_public.Mobile, load: vamp_public.MobileLoad) -> Option<http.ClientRequest> {
     if port == 0 || !client.active || client.reader.phase != .Loading { return .None }
     let pending = client.pending ?? return .None
     if pending.ticket != load.ticket || client.reader.generation != load.ticket || pending.path != load.path { return .None }
@@ -37,11 +40,46 @@ priv fn fetch(port: u16, client: vamp_public.Mobile, load: vamp_public.MobileLoa
     if load.path != path { return .None }
     let req = http.ClientRequest.get("http://127.0.0.1:$port$path")
         .with_timeout(.{ connect_ms: 1500, headers_ms: 1500, idle_ms: 1500, total_ms: 2500 })
-    req.max_response_bytes = 1_048_576
+    req.max_response_bytes = BODY_LIMIT
+    .Some(move req)
+}
+
+priv fn checked_reply(ticket: u64, status: u16, body: [u8]) -> Reply {
+    if status != 200 { return Reply { original: ticket, code: status } }
+    if body.len() > BODY_LIMIT { return Reply { original: ticket } }
+    let text = std.bytes.to_str(body) ?? return Reply { original: ticket }
+    Reply { original: ticket, code: status, text }
+}
+
+priv fn fetch(port: u16, client: vamp_public.Mobile, load: vamp_public.MobileLoad) -> Option<Reply>
+    needs { http.Client } {
+    let req = request_for(port, client, load) ?? return .None
     let failed = Reply { original: load.ticket }
     let res = http.Client.execute(req) ?? return .Some(failed)
-    if res.status != 200 { return .Some(Reply { original: load.ticket, code: res.status }) }
-    if res.body.len() > 1_048_576 { return .Some(failed) }
-    let body = std.bytes.to_str(res.body) ?? return .Some(failed)
-    .Some(Reply { original: load.ticket, code: 200, text: body })
+    .Some(checked_reply(load.ticket, res.status, res.body))
+}
+
+priv fn stream_reply(req: http.ClientRequest, ticket: u64, cancel: std.tasks.CancelToken) -> Reply
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } {
+    provide { http.LiteralLookup, http.TlsNone } {
+        let options = http.StreamConfig { allow_http: true, allow_private_ips: true, max_body_bytes: .Some(BODY_LIMIT) }
+        let stream = http.HttpStream.open_with_cancel(req, options, cancel) ?? return Reply { original: ticket }
+        defer stream.close()
+        let status = stream.status()
+        if status != 200 { return Reply { original: ticket, code: status } }
+        let body = stream.read_all_bytes_with_cancel(cancel) ?? return Reply { original: ticket }
+        checked_reply(ticket, status, body)
+    }
+}
+
+/// Give each read its own CancelSource. Cancel it on background, sign-out
+/// or replacement. A cancelled read never delivers a reply. Screen.accept
+/// still checks the ticket if cancellation races with completion.
+pub fn read_with_cancel(port: u16, client: vamp_public.Mobile, load: vamp_public.MobileLoad,
+                        cancel: std.tasks.CancelToken) -> Option<Reply>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } {
+    if cancel.is_cancelled() { return .None }
+    let req = request_for(port, client, load) ?? return .None
+    let reply = stream_reply(req, load.ticket, cancel)
+    if cancel.is_cancelled() { .None } else { .Some(move reply) }
 }

@@ -88,7 +88,7 @@ On December 27 the headless tests reproduced an unhandled Back event on both gen
 
 The [Android probe](../framework/vamp/MOBILE.md#check-the-local-android-toolchain) now checks the pinned compiler's NDK locations. Two Linux tests reproduced a false positive for an empty SDK and a missed alternate NDK path. Both pass with the new checks. A real Android build and a device walkthrough remain open.
 
-The [loopback transport](../framework/vamp/MOBILE.md#local-public-reader) now reads the generated server's public API. In the host exercise the draft was hidden, both surfaces saw the published post and a delayed reply could not restore it after withdrawal. The transport and editor ran in separate processes. Device connectivity and cancellation during a request remain open.
+The [loopback transport](../framework/vamp/MOBILE.md#local-public-reader) now reads the generated server's public API. In the host exercise the draft was hidden, both surfaces saw the published post and a delayed reply could not restore it after withdrawal. The transport and editor ran in separate processes. Mobile template 4 also passed Linux cancellation tests during header and body reads. Device connectivity and cancellation during OS suspension remain open.
 
 **Requires** N03 A02
 
