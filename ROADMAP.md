@@ -85,6 +85,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] W02 · Fingerprinting and scriptless HTML navigation with browser history
 - [x] T02 · Clock-driven scheduled publication and an independent maintainer trial
 - [x] S09 · Cross-process public refresh through PostgreSQL revisions
+- [x] S10 · Experimental loopback WebSocket refresh with bounded sessions and drain.
 - [x] D04 · SQLite migration verification and data-free schema snapshots
 - [x] T03 · Independent agent exercises and offline, paired scoring
 - [x] P02 · Frozen Linux x64 packages with a movable executable and verified assets
