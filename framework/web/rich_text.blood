@@ -1,0 +1,125 @@
+namespace vamp_web
+
+@derive(Copy, Eq)
+pub enum RichIssue { Document, Version, Size, Url, Conversion, Denied, Conflict }
+
+/// A fixed-depth schema. Spans have no child nodes or raw markup.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct RichDocument {
+    pub version: i64 = 1
+    pub paragraphs: Vec<RichParagraph>
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct RichParagraph { pub spans: Vec<RichSpan> }
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct RichSpan {
+    pub kind: str = "text"
+    pub text: str
+    pub href: str = ""
+    pub blob: i64 = 0
+}
+
+pub struct RichView { pub markup: html.Html, pub plain: str }
+
+priv fn checked_rich_url(value: str) -> html.Url fails { RichIssue } {
+    if value.len() > 2048 || value.contains("\\") || value.contains(" ") { fail .Url }
+    if value.starts_with("/") && !value.starts_with("//") {
+        return html.Url.parse_local(value) ?? fail RichIssue.Url
+    }
+    let address = value.strip_prefix("https://") ?? fail RichIssue.Url
+    let host = address.clone()
+    for separator in ["/", "?", "#"] {
+        if (try host.split_once(separator)) is .Ok(parts) { host = parts.before.clone() }
+    }
+    if host.is_empty() || host.contains("@") || host.starts_with(".") || host.ends_with(".") { fail .Url }
+    for i in 0..host.len() {
+        let c = host.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '.' { fail .Url }
+    }
+    html.Url.parse(value) ?? fail RichIssue.Url
+}
+
+pub fn encode_rich_text(doc: RichDocument) -> str fails { RichIssue } {
+    if doc.version != 1 { fail .Version }
+    if doc.paragraphs.is_empty() { fail .Document }
+    if doc.paragraphs.len() > 64 { fail .Size }
+    let count = 0u64
+    let remaining = MAX_FORM_BYTES
+    for paragraph in doc.paragraphs {
+        if paragraph.spans.is_empty() { fail .Document }
+        count += paragraph.spans.len()
+        if count > 128 { fail .Size }
+        for span in paragraph.spans {
+            if span.text.len() > remaining { fail .Size }
+            remaining -= span.text.len()
+            if span.text.contains("\0") || span.text.contains("\r") { fail .Document }
+            if span.kind == "link" {
+                let _ = checked_rich_url(span.href)?
+            } else if !span.href.is_empty() { fail .Document }
+            if span.kind == "attachment" {
+                if span.blob <= 0 { fail .Document }
+            } else if span.blob != 0 { fail .Document }
+            if span.kind != "text" && span.kind != "link" && span.kind != "emphasis" && span.kind != "attachment" {
+                fail .Document
+            }
+        }
+    }
+    check_editor_size(doc)?
+    let encoded = std.json.encode(doc)
+    if encoded.len() > 65536 { fail .Size }
+    encoded
+}
+
+pub fn parse_rich_text(source: str) -> RichDocument fails { RichIssue } {
+    if source.len() > 65536 { fail .Size }
+    let doc = std.json.decode<RichDocument>(source) ?? fail RichIssue.Document
+    let _ = encode_rich_text(doc)?
+    doc
+}
+
+/// Pass only IDs rechecked against the current reader, owner and active attachments.
+pub fn render_rich_text(doc: RichDocument, allowed: Vec<i64>) -> RichView fails { RichIssue, html.Error } {
+    let _ = encode_rich_text(doc)?
+    let paragraphs: Vec<html.Html> = []
+    let plain = ""
+    for paragraph in doc.paragraphs {
+        if !paragraphs.is_empty() { plain.push("\n") }
+        let spans: Vec<html.Html> = []
+        for span in paragraph.spans {
+            if span.kind == "attachment" && !allowed.contains(span.blob) {
+                spans.push(html.strict"<span>[attachment unavailable]</span>"?)
+                plain.push("[attachment unavailable]")
+                continue
+            }
+            let text = span.text
+            plain.push(text)
+            if span.kind == "text" { spans.push(html.strict"$text"?) }
+            else if span.kind == "emphasis" { spans.push(html.strict"<em>$text</em>"?) }
+            else {
+                let href = if span.kind == "link" { checked_rich_url(span.href)? }
+                    else { html.Url.parse_local("/attachments/${span.blob}")? }
+                spans.push(html.strict"<a class=\"link\" href=\"$href\">$text</a>"?)
+            }
+        }
+        let content = html.Html.concat(spans)
+        paragraphs.push(html.strict"<p>$content</p>"?)
+    }
+    RichView { markup: html.Html.concat(paragraphs), plain }
+}
+
+pub fn rich_text_schema() -> str {
+    "CREATE TABLE vamp_rich_text (
+        model TEXT NOT NULL,
+        record_id BIGINT NOT NULL,
+        owner_id BIGINT NOT NULL,
+        field TEXT NOT NULL,
+        revision BIGINT NOT NULL CHECK (revision > 0),
+        document TEXT NOT NULL,
+        PRIMARY KEY(model, record_id, field)
+    )"
+}

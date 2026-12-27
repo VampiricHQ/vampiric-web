@@ -41,9 +41,9 @@ priv fn receipt_path(name: str, resource: ResourceSpec) -> str fails { Diagnosti
         return ".vamp/generators/plugin-$slug-$recipe-${resource.names.singular}.json"
     }
     if !valid_identifier("generator_${generator}") { fail plan_problem(name, "Invalid generator name") }
-    if generator == "field" {
+    if generator == "field" || generator == "rich_text" {
         if resource.fields.len() != 1 { fail plan_problem(name, "Supply one field") }
-        return ".vamp/generators/field-${resource.names.singular}-${resource.fields[0].name}.json"
+        return ".vamp/generators/$generator-${resource.names.singular}-${resource.fields[0].name}.json"
     }
     ".vamp/generators/$generator-${resource.names.singular}.json"
 }
@@ -149,7 +149,11 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
     }
     if job_migration(batch.name) is .Some(migration) {
         if batch.migration is .None { shared = shared_queue(root, migration)? }
-        if migration == INBOUND_MIGRATION {
+        if migration == RICH_MIGRATION {
+            for item in move shared_queue(root, STORAGE_MIGRATION)? { shared.push(item) }
+            observed.push("config/storage.blood")
+            observed.push(batch.resource.names.model.clone())
+        } else if migration == INBOUND_MIGRATION {
             for item in move shared_queue(root, QUEUE_MIGRATION)? { shared.push(item) }
             for item in move shared_queue(root, STORAGE_MIGRATION)? { shared.push(item) }
             observed.push("config/storage.blood")
@@ -219,10 +223,12 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
             }
         }
     }
-    if batch.name == "generate mailbox" && original(state, "config/storage.blood")? is .None {
-        fail plan_problem("config/storage.blood", "Install private storage before generating a mailbox")
+    if (batch.name == "generate mailbox" || batch.name == "generate rich_text") &&
+        original(state, "config/storage.blood")? is .None {
+        fail plan_problem("config/storage.blood", "Install private storage before generating dependent services")
     }
-    if job_migration(batch.name) is .Some(migration) && migration != QUEUE_MIGRATION && migration != INBOUND_MIGRATION {
+    if job_migration(batch.name) is .Some(migration) && migration != QUEUE_MIGRATION &&
+        migration != INBOUND_MIGRATION && migration != RICH_MIGRATION {
         let path = "app/jobs/${batch.resource.names.singular}.blood"
         if original(state, path)? is .None { fail plan_problem(path, "Generate the job before extending it") }
     }

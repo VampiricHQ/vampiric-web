@@ -1,0 +1,179 @@
+namespace vamp_web
+
+// HTML form submission normalizes textarea LF to CRLF before percent
+// encoding. Count UTF-8 bytes, including literal '+' as %2B and space as '+'.
+priv fn rich_value_bytes(value: str) -> u64 {
+    let size = 0u64
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if std.text.is_ascii_alnum(c) || c == '*' || c == '-' || c == '.' || c == '_' || c == ' ' {
+            size += 1
+        } else if c == '\n' {
+            size += 6
+        } else {
+            size += 3
+        }
+    }
+    size
+}
+
+// Documents have no field name in storage. Allow every prefix accepted by
+// job_name, the largest valid session token, a revision, the method override
+// and one clicked submit button. add_paragraph and remove_63_127 tie for
+// longest action. Plain conversion uses fewer controls than this form.
+priv fn check_editor_size(doc: RichDocument) fails { RichIssue } {
+    let prefix = 64u64
+    let bytes = "form_token=".len() + 128 + "&revision=9223372036854775807&_method=PATCH".len()
+    bytes += 1 + prefix + "_action=add_paragraph".len()
+    for i in 0..doc.paragraphs.len() {
+        let row = doc.paragraphs[i]
+        for j in 0..row.spans.len() {
+            let span = row.spans[j]
+            // Each key ends in one of the four-byte suffixes kind, text, href or blob.
+            bytes += 4 * (1 + prefix + "_${i}_${j}_kind=".len())
+            bytes += span.kind.len() + rich_value_bytes(span.text) + rich_value_bytes(span.href)
+            if span.blob > 0 { bytes += "${span.blob}".len() }
+            if bytes > MAX_FORM_BYTES { fail .Size }
+        }
+    }
+}
+
+priv fn rich_formatting(doc: RichDocument) -> bool {
+    for paragraph in doc.paragraphs {
+        if paragraph.spans.len() != 1 || paragraph.spans[0].kind != "text" ||
+            paragraph.spans[0].text.contains("\n") { return true }
+    }
+    false
+}
+
+/// The conversion checkbox must be an explicit decision on the current saved revision.
+pub fn plain_edit(current: RichDocument, value: str, convert: bool = false)
+    -> RichDocument fails { RichIssue } {
+    let _ = encode_rich_text(current)?
+    if !convert && rich_formatting(current) { fail .Conversion }
+    if value.len() > MAX_FORM_BYTES { fail .Size }
+    let result = RichDocument { paragraphs: [] }
+    for text in value.replace("\r\n", "\n").split("\n") {
+        result.paragraphs.push(.{ spans: [RichSpan { text: text.clone() }] })
+    }
+    let _ = encode_rich_text(result)?
+    result
+}
+
+pub fn rich_inputs(doc: RichDocument, field: str) -> Vec<(str, str)> fails { RichIssue } {
+    let _ = encode_rich_text(doc)?
+    if !job_name(field) { fail .Document }
+    let fields: Vec<(str, str)> = []
+    for i in 0..doc.paragraphs.len() {
+        let row = doc.paragraphs[i]
+        for j in 0..row.spans.len() {
+            let key = "${field}_${i}_$j"
+            let span = row.spans[j]
+            fields.push(("${key}_kind", span.kind.clone()))
+            fields.push(("${key}_text", span.text.clone()))
+            fields.push(("${key}_href", span.href.clone()))
+            fields.push(("${key}_blob", if span.blob > 0 { "${span.blob}" } else { "" }))
+        }
+    }
+    fields
+}
+
+/// Only controls from this field belong here. The outer form checks request size,
+/// CSRF and revision before passing the current document and submitted controls.
+pub fn edit_rich_text(doc: RichDocument, field: str, submitted: [(str, str)]) -> RichDocument fails { RichIssue } {
+    let keys: Vec<str> = []
+    for input in rich_inputs(doc, field)? { keys.push(input.0.clone()) }
+    let action_key = "${field}_action"
+    keys.push(action_key.clone())
+    let values = checked_fields(submitted, keys, [action_key]) ?? fail RichIssue.Document
+    let action = values[values.len() - 1]
+    let recognized = action == "false"
+    let index = 0u64
+    let result = RichDocument { paragraphs: [] }
+    for i in 0..doc.paragraphs.len() {
+        let spans: Vec<RichSpan> = []
+        for j in 0..doc.paragraphs[i].spans.len() {
+            let kind = values[index]
+            let text = values[index + 1].replace("\r\n", "\n")
+            let href = values[index + 2]
+            let raw_id = values[index + 3]
+            let blob = if raw_id.is_empty() { 0i64 } else { positive_id(raw_id) ?? fail RichIssue.Document }
+            index += 4
+            if action == "remove_${i}_$j" { recognized = true; continue }
+            spans.push(.{ kind: kind.clone(), text, href: href.clone(), blob })
+        }
+        if action == "add_$i" {
+            spans.push(.{ text: "" })
+            recognized = true
+        }
+        if !spans.is_empty() { result.paragraphs.push(.{ spans }) }
+    }
+    if action == "add_paragraph" {
+        recognized = true
+        result.paragraphs.push(.{ spans: [RichSpan { text: "" }] })
+    }
+    if !recognized { fail .Document }
+    if result.paragraphs.is_empty() {
+        result.paragraphs.push(.{ spans: [RichSpan { text: "" }] })
+    }
+    let _ = encode_rich_text(result)?
+    result
+}
+
+/// Progressive enhancement uses the same server-side representation and needs no browser script.
+pub fn rich_form(doc: RichDocument, field: str, enhanced: bool) -> html.Html fails { RichIssue, html.Error } {
+    let _ = encode_rich_text(doc)?
+    if !job_name(field) { fail .Document }
+    let newline = "\n"
+    if !enhanced {
+        let plain = render_rich_text(doc, [])?.plain
+        let conversion = if rich_formatting(doc) {
+            html.strict"""
+                <label><input class="checkbox" type="checkbox" name="${field}_convert" value="yes">
+                Convert to plain text and remove formatting and attachment links</label>
+                """?
+        } else { html.Html.empty() }
+        return html.strict"""
+            <label class="fieldset">$field<textarea class="textarea w-full" name="$field">$newline$plain</textarea></label>
+            $conversion
+            """?
+    }
+    let controls: Vec<html.Html> = []
+    for i in 0..doc.paragraphs.len() {
+        let row = doc.paragraphs[i]
+        for j in 0..row.spans.len() {
+            let key = "${field}_${i}_$j"
+            let span = row.spans[j]
+            let plain = html.Attrs.new().flag("selected", span.kind == "text")
+            let emphasis = html.Attrs.new().flag("selected", span.kind == "emphasis")
+            let link = html.Attrs.new().flag("selected", span.kind == "link")
+            let attachment = html.Attrs.new().flag("selected", span.kind == "attachment")
+            let legend = "Paragraph ${i + 1}, part ${j + 1}"
+            let remove = "remove_${i}_$j"
+            let blob = if span.blob > 0 { "${span.blob}" } else { "" }
+            controls.push(html.strict"""
+                <fieldset class="fieldset">
+                <legend class="fieldset-legend">$legend</legend>
+                <label>Style<select class="select" name="${key}_kind">
+                  <option value="text" $plain>Text</option>
+                  <option value="emphasis" $emphasis>Emphasis</option>
+                  <option value="link" $link>Link</option>
+                  <option value="attachment" $attachment>Attachment</option>
+                </select></label>
+                <label>Text<textarea class="textarea w-full" name="${key}_text">$newline${span.text}</textarea></label>
+                <label>Link<input class="input" type="text" name="${key}_href" value="${span.href}"></label>
+                <label>Attachment ID<input class="input" inputmode="numeric" name="${key}_blob" value="$blob"></label>
+                <button class="btn btn-ghost" name="${field}_action" value="$remove" type="submit">Remove part</button>
+                </fieldset>
+                """?)
+        }
+        let add = "add_$i"
+        controls.push(html.strict"""
+            <button class="btn" name="${field}_action" value="$add" type="submit">Add part</button>
+            """?)
+    }
+    controls.push(html.strict"""
+        <button class="btn" name="${field}_action" value="add_paragraph" type="submit">Add paragraph</button>
+        """?)
+    html.Html.concat(controls)
+}

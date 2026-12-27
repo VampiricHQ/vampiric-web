@@ -2,6 +2,13 @@ namespace journal
 
 priv const JOURNAL_BUSY_MS: u64 = 500
 
+// Leave capacity for each admitted HTTP worker. Extra read tasks are
+// optional and never reduce the existing worker limit.
+priv fn reader_count(path: str, workers: u64, capacity: u64) -> u64 {
+    if workers <= 1 || workers >= capacity || path == ":memory:" || path.ends_with(".pg.json") { return 0 }
+    std.num.min<u64>(4, std.num.min<u64>(workers, capacity - workers))
+}
+
 priv fn start_journal(options: BootOptions, move assets: vamp_server.AssetBundle, signals: std.sys.SignalWatcher) -> u8
     needs { sql.Db, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio,
             std.tasks.Tasks, std.sys.Random, http.SseHub, vamp_web.Events, vamp_server.StreamStats }
@@ -39,7 +46,8 @@ priv fn start_journal(options: BootOptions, move assets: vamp_server.AssetBundle
         defer logs.close()
         provide { http.Ticker.None, http.WorkerLane.None, http.PipeLane.None,
                   vamp_web.Instrumentation.Recording(logs, trace_catalog(config)) } {
-            serve_journal(move server, signals, config, pool, .Some(limits))?
+            let readers = reader_count(options.database, limits.workers, capacity)
+            serve_journal(move server, signals, config, pool, .Some(limits), readers)?
             0
         }
     }
@@ -64,7 +72,7 @@ priv fn trace_catalog(config: AppConfig) -> Vec<vamp_web.TraceRoute> {
     catalog
 }
 
-priv layer Actions(config: AppConfig, queue: std.sync.Channel<StoreJob>): http.WorkerHandler needs { vamp_web.Instrumentation, std.sys.Clock } {
+priv layer Actions(config: AppConfig, writes: std.sync.Channel<StoreJob>, reads: std.sync.Channel<StoreJob>): http.WorkerHandler needs { vamp_web.Instrumentation, std.sys.Clock } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let key = vamp_server.request_key(meta)
         vamp_web.Instrumentation.worker(key, std.perf.now_ns())
@@ -73,12 +81,12 @@ priv layer Actions(config: AppConfig, queue: std.sync.Channel<StoreJob>): http.W
             let state = vamp_web.enter(vamp_web.middleware(), key.id, 0)
             return .Reply(vamp_server.finish_request(state, .Err(.Unavailable)))
         }
-        provide { QueuedStore(queue, .Some(key)) } { .Reply(journal_action(req, config, key.id)) }
+        provide { RoutedStore(writes, reads, .Some(key)) } { .Reply(journal_action(req, config, key.id)) }
     }
 }
 
 priv fn serve_journal(move server: http.BoundServer, signals: std.sys.SignalWatcher, config: AppConfig, pool: http.WorkerPool,
-    limits: Option<vamp_web.ServerLimits> = .None)
+    limits: Option<vamp_web.ServerLimits> = .None, readers: u64 = 0)
     needs { sql.Db, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio,
             std.tasks.Tasks, http.WorkerLane, http.Ticker, http.SseHub, http.PipeLane,
             vamp_web.Events, vamp_server.StreamStats, vamp_web.Instrumentation }
@@ -100,8 +108,33 @@ priv fn serve_journal(move server: http.BoundServer, signals: std.sys.SignalWatc
                 let owner = fork { serve_store(queue) }
                 defer std.tasks.Task.join_ok(move owner)
                 defer queue.close()
-                provide { Actions(config, queue) } {
-                    vamp_server.serve_observed_workers(move server, signals, pool, limits)?
+                if readers == 0 {
+                    provide { Actions(config, queue, queue) } {
+                        vamp_server.serve_observed_workers(move server, signals, pool, limits)?
+                    }
+                    return
+                }
+                let reads = std.sync.Channel.new<StoreJob>(readers)
+                defer reads.close_drain(drop_job)
+                let ready = std.sync.Channel.new<bool>(readers)
+                defer ready.release()
+                scope {
+                    let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+                    for _ in 0u64..readers {
+                        let task = fork { start_reader(reads, ready) }
+                        tasks.push_linear(move task)
+                    }
+                    defer { for task in move tasks { std.tasks.Task.join_ok<()>(move task) } }
+                    defer reads.close()
+                    for _ in 0u64..readers {
+                        if !(ready.recv_timeout(STORE_TIMEOUT_NS) is .Ok(true)) {
+                            server.close()
+                            fail std.sys.io(.Invalid, "cannot start a database reader")
+                        }
+                    }
+                    provide { Actions(config, queue, reads) } {
+                        vamp_server.serve_observed_workers(move server, signals, pool, limits)?
+                    }
                 }
             }
         }

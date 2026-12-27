@@ -1,0 +1,73 @@
+namespace vamp_server
+
+/// Construct from a record already scoped by application policy, never from submitted owner IDs.
+pub struct RichKey { pub model: str, pub record: i64, pub owner: i64, pub field: str }
+pub struct RichRecord { pub revision: i64, pub document: vamp_web.RichDocument }
+
+@derive(sql.Row)
+priv struct StoredDocument { revision: i64, document: str }
+
+priv fn rich_access(key: RichKey, handle: str, operation: vamp_web.Access) -> bool
+    needs { vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy } {
+    key.owner > 0 && key.record > 0 && vamp_web.job_name(key.model) && vamp_web.job_name(key.field)
+        && vamp_web.permitted(handle, key.owner.to_u64(), operation)
+}
+
+pub fn read_rich_text(key: RichKey, handle: str) -> Option<RichRecord>
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy }
+    fails { sql.Error, vamp_web.RichIssue } {
+    if !rich_access(key, handle, .Read) { return .None }
+    let row = sql"SELECT revision, document FROM vamp_rich_text WHERE model = ${key.model}
+        AND record_id = ${key.record} AND owner_id = ${key.owner} AND field = ${key.field}".query_opt<StoredDocument>()?
+        ?? return .None
+    .Some(RichRecord { revision: row.revision, document: vamp_web.parse_rich_text(row.document)? })
+}
+
+/// Revision zero creates one document. Later writes must match its current owner and revision.
+pub fn save_rich_text(tx: sql.Tx, key: RichKey, handle: str, revision: i64, doc: vamp_web.RichDocument)
+    -> i64 needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy }
+    fails { sql.Error, vamp_web.RichIssue } {
+    if !rich_access(key, handle, .Write) { fail .Denied }
+    if revision < 0 || revision == 9223372036854775807 { fail .Conflict }
+    let encoded = vamp_web.encode_rich_text(doc)?
+    let ids: Vec<i64> = []
+    for paragraph in doc.paragraphs {
+        for span in paragraph.spans {
+            if span.kind == "attachment" && !ids.contains(span.blob) { ids.push(span.blob) }
+        }
+    }
+    ids.sort_by { a, b => a.cmp(b) }
+    for id in ids {
+        if !rich_access(key, handle, .Download) || !blob_active(tx, id)? ||
+            tx.scalar<i64>(sql"SELECT COUNT(*) FROM vamp_attachments WHERE blob_id = $id AND owner_id = ${key.owner}")? == 0 {
+            fail .Denied
+        }
+    }
+    if revision == 0 {
+        if tx.exec(sql"INSERT INTO vamp_rich_text(model, record_id, owner_id, field, revision, document)
+            VALUES (${key.model}, ${key.record}, ${key.owner}, ${key.field}, 1, $encoded)
+            ON CONFLICT(model, record_id, field) DO NOTHING")? != 1 { fail .Conflict }
+    } else if tx.exec(sql"UPDATE vamp_rich_text SET document = $encoded, revision = revision + 1
+        WHERE model = ${key.model} AND record_id = ${key.record} AND owner_id = ${key.owner}
+        AND field = ${key.field} AND revision = $revision")? != 1 { fail .Conflict }
+    revision + 1
+}
+
+/// Recheck both attachment policy and active ownership for each private response.
+/// The download endpoint independently repeats its authorization before returning bytes.
+pub fn render_private_rich(key: RichKey, handle: str) -> vamp_web.RichView
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy }
+    fails { sql.Error, vamp_web.RichIssue } {
+    let record = read_rich_text(key, handle)? ?? fail vamp_web.RichIssue.Denied
+    let allowed: Vec<i64> = []
+    for paragraph in record.document.paragraphs {
+        for span in paragraph.spans {
+            if span.kind != "attachment" || allowed.contains(span.blob) || !rich_access(key, handle, .Download) { continue }
+            if sql"SELECT COUNT(*) FROM vamp_attachments a JOIN vamp_blobs b ON b.id = a.blob_id
+                WHERE a.owner_id = ${key.owner} AND b.id = ${span.blob} AND b.state = 'active'".scalar<i64>()? > 0 {
+                allowed.push(span.blob)
+            }
+        }
+    }
+    vamp_web.render_rich_text(record.document, allowed) ?? fail vamp_web.RichIssue.Document
+}

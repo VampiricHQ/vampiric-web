@@ -51,9 +51,13 @@ The journal server defaults to one HTTP worker, four requests in flight, a five-
 
 The startup JSON reports the assigned port, `workers`, `max_in_flight`, `drain_ms` and `realtime`. Use 1–256 slots to stay within the listener's connection cap. Worker count cannot exceed either the slot count or the scheduler's available workers. Choose a drain time from 1 to 60000 milliseconds. Invalid controls fail before binding.
 
-One scoped task owns SQLite. [Typed queries](config/store.blood) use a two-slot queue and an individual reply channel per call. SQLite reads and writes run serially. Rendering happens after a query returns. The database busy timeout is 500 ms. A full queue or a busy database returns 503 with `Retry-After`. The worker stops waiting for a reply after three seconds. A timeout or disconnect cannot undo a committed write. Check the stored result before retrying a change.
+The [store](config/store.blood) keeps transactions and fragment cache operations on one task with a two-slot queue. A cache lookup can update expiry. Each request gets a private reply channel and renders after its query returns. One worker, in-memory SQLite and PostgreSQL use the same task for model reads.
 
-From `framework/`, run `blood test --engine native journal/test/http_worker_tests.blood` to compare inline and two-worker responses and test contention with a held SQLite writer. Run `blood test --engine native test/journal_smoke_tests.blood` for a restart with the default server.
+For file-backed SQLite with multiple HTTP workers, the [worker adapter](config/worker.blood) starts up to four read tasks. The count is bounded by the number of HTTP workers and the remaining scheduler capacity. The read queue has one slot per read task. The SQLite layer opens the corresponding read-only WAL connections before serving requests. On systems without WAL readers the adapter serializes access on the writer. Each read task checks the schema before startup and uses `sql.ReadOnly` for post and page projections, including the editor lookup. An independent read can see the last committed version during an uncommitted write. Post-commit events and transaction-local reads stay with the writer.
+
+The database busy timeout is 500 ms. A full queue or a busy database returns 503 with `Retry-After`. Workers stop waiting for a reply after three seconds. Expired reads skip SQL. On shutdown the server drains HTTP work, closes both queues and joins the database tasks. A timeout or disconnect cannot undo a committed write. Check the stored result before retrying a change.
+
+From `framework/`, run `blood test --engine native journal/test/http_worker_tests.blood journal/test/readers_tests.blood` to compare inline and two-worker responses and check contention, rollback, timeouts and traces. Run `blood test --engine native test/journal_smoke_tests.blood` for a restart with the default server. The [HTTP probe](../../bench/http/README.md) includes a held-writer measurement with one and two HTTP workers.
 
 ## Public refresh notifications
 
@@ -141,7 +145,7 @@ from the workspace for lookup, caching, validation and fallback behavior.
 
 The journal mounts two read-only JSON endpoints beside the HTML reader.
 Use `GET /api/v1/posts?limit=20&offset=0` or `GET /api/v1/posts/42`.
-The same publication scope runs on the database owner for both formats.
+Both formats use the same publication scope and read queue.
 The list is ordered by ID. A hidden or withdrawn post returns the same
 `404 {"error":"not_found"}` as an unknown ID.
 
