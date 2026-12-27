@@ -1,0 +1,123 @@
+namespace vamp
+
+priv const ASSET_MANIFEST: str = "public/assets/manifest.json"
+priv const ASSET_DECLARATION: str = "app/assets/manifest.json"
+
+priv fn asset_commands() -> Vec<Command> {
+    let commands: Vec<Command> = []
+    for verb in ["build", "clean"] {
+        let description = if verb == "build" { "Publish declared assets by content hash." } else { "Remove expired, unchanged fingerprints." }
+        commands.push(Command { handler: .Assets, info: CommandInfo {
+            path: "assets $verb", usage: "vamp assets $verb", description,
+            requires_app: true, mutating: true, examples: ["vamp assets $verb --json"],
+        } })
+    }
+    commands
+}
+
+priv fn asset_problem(path: str, message: str) -> Diagnostic {
+    Diagnostic { code: "VAMP_ASSETS", path: .Some(path.clone()), message: "$message ($path)." }
+}
+
+priv fn asset_text(root: str, path: str) -> str
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/$path", vamp_web.MAX_MANIFEST_BYTES)?
+    bytes.to_str() ?? fail asset_problem(path, "Expected a UTF-8 manifest")
+}
+
+priv fn verify_asset_file(root: str, item: vamp_web.AssetEntry) needs { std.sys.Fs }
+    fails { Diagnostic, std.sys.IoError, vamp_web.AssetError } {
+    let path = "public/assets/${item.file}"
+    if !inspect_path(root, path, false)? { fail asset_problem(path, "Missing asset") }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/$path", vamp_web.MAX_ASSET_BYTES)?
+    if vamp_web.fingerprint(item.logical, bytes.view_of())? != item {
+        fail asset_problem(path, "Refusing to change an edited fingerprint")
+    }
+}
+
+priv fn stage_assets(root: str, stage: str, old: vamp_web.AssetManifest, mut publish: Vec<str>) -> vamp_web.AssetManifest
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError, vamp_web.AssetError } {
+    let names: Vec<str> = if inspect_path(root, ASSET_DECLARATION, false)? {
+        vamp_web.asset_names(asset_text(root, ASSET_DECLARATION)?)?
+    } else { ["vamp.css"] }
+    let total = 0u64
+    let entries: Vec<vamp_web.AssetEntry> = []
+    for name in names {
+        let source = vamp_web.asset_source(name)?
+        if !inspect_path(root, source, false)? { fail asset_problem(source, "Missing source") }
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/$source", vamp_web.MAX_ASSET_BYTES)?
+        total += bytes.len()
+        if total > vamp_web.MAX_BUNDLE_BYTES { fail vamp_web.AssetError.Limit }
+        let item = vamp_web.fingerprint(name, bytes.view_of())?
+        let file = item.file
+        let path = "public/assets/$file"
+        if inspect_path(root, path, false)? {
+            if !old.owns(file) { fail asset_problem(path, "Unowned fingerprint already exists") }
+            verify_asset_file(root, item)?
+        } else if !publish.contains(file) {
+            let fd = std.sys.Fs.open("$stage/$file", .CreateNew)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, bytes.view_of())?
+            publish.push(file.clone())
+        }
+        entries.push(item)
+    }
+    old.advance(move entries)?
+}
+
+/// The staging directory is also the build/clean lock. A hard link publishes
+/// a complete file without overwriting a competing file. Switch readers last.
+priv fn update_assets(root: str, clean: bool) -> vamp_web.AssetManifest
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError, vamp_web.AssetError } {
+    if !inspect_path(root, "public/assets", true)? { fail asset_problem("public/assets", "Missing asset directory") }
+    let folder = "$root/public/assets"
+    let stage = "$folder/.vamp-stage"
+    std.sys.Fs.create_dir_mode(stage, 448)?
+    defer { let _ = try std.sys.Fs.remove_tree(stage) }
+    let had_manifest = inspect_path(root, ASSET_MANIFEST, false)?
+    let old = if had_manifest {
+        vamp_web.read_asset_manifest(asset_text(root, ASSET_MANIFEST)?)?
+    } else { vamp_web.AssetManifest {} }
+    let publish: Vec<str> = []
+    let next = if clean {
+        if !had_manifest { return old }
+        for item in old.entries { verify_asset_file(root, item)? }
+        for item in old.expired { verify_asset_file(root, item)? }
+        vamp_web.AssetManifest { entries: old.entries.clone() }
+    } else { stage_assets(root, stage, old, mut publish)? }
+    exclusive("$stage/manifest.json", "${std.json.encode(next)}\n")?
+    let linked: Vec<str> = []
+    let removed: Vec<str> = []
+    errdefer {
+        for file in linked.clone() { let _ = try std.sys.Fs.remove("$folder/$file") }
+        for file in removed.clone() { let _ = try std.sys.Fs.rename("$stage/$file", "$folder/$file") }
+    }
+    for file in publish {
+        std.sys.Fs.link_os(std.path.OsPath.from_str("$stage/$file"), std.path.OsPath.from_str("$folder/$file"))?
+        linked.push(file.clone())
+    }
+    if clean {
+        for item in old.expired {
+            std.sys.Fs.rename("$folder/${item.file}", "$stage/${item.file}")?
+            removed.push(item.file.clone())
+        }
+    }
+    std.sys.Fs.rename("$stage/manifest.json", "$root/$ASSET_MANIFEST")?
+    next
+}
+
+priv fn execute_assets(name: str) -> Reply needs { std.sys.Fs } {
+    try {
+        let app = locate_project(std.sys.Fs.resolve(".")?)?
+        let manifest = update_assets(app.root, name == "assets clean")?
+        let paths: Vec<str> = []
+        for entry in manifest.entries { paths.push("public/assets/${entry.file}") }
+        success(name, Data { summary: "${paths.len()} active assets, ${manifest.expired.len()} expired.", count: .Some(paths.len()), files: paths })
+    } catch {
+        std.sys.IoError { path, .. } => failure(name, asset_problem(path, "Cannot read or publish assets")),
+        vamp_web.AssetError.Declaration => failure(name, asset_problem(ASSET_DECLARATION, "Use unique relative image, font and CSS names including vamp.css")),
+        vamp_web.AssetError.Manifest => failure(name, asset_problem(ASSET_MANIFEST, "Invalid fingerprint manifest")),
+        vamp_web.AssetError.Limit => failure(name, asset_problem(ASSET_DECLARATION, "Asset or bundle limit exceeded")),
+        diagnostic => failure(name, diagnostic),
+    }
+}

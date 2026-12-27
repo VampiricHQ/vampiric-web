@@ -12,7 +12,7 @@ priv struct CommandInfo {
 }
 
 @derive(Copy)
-priv enum Handler { Version, Help, Commands, Docs, Tool, Generate, Server, Database, Inspect, New, Destroy, Expand, Runner }
+priv enum Handler { Version, Help, Commands, Docs, Tool, Generate, Server, Database, Inspect, New, Destroy, Expand, Runner, Assets }
 
 priv struct Command {
     info: CommandInfo
@@ -40,6 +40,7 @@ priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
     ]
     for command in move tool_commands() { entries.push(command) }
     for command in move server_commands() { entries.push(command) }
+    for command in move asset_commands() { entries.push(command) }
     for command in move database_commands() { entries.push(command) }
     for command in move runner_commands() { entries.push(command) }
     for command in move inspect_commands() { entries.push(command) }
@@ -99,7 +100,7 @@ priv struct HelpArgs {
 @derive(cli.Command, Copy)
 priv struct NoArgs {}
 
-priv enum Action { Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), Server(ServerRequest), Database(DatabaseRequest), Inspect(InspectRequest), New(NewRequest), Destroy(DestroyRequest), Expand(ExpandRequest), Runner(RunnerRequest) }
+priv enum Action { Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), Server(ServerRequest), Database(DatabaseRequest), Inspect(InspectRequest), New(NewRequest), Destroy(DestroyRequest), Expand(ExpandRequest), Runner(RunnerRequest), Assets(str) }
 priv struct Invocation { json: bool, action: Action }
 
 priv fn help_topic(entries: Vec<Command>, topic: Vec<str>) -> Reply {
@@ -123,6 +124,10 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
             .Generate => parse_generation(name, args),
             .Server => parse_server(name, cli.parse<ServerOptions>(args)?),
             .Database => parse_database(name, cli.parse<DatabaseOptions>(args)?),
+            .Assets => {
+                let _ = cli.parse<NoArgs>(args)?
+                .Assets(name.clone())
+            },
             .Runner => runner_action(name, args),
             .Expand => expand_action(cli.parse<ExpandRequest>(args)?),
             .New => parse_new(cli.parse<NewOptions>(args)?),

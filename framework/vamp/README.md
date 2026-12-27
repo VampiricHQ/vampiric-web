@@ -155,3 +155,32 @@ Use `vamp destroy scaffold Post --dry-run --json` in an app before applying the 
 ## Inspect a derive
 
 Run `vamp expand PostInput --json` inside an app to see the declaration and derived members. Add `--full` to include the implementation source. `vamp_web.FormFields` reads the required string, integer and Boolean fields on the input type. It leaves authorization, storage defaults and validation to the named application functions.
+
+## Publish a local asset bundle
+
+From the app root, list browser-ready files in `app/assets/manifest.json`.
+Use an array of exact, relative names, for example
+`["vamp.css","art/cover.png","fonts/reader.woff2"]`. Copy the image and font
+to those paths under `app/assets/`. Names are case sensitive. Regular CSS,
+PNG, JPEG, WebP, GIF, AVIF, WOFF, WOFF2, TTF and OTF files are supported.
+Do not add scripts, SVG, source maps, or credentials. The source is private
+until named in the declaration.
+
+`vamp.css` names the precompiled Tailwind and daisyUI stylesheet shipped in
+`public/assets/vamp.css`. The corresponding `app/assets/vamp.css` is its
+build recipe. Vamp copies ready-to-serve bytes and does not run CSS plugins.
+An app without a declaration uses only the shipped stylesheet.
+
+```sh
+vamp assets build --json
+vamp assets build
+vamp assets clean --json
+```
+
+Build computes a SHA-256 filename for each distinct file and extension.
+Names in `public/assets/manifest.json` sort by logical name, independent
+of declaration order. A failed build leaves the previous manifest active.
+A successful rebuild records replaced files as expired. Clean checks
+ownership and content before removing expired files. It leaves current
+assets, unrelated files and the original stylesheet alone. Run clean
+after older application instances and cached documents are retired.
