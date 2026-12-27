@@ -1,0 +1,142 @@
+namespace vamp_server
+
+priv fn tiny_png() -> Vec<u8> {
+    std.enc.hex_decode_vec("89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da6364f80f00010501012718e3660000000049454e44ae426082") ?? []
+}
+
+priv fn install_variant_source() -> i64 needs { sql.Db, std.sys.Random, BlobStorage }
+    fails { sql.Error, vamp_web.StorageIssue } {
+    let _ = sql.migrate([
+        sql.Migration { version: 1, name: "queue", up: vamp_web.job_schema(false) },
+        sql.Migration { version: 2, name: "storage", up: vamp_web.storage_schema(false) },
+        sql.Migration { version: 3, name: "variants", up: vamp_web.variant_schema(false) },
+    ])?
+    let _ = sql"CREATE TABLE processor_calls (id INTEGER PRIMARY KEY)".exec()?
+    let blob = stage_blob(vamp_web.Upload { filename: "avatar.png", content_type: "image/png", bytes: tiny_png() }, 0)?
+    sql.tx_write(|mut tx: sql.Tx| { attach_blob(tx, blob, 7, "photos", true)? })?
+    blob.id
+}
+
+priv fn remove_source(id: i64) needs { sql.Db } fails { sql.Error, vamp_web.JobIssue } {
+    let _ = sql.tx_write(|mut tx: sql.Tx| -> vamp_web.PendingChanges {
+        let pending = vamp_web.PendingChanges {}
+        assert detach_blob(tx, 7, "photos", id, mut pending)?
+        pending
+    })?
+}
+
+priv layer FakeProcessor(mode: str, id: i64): VariantProcessor needs { sql.Db } {
+    fn process(_source: [u8], _preset: vamp_web.VariantPreset) -> Vec<u8> fails { vamp_web.VariantIssue } {
+        let _ = sql"INSERT INTO processor_calls DEFAULT VALUES".exec() ?? fail vamp_web.VariantIssue.Unavailable
+        if mode == "timeout" { fail .Timeout }
+        if mode == "bad" { return [1u8, 2, 3] }
+        if mode == "detach" { remove_source(id) ?? fail vamp_web.VariantIssue.Unavailable }
+        tiny_png()
+    }
+}
+
+priv fn request_in_pool(path: str, id: i64) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails { sql.Error, vamp_web.StorageIssue, vamp_web.JobIssue } {
+    provide { sql.sqlite.Open(path, busy_ms: 5000), vamp_web.Events.Disabled, BlobStorage.Memory,
+              vamp_web.Sessions.Disabled, vamp_web.Identities.Disabled, StorageSessions, StorageIdentities, StoragePolicy, TestVariantAccess } {
+        request_variant("alice", 7, id, .Thumbnail)? is .Pending
+    }
+}
+
+test "simultaneous requests enqueue one variant and invoke the processor exactly once" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks, vamp_web.Events.Disabled,
+              BlobStorage.Memory, vamp_web.Sessions.Disabled, vamp_web.Identities.Disabled, StorageSessions, StorageIdentities, StoragePolicy, TestVariantAccess } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "variant-race")?
+        defer temp.close_quiet()
+        let path = temp.join("variants.sqlite3")?
+        let id = provide { sql.sqlite.Open(path, .{}) } { install_variant_source()? }
+        scope {
+            let a = fork { let ok: Option<bool> = try request_in_pool(path, id); ok }
+            let b = fork { let ok: Option<bool> = try request_in_pool(path, id); ok }
+            assert std.tasks.Task.join_ok(move a) == .Some(true)
+            assert std.tasks.Task.join_ok(move b) == .Some(true)
+        }
+        provide { sql.sqlite.Open(path, .{}), FakeProcessor("ok", id) } {
+            let now = std.sys.Clock.wall().ns / 1_000_000_000
+            let lease = claim_job("default", now)? ?? fail sql.Error.NotFound
+            assert claim_job("default", now)? is .None
+            assert process_variant(lease)? == .Complete
+            assert process_variant(lease)? == .Complete
+            assert finish_job(lease, .Complete, now)?
+            assert sql"SELECT COUNT(*) FROM processor_calls".scalar<i64>()? == 1
+            assert request_variant("bob", 7, id, .Thumbnail)? is .Hidden
+            assert request_variant("bob", 8, id, .Thumbnail)? is .Hidden
+            let .Ready(bytes) = request_variant("alice", 7, id, .Thumbnail)? else { fail sql.Error.NotFound }
+            assert bytes == tiny_png()
+            let key = sql"SELECT storage_key FROM vamp_blob_variants".scalar<str>()?
+            // Downgrade only the old row to model a deployment with a new processor version.
+            let _ = sql"UPDATE vamp_blob_variants SET processor_version = 0".exec()?
+            assert request_variant("alice", 7, id, .Thumbnail)? is .Pending
+            assert sql"SELECT COUNT(*) FROM vamp_blob_variants".scalar<i64>()? == 2
+            remove_source(id)?
+            assert request_variant("alice", 7, id, .Thumbnail)? is .Hidden
+            assert purge_blob(id)? && purge_blob(id)?
+            assert sql"SELECT COUNT(*) FROM vamp_blob_variants".scalar<i64>()? == 0
+            assert (try BlobStorage.read(key)) is .Err(_)
+        }
+    }
+}
+
+test "unsupported, timed out and detached sources never publish a variant" {
+    for mode in ["timeout", "bad", "detach"] {
+        provide { sql.sqlite.Memory, std.sys.Clock.Fixed, std.sys.Random.Live, vamp_web.Events.Disabled,
+                  BlobStorage.Memory, vamp_web.Sessions.Disabled, vamp_web.Identities.Disabled, StorageSessions, StorageIdentities, StoragePolicy, TestVariantAccess } {
+            let id = install_variant_source()?
+            provide { VariantAccess.Disabled } { assert request_variant("alice", 7, id, .Preview)? is .Unavailable }
+            assert request_variant("guest", 7, id, .Preview)? is .Hidden
+            assert download_blob("alice", 7, id)? is .Some
+            assert claim_job("default", 0)? is .None
+            assert request_variant("alice", 7, id, .Preview)? is .Pending
+            let now = std.sys.Clock.wall().ns / 1_000_000_000
+            let lease = claim_job("default", now)? ?? fail sql.Error.NotFound
+            let result = provide { FakeProcessor(mode.clone(), id) } { process_variant(lease)? }
+            if mode == "timeout" { assert result == .Retry }
+            else { assert result == .Complete }
+            assert finish_job(lease, result, now)?
+            assert sql"SELECT COUNT(*) FROM vamp_blob_variants WHERE state = 'ready'".scalar<i64>()? == 0
+            if mode == "bad" { assert request_variant("alice", 7, id, .Preview)? is .Unsupported }
+            if mode == "detach" { assert purge_blob(id)? }
+        }
+    }
+}
+
+test "native variant capability has fixed limits and a missing worker leaves originals alone" {
+    let cmd = variant_command("/app/tmp/bin/vamp-variants", "/app/storage", "/app/storage/in.png", .Preview)
+    assert cmd.program == "/usr/bin/prlimit" && cmd.timeout_ns == 5_000_000_000
+    assert cmd.args == ["--as=268435456", "--cpu=4", "--", "/app/tmp/bin/vamp-variants", "preview", "/app/storage/in.png"]
+    assert cmd.env == .Some([])
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "no-processor")?
+        defer root.close_quiet()
+        assert !variant_available(root.path())
+        provide { VariantProcessor.Native(root.path()) } {
+            assert (try VariantProcessor.process(tiny_png(), .Preview)) is .Err(.Unavailable)
+        }
+    }
+}
+
+test "opt in to running the bounded image child with private temporary input" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = "tmp/variant-smoke"
+        if !(std.sys.Fs.exists("$root/tmp/bin/vamp-variants") ?? false) {
+            std.r#test.skip("build the Linux worker in tmp/variant-smoke/tmp/bin to exercise process isolation")
+        }
+        assert variant_available(root)
+        provide { VariantProcessor.Native(root) } {
+            let bytes = VariantProcessor.process(tiny_png(), .Thumbnail)?
+            assert vamp_web.variant_header(bytes, .Thumbnail)
+            assert (try VariantProcessor.process([3, 4, 5], .Preview)) is .Err(.Unsupported)
+        }
+        assert std.sys.Fs.list("$root/storage")?.is_empty()
+    }
+}
+
+priv layer TestVariantAccess: VariantAccess needs { std.sys.Random } {
+    fn available() -> bool { true }
+    fn reserve() -> str fails { vamp_web.StorageIssue } { new_blob_key()? }
+}

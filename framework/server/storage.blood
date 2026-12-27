@@ -115,6 +115,7 @@ pub fn purge_blob(id: i64) -> bool needs { sql.Db, BlobStorage } fails { sql.Err
     let key = sql"SELECT storage_key FROM vamp_blobs WHERE id = $id AND state = 'deleting'
         AND NOT EXISTS (SELECT 1 FROM vamp_attachments WHERE blob_id = $id)".scalar_opt<str>()?
     if key is .Some(path) {
+        purge_variants(id)?
         BlobStorage.remove(path)?
         let _ = sql"DELETE FROM vamp_blobs WHERE id = $id AND state = 'deleting' AND storage_key = $path".exec()?
     }

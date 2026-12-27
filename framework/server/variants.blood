@@ -1,0 +1,127 @@
+namespace vamp_server
+
+pub enum VariantResponse { Hidden, Unsupported, Unavailable, Pending, Ready(Vec<u8>) }
+
+/// Only the job runner gets this service. Request handlers cannot decode images.
+pub service VariantProcessor default VariantProcessor.Disabled {
+    fn process(source: [u8], preset: vamp_web.VariantPreset) -> Vec<u8> from {} fails { vamp_web.VariantIssue }
+}
+
+@derive(sql.Row)
+priv struct VariantSource { content_type: str, byte_size: i64 }
+
+@derive(sql.Row)
+priv struct VariantRow { state: str, storage_key: str, byte_size: Option<i64> }
+
+@derive(sql.Row)
+priv struct VariantInput {
+    blob_id: i64, preset: str, source_key: str, byte_size: i64, storage_key: str,
+}
+
+/// The policy and attachment link are checked before advertising capability or
+/// queue state. A pending row and its job commit together under the source lock.
+pub fn request_variant(handle: str, owner: u64, id: i64, preset: vamp_web.VariantPreset) -> VariantResponse
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy, VariantAccess, BlobStorage, vamp_web.Events }
+    fails { sql.Error, vamp_web.StorageIssue, vamp_web.JobIssue } {
+    if !vamp_web.permitted(handle, owner, .Download) { return .Hidden }
+    let owner_id = vamp_web.positive_id("$owner") ?? return .Hidden
+    let version = vamp_web.VARIANT_VERSION
+    let name = preset.label()
+    let (answer, pending) = sql.tx_write(|mut tx: sql.Tx| -> (VariantResponse, vamp_web.PendingChanges) {
+        let changes = vamp_web.PendingChanges {}
+        if !blob_active(tx, id)? { return (.Hidden, changes) }
+        let source = tx.query_opt<VariantSource>(sql"SELECT b.content_type, b.byte_size FROM vamp_blobs b
+            WHERE b.id = $id AND EXISTS (SELECT 1 FROM vamp_attachments a
+                WHERE a.owner_id = $owner_id AND a.blob_id = b.id)")? ?? return (.Hidden, changes)
+        if !VariantAccess.available() { return (.Unavailable, changes) }
+        if source.content_type != "image/png" || source.byte_size < 33 || source.byte_size.to_u64() > vamp_web.VARIANT_INPUT_BYTES {
+            return (.Unsupported, changes)
+        }
+        let current = tx.query_opt<VariantRow>(sql"SELECT state, storage_key, byte_size FROM vamp_blob_variants
+            WHERE blob_id = $id AND preset = $name AND processor_version = $version")?
+        if current is .Some(row) {
+            if row.state == "invalid" { return (.Unsupported, changes) }
+            if row.state != "ready" { return (.Pending, changes) }
+            let bytes = BlobStorage.read(row.storage_key)?
+            if row.byte_size != .Some(bytes.len().to_i64()) || !vamp_web.variant_header(bytes, preset) {
+                fail vamp_web.StorageIssue.Unavailable
+            }
+            return (.Ready(bytes), changes)
+        }
+        // Reserve the private output key before writing. A crash leaves a
+        // recoverable pending row, including the exact object to retry or purge.
+        let key = VariantAccess.reserve()?
+        if tx.scalar<i64>(sql"SELECT COUNT(*) FROM vamp_blobs WHERE storage_key = $key")? != 0 {
+            fail vamp_web.StorageIssue.Key
+        }
+        let row = tx.returning_opt<QueueId>(sql"INSERT INTO vamp_blob_variants
+            (blob_id, preset, processor_version, state, storage_key)
+            VALUES ($id, $name, $version, 'pending', $key)
+            ON CONFLICT(blob_id, preset, processor_version) DO NOTHING RETURNING id")?
+        if row is .Some(created) {
+            let _ = enqueue_in(tx, [vamp_web.JobKind { name: "ProcessVariant" }], vamp_web.variant_job(created.id), mut changes)?
+        }
+        (.Pending, changes)
+    })?
+    pending.dispatch()
+    answer
+}
+
+priv fn variant_time() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+/// Reading and decoding happen outside the transaction. The second transaction
+/// fences expired workers and serializes final storage with source deletion.
+pub fn process_variant(lease: JobLease) -> vamp_web.JobResult
+    needs { sql.Db, BlobStorage, VariantProcessor, std.sys.Clock } fails { sql.Error, vamp_web.StorageIssue } {
+    let data = lease.record([vamp_web.JobKind { name: "ProcessVariant" }]) ?? return .Unconfigured
+    let id = data.record_id
+    let version = vamp_web.VARIANT_VERSION
+    let input = sql.tx_write(|mut tx: sql.Tx| -> Option<VariantInput> {
+        if !owns_job(tx, lease, variant_time())? { return .None }
+        tx.query_opt<VariantInput>(sql"SELECT v.blob_id, v.preset, b.storage_key AS source_key, b.byte_size, v.storage_key
+            FROM vamp_blob_variants v JOIN vamp_blobs b ON b.id = v.blob_id
+            WHERE v.id = $id AND v.state = 'pending' AND v.processor_version = $version
+            AND b.state = 'active' AND b.content_type = 'image/png'")?
+    })?
+    let row = input ?? return .Complete
+    let preset = vamp_web.variant_preset(row.preset) ?? return .Unconfigured
+    let source = BlobStorage.read(row.source_key)?
+    if source.len() > vamp_web.VARIANT_INPUT_BYTES || row.byte_size != source.len().to_i64() { return .Retry }
+    let bytes = try {
+        VariantProcessor.process(source, preset)?
+    } catch {
+        vamp_web.VariantIssue.Timeout => return .Retry,
+        vamp_web.VariantIssue.Unavailable => return .Retry,
+        vamp_web.VariantIssue.Preset | vamp_web.VariantIssue.Unsupported | vamp_web.VariantIssue.Output => [],
+    }
+    sql.tx_write(|mut tx: sql.Tx| -> vamp_web.JobResult {
+        if !owns_job(tx, lease, variant_time())? { return .Retry }
+        if !blob_active(tx, row.blob_id)? { return .Complete }
+        if tx.scalar<i64>(sql"SELECT COUNT(*) FROM vamp_blob_variants
+            WHERE id = $id AND state = 'pending' AND storage_key = ${row.storage_key}")? != 1 { return .Complete }
+        if !vamp_web.variant_header(bytes, preset) {
+            let _ = tx.exec(sql"UPDATE vamp_blob_variants SET state = 'invalid' WHERE id = $id")?
+            return .Complete
+        }
+        // Remove residue from a crash before the previous transaction committed.
+        BlobStorage.remove(row.storage_key)?
+        BlobStorage.put(row.storage_key, bytes)?
+        let size = bytes.len().to_i64()
+        let _ = tx.exec(sql"UPDATE vamp_blob_variants SET state = 'ready', byte_size = $size WHERE id = $id")?
+        .Complete
+    })?
+}
+
+/// Storage-only apps do not install the additive variant table.
+priv fn purge_variants(id: i64) needs { sql.Db, BlobStorage } fails { sql.Error, vamp_web.StorageIssue } {
+    let exists = if sql.Db.dialect() == .Postgres {
+        sql"SELECT COUNT(*) FROM information_schema.tables
+            WHERE table_schema = current_schema() AND table_name = 'vamp_blob_variants'".scalar<i64>()?
+    } else {
+        sql"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'vamp_blob_variants'".scalar<i64>()?
+    }
+    if exists == 0 { return }
+    let rows = sql"SELECT state, storage_key, byte_size FROM vamp_blob_variants WHERE blob_id = $id".query_as<VariantRow>()?
+    for row in rows { BlobStorage.remove(row.storage_key)? }
+    let _ = sql"DELETE FROM vamp_blob_variants WHERE blob_id = $id".exec()?
+}
