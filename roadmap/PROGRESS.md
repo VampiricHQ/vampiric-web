@@ -2,6 +2,16 @@
 
 The [verified checklist](../ROADMAP.md#verified-work) tracks complete tasks. The dated entries here record intermediate work too. To pick up one task, run `blood run tools/roadmap/main.blood -- --next` at the repository root, then replace `--next` with the chosen ID. Run the listed evidence checks from their package directories.
 
+## December 27, 2026 · Journal reader visits
+
+H06 raises the verified count to **92 of 98**. The [WebKitGTK runs](../tools/webkit/README.md#test-reader-visits)
+kept the header mounted across visits and restored the exact scroll offset.
+Forward rechecked a withdrawn story and displayed the server's 404.
+Two HTTP workers served overlapping reads. Only the newer story entered
+history. Missing or disabled opt-in used full navigation. Changed CSS,
+duplicate main elements, an unexpected button and an unknown route
+each caused a fresh document load. Interception requires the dedicated host.
+
 ## December 27, 2026 · Packaged editor
 
 H05 raises the verified count to **91 of 98**. The [dedicated Linux

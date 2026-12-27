@@ -60,6 +60,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] [H02 · Portable title validation verified in Wasmtime against native results](roadmap/11-interactivity.md#h02-compile-the-rule-to-wasm-and-compare-actual-results)
 - [x] [H03 · Real DOM access with the dedicated Blood host for WebKitGTK on Linux](roadmap/11-interactivity.md#h03-prove-access-to-real-html-elements-from-blood)
 - [x] [H05 · Optional Wasm packaging and Journal editor startup in the dedicated WebKitGTK host](roadmap/11-interactivity.md#h05-package-optional-wasm-through-vamp)
+- [x] [H06 · Journal reader visits and revalidated history in the dedicated WebKitGTK host](roadmap/11-interactivity.md#h06-make-same-origin-page-visits-feel-instant)
 - [x] G04 · Independent apps from vamp new with local packages and a default skill
 - [x] S04 · Verified multicore HTTP execution, admission and overload
 - [x] S05 · Public invalidations after the outer transaction commits

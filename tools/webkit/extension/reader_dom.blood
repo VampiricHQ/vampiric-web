@@ -1,0 +1,140 @@
+namespace vamp_host_extension
+
+priv extern service Reader {
+    fn bytes(@ptr source: [u8], size: u64) -> u64 = "g_bytes_new"
+    fn release(value: u64) = "g_bytes_unref"
+    fn string(ctx: u64, bytes: u64) -> u64 = "jsc_value_new_string_from_bytes"
+    fn truth(value: u64) -> i32 = "jsc_value_to_boolean"
+    @c_symbol("vamp_reader_click") fn click_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_reader_reply") fn reply_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_reader_body") fn body_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_reader_fail") fn fail_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_reader_scroll") fn scroll_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_reader_history") fn history_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_reader_exit") fn exit_cb() -> std.ffi.CFn<u64>
+}
+
+priv fn reader_path(path: str) -> bool {
+    if path == "/posts" { return true }
+    let key = path.strip_prefix("/posts/") ?? return false
+    let id = key.parse_i64() ?? return false
+    id > 0 && key == "$id"
+}
+
+// Pagination and editor links may appear in the subtree but stay native.
+priv fn reader_href(href: str, path: str) -> bool {
+    if reader_path(href) { return true }
+    if path == "/posts" {
+        let key = href.strip_prefix("/posts?offset=") ?? return false
+        let offset = key.parse_i64() ?? return false
+        return offset > 0 && "$offset" == key
+    }
+    reader_path(path) && href == "/editor$path/edit"
+}
+
+priv fn js_string(ctx: u64, s: str) -> u64 needs { Reader } {
+    let data = Reader.bytes(s, s.len())
+    if data == 0 { return 0 }
+    defer Reader.release(data)
+    Reader.string(ctx, data)
+}
+
+// Ownership of a result from property(), read_attr() or method() ends here.
+priv fn take_string(value: u64) -> str needs { Dom, WasmApi } {
+    if value == 0 { return "" }
+    defer WasmApi.unref(value)
+    let raw = Dom.read(value) ?? return ""
+    defer Dom.free(raw.as_ptr())
+    (raw.to_str() ?? "").clone()
+}
+
+priv fn take_flag(value: u64) -> bool needs { Reader, WasmApi } {
+    if value == 0 { return false }
+    defer WasmApi.unref(value)
+    Reader.truth(value) != 0
+}
+
+priv fn string_prop(node: u64, name: std.ffi.CStr) -> str needs { Dom, WasmApi } {
+    if node == 0 { return "" }
+    take_string(WasmApi.property(node, name))
+}
+
+priv fn set_string(node: u64, name: std.ffi.CStr, text: str) needs { Dom, WasmApi, Reader } {
+    if node == 0 { return }
+    let value = js_string(WasmApi.context(node), text)
+    defer wasm_unref(value)
+    if value != 0 { Dom.set(node, name, value) }
+}
+
+priv fn reader_main(doc: u64) -> u64 needs { Dom, WasmApi } {
+    let node = unique(doc, c"main")
+    if node == 0 { return 0 }
+    if string_prop(node, c"id") != "content" || take_string(read_attr(node, c"tabindex")) != "-1" ||
+       take_string(read_attr(node, c"data-vamp-visit")) != "journal-v1" {
+        WasmApi.unref(node)
+        return 0
+    }
+    node
+}
+
+// A new stylesheet or a language change needs the entire document.
+priv fn reader_revision(doc: u64) -> Option<str> needs { Dom, WasmApi } {
+    let main = reader_main(doc)
+    let link = unique(doc, c"link[rel=stylesheet]")
+    let html = wasm_object(doc, c"documentElement")
+    defer wasm_unref(main)
+    defer wasm_unref(link)
+    defer wasm_unref(html)
+    if main == 0 || link == 0 || html == 0 { return .None }
+    let css = take_string(read_attr(link, c"href"))
+    let locale = string_prop(html, c"lang")
+    if !css.starts_with("/assets/") || !css.ends_with(".css") || !visit_path(css) { return .None }
+    .Some("journal-v1:$locale:$css")
+}
+
+// Accept only text and the inert vocabulary emitted by the Post reader.
+// Check every nested element before moving any node into the live document.
+priv fn reader_element(node: u64, path: str) -> bool needs { Dom, WasmApi } {
+    if node == 0 || string_prop(node, c"namespaceURI") != "http://www.w3.org/1999/xhtml" { return false }
+    let tag = string_prop(node, c"localName")
+    match tag {
+        "main" | "section" | "h1" | "p" | "ul" | "li" | "a" | "article" | "nav" => {},
+        _ => return false,
+    }
+    let attrs = method(node, c"getAttributeNames", [])
+    if attrs == 0 { return false }
+    defer WasmApi.unref(attrs)
+    let n = wasm_scalar(WasmApi.property(attrs, c"length")) ?? return false
+    if n > 8 { return false }
+    for i in 0u32..n {
+        match take_string(WasmApi.element(attrs, i)) {
+            "id" | "class" | "data-vamp-visit" | "data-vamp-frame" | "data-vamp-target" | "tabindex" => {},
+            "href" => {
+                if tag != "a" || !reader_href(take_string(read_attr(node, c"href")), path) { return false }
+            },
+            _ => return false,
+        }
+    }
+    true
+}
+
+priv fn inert_reader(main: u64, path: str) -> bool needs { Dom, WasmApi } {
+    if !reader_element(main, path) { return false }
+    let section = unique(main, c"section")
+    defer wasm_unref(section)
+    let expected = if path == "/posts" { "posts" } else { "post_${path.strip_prefix("/posts/") ?? return false}" }
+    if section == 0 || string_prop(section, c"id") != expected { return false }
+    let selector = Dom.string(WasmApi.context(main), c"*")
+    defer wasm_unref(selector)
+    let all = method(main, c"querySelectorAll", [selector])
+    if all == 0 { return false }
+    defer WasmApi.unref(all)
+    let n = wasm_scalar(WasmApi.property(all, c"length")) ?? return false
+    if n > 512 { return false }
+    for i in 0u32..n {
+        let node = WasmApi.element(all, i)
+        defer wasm_unref(node)
+        if !reader_element(node, path) { return false }
+    }
+    true
+}

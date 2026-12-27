@@ -21,7 +21,7 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 ## W02 Fingerprint assets and enhance HTML navigation
 
-- [x] Verified [manifest handling](../framework/vamp/assets_tests.blood), [browser navigation](../framework/test/browser/keyboard_tests.blood) and 11 generated app tests. Live manifests resolved for both resource readers and editors. The [H03 WebKitGTK host](../tools/webkit/README.md#observed-browser-operations) exercised history, focus, scrolling, cancellation and HTML parsing. Partial updates remain off pending H06 and H07.
+- [x] Verified [manifest handling](../framework/vamp/assets_tests.blood), [browser navigation](../framework/test/browser/keyboard_tests.blood) and 11 generated app tests. Live manifests resolved for both resource readers and editors. The [H03 WebKitGTK host](../tools/webkit/README.md#observed-browser-operations) exercised history, focus, scrolling, cancellation and HTML parsing. [H06 reader visits](../tools/webkit/README.md#test-reader-visits) use those operations for marked Journal links in that host.
 
 **Requires** W01 S07
 

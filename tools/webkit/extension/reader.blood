@@ -1,0 +1,115 @@
+namespace vamp_host_extension
+
+priv fn clicked_link(event: u64) -> Option<VisitLink> needs { Dom, WasmApi, Reader } {
+    if wasm_scalar(WasmApi.property(event, c"button")) != .Some(0) { return .None }
+    for name in [c"defaultPrevented", c"ctrlKey", c"shiftKey", c"metaKey", c"altKey"] {
+        if take_flag(WasmApi.property(event, name)) { return .None }
+    }
+    let target = wasm_object(event, c"target")
+    let selector = Dom.string(WasmApi.context(event), c"a[href]")
+    defer wasm_unref(target)
+    defer wasm_unref(selector)
+    let link = method(target, c"closest", [selector])
+    defer wasm_unref(link)
+    if link == 0 || WasmApi.is_object(link) == 0 { return .None }
+    let path = take_string(read_attr(link, c"href"))
+    let opt = take_string(read_attr(link, c"data-vamp-visit"))
+    let marked = Dom.string(WasmApi.context(event), c"data-vamp-visit")
+    defer wasm_unref(marked)
+    let download = Dom.string(WasmApi.context(event), c"download")
+    defer wasm_unref(download)
+    .Some(.{
+        origin: string_prop(link, c"origin"), path: path.clone(), target: string_prop(link, c"target"),
+        download: take_flag(method(link, c"hasAttribute", [download])),
+        opt_out: !take_flag(method(link, c"hasAttribute", [marked])) || !opt.is_empty() || !reader_path(path),
+    })
+}
+
+@c_fn("vamp_reader_click")
+priv fn reader_click(event: u64, _tag: u64) needs { Dom, WasmApi, Reader, Network, Page } {
+    let link = clicked_link(event) ?? return
+    let window = Dom.global(WasmApi.context(event), c"window")
+    if window == 0 { return }
+    defer WasmApi.unref(window)
+    let state = reader_state(window)
+    provide { BrowserVisits(window, 0) } {
+        if visit_link_click(mut state, link) is .Fetch(_) {
+            wasm_unref(method(event, c"preventDefault", []))
+        }
+    }
+    remember_visit(window, state)
+}
+
+@c_fn("vamp_reader_scroll")
+priv fn reader_scroll(event: u64, _tag: u64) needs { Dom, WasmApi, Reader, Network } {
+    let window = Dom.global(WasmApi.context(event), c"window")
+    if window == 0 { return }
+    defer WasmApi.unref(window)
+    let state = reader_state(window)
+    if state.pending is .Some(req) && req.mode is .Restore(_) { return }
+    let _ = entry(window, scroll_point(window, c"scrollX", c"scrollY"))
+}
+
+@c_fn("vamp_reader_history")
+priv fn reader_history(event: u64, tag: u64) needs { Dom, WasmApi, Reader, Network, Page } {
+    if tag == 1 && !take_flag(WasmApi.property(event, c"persisted")) { return }
+    let window = Dom.global(WasmApi.context(event), c"window")
+    if window == 0 { return }
+    defer WasmApi.unref(window)
+    let history = wasm_object(window, c"history")
+    let item = wasm_object(history, c"state")
+    let location = wasm_object(window, c"location")
+    defer wasm_unref(history)
+    defer wasm_unref(item)
+    defer wasm_unref(location)
+    if item == 0 { return }
+    let origin = string_prop(location, c"origin")
+    let path = string_prop(location, c"pathname")
+    let point = scroll_point(item, c"x", c"y")
+    let state = reader_state(window)
+    provide { BrowserVisits(window, 0) } {
+        let _ = restore_visit(mut state, origin, path, point)
+    }
+    remember_visit(window, state)
+}
+
+@c_fn("vamp_reader_exit")
+priv fn reader_exit(event: u64, _tag: u64) needs { Dom, WasmApi, Reader, Network, Page } {
+    let window = Dom.global(WasmApi.context(event), c"window")
+    if window == 0 { return }
+    defer WasmApi.unref(window)
+    let state = reader_state(window)
+    provide { BrowserVisits(window, 0) } { hide_page(mut state) }
+    remember_visit(window, state)
+}
+
+priv fn reader_listener(node: u64, event: std.ffi.CStr, handler: std.ffi.CFn<u64>, tag: u64 = 0)
+    -> bool needs { Dom, WasmApi } {
+    if node == 0 { return false }
+    let cb = callback(WasmApi.context(node), handler, tag)
+    defer wasm_unref(cb)
+    listen(node, event, cb, true)
+}
+
+priv fn bind_reader(ctx: u64) needs { Dom, WasmApi, Reader, Network } {
+    let window = Dom.global(ctx, c"window")
+    let doc = Dom.global(ctx, c"document")
+    let history = wasm_object(window, c"history")
+    defer wasm_unref(window)
+    defer wasm_unref(doc)
+    defer wasm_unref(history)
+    if window == 0 || history == 0 || current_reader(window) is .None { return }
+    if !entry(window, scroll_point(window, c"scrollX", c"scrollY")) { return }
+    set_string(history, c"scrollRestoration", "manual")
+    remember_visit(window, Visits {})
+    if !reader_listener(window, c"popstate", Reader.history_cb()) ||
+       !reader_listener(window, c"pageshow", Reader.history_cb(), 1) ||
+       !reader_listener(window, c"pagehide", Reader.exit_cb()) ||
+       !reader_listener(doc, c"scroll", Reader.scroll_cb()) { return }
+    let _ = reader_listener(doc, c"click", Reader.click_cb())
+}
+
+priv fn reader_roots() needs { Dom, WasmApi, Reader, Network, Page } {
+    reader_click(0, 0); reader_scroll(0, 0); reader_history(0, 0); reader_exit(0, 0)
+    reader_reply(0, 0); reader_body(0, 0); reader_fail(0, 0)
+}

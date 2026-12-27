@@ -45,6 +45,14 @@ The editor form remains usable with browser scripting disabled.
 Run `blood test web/frame_tests.blood journal/test/posts_tests.blood` to verify
 full and targeted responses and escaped validation failures.
 
+## Reader navigation
+
+The Posts list and detail Back link opt into [H06 visits](../../tools/webkit/README.md#test-reader-visits)
+with `data-vamp-visit`. Keep one focusable `main#content` and the existing
+frame IDs. Change the shell revision in both view and host when the layout
+changes. The dedicated host requests the current document again on Back
+and Forward. Ordinary browsers follow each link directly.
+
 ## Worker dispatch
 
 The journal server defaults to one HTTP worker, four requests in flight, a five-second drain and realtime off. The preloaded stylesheet stays on the reactor. All controller routes go to the workers, with a retryable 503 if the lane is unavailable. The [worker adapter](config/worker.blood) calls the same actions as the inline tests.

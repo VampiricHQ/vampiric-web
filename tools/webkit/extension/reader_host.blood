@@ -1,0 +1,161 @@
+namespace vamp_host_extension
+
+// Store only a small request ticket on the isolated window. No markup,
+// saved credentials or Blood references survive a native callback.
+@derive(std.Json)
+priv struct ReaderTicket {
+    id: u64
+    path: str = ""
+    origin: str = ""
+    revision: str = ""
+    restore: bool = false
+    x: i64 = 0
+    y: i64 = 0
+}
+
+priv fn reader_state(window: u64) -> Visits needs { Dom, WasmApi } {
+    let raw = string_prop(window, c"vampTicket")
+    let saved = std.json.decode<ReaderTicket>(raw) ?? return Visits {}
+    let visits = Visits { sequence: saved.id }
+    if !saved.path.is_empty() {
+        let mode: VisitMode = if saved.restore { .Restore(.{ x: saved.x, y: saved.y }) } else { .Advance }
+        visits.pending = .Some(.{
+            shell: .{ origin: saved.origin.clone(), main: "content", revision: saved.revision.clone() },
+            path: saved.path.clone(), mode,
+        })
+    }
+    visits
+}
+
+priv fn remember_visit(window: u64, visits: Visits) needs { Dom, WasmApi, Reader } {
+    let saved = ReaderTicket { id: visits.sequence }
+    if visits.pending is .Some(req) {
+        saved.origin = req.shell.origin.clone()
+        saved.revision = req.shell.revision.clone()
+        saved.path = req.path.clone()
+        if req.mode is .Restore(point) { saved.restore = true; saved.x = point.x; saved.y = point.y }
+    } else {
+        set_string(window, c"vampAbort", "")
+    }
+    set_string(window, c"vampTicket", std.json.encode(saved))
+}
+
+priv fn scroll_point(obj: u64, x: std.ffi.CStr, y: std.ffi.CStr) -> VisitPoint needs { WasmApi } {
+    if obj == 0 { return .{} }
+    let left = wasm_scalar(WasmApi.property(obj, x)) ?? 0
+    let top = wasm_scalar(WasmApi.property(obj, y)) ?? 0
+    .{ x: left.to_i64(), y: top.to_i64() }
+}
+
+priv fn entry(window: u64, point: VisitPoint, push: Option<str> = .None)
+    -> bool needs { Reader, Network, Dom, WasmApi } {
+    let ctx = WasmApi.context(window)
+    let history = wasm_object(window, c"history")
+    let item = Network.object(ctx, 0, 0)
+    let x = WasmApi.number(ctx, point.x.to_f64())
+    let y = WasmApi.number(ctx, point.y.to_f64())
+    let title = Dom.string(ctx, c"")
+    defer wasm_unref(history)
+    defer wasm_unref(item)
+    defer wasm_unref(x)
+    defer wasm_unref(y)
+    defer wasm_unref(title)
+    if history == 0 || item == 0 || x == 0 || y == 0 { return false }
+    Dom.set(item, c"x", x)
+    Dom.set(item, c"y", y)
+    let result = if push is .Some(path) {
+        let url = js_string(ctx, path)
+        defer wasm_unref(url)
+        method(history, c"pushState", [item, title, url])
+    } else { method(history, c"replaceState", [item, title]) }
+    defer wasm_unref(result)
+    result != 0
+}
+
+priv fn current_reader(window: u64) -> Option<VisitShell> needs { Dom, WasmApi } {
+    let doc = wasm_object(window, c"document")
+    let location = wasm_object(window, c"location")
+    defer wasm_unref(doc)
+    defer wasm_unref(location)
+    let revision = reader_revision(doc) ?? return .None
+    let origin = string_prop(location, c"origin")
+    if origin.is_empty() { return .None }
+    .Some(.{ origin, main: "content", revision })
+}
+
+priv layer BrowserVisits(window: u64, incoming: u64): VisitHost needs { Reader, Dom, WasmApi, Network, Page } {
+    fn shell() -> Option<VisitShell> { current_reader(window) }
+    fn get(id: u64, path: str) -> bool { fetch_reader(window, id, path) }
+    fn cancel(_id: u64) {
+        let controller = wasm_object(window, c"vampAbort")
+        defer wasm_unref(controller)
+        wasm_unref(method(controller, c"abort", []))
+    }
+    fn hide() {
+        let doc = wasm_object(window, c"document")
+        let main = reader_main(doc)
+        defer wasm_unref(doc)
+        defer wasm_unref(main)
+        wasm_unref(method(main, c"replaceChildren", []))
+        set_string(doc, c"title", "")
+    }
+    fn navigate(path: str) {
+        let location = wasm_object(window, c"location")
+        defer wasm_unref(location)
+        set_string(location, c"href", path)
+    }
+    fn reload() {
+        let location = wasm_object(window, c"location")
+        defer wasm_unref(location)
+        wasm_unref(method(location, c"reload", []))
+    }
+    fn install(_id: u64, path: str, mode: VisitMode) -> bool {
+        let doc = wasm_object(window, c"document")
+        let old = reader_main(doc)
+        defer wasm_unref(doc)
+        defer wasm_unref(old)
+        if incoming == 0 || old == 0 { return false }
+        if mode is .Advance && !entry(window, scroll_point(window, c"scrollX", c"scrollY")) { return false }
+        let result = method(old, c"replaceWith", [incoming])
+        defer wasm_unref(result)
+        if result == 0 { return false }
+        if mode is .Advance && !entry(window, .{}, .Some(path.clone())) {
+            wasm_unref(method(incoming, c"replaceWith", [old]))
+            return false
+        }
+        true
+    }
+    fn title(text: str) {
+        let doc = wasm_object(window, c"document")
+        defer wasm_unref(doc)
+        set_string(doc, c"title", text)
+    }
+    fn focus_main() {
+        let doc = wasm_object(window, c"document")
+        let main = reader_main(doc)
+        let ctx = WasmApi.context(window)
+        let options = Network.object(ctx, 0, 0)
+        let yes = WasmApi.number(ctx, 1.0)
+        defer wasm_unref(doc)
+        defer wasm_unref(main)
+        defer wasm_unref(options)
+        defer wasm_unref(yes)
+        if options == 0 || yes == 0 { return }
+        Dom.set(options, c"preventScroll", yes)
+        wasm_unref(method(main, c"focus", [options]))
+    }
+    fn scroll(point: VisitPoint) {
+        let ctx = WasmApi.context(window)
+        let x = WasmApi.number(ctx, point.x.to_f64())
+        let y = WasmApi.number(ctx, point.y.to_f64())
+        defer wasm_unref(x)
+        defer wasm_unref(y)
+        let options = Network.object(ctx, 0, 0)
+        defer wasm_unref(options)
+        if options == 0 || x == 0 || y == 0 { return }
+        Dom.set(options, c"left", x)
+        Dom.set(options, c"top", y)
+        set_string(options, c"behavior", "instant")
+        wasm_unref(method(window, c"scrollTo", [options]))
+    }
+}
