@@ -1,7 +1,12 @@
 namespace vamp
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
-    let reply = dispatch(std.os.args())
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    let plan = dispatch(std.os.args())
+    let reply = match plan.action {
+        .Print(output) => output,
+        .Tool(tool) => provide { ToolRunner.Local } { execute_tool(tool) },
+    }
+    reply.json = plan.json
     let text = render(reply)
     try {
         if reply.json || reply.body.ok {

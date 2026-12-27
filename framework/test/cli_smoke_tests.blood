@@ -11,7 +11,8 @@ priv struct CliResponse {
     next: Vec<str>
 }
 
-test "vamp discovery works outside any app and writes no project files" {
+@timeout(ms: 180000)
+test "vamp discovers commands outside apps and checks, tests and builds a disposable journal" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
         let bin = std.r#test.TempDir.new()?
         defer bin.close_quiet()
@@ -68,5 +69,71 @@ test "vamp discovery works outside any app and writes no project files" {
             if args[0] == "versoin" { assert error.next == ["vamp version"] }
         }
         assert std.sys.Fs.list(work.path())?.is_empty()
+        exercise_toolchain(bin.join("vamp")?)?
     }
+}
+
+priv fn exercise_toolchain(executable: str)
+needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts }
+fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let work = std.r#test.TempDir.new()?
+    defer work.close_quiet()
+
+    // A disposable journal and a deliberately failing sibling isolate member selection.
+    let root = work.join("journal copy")?
+    std.sys.Fs.make_dir_all("$root/test")?
+    std.sys.Fs.make_dir_all(work.join("other")?)?
+    std.sys.write_text(work.join("workspace.blood")?, "Workspace {\n members: [\"journal copy\", \"other\"]\n toolchain: \"0.0.24\"\n}")?
+    std.sys.write_text(work.join("other/package.blood")?, "Package { name: \"other\" }")?
+    std.sys.write_text(work.join("other/other_tests.blood")?, "namespace other\ntest \"unrelated\" { assert false }")?
+    std.sys.write_text("$root/package.blood", "Package {\n name: \"journal\"\n entry: \"journal.main\"\n}")?
+    std.sys.write_text("$root/main.blood", "namespace journal\npub fn main() {}")?
+    std.sys.write_text("$root/test/posts_tests.blood", "namespace journal\ntest \"visible\" { assert true }\ntest \"hidden\" { assert false }")?
+    let cmd = std.sys.command(executable)
+    cmd.cwd = "$root/test"
+    cmd.timeout_ns = 45_000_000_000
+
+    for verb in ["doctor", "check", "lint", "build"] {
+        cmd.args = [verb.clone(), "--json"]
+        let output = std.sys.Process.run_status(cmd)?
+        std.r#test.assert_eq(output.stdout, output.status, .Code(0))
+        assert std.json.decode<CliResponse>(output.stdout)?.ok
+    }
+    let previous = std.sys.Fs.read("$root/tmp/bin/journal")?
+    assert !previous.is_empty()
+    cmd.args = ["test", "--list"]
+    let list = std.sys.Process.run_status(cmd)?
+    assert list.status == .Code(0) && list.stdout.contains("journal.hidden")
+    assert !list.stdout.contains("unrelated")
+    cmd.args = ["test", "test/posts_tests.blood", "-k", "visible"]
+    assert std.sys.Process.run_status(cmd)?.status == .Code(0)
+    cmd.args = ["test", "-k", "missing", "--json"]
+    let none = std.sys.Process.run_status(cmd)?
+    assert none.status == .Code(1)
+    assert std.json.decode<CliResponse>(none.stdout)?.errors[0].get("code")? == .Str("VAMP_NO_TESTS")
+
+    cmd.args = ["test", "-k", "hidden"]
+    let failed = std.sys.Process.run_status(cmd)?
+    assert failed.status == .Code(1) && failed.stderr.contains("journal.hidden")
+    cmd.args = ["test", "--failed", "--json"]
+    let again = std.sys.Process.run_status(cmd)?
+    assert again.status == .Code(1) && again.stdout.contains("journal.hidden")
+    assert !again.stdout.contains("unrelated")
+
+    std.sys.write_text("$root/main.blood", "namespace journal\npub fn main(")?
+    for verb in ["check", "build"] {
+        cmd.args = [verb.clone(), "--json"]
+        let broken = std.sys.Process.run_status(cmd)?
+        assert broken.status == .Code(1) && broken.stderr == ""
+        let issue = std.json.decode<CliResponse>(broken.stdout)?.errors[0]
+        assert issue.get("path")? == .Str("main.blood")
+        assert std.json.encode(issue.get("line")?) == "2"
+    }
+    assert std.sys.Fs.read("$root/tmp/bin/journal")? == previous
+    assert std.sys.Fs.list("$root/tmp/bin")?.len() == 1
+    cmd.args = ["doctor", "--json"]
+    cmd.env = .Some(["PATH=/missing/toolchain"])
+    let missing = std.sys.Process.run_status(cmd)?
+    assert missing.status == .Code(1)
+    assert !std.json.decode<CliResponse>(missing.stdout)?.ok
 }

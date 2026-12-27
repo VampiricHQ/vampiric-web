@@ -9,7 +9,7 @@ priv service ToolRunner {
     fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic }
 }
 
-priv layer ToolRunner.Local: ToolRunner needs { std.sys.Process } {
+layer ToolRunner.Local: ToolRunner needs { std.sys.Process } {
     fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
         let output = try { std.sys.run_bytes(cmd, 4_194_304)? } catch {
             std.sys.IoError { kind: .TimedOut, .. } => fail Diagnostic { code: "VAMP_TIMEOUT", message: "Tool timed out." },
@@ -46,4 +46,245 @@ priv fn run_blood(app: Project, args: Vec<str>) -> ChildReport needs { ToolRunne
     let argv: Vec<str> = ["--json"]
     for arg in args { argv.push(arg.clone()) }
     ToolRunner.run(tool_command(app.workspace, "blood", move argv))?
+}
+
+@derive(cli.Command)
+priv struct TestOptions {
+    @cli.Command(positional: true)
+    path: Option<str> = .None
+    @cli.Command(short: "k")
+    filter: Option<str> = .None
+    list: bool = false
+    failed: bool = false
+}
+
+priv struct ToolRequest { name: str, options: TestOptions }
+
+priv fn tool_commands() -> Vec<Command> {
+    [
+        Command { handler: .Tool, info: CommandInfo {
+            path: "check", usage: "vamp check", description: "Check app types and ownership.",
+            requires_app: true, examples: ["vamp check --json"],
+        } },
+        Command { handler: .Tool, info: CommandInfo {
+            path: "lint", usage: "vamp lint", description: "Report Blood lint findings.",
+            requires_app: true, examples: ["vamp lint"],
+        } },
+        Command { handler: .Tool, info: CommandInfo {
+            path: "doctor", usage: "vamp doctor", description: "Inspect the local build environment.",
+            requires_app: true, examples: ["vamp doctor --json"],
+        } },
+        Command { handler: .Tool, info: CommandInfo {
+            path: "build", usage: "vamp build", description: "Build the application in tmp/bin/.",
+            requires_app: true, mutating: true, examples: ["vamp build"],
+        } },
+        Command { handler: .Tool, info: CommandInfo {
+            path: "test", usage: "vamp test [PATH] [-k TEXT] [--list] | vamp test --failed",
+            arguments: ["[PATH]", "[-k TEXT]", "[--list]", "[--failed]"],
+            description: "Run or list application tests.", requires_app: true,
+            examples: ["vamp test test/posts_tests.blood", "vamp test -k draft", "vamp test --failed"],
+        } },
+    ]
+}
+
+@derive(std.Json, Eq)
+priv struct Doctor { root: str, pin: str, compiler: str, clang: bool, lockfile: bool }
+
+@derive(std.Json)
+priv struct Version { version: str }
+
+priv fn failure(name: str, move error: Diagnostic) -> Reply {
+    Reply { status: .Failed, body: Envelope { ok: false, command: name.clone(), errors: [error] } }
+}
+
+priv fn doctor(app: Project) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+    let compiler = try {
+        let output = run_blood(app, ["--version"])?
+        std.json.decode<Version>(output.stdout)?.version
+    } catch { Diagnostic { .. } | std.json.Bad { .. } => "missing" }
+    let clang = try {
+        ToolRunner.run(tool_command(app.workspace, "clang", ["--version"]))?.status == 0
+    } catch { Diagnostic { .. } => false }
+    let lockfile = std.sys.Fs.exists(std.path.join(app.workspace, "package.lock")) ?? false
+    let ok = compiler == app.pin && clang
+    let result = if ok {
+        success("doctor", Data {})
+    } else {
+        failure("doctor", Diagnostic { code: "VAMP_TOOLCHAIN", message: "Install Blood ${app.pin} and Clang on PATH." })
+    }
+    result.body.data.doctor = .Some(Doctor { root: app.root.clone(), pin: app.pin.clone(), compiler, clang, lockfile })
+    result
+}
+
+@derive(std.Json)
+priv struct Observation { stop: str, detail: str = "", rerun: str = "" }
+@derive(std.Json)
+priv struct Choice { name: str, observation: Option<Observation> }
+@derive(std.Json)
+priv struct Refusal { why: str }
+@derive(std.Json)
+priv struct Previous { failures: Vec<Choice> }
+@derive(std.Json)
+priv struct Span { file: str, line: u64, col: u64 }
+@derive(std.Json)
+priv struct Finding { rule: str, message: str, span: Option<Span> }
+@derive(std.Json)
+priv struct Report {
+    ok: Option<bool>
+    diagnostics: Vec<str> = []
+    defs: Option<u64>
+    count: Option<u64>
+    findings: Vec<Finding> = []
+    picked: Option<u64>
+    passed: u64 = 0
+    listing: bool = false
+    choices: Vec<Choice> = []
+    refusals: Vec<Refusal> = []
+}
+
+priv fn one_line(value: str) -> str {
+    let line = (value.split_once("\n") ?? std.text.Pair { before: value.clone(), after: "" }).before
+    line[0..std.bytes.utf8_safe_prefix_len(line, 512)].clone()
+}
+
+priv fn compiler_issue(app: Project, message: str) -> Diagnostic {
+    let line = one_line(message)
+    let issue = Diagnostic { code: "VAMP_COMPILER", message: line.clone() }
+    let .Ok(position) = try line.rsplit_once(" at ") else { return issue }
+    let .Ok(col) = try position.after.rsplit_once(":") else { return issue }
+    let .Ok(row) = try col.before.rsplit_once(":") else { return issue }
+    let n = std.num.parse_u64(row.after) ?? 0
+    let c = std.num.parse_u64(col.after) ?? 0
+    if n > 0 && c > 0 {
+        issue.path = .Some(row.before.strip_prefix("${app.member}/") ?? row.before)
+        issue.line = .Some(n)
+        issue.column = .Some(c)
+    }
+    issue
+}
+
+/// Read the pinned compiler's typed summaries. Never forward raw logs or source excerpts.
+priv fn adapt_report(app: Project, name: str, child: ChildReport) -> Reply {
+    let data = Data { child_status: .Some(child.status) }
+    let fallback = failure(name, Diagnostic { code: "VAMP_TOOL_OUTPUT", message: "Blood $name returned no supported report (exit ${child.status})." })
+    fallback.body.data = data.clone()
+    let .Ok(report) = try std.json.decode<Report>(child.stdout) else { return fallback }
+    let result = success(name, move data)
+    let errors: Vec<Diagnostic> = []
+    if name == "test" && report.picked is .None && report.diagnostics.is_empty() { return fallback }
+    if name == "test" && report.picked is .Some(_) {
+        let count = report.picked ?? 0
+        result.body.data.count = .Some(count)
+        if count == 0 {
+            errors.push(Diagnostic { code: "VAMP_NO_TESTS", message: "No matching tests.", hint: .Some("Try vamp test --list") })
+        } else {
+            result.body.data.summary = if report.listing { "$count tests" } else { "${report.passed}/$count tests passed" }
+        }
+        for choice in report.choices {
+            if report.listing { result.body.data.tests.push(choice.name.clone()) }
+            if choice.observation is .Some(obs) && obs.stop == "Failed" {
+                errors.push(Diagnostic { code: "VAMP_TEST_FAILED", message: "${choice.name}  ${one_line(obs.detail)}", hint: .Some("Try vamp test --failed") })
+                if !obs.rerun.is_empty() { result.body.next.push(obs.rerun.clone()) }
+            }
+        }
+        for refusal in report.refusals {
+            if count > 0 { errors.push(compiler_issue(app, refusal.why)) }
+        }
+    } else if name == "check" {
+        result.body.data.count = report.defs
+        result.body.data.summary = "Checked ${report.defs ?? 0} definitions"
+    } else if name == "lint" && report.count is .Some(count) {
+        result.body.data.count = .Some(count)
+        result.body.data.summary = "$count lint findings"
+        for finding in report.findings {
+            let issue = Diagnostic { code: "VAMP_LINT", message: "${finding.rule}  ${one_line(finding.message)}" }
+            if finding.span is .Some(span) {
+                let file = span.file.strip_prefix("${app.member}/") ?? span.file
+                issue.path = .Some(file.clone())
+                issue.line = .Some(span.line)
+                issue.column = .Some(span.col)
+                issue.message = "$file:${span.line}:${span.col}  ${issue.message}"
+            }
+            if child.status == 0 {
+                result.body.data.summary.push("\n${issue.message}")
+            } else {
+                errors.push(issue)
+            }
+        }
+    }
+    for message in report.diagnostics { errors.push(compiler_issue(app, message)) }
+    if !errors.is_empty() {
+        result.body.errors = errors
+        result.body.ok = false
+        result.body.data.summary = ""
+        result.status = .Failed
+    } else if child.status != 0 || !(report.ok ?? (name == "lint" && report.count is .Some(_))) {
+        return fallback
+    }
+    result
+}
+
+priv fn test_arguments(app: Project, opts: TestOptions) -> Vec<str> needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic } {
+    let args: Vec<str> = ["test"]
+    if opts.path is .Some(path) {
+        args.push(target_path(app, path)?)
+    } else if app.member != "." {
+        args.push(app.member.clone())
+    }
+    if opts.list { args.push("--list") }
+    if opts.filter is .Some(text) {
+        args.push("-k")
+        args.push(text.clone())
+    }
+    if opts.failed {
+        // Blood rejects --failed with a target. Intersect saved names with this app.
+        let saved = run_blood(app, ["test", "--last"])?
+        let previous = std.json.decode<Previous>(saved.stdout) ?? Previous { failures: [] }
+        if previous.failures.is_empty() {
+            fail Diagnostic { code: "VAMP_NO_TESTS", message: "No saved failures. Run vamp test first." }
+        }
+        args.push("--exact")
+        for item in previous.failures {
+            args.push("-k")
+            args.push(item.name.clone())
+        }
+    }
+    args
+}
+
+priv fn build_app(app: Project) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let dir = std.path.join(app.root, "tmp/bin")
+    if std.sys.Fs.resolve(dir)? != dir {
+        fail Diagnostic { code: "VAMP_BUILD_PATH", message: "Expected a local tmp/bin directory." }
+    }
+    std.sys.Fs.make_dir_all(dir)?
+    let stage = std.r#test.TempDir.new_in(dir, "build")?
+    defer stage.close_quiet()
+    let path = stage.join(app.name)?
+    let child = run_blood(app, ["build", app.entry.clone(), "-o", path.clone()])?
+    let result = adapt_report(app, "build", child)
+    if result.body.ok {
+        std.sys.Fs.rename(path, std.path.join(dir, app.name))?
+        result.body.data.binary = "tmp/bin/${app.name}"
+        result.body.data.summary = "Built tmp/bin/${app.name}"
+    }
+    result
+}
+
+priv fn execute_tool(tool: ToolRequest) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } {
+    try {
+        let app = locate_project(std.sys.Fs.resolve(".")?)?
+        if tool.name == "doctor" { return doctor(app) }
+        if tool.name == "build" { return build_app(app)? }
+        let args: Vec<str> = if tool.name == "test" {
+            test_arguments(app, tool.options)?
+        } else {
+            [tool.name.clone(), app.member.clone()]
+        }
+        let child = run_blood(app, args)?
+        adapt_report(app, tool.name, child)
+    } catch {
+        std.sys.IoError { path, .. } => failure(tool.name, Diagnostic { code: "VAMP_IO", message: "Could not access $path." }),
+        diagnostic => failure(tool.name, diagnostic),
+    }
 }

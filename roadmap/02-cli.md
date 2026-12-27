@@ -27,6 +27,8 @@ The executable is `vamp`. Start command parsing as soon as F01 passes. Add comma
 
 ## C02 Make check, test and native build predictable
 
+- [x] Verified app resolution, filtered tests, redacted diagnostics and atomic builds in [native CLI tests](../framework/test/cli_smoke_tests.blood).
+
 **Requires** C01
 
 **Files** `framework/vamp/{commands,project,toolchain,toolchain_tests}.blood`, `framework/test/cli_smoke_tests.blood`, `framework/journal/package.blood`.

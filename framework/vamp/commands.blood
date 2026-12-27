@@ -12,7 +12,7 @@ priv struct CommandInfo {
 }
 
 @derive(Copy)
-priv enum Handler { Version, Help, Commands }
+priv enum Handler { Version, Help, Commands, Tool }
 
 priv struct Command {
     info: CommandInfo
@@ -20,7 +20,7 @@ priv struct Command {
 }
 
 priv fn registry() -> Vec<Command> {
-    [
+    let entries: Vec<Command> = [
         Command { handler: .Version, info: CommandInfo {
             path: "version", usage: "vamp version", description: "Print the framework version.",
             examples: ["vamp version --json"],
@@ -34,6 +34,8 @@ priv fn registry() -> Vec<Command> {
             examples: ["vamp commands --json"],
         } },
     ]
+    for command in move tool_commands() { entries.push(command) }
+    entries
 }
 
 priv fn discovery(entries: Vec<Command>) -> Vec<CommandInfo> {
@@ -84,57 +86,71 @@ priv struct HelpArgs {
 @derive(cli.Command, Copy)
 priv struct NoArgs {}
 
-priv fn run_command(entries: Vec<Command>, command: Command, args: Vec<str>) -> Reply {
+priv enum Action { Print(Reply), Tool(ToolRequest) }
+priv struct Invocation { json: bool, action: Action }
+
+priv fn help_topic(entries: Vec<Command>, topic: Vec<str>) -> Reply {
+    if topic.is_empty() {
+        return success("help", Data { version: vamp_web.version(), commands: discovery(entries) })
+    }
+    let path = std.text.join(topic, " ")
+    for entry in entries {
+        if entry.info.path == path { return success("help", Data { commands: [entry.info.clone()] }) }
+    }
+    unknown(entries, path)
+}
+
+priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
+    let .Some(index) = resolve(entries, words) else { return .Print(unknown(entries, words[0])) }
+    let command = entries[index]
     let name = command.info.path
+    let args = words.slice(name.split(" ").len(), words.len())
     try {
         match command.handler {
-            .Help => {
-                let topic = cli.parse<HelpArgs>(args)?.command
-                if topic.is_empty() {
-                    return success(name, Data { version: vamp_web.version(), commands: discovery(entries) })
-                }
-                let path = std.text.join(topic, " ")
-                for entry in entries {
-                    if entry.info.path == path {
-                        return success(name, Data { commands: [entry.info.clone()] })
-                    }
-                }
-                unknown(entries, path)
-            },
+            .Help => .Print(help_topic(entries, cli.parse<HelpArgs>(args)?.command)),
             .Version => {
                 let _ = cli.parse<NoArgs>(args)?
-                success(name, Data { version: vamp_web.version() })
+                .Print(success(name, Data { version: vamp_web.version() }))
             },
             .Commands => {
                 let _ = cli.parse<NoArgs>(args)?
-                success(name, Data { commands: discovery(entries) })
+                .Print(success(name, Data { commands: discovery(entries) }))
+            },
+            .Tool => {
+                let options = if name == "test" {
+                    cli.parse<TestOptions>(args)?
+                } else {
+                    let _ = cli.parse<NoArgs>(args)?
+                    TestOptions {}
+                }
+                if options.failed && (options.list || options.path is .Some(_) || options.filter is .Some(_)) {
+                    return .Print(usage_error(name, code: "VAMP_INVALID_ARGUMENT", message: "Use --failed alone.", next: "vamp help test"))
+                }
+                .Tool(ToolRequest { name: name.clone(), options })
             },
         }
     } catch {
         usage => {
-            if usage.kind is .Error(.UnknownFlag { flag, .. }) {
-                return usage_error(name, code: "VAMP_UNKNOWN_OPTION", message: "Unknown option ${std.json.encode(flag)}.", next: "vamp help $name")
+            let hint = "vamp help $name"
+            let error = match usage.kind {
+                .Error(.UnknownFlag { flag, .. }) => UsageError { code: "VAMP_UNKNOWN_OPTION", message: "Unknown option ${std.json.encode(flag)}.", next: hint },
+                .Error(.UnexpectedArgument { token, .. }) => UsageError { code: "VAMP_INVALID_ARGUMENT", message: "Unexpected argument ${std.json.encode(token)}.", next: hint },
+                .Error(.MissingValue { flag, .. }) => UsageError { code: "VAMP_MISSING_VALUE", message: "Missing value for $flag.", next: hint },
+                _ => UsageError { code: "VAMP_INVALID_ARGUMENT", message: "Unexpected argument for $name.", next: hint },
             }
-            if usage.kind is .Error(.UnexpectedArgument { token, .. }) {
-                return usage_error(name, code: "VAMP_INVALID_ARGUMENT", message: "Unexpected argument ${std.json.encode(token)}.", next: "vamp help $name")
-            }
-            if usage.kind is .Error(.MissingValue { flag, .. }) {
-                return usage_error(name, code: "VAMP_MISSING_VALUE", message: "Missing value for $flag.", next: "vamp help $name")
-            }
-            usage_error(name, code: "VAMP_INVALID_ARGUMENT", message: "Unexpected argument for $name.", next: "vamp help $name")
+            .Print(usage_error(name, move error))
         }
     }
 }
 
-priv fn dispatch(argv: Vec<str>) -> Reply {
+priv fn dispatch(argv: Vec<str>) -> Invocation {
     let words: Vec<str> = []
     let json = false
     for arg in argv {
         if arg == "--json" {
             if json {
                 let error = usage_error("", code: "VAMP_DUPLICATE_OPTION", message: "Duplicate --json.", next: "vamp help")
-                error.json = true
-                return error
+                return Invocation { json, action: .Print(error) }
             }
             json = true
         } else {
@@ -149,14 +165,5 @@ priv fn dispatch(argv: Vec<str>) -> Reply {
         for i in 0..(words.len() - 1) { help.push(words[i].clone()) }
         words = help
     }
-    let entries = registry()
-    let reply = match resolve(entries, words) {
-        .Some(i) => {
-            let count = entries[i].info.path.split(" ").len()
-            run_command(entries, entries[i], words.slice(count, words.len()))
-        },
-        .None => unknown(entries, words[0]),
-    }
-    reply.json = json
-    reply
+    Invocation { json, action: parse_action(registry(), words) }
 }
