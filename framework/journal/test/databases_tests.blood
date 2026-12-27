@@ -1,0 +1,45 @@
+namespace journal
+
+test "archive migration registration is separate and bad selections fail before opening a file" {
+    let groups = journal_databases()
+    let selected = vamp_web.select_database(groups, "archive")?
+    assert selected.group().registry == "db/archive_migrations.blood"
+    assert (try boot_options(["db", "prepare", "--database", "db", "--db", "missing"])) is .Err
+    assert (try boot_options(["db", "seed", "--database", "db", "--db", "archive"])) is .Err
+    assert (try boot_options(["server", "--database", "db", "--db", "archive"])) is .Err
+    assert (try boot_options(["db", "prepare", "--database", "dev.pg.json", "--db", "archive"])) is .Err
+    let opts = boot_options(["db", "prepare", "--database", "db", "--db", "archive"])?
+    assert opts.db == "archive"
+}
+
+test "a failed archive migration preserves primary records and each writer's history and lock" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let root = std.r#test.TempDir.new()?
+        defer root.close_quiet()
+        let primary = root.join("db")?
+        let archive = root.join("archive")?
+        let pending = database_action(.Status, archive, "archive")?
+        assert !pending.exists && pending.migrations.len() == 1 && !std.sys.Fs.exists(archive)?
+        assert database_action(.Prepare, primary)?.applied == 2
+        provide { sql.sqlite.Open(primary, .{}) } {
+            let _ = sql"INSERT INTO posts(id, title, body, published) VALUES (1, 'writer', '', 0)".exec()?
+        }
+        let lock = std.sys.Fs.try_lock_path(primary)?
+        let .Some(guard) = lock else { assert false; return }
+        defer guard.release()
+        assert (try database_action(.Prepare, primary)) is .Err(.Busy)
+        assert database_action(.Prepare, archive, "archive")?.applied == 1
+        provide { sql.sqlite.Open(archive, .{}) } {
+            let _ = sql"INSERT INTO archive_entries(id, title) VALUES (1, 'archive')".exec()?
+            assert sql"SELECT title FROM archive_entries WHERE id = 1".scalar<str>()? == "archive"
+            let entries = archive_migrations()
+            entries.push(sql.Migration { version: 2, name: "duplicate", up: "CREATE TABLE archive_entries (id INTEGER)" })
+            assert (try database_commands(.Migrate, entries)) is .Err(_)
+            assert sql"SELECT count(*) FROM schema_migrations".scalar<i64>()? == 1
+        }
+        provide { sql.sqlite.Open(primary, .{}) } {
+            assert schema_ready()?
+            assert sql"SELECT title FROM posts WHERE id = 1".scalar<str>()? == "writer"
+        }
+    }
+}
