@@ -22,6 +22,15 @@ priv fn exercise_editor(session: str, port: u16, mode: str) -> str
     let active = element_id(webdriver("GET", "$session/element/active")?)?
     if active != invalid { fail BrowserError.Unexpected("invalid title must receive focus") }
     let _ = element(session, "#title-error")?
+    let _ = element(session, "label[for='title']")?
+    let _ = element(session, "label[for='body']")?
+    let _ = element(session, "textarea#body[name='body']")?
+    check_form_bounds(session)?
+    let correction = element(session, "[role=alert] a[href='#title']")?
+    let _ = webdriver("POST", "$session/element/$correction/click")?
+    if element_id(webdriver("GET", "$session/element/active")?)? != invalid {
+        fail BrowserError.Unexpected("error summary link must focus its field")
+    }
     background.as_str() ?? fail BrowserError.Unexpected("missing background color")
 }
 
@@ -98,5 +107,25 @@ test "keyboard disclosure, title focus and ordinary reader refresh without scrip
             message
         }
         if !failure.is_empty() { std.r#test.fail_msg(failure) }
+    }
+}
+
+priv fn check_form_bounds(session: str) needs { http.Client } fails { BrowserError, http.ClientError } {
+    for width in [390u64, 1024u64] {
+        let size = """
+            {"cmd":"Emulation.setDeviceMetricsOverride","params":{"width":$width,"height":840,"deviceScaleFactor":1,"mobile":false}}
+            """
+        let _ = webdriver("POST", "$session/goog/cdp/execute", size)?
+        let viewport = if width == 390 { 390.0 } else { 1024.0 }
+        for selector in ["main", "[role=alert]", "input#title", "textarea#body", "button[type=submit]"] {
+            let id = element(session, selector)?
+            let box = webdriver("GET", "$session/element/$id/rect")?
+            let missing = BrowserError.Unexpected("missing bounds for $selector")
+            let x = (box.get("x") ?? fail missing).as_f64() ?? fail missing
+            let w = (box.get("width") ?? fail missing).as_f64() ?? fail missing
+            if x < 0.0 || w <= 0.0 || x + w > viewport {
+                fail BrowserError.Unexpected("$selector outside $width pixel viewport")
+            }
+        }
     }
 }

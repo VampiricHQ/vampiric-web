@@ -1,39 +1,11 @@
 namespace journal
 
-priv fn journal_page(title: str, content: html.Html) -> html.Html {
-    html"""
-        <!doctype html>
-        <html lang="en">
-        <head>
-          <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width, initial-scale=1">
-          <title>$title · Night Journal</title>
-          <link rel="stylesheet" href="/assets/vamp.css">
-        </head>
-        <body>
-          <div class="mx-auto max-w-2xl px-5 py-10 sm:px-8 sm:py-16">
-            <header class="border-b border-base-300 pb-5 text-sm font-semibold tracking-widest uppercase text-base-content/70">Night Journal</header>
-            <main class="mt-8 wrap-anywhere">$content</main>
-          </div>
-        </body>
-        </html>
-        """
-}
-
 priv fn framed_page(title: str, target: vamp_web.Frame, hint: Option<str>, content: html.Html, status: u16) -> http.Response {
     let fragment = html"""
         <section id="${target.id()}" data-vamp-frame>$content</section>
         """
     let body = if target.matches(hint) { move fragment } else { journal_page(title, fragment) }
     http.Response.html(status, move body).with_header("Vary", "Vamp-Frame")
-}
-
-priv fn journal_link(path: str, title: str, key: vamp_web.Frame) -> html.Html {
-    html"""
-        <li id="${key.id()}" class="list-row px-0 py-5">
-          <a class="link list-col-grow min-w-0 font-serif text-xl underline-offset-4 sm:text-2xl" href="$path">$title</a>
-        </li>
-        """
 }
 
 priv fn journal_list(heading: str, empty: str, rows: [html.Html]) -> html.Html {
@@ -85,11 +57,15 @@ priv fn text_form(form: TextForm, title: str, body: str, token: str, invalid: bo
     let token_input = html"""
         <input type="hidden" name="token" value="$token">
         """
+    let summary = if invalid {
+        vamp_web.error_summary("title", "Title") ?? return http.Response.status(500)
+    } else { html.Html.empty() }
     let title_input = if invalid {
+        let error = vamp_web.field_error("title", "Enter a title.") ?? return http.Response.status(500)
         html"""
             <input id="title" name="title" class="input input-error w-full" value="$title"
               aria-invalid="true" aria-describedby="title-error" autofocus>
-            <p class="text-error" id="title-error">Enter a title.</p>
+            $error
             """
     } else {
         html"""
@@ -112,6 +88,7 @@ priv fn text_form(form: TextForm, title: str, body: str, token: str, invalid: bo
     let fields = html"""
         <form method="post" action="${form.action}">
           $token_input
+          $summary
           <fieldset class="fieldset">
             <legend class="fieldset-legend">${form.legend}</legend>
             <label for="title" class="text-sm font-semibold">Title</label>
