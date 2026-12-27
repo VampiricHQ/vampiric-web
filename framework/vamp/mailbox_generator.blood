@@ -1,0 +1,88 @@
+namespace vamp
+
+priv const INBOUND_MIGRATION: str = "create_vamp_inbound"
+
+priv fn mailbox_generator() -> Generator {
+    Generator { info: CommandInfo {
+        path: "generate mailbox", usage: "vamp generate mailbox NAME [--dry-run]",
+        description: "Register a local fixture mailbox after installing private storage.",
+        requires_app: true, mutating: true, arguments: ["NAME", "[--dry-run]"],
+        examples: ["vamp generate mailbox Replies --dry-run --json"],
+    }, plan: mailbox_files }
+}
+
+priv fn mailbox_files(spec: ResourceSpec, ctx: RenderContext) -> Vec<Proposal> {
+    let files = queue_installer(ctx.app, ctx.number, INBOUND_MIGRATION)
+    let name = spec.names.singular
+    let job = "Route${spec.names.record}"
+    files.push(Proposal { path: "app/mailboxes/$name.blood", content: render_component(MAILBOX_SOURCE, ctx, spec) })
+    files.push(Proposal { path: "test/${name}_mailbox_tests.blood", content: render_component(MAILBOX_TESTS, ctx, spec) })
+    files.push(Proposal { path: "config/mailboxes.blood", registration: .Some("mailbox $name"),
+        content: "        vamp_web.Mailbox { recipient: \"$name@example.invalid\", job: \"$job\" }," })
+    files.push(Proposal { path: "config/jobs.blood", registration: .Some("job $job"),
+        content: "        vamp_web.JobKind { name: \"$job\" }," })
+    files.push(Proposal { path: "config/jobs.blood", registration: .Some("external $job"),
+        content: "    if lease.kind == \"$job\" { return route_${name}_mailbox(lease, data)? }" })
+    files
+}
+
+priv const MAILBOX_SOURCE: str = r#"namespace __APP__
+
+/// Recheck the application grant and current record under this transaction.
+/// The envelope sender alone is never proof of identity. Default to no application write.
+priv fn handle___NAME___mailbox(_tx: sql.Tx, _message: vamp_server.InboundMessage)
+    -> vamp_web.InboundOutcome {
+    .Rejected
+}
+
+priv fn route___NAME___mailbox(lease: vamp_server.JobLease, data: vamp_web.RecordJob)
+    -> vamp_web.JobResult needs { sql.Db, std.sys.Clock, vamp_server.BlobStorage } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> vamp_web.JobResult {
+        if !vamp_server.owns_job(tx, lease, job_now())? { fail sql.Error.Transaction }
+        let result = deliver___NAME___fixture(tx, data)?
+        if !vamp_server.owns_job(tx, lease, job_now())? { fail sql.Error.Transaction }
+        result
+    })?
+}
+
+priv fn deliver___NAME___fixture(tx: sql.Tx, data: vamp_web.RecordJob)
+    -> vamp_web.JobResult needs { sql.Db, vamp_server.BlobStorage } fails { sql.Error } {
+    let id = data.record_id
+    let result = try {
+        let message = vamp_server.read_inbound(tx, id, "Route__RECORD__")? ?? return .Complete
+        if message.recipient != "__NAME__@example.invalid" { vamp_web.InboundOutcome.Rejected }
+        else { handle___NAME___mailbox(tx, message) }
+    } catch {
+        vamp_web.StorageIssue.Provider => return .Retry,
+        vamp_web.StorageIssue.Unavailable => return .Retry,
+        vamp_web.StorageIssue.Key | vamp_web.StorageIssue.Media | vamp_web.StorageIssue.Name |
+        vamp_web.StorageIssue.Slot | vamp_web.StorageIssue.TooLarge => vamp_web.InboundOutcome.Failed,
+        _ => ?,
+    }
+    if !vamp_server.resolve_inbound(tx, id, result)? { fail sql.Error.Transaction }
+    .Complete
+}
+"#
+
+priv const MAILBOX_TESTS: str = r#"namespace __APP__
+
+test "__RECORD__ only routes a verified local fixture once and rejects record writes by default" {
+    provide { sql.sqlite.Memory, std.sys.Clock.Fixed, std.sys.Random.Live,
+              vamp_server.BlobStorage.Memory, vamp_web.Events.Disabled } {
+        let _ = sql.migrate(migrations())?
+        let fixture = vamp_web.MailFixture { verified: true, delivery: "delivery-1", sender: "reader@example.invalid",
+            recipient: "__NAME__@example.invalid", raw: "Local test message" }
+        let permit = vamp_web.MailPermit { owner: 7, sender: "reader@example.invalid", recipient: "__NAME__@example.invalid" }
+        let denied: Option<i64> = try vamp_server.receive_fixture(app_mailboxes(), app_jobs(), fixture, .None, 100)
+        assert denied is .None
+        let id = vamp_server.receive_fixture(app_mailboxes(), app_jobs(), fixture, .Some(permit.clone()), 100)?
+        assert vamp_server.receive_fixture(app_mailboxes(), app_jobs(), fixture, .Some(permit), 101)? == id
+        assert sql"SELECT COUNT(*) FROM vamp_jobs".scalar<i64>()? == 1
+        let lease = vamp_server.claim_job("inbound", job_now())? ?? fail sql.Error.NotFound
+        assert run_job_handler(lease)? == .Complete
+        assert vamp_server.finish_job(lease, .Complete, job_now())?
+        assert sql"SELECT state FROM vamp_inbound WHERE id = $id".scalar<str>()? == "rejected"
+        assert vamp_server.expire_inbound(130, 30)? == 1
+    }
+}
+"#

@@ -143,7 +143,11 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
     }
     if job_migration(batch.name) is .Some(migration) {
         if batch.migration is .None { shared = shared_queue(root, migration)? }
-        if migration != QUEUE_MIGRATION {
+        if migration == INBOUND_MIGRATION {
+            for item in move shared_queue(root, QUEUE_MIGRATION)? { shared.push(item) }
+            for item in move shared_queue(root, STORAGE_MIGRATION)? { shared.push(item) }
+            observed.push("config/storage.blood")
+        } else if migration != QUEUE_MIGRATION {
             for item in move shared_queue(root, QUEUE_MIGRATION)? { shared.push(item) }
             // Keep handler bodies editable. Verify the two registry fragments and observe
             // their source file so an interleaved destroy cannot leave a dangling schedule.
@@ -205,7 +209,10 @@ priv fn prepare(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails 
             }
         }
     }
-    if job_migration(batch.name) is .Some(migration) && migration != QUEUE_MIGRATION {
+    if batch.name == "generate mailbox" && original(state, "config/storage.blood")? is .None {
+        fail plan_problem("config/storage.blood", "Install private storage before generating a mailbox")
+    }
+    if job_migration(batch.name) is .Some(migration) && migration != QUEUE_MIGRATION && migration != INBOUND_MIGRATION {
         let path = "app/jobs/${batch.resource.names.singular}.blood"
         if original(state, path)? is .None { fail plan_problem(path, "Generate the job before extending it") }
     }
