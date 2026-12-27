@@ -1,0 +1,32 @@
+namespace journal
+
+priv const JOURNAL_BUSY_MS: u64 = 500
+
+priv layer Actions(config: AppConfig, queue: std.sync.Channel<StoreJob>): http.WorkerHandler {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.cancelled { return .Reply(http.Response.status(503)) }
+        provide { QueuedStore(queue) } { .Reply(journal_action(req, config)) }
+    }
+}
+
+priv fn serve_journal(move server: http.BoundServer, signals: std.sys.SignalWatcher, config: AppConfig, pool: http.WorkerPool)
+    needs { sql.Db, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio,
+            std.tasks.Tasks, http.WorkerLane, http.Ticker, http.SseHub, http.PipeLane }
+    fails { std.sys.IoError, http.RouteConflict } {
+    provide { Journal(config), http.Exchange.FromApp } {
+        if !config.workers {
+            vamp_server.serve(move server, signals)?
+            return
+        }
+        let queue = std.sync.Channel.new<StoreJob>(2)
+        defer queue.close_drain(drop_job)
+        scope {
+            let owner = fork { serve_store(queue) }
+            defer std.tasks.Task.join_ok(move owner)
+            defer queue.close()
+            provide { Actions(config, queue) } {
+                vamp_server.serve_workers(move server, signals, pool)?
+            }
+        }
+    }
+}

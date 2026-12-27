@@ -65,3 +65,175 @@ test "database contention gets a retry delay on readers and writes" {
         assert record_failure(.Internal).status == 500
     }
 }
+
+@derive(Eq, Show)
+priv struct Reply {
+    status: u16,
+    location: str,
+    cache: str,
+    frame: str,
+    retry_after: str,
+    media: str,
+    body: str,
+}
+
+priv fn request(port: u16, path: str, form: str = "") -> Reply
+    needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let origin = "http://127.0.0.1:$port"
+    let req = if form.is_empty() {
+        http.ClientRequest.get("$origin$path")
+    } else {
+        http.ClientRequest.post("$origin$path").with_text_body(form)
+            .with_header("Origin", origin)?
+            .with_header("Content-Type", "application/x-www-form-urlencoded")?
+    }
+    let response = http.Client.execute(req.with_timeout(.{ total_ms: 4_000 }))?
+    Reply {
+        status: response.status,
+        location: response.headers.get("Location") ?? "",
+        cache: response.headers.get("Cache-Control") ?? "",
+        frame: response.headers.get("X-Frame-Options") ?? "",
+        retry_after: response.headers.get("Retry-After") ?? "",
+        media: response.headers.get("Content-Type") ?? "",
+        body: response.text()?,
+    }
+}
+
+priv fn lifecycle(port: u16) -> Vec<Reply> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    [
+        request(port, "/editor/posts", "title=&body=text&token=test")?,
+        request(port, "/editor/posts", "title=Snow&body=White&token=test")?,
+        request(port, "/posts/1")?,
+        request(port, "/editor/posts/1/publish", "token=test")?,
+        request(port, "/posts/1")?,
+        request(port, "/editor/posts/1/withdraw", "token=test")?,
+        request(port, "/posts/1")?,
+        request(port, "/editor/pages", "title=About&body=Welcome&token=test")?,
+        request(port, "/pages/1")?,
+        request(port, "/assets/vamp.css")?,
+    ]
+}
+
+priv layer Sockets = {
+    std.sys.SystemFs, std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Net.Live, std.sys.Poll.Live,
+    std.sys.Clock.Live, std.sys.Stdio.Capture, std.tasks.PoolTasks, std.sys.Dns.Live, std.sys.Random.Live,
+    std.sys.TlsRoots.Live, http.DnsLookup, http.WorkerLane.None, http.SseHub.None,
+    http.Ticker.None, http.PipeLane.None
+}
+
+priv const LOCAL_CLIENT: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+
+priv fn worker_config(port: u16, workers: bool) -> AppConfig {
+    AppConfig {
+        editor: .Some(.{ host: "127.0.0.1:$port", token: "test" }),
+        css: ".list{}",
+        workers,
+    }
+}
+
+test "worker routes fail closed without a lane while preloaded styles remain inline" {
+    provide { TestDatabase, Journal(worker_config(3000, true)) } {
+        let _ = sql.migrate(migrations())?
+        assert http.call(.Get, "/posts").status == 503
+        assert http.call(.Get, "/assets/vamp.css").status == 200
+        assert http.call(.Get, "/unknown").status == 404
+    }
+}
+
+test "inline and worker sockets return identical reader and editor responses" {
+    let traces: Vec<Vec<Reply>> = []
+    for workers in [false, true] {
+        provide { Sockets, http.ClientFetch(LOCAL_CLIENT), sql.sqlite.Memory } {
+            let _ = sql.migrate(migrations())?
+            let signals = std.sys.Signals.open([.Usr1])?
+            defer { let _ = try signals.close() }
+            let pool = http.WorkerPool.new(.{ workers: 2, offload: .{ max_in_flight: 4 } })?
+            defer pool.release()
+            let (server, handle) = vamp_server.bind(.{})?
+            defer handle.release()
+            let config = worker_config(handle.port(), workers)
+            scope {
+                let client = fork {
+                    defer handle.shutdown()
+                    let result: Option<Vec<Reply>> = try lifecycle(handle.port())
+                    result ?? []
+                }
+                let served: Option<()> = try serve_journal(move server, signals, config, pool)
+                let replies = std.tasks.Task.join_ok(move client)
+                assert served is .Some(())
+                assert replies.len() == 10
+                assert replies[0].status == 422
+                assert replies[1].status == 303 && replies[1].location == "/editor/posts/1/edit"
+                assert replies[1].cache == "no-store" && replies[1].frame == "DENY"
+                assert replies[2].status == 404 && replies[3].status == 303
+                assert replies[4].status == 200 && replies[4].body.contains("White")
+                assert replies[5].status == 303 && replies[6].status == 404
+                assert replies[7].status == 303 && replies[8].body.contains("Welcome")
+                assert replies[9].body == ".list{}"
+                traces.push(move replies)
+            }
+            assert handle.is_done() && pool.in_flight() == 0
+            assert !post_for_editor(1)?.published
+        }
+    }
+    assert traces[0] == traces[1]
+}
+
+// The held writer deliberately occupies the only SQLite connection. The preloaded
+// stylesheet is the ping path and must complete while the second write is pending.
+priv fn race_write(handle: http.ServerHandle, pool: http.WorkerPool) -> bool
+    needs { sql.Db, std.sys.Clock, std.tasks.Tasks, http.Client } fails { sql.Error } {
+    let held = sql.Db.begin(.Immediate)?
+    defer { let _ = try sql.Db.rollback(held) }
+    let port = handle.port()
+    scope {
+        let blocked = fork {
+            let reply: Option<Reply> = try request(port, "/editor/posts/1/publish", "token=test")
+            reply
+        }
+        let deadline = http.read_deadline(std.sys.Clock.now(), 2_000)
+        while pool.in_flight() == 0 && std.sys.Clock.now() < deadline {
+            if handle.wait_timeout(1_000_000) { break }
+        }
+        let ping: Option<Reply> = try request(port, "/assets/vamp.css")
+        let responsive = pool.in_flight() > 0 && ping is .Some(css) && css.body == ".list{}"
+        let reply = std.tasks.Task.join_ok(move blocked)
+        responsive && reply is .Some(row) && row.status == 503 && row.retry_after == "1"
+    }
+}
+
+test "a held SQLite writer keeps the reactor responsive and releases the worker slot" {
+    provide { Sockets, std.sys.SystemEnv, http.ClientFetch(LOCAL_CLIENT) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let path = temp.join("locked.db")?
+        provide { sql.sqlite.Open(path, .{ busy_ms: JOURNAL_BUSY_MS }) } {
+            let _ = sql.migrate(migrations())?
+            let _ = save_draft(.None, .{ title: "Snow", body: "White" })?
+            let signals = std.sys.Signals.open([.Usr2])?
+            defer { let _ = try signals.close() }
+            let pool = http.WorkerPool.new(.{ workers: 2, offload: .{ max_in_flight: 4 } })?
+            defer pool.release()
+            let (server, handle) = vamp_server.bind(.{})?
+            defer handle.release()
+            let config = worker_config(handle.port(), true)
+            scope {
+                let client = fork {
+                    defer handle.shutdown()
+                    let busy = race_write(handle, pool) ?? false
+                    let unchanged = (try post_for_editor(1)) is .Ok(post) && !post.published
+                    let retry: Option<Reply> = try request(handle.port(), "/editor/posts/1/publish", "token=test")
+                    (busy, unchanged, retry is .Some(row) && row.status == 303)
+                }
+                let served: Option<()> = try serve_journal(move server, signals, config, pool)
+                let (busy, unchanged, retried) = std.tasks.Task.join_ok(move client)
+                assert served is .Some(())
+                assert busy
+                assert unchanged
+                assert retried
+            }
+            assert handle.is_done() && pool.in_flight() == 0
+            assert post_for_editor(1)?.published
+        }
+    }
+}

@@ -44,3 +44,11 @@ The editor form remains usable with browser scripting disabled.
 
 Run `blood test web/frame_tests.blood journal/test/posts_tests.blood` to verify
 full and targeted responses and escaped validation failures.
+
+## Worker dispatch
+
+The journal server starts one HTTP worker and allows up to four requests in flight. The preloaded stylesheet stays on the reactor. All controller routes go to the worker, with a retryable 503 if the lane is unavailable. The [worker adapter](config/worker.blood) calls the same actions as the inline tests.
+
+One scoped task owns SQLite. [Typed queries](config/store.blood) use a two-slot queue and an individual reply channel per call. SQLite reads and writes run serially. Rendering happens after a query returns. The database busy timeout is 500 ms. A full queue or a busy database returns 503 with `Retry-After`. The worker stops waiting for a reply after three seconds. A timeout or disconnect cannot undo a committed write. Check the stored result before retrying a change.
+
+From `framework/`, run `blood test --engine native journal/test/http_worker_tests.blood` to compare inline and two-worker responses and test contention with a held SQLite writer. Run `blood test --engine native test/journal_smoke_tests.blood` for a restart with the default server.
