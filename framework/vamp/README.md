@@ -108,3 +108,7 @@ from the journal so generated applications work without an asset build.
 ## Reverse a generation
 
 Use `vamp destroy scaffold Post --dry-run --json` in an app before applying the same command without `--dry-run`. The CLI reconstructs the original generator output from its receipt, checks ownership and refuses changed files or shared registrations. It checks the remaining app in a temporary workspace before making any deletion. Only the newest migration can be removed and only while pending in the default development database. A preview leaves that database check for apply time. No rollback or SQL deletion occurs.
+
+## Inspect a derive
+
+Run `vamp expand PostInput --json` inside an app to see the declaration and derived members. Add `--full` to include the implementation source. `vamp_web.FormFields` reads the required string, integer and Boolean fields on the input type. It leaves authorization, storage defaults and validation to the named application functions.

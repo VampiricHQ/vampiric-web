@@ -50,6 +50,7 @@ priv struct Data {
     @std.Json(omit_empty) incomplete: Option<bool> = .None
     @std.Json(omit_empty) truncated: Option<u64> = .None
     @std.Json(omit_empty) stats: Option<AppStats> = .None
+    @std.Json(omit_empty) expansion: Option<Expansion> = .None
 }
 
 @derive(std.Json, Eq)
@@ -121,6 +122,12 @@ priv fn render(reply: Reply) -> str {
             let label = if count == 1 { "failure" } else { "failures" }
             text.push("$count additional $label omitted. Use --limit N or --verbose.\n")
         } else { text.push("$count additional routes omitted.\n") }
+    }
+    if body.data.expansion is .Some(info) {
+        let line = if info.line is .Some(n) { ":$n" } else { "" }
+        text.push("${info.symbol}  ${info.path}$line\n")
+        for member in info.members { text.push("$member\n") }
+        for source in info.sources { text.push("$source\n") }
     }
     for change in body.data.changes {
         text.push("${change.operation}  ${change.path}  ${change.reason}\n")

@@ -1,0 +1,107 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct ExpandRequest {
+    @cli.Command(positional: true)
+    symbol: str
+    full: bool = false
+}
+
+@derive(std.Json, Eq)
+priv struct Expansion {
+    symbol: str
+    path: str
+    @std.Json(omit_empty) line: Option<u64> = .None
+    members: Vec<str>
+    @std.Json(omit_empty) sources: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct ExpandedMember { name: str, source: str, error: Option<str> }
+
+@derive(std.Json)
+priv struct CompilerExpansion { target: str, count: u64, items: Vec<ExpandedMember> }
+
+@derive(std.Json)
+priv struct CompilerLocation { name: str, file: str, kind: str }
+
+priv fn expand_command() -> Command {
+    Command { handler: .Expand, info: CommandInfo {
+        path: "expand", usage: "vamp expand SYMBOL [--full]", requires_app: true,
+        description: "Inspect derived members and their declaration.",
+        arguments: ["SYMBOL", "[--full]"], examples: ["vamp expand Post --json", "vamp expand PostInput --full"],
+    } }
+}
+
+priv fn expand_action(move request: ExpandRequest) -> Action {
+    if request.symbol.is_empty() || request.symbol.starts_with("-") || request.symbol.contains(" ") {
+        return .Print(usage_error("expand", code: "VAMP_INVALID_ARGUMENT", message: "Pass one declared symbol.", next: "vamp help expand"))
+    }
+    .Expand(request)
+}
+
+priv fn declaration_line(source: str, symbol: str, kind: str) -> Option<u64> {
+    let short = (symbol.rsplit_once(".") ?? return .None).after
+    let lines = source.lines()
+    for i in 0..lines.len() {
+        let text = lines[i].trim()
+        let bare = text.strip_prefix("priv ") ?? text
+        let words = bare.strip_prefix("pub ") ?? bare
+        let prefix = "$kind $short"
+        if words == prefix || words.starts_with("$prefix ") || words.starts_with("$prefix<") || words.starts_with("$prefix{") {
+            return .Some(i + 1)
+        }
+    }
+    .None
+}
+
+priv fn read_expansion(app: Project, output: str, index: str, full: bool) -> Expansion
+    needs { std.sys.Fs } fails { Diagnostic } {
+    let unsupported = Diagnostic { code: "VAMP_EXPANSION", message: "Unsupported expansion report from Blood 0.0.24." }
+    let report = std.json.decode<CompilerExpansion>(output) ?? fail unsupported
+    if report.count != report.items.len() || report.target.is_empty() { fail unsupported }
+    let entries = std.json.decode<Vec<CompilerLocation>>(index) ?? fail unsupported
+    for entry in entries {
+        if entry.name != report.target { continue }
+        let relative = entry.file.strip_prefix("${app.member}/") ?? entry.file
+        if !safe_relative(relative) || relative.starts_with(".blood/") { fail unsupported }
+        let absolute = std.path.join(app.root, relative)
+        if (std.sys.Fs.resolve(absolute) ?? "") != absolute { fail unsupported }
+        let data = std.sys.Fs.read_regular_bounded_nofollow(absolute, 4_194_304) ?? fail unsupported
+        let text = data.to_str() ?? fail unsupported
+        let result = Expansion {
+            symbol: report.target.clone(), path: relative.clone(), members: [],
+            line: declaration_line(text, report.target, entry.kind),
+        }
+        report.items.sort_by { a, b => a.name.cmp(b.name) }
+        for item in report.items {
+            if item.error is .Some(_) || item.name.is_empty() || item.source.is_empty() { fail unsupported }
+            result.members.push(item.name.clone())
+            if full { result.sources.push(item.source.clone()) }
+        }
+        return result
+    }
+    fail Diagnostic { code: "VAMP_DECLARATION", message: "Expected a type declared in this app." }
+}
+
+priv fn execute_expand(request: ExpandRequest) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+    try {
+        let app = locate_project(std.sys.Fs.resolve(".")?)?
+        let output = run_blood(app, ["show", request.symbol.clone(), "--expanded"])?
+        if output.status != 0 {
+            let failure_data = std.json.decode<std.json.Value>(output.stdout) ?? std.json.Value.Null
+            if (failure_data.get("error") ?? .Null) == .Str("not_found") {
+                return failure("expand", Diagnostic { code: "VAMP_UNKNOWN_SYMBOL", message: "Unknown app symbol.", hint: .Some("Check its spelling and namespace.") })
+            }
+            return failure("expand", Diagnostic { code: "VAMP_EXPANSION", message: "Blood could not expand this type.", hint: .Some("Run vamp check --json.") })
+        }
+        // Blood 0.0.24 omits the declaration path from show --expanded.
+        let index = run_blood(app, ["map", app.member.clone(), "--all", "--kind", "type"])?
+        if index.status != 0 { return failure("expand", Diagnostic { code: "VAMP_DECLARATION", message: "Blood could not locate app types." }) }
+        let expanded = read_expansion(app, output.stdout, index.stdout, request.full)?
+        success("expand", Data { expansion: .Some(expanded) })
+    } catch {
+        std.sys.IoError { .. } => failure("expand", Diagnostic { code: "VAMP_IO", message: "Cannot open the current directory." }),
+        diagnostic => failure("expand", diagnostic),
+    }
+}
