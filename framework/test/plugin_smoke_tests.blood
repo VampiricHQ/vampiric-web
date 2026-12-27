@@ -1,0 +1,41 @@
+namespace vamp_test
+
+@timeout(ms: 2_400_000)
+test "a local plugin exposes its typed command and reverses one reviewed report" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "plugin-cli", 600_000_000_000)?
+        let root = temp.join("ledger")?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "ledger", "--local", web.clone()])?
+        let install = scaffold_ok(bin, root, ["generate", "plugin", "Reports", "--dry-run", "--json"])?
+        assert install == scaffold_ok(bin, root, ["generate", "plugin", "Reports", "--json"])?
+        let source = "$root/app/plugins/reports.blood"
+        let handler = std.sys.Fs.read_text(source)?
+        assert scaffold_ok(bin, root, ["plugin", "--json"])?.contains("generate reports/report")
+        assert scaffold_ok(bin, root, ["plugin", "reports", "--help"])?.contains("summary")
+        assert scaffold_ok(bin, root, ["docs", "reports/report", "--json"])?.contains("typed-report-v1")
+        let preview: Vec<str> = ["generate", "reports/report", "Sales", "--dry-run", "--json"]
+        // Even a refusal to compile the handler cannot execute it on preview.
+        std.sys.write_text(source, "namespace ledger\npriv fn invalid(")?
+        let plan = scaffold_ok(bin, root, preview)?
+        assert !std.sys.Fs.exists("$root/tmp")? && !std.sys.Fs.exists("$root/app/reports")?
+        std.sys.write_text(source, handler)?
+        assert plan == scaffold_ok(bin, root, ["generate", "reports/report", "Sales", "--json"])?
+        assert scaffold_ok(bin, root, ["generate", "reports/report", "Sales", "--json"])?.contains("unchanged")
+        let result = scaffold_ok(bin, root, ["plugin", "reports", "summary", "--json"])?
+        assert result.contains("Reports ready") && !result.contains(root)
+        for name in ["check", "lint", "test"] { let _ = scaffold_ok(bin, root, [name.clone()])? }
+        let refusal = app_invoke(bin, root, ["destroy", "plugin", "Reports", "--dry-run"])?
+        assert refusal.status != .Code(0)
+        let report = "$root/app/reports/sales.blood"
+        assert std.sys.Fs.exists(report)?
+        let _ = scaffold_ok(bin, root, ["destroy", "reports/report", "Sales"])?
+        assert !std.sys.Fs.exists(report)?
+        let _ = scaffold_ok(bin, root, ["destroy", "plugin", "Reports"])?
+        assert !std.sys.Fs.exists(source)?
+        let _ = scaffold_ok(bin, root, ["test"])?
+    }
+}
