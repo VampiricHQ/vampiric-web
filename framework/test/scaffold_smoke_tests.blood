@@ -1,0 +1,73 @@
+namespace vamp_test
+
+priv fn scaffold_fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("test/fixtures/scaffold/$name.blood.in")?
+}
+
+priv fn scaffold_ok(bin: str, root: str, args: [str]) -> str
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let out = app_invoke(bin, root, args)?
+    std.r#test.assert_eq("${std.text.join(args.to_vec(), " ")}\n${out.stdout}\n${out.stderr}", out.status, .Code(0))
+    out.stdout
+}
+
+priv fn opt_in_policy(root: str) needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let model = "$root/app/models/post.blood"
+    let post = std.sys.Fs.read_text(model)?
+    let open = post.replace("sql\"1 = 0\"", "sql\"published = 1\"")
+    assert open != post
+    open.push(scaffold_fixture("actions")?)
+    std.sys.write_text(model, open)?
+    let routes = "$root/config/routes/posts.blood"
+    let routing = std.sys.Fs.read_text(routes)?
+    let end = "        ],\n"
+    assert routing.count(end) == 1
+    std.sys.write_text(routes, routing.replace(end, "${scaffold_fixture("endpoints")?}$end"))?
+    let controller = "$root/app/controllers/posts.blood"
+    let actions = std.sys.Fs.read_text(controller)?
+    let marker = "    if action == \"posts_new\""
+    assert actions.count(marker) == 1
+    std.sys.write_text(controller, actions.replace(marker, "${scaffold_fixture("transition")?}$marker"))?
+    let test_path = "$root/test/posts_tests.blood"
+    std.sys.write_text(test_path, scaffold_fixture("published")?)?
+    let pages = "$root/app/models/page.blood"
+    let source = std.sys.Fs.read_text(pages)?
+    std.sys.write_text(pages, source.replace("sql\"1 = 0\"", "sql\"active = 1\""))?
+    std.sys.write_text("$root/test/pages_tests.blood", scaffold_fixture("pages")?)?
+}
+
+@timeout(ms: 1_500_000)
+test "a new scaffold stays closed until the app defines two different reader policies" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        build_example("vamp.main", bin, "scaffold-smoke")?
+        let root = temp.join("tiny_journal")?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "tiny_journal", "--local", web.clone()])?
+        let commands: Vec<str> = ["generate", "scaffold", "Post", "title:str", "body:str", "published:bool=false", "--json"]
+        let preview = commands.clone()
+        preview.push("--dry-run")
+        let planned = scaffold_ok(bin, root, preview)?
+        assert planned.contains("app/models/post.blood") && planned.contains("visible_posts")
+        assert planned.contains("vamp test test/posts_tests.blood")
+        assert !std.sys.Fs.exists("$root/app/models/post.blood")?
+        assert planned == scaffold_ok(bin, root, commands)?
+        let _ = scaffold_ok(bin, root, ["generate", "scaffold", "Page", "heading:str", "rank:i64", "active:bool"])?
+        let _ = scaffold_ok(bin, root, ["db", "migrate"])?
+        let closed = "$root/test/closed_tests.blood"
+        std.sys.write_text(closed, scaffold_fixture("closed")?)?
+        let _ = scaffold_ok(bin, root, ["test", "test/posts_tests.blood"])?
+        let _ = scaffold_ok(bin, root, ["test"])?
+        std.sys.Fs.remove(closed)?
+        opt_in_policy(root)?
+        let _ = scaffold_ok(bin, root, ["check"])?
+        let _ = scaffold_ok(bin, root, ["lint"])?
+        let _ = scaffold_ok(bin, root, ["test"])?
+        let model = "$root/app/models/post.blood"
+        let before = std.sys.Fs.read_text(model)?
+        assert app_invoke(bin, root, commands)?.status == .Code(3)
+        assert std.sys.Fs.read_text(model)? == before
+    }
+}

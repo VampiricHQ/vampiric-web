@@ -1,0 +1,12 @@
+    if action == "posts_publish" || action == "posts_withdraw" {
+        let id = vamp_web.positive_id(req.param(0) ?? "") ?? return http.Response.status(404)
+        let text = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? return http.Response.status(400)
+        let pairs = http.parse_query_pairs(text) ?? return http.Response.status(400)
+        let _ = vamp_web.checked_fields(pairs, ["token"]) ?? return http.Response.status(400)
+        if action == "posts_publish" {
+            let _ = publish_post(id) ?? return http.Response.status(404)
+        } else {
+            let _ = withdraw_post(id) ?? return http.Response.status(404)
+        }
+        return http.Response.status(303).with_header("Location", "/editor/posts/$id/edit")
+    }

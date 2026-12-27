@@ -1,0 +1,17 @@
+namespace tiny_journal
+
+test "the Page scope is independent of Post publication" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        let _ = sql.migrate(migrations())?
+        let _ = save_page(.None, PageInput { heading: "Welcome", rank: 2, active: true })?
+        let _ = save_page(.None, PageInput { heading: "Members only", rank: 1, active: false })?
+        let list = http.call(.Get, "/pages")
+        assert list.status == 200
+        match move list.body {
+            .Text(html) => { assert html.contains("Welcome") && !html.contains("Members only") },
+            _ => std.r#test.fail_msg("Expected the page index"),
+        }
+        assert http.call(.Get, "/pages/1").status == 200
+        assert http.call(.Get, "/pages/2").status == 404
+    }
+}
