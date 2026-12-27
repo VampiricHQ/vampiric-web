@@ -1,0 +1,153 @@
+namespace vamp_host_extension
+
+priv extern service WasmApi {
+    fn context(value: u64) -> u64 = "jsc_value_get_context"
+    fn exception(ctx: u64) -> u64 = "jsc_context_get_exception"
+    fn clear(ctx: u64) = "jsc_context_clear_exception"
+    fn property(value: u64, name: std.ffi.CStr) -> u64 = "jsc_value_object_get_property"
+    fn element(value: u64, index: u32) -> u64 = "jsc_value_object_get_property_at_index"
+    fn is_object(value: u64) -> i32 = "jsc_value_is_object"
+    fn is_function(value: u64) -> i32 = "jsc_value_is_function"
+    fn call(value: u64, count: u32, @ptr args: [u64]) -> u64 = "jsc_value_function_callv"
+    fn number(ctx: u64, n: f64) -> u64 = "jsc_value_new_number"
+    fn is_number(value: u64) -> i32 = "jsc_value_is_number"
+    fn to_double(value: u64) -> f64 = "jsc_value_to_double"
+    fn is_buffer(value: u64) -> i32 = "jsc_value_is_array_buffer"
+    fn buffer_size(value: u64) -> u64 = "jsc_value_array_buffer_get_size"
+    fn view(buffer: u64, kind: i32, at: u64, length: i64) -> u64 = "jsc_value_new_typed_array_with_buffer"
+    fn data(value: u64, size: u64) -> u64 = "jsc_value_typed_array_get_data"
+    fn size(value: u64) -> u64 = "jsc_value_typed_array_get_size"
+    fn copy(dst: u64, @ptr src: [u8], n: u64) -> u64 = "memcpy"
+    fn unref(value: u64) = "g_object_unref"
+}
+
+priv fn wasm_unref(value: u64) needs { WasmApi } {
+    if value != 0 { WasmApi.unref(value) }
+}
+
+// Reject a thrown exception even when JavaScriptCore returns an undefined value.
+priv fn wasm_ok(ctx: u64) -> bool needs { WasmApi } {
+    if WasmApi.exception(ctx) == 0 { return true }
+    WasmApi.clear(ctx)
+    false
+}
+
+priv fn wasm_object(value: u64, name: std.ffi.CStr) -> u64 needs { WasmApi } {
+    if value == 0 || WasmApi.is_object(value) == 0 { return 0 }
+    let ctx = WasmApi.context(value)
+    if WasmApi.exception(ctx) != 0 { return 0 }
+    let child = WasmApi.property(value, name)
+    if !wasm_ok(ctx) || child == 0 || WasmApi.is_object(child) == 0 {
+        wasm_unref(child)
+        return 0
+    }
+    child
+}
+
+priv fn wasm_call(exports: u64, name: std.ffi.CStr, args: [u64]) -> u64 needs { WasmApi } {
+    let op = wasm_object(exports, name)
+    if op == 0 { return 0 }
+    defer WasmApi.unref(op)
+    if WasmApi.is_function(op) == 0 { return 0 }
+    let result = WasmApi.call(op, args.len().to_u32(), args)
+    if !wasm_ok(WasmApi.context(exports)) {
+        wasm_unref(result)
+        return 0
+    }
+    result
+}
+
+priv fn wasm_pair(exports: u64, name: std.ffi.CStr, x: u32, y: u32) -> u64 needs { WasmApi } {
+    let ctx = WasmApi.context(exports)
+    let a = WasmApi.number(ctx, x.to_f64())
+    let b = WasmApi.number(ctx, y.to_f64())
+    defer wasm_unref(a)
+    defer wasm_unref(b)
+    if a == 0 || b == 0 { return 0 }
+    wasm_call(exports, name, [a, b])
+}
+
+// Takes ownership of the result. Reject unspecified, non-integral or negative values.
+priv fn wasm_scalar(value: u64) -> Option<u32> needs { WasmApi } {
+    if value == 0 { return .None }
+    defer WasmApi.unref(value)
+    if WasmApi.is_number(value) == 0 { return .None }
+    let n = WasmApi.to_double(value)
+    if !(n >= 0.0 && n <= 2147483647.0) { return .None }
+    let result = n.to_u32()
+    if result.to_f64() != n { return .None }
+    .Some(result)
+}
+
+// A fresh byte view is required after any export that might grow Wasm memory.
+priv fn wasm_view(exports: u64, offset: u32, bytes: u64) -> u64 needs { WasmApi } {
+    let memory = wasm_object(exports, c"memory")
+    if memory == 0 { return 0 }
+    defer WasmApi.unref(memory)
+    let buffer = wasm_object(memory, c"buffer")
+    if buffer == 0 { return 0 }
+    defer WasmApi.unref(buffer)
+    if WasmApi.is_buffer(buffer) == 0 || offset.to_u64() + bytes > WasmApi.buffer_size(buffer) { return 0 }
+    // JSC_TYPED_ARRAY_UINT8
+    let view = WasmApi.view(buffer, 5, offset.to_u64(), bytes.to_i64())
+    if !wasm_ok(WasmApi.context(exports)) || view == 0 || WasmApi.size(view) != bytes {
+        wasm_unref(view)
+        return 0
+    }
+    view
+}
+
+priv fn wasm_clear_trap(exports: u64) -> bool needs { WasmApi } {
+    let offset = wasm_scalar(wasm_call(exports, c"__blood_last_trap_ptr", [])) ?? return false
+    if offset == 0 { return false }
+    let view = wasm_view(exports, offset, 4)
+    if view == 0 { return false }
+    defer WasmApi.unref(view)
+    for i in 0..4u32 {
+        if wasm_scalar(WasmApi.element(view, i)) != .Some(0) { return false }
+    }
+    true
+}
+
+priv fn start_instance(instance: u64) -> bool needs { WasmApi } {
+    let exports = wasm_object(instance, c"exports")
+    if exports == 0 { return false }
+    defer WasmApi.unref(exports)
+    let ctor = wasm_call(exports, c"__wasm_call_ctors", [])
+    if ctor == 0 { return false }
+    WasmApi.unref(ctor)
+    wasm_scalar(wasm_call(exports, c"journal_version", [])) == .Some(1) && wasm_clear_trap(exports)
+}
+
+priv fn wasm_write(exports: u64, offset: u32, title: str) -> bool needs { WasmApi } {
+    let view = wasm_view(exports, offset, title.len())
+    if view == 0 { return false }
+    defer WasmApi.unref(view)
+    // No further JavaScriptCore calls before the bounded copy finishes.
+    let target = WasmApi.data(view, 0)
+    target != 0 && WasmApi.copy(target, title, title.len()) == target
+}
+
+priv fn check_input(instance: u64, title: str) -> Option<u32> needs { WasmApi } {
+    let exports = wasm_object(instance, c"exports")
+    if exports == 0 { return .None }
+    defer WasmApi.unref(exports)
+    if title.len() > 1024 { return .Some(4) }
+    let n = title.len().to_u32()
+    let offset = 0u32
+    if n > 0 {
+        offset = wasm_scalar(wasm_pair(exports, c"blood_alloc", n, 16)) ?? return .None
+        if offset == 0 { return .None }
+    }
+    let result: Option<u32> = .None
+    if n == 0 || wasm_write(exports, offset, title) {
+        result = wasm_scalar(wasm_pair(exports, c"journal_title_utf8_v1", offset, n))
+        if !wasm_clear_trap(exports) { result = .None }
+    }
+    if n > 0 {
+        let released = wasm_pair(exports, c"blood_free", offset, n)
+        if released == 0 { return .None }
+        WasmApi.unref(released)
+    }
+    match result { .Some(0) | .Some(1) | .Some(3) | .Some(4) => result, _ => .None }
+}

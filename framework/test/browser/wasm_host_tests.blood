@@ -19,10 +19,22 @@ priv const HOST_FORM: str = """
     </html>
     """
 
-// Only these three route IDs matter to the proof. Never record form values.
+// Only the page, module and submission route IDs matter. Never record form values.
 priv const VISIT: u32 = 1
 priv const MODULE: u32 = 2
 priv const SUBMIT: u32 = 4
+priv const WEBKIT_VISIT: u32 = 5
+priv const WEBKIT_FALLBACK: u32 = 6
+priv const WEBKIT_MISSING: u32 = 7
+
+priv fn webkit_form() -> str {
+    let controls = """
+        <button type="button" id="connect">Connect</button>
+        <button type="button" id="disconnect">Disconnect</button>
+        """
+    HOST_FORM.replace("<script type=\"module\" src=\"/journal.wasm\"></script>", "")
+        .replace("</form>", "</form>$controls")
+}
 
 priv layer WasmFixture(module: Vec<u8>, css: str, requests: std.sync.Channel<u32>): http.Exchange {
     fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
@@ -30,11 +42,22 @@ priv layer WasmFixture(module: Vec<u8>, css: str, requests: std.sync.Channel<u32
         router.add_with_plan(.Get, "/journal.wasm", MODULE, .Discard)?
         router.add_with_plan(.Get, "/assets/vamp.css", 3, .Discard)?
         router.add_with_plan(.Get, "/check", SUBMIT, .Discard)?
+        router.add_with_plan(.Get, "/vamp-host", WEBKIT_VISIT, .Discard)?
+        router.add_with_plan(.Get, "/vamp-unavailable", WEBKIT_FALLBACK, .Discard)?
+        router.add_with_plan(.Get, "/blocked.wasm", WEBKIT_MISSING, .Discard)?
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        if meta.route_id == VISIT || meta.route_id == MODULE || meta.route_id == SUBMIT {
+        if meta.route_id == VISIT || meta.route_id == MODULE || meta.route_id == SUBMIT ||
+           meta.route_id == WEBKIT_VISIT || meta.route_id == WEBKIT_FALLBACK || meta.route_id == WEBKIT_MISSING {
             if requests.try_send(meta.route_id) is .Err(_) { return .Reply(http.Response.status(503)) }
+        }
+        if meta.route_id == WEBKIT_VISIT || meta.route_id == WEBKIT_FALLBACK {
+            return .Reply(http.Response.text(200, webkit_form()).with_header("Content-Type", "text/html; charset=utf-8"))
+        }
+        if meta.route_id == WEBKIT_MISSING {
+            return .Reply(http.Response.bytes(404, []).with_header("Content-Type", "application/wasm")
+                .with_header("Cache-Control", "no-store"))
         }
         if meta.route_id == VISIT {
             return .Reply(http.Response.text(200, HOST_FORM.clone()).with_header("Content-Type", "text/html; charset=utf-8"))
