@@ -1,0 +1,82 @@
+namespace vamp_report
+
+priv fn head() -> str {
+    r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Watch an agent fix a draft leak</title>
+<style>
+:root{color-scheme:light dark;--ink:var(--foreground,light-dark(#25202d,#ece8ed));--sub:var(--muted-foreground,light-dark(#635e68,#beb6c6));--line:var(--border,light-dark(#d9d6dd,#433e48));--paper:var(--card,light-dark(#f7f6f8,#24232a));--yes:var(--success,light-dark(#086849,#6ad9ad));--no:var(--destructive,light-dark(#af2144,#ff91a7));--brand:var(--chart-2,light-dark(#6342a4,#c6a9ff));--r:var(--radius,12px)}
+*{box-sizing:border-box}body{margin:0;color:var(--ink);font:15px/1.55 var(--font-sans,system-ui,sans-serif)}main{max-width:800px;margin:0 auto;padding:14px 14px 30px;overflow-wrap:anywhere}h1,h2,h3,p,dl,blockquote,pre{margin:0}h1{font-size:clamp(25px,4vw,38px);line-height:1.12;letter-spacing:-.045em;text-wrap:balance;margin:14px 0 18px}h2{font-size:20px;line-height:1.3;letter-spacing:-.025em;margin-bottom:8px}h3{font-size:16px}a{color:inherit;text-decoration-thickness:1px;text-underline-offset:4px}nav,.row{display:flex;align-items:center;flex-wrap:wrap;gap:10px 18px}nav{font-size:13px;color:var(--sub)}nav b{margin-right:auto;font-size:12px;letter-spacing:.09em;text-transform:uppercase;color:var(--brand)}.row{justify-content:space-between;border-block-start:1px solid var(--line);padding:10px 0}.row span{color:var(--sub);font-size:14px}.row strong{font-size:14px}section{padding:19px 0;border-top:1px solid var(--line)}.ok{color:var(--yes)}.bad{color:var(--no)}.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:10px}article,pre{background:var(--paper);border-radius:var(--r);padding:16px;min-width:0}article p{margin-top:5px}pre,code,kbd{font:13px/1.65 var(--font-mono,ui-monospace,monospace);overflow-wrap:anywhere;white-space:pre-wrap}pre,blockquote{user-select:all}pre{margin:9px 0}blockquote{padding-left:14px;border-left:3px solid var(--brand)}small,.meta{color:var(--sub);font-size:13px}.meta{margin-top:10px}details{margin-top:10px}summary{font-weight:620;cursor:pointer}summary:focus-visible,a:focus-visible{outline:3px solid var(--brand);outline-offset:4px}details p{margin:8px 0}dl{display:grid;grid-template-columns:1fr auto;gap:4px}dd{margin:0;font-variant-numeric:tabular-nums}dt{color:var(--sub)}.plot{display:grid;grid-template-columns:94px 1fr auto;align-items:center;gap:6px 12px;margin:12px 0;font-size:13px;font-variant-numeric:tabular-nums}.track{height:10px;background:var(--line);border-radius:3px}.bar{display:block;width:59.33%;height:10px;background:var(--brand);border-radius:3px}
+@media(max-width:550px){.pair{grid-template-columns:1fr}.row{gap:4px 10px}.row span{flex-basis:100%}nav b{width:100%}.plot{grid-template-columns:84px 1fr auto;gap:6px}pre,code{font-size:12px}}
+</style>
+</head>
+<body>
+<main>
+<nav aria-label="Walkthrough"><b>Vampiric Web · Exercise</b><a href="#brief">Copy brief</a><a href="#method">Evidence</a><a href="#replay">Replay</a></nav>
+<h1>Watch an agent fix a draft leak</h1>
+"##
+}
+
+priv fn walkthrough() -> str {
+    r##"<div class="row"><code>GET /posts</code><span>List omits the draft</span><strong class="ok">200 · correct</strong></div>
+<div class="row"><code>GET /posts/1</code><span>Direct link reveals the draft</span><strong class="bad">200 · expected 404</strong></div>
+<section>
+<h2>1. Locate the rule</h2>
+<p>Both reader routes must use one publication predicate. The detail action accidentally uses the editor lookup. Trace it from the URL.</p>
+<pre>vamp context --route 'GET /posts/1' --json</pre>
+<small>Read app/models/post.blood and app/controllers/posts.blood.</small>
+</section>
+<section>
+<h2>2. Catch the leak, then fix the lookup</h2>
+<p>Save a draft with ID 1 and a published neighbor with ID 2. The first assertion should fail before the repair.</p>
+<div class="pair">
+<article><h3>Regression test</h3><small>test/posts_tests.blood</small>
+<pre>assert http.call(.Get, "/posts/1").status == 404
+assert http.call(.Get, "/posts/2").status == 200</pre></article>
+<article><h3>Controller edit</h3><small>app/controllers/posts.blood</small>
+<pre><span class="bad">− let rows = [post_for_editor(id)?]</span>
+<span class="ok">+ let rows = visible_posts(.Some(id))?</span></pre></article>
+</div>
+<p class="meta">Edit only the controller and request test. Keep the existing model rule. Reader code must never fetch the unrestricted editor row.</p>
+</section>
+<section>
+<h2>3. Verify both readers</h2>
+<pre>vamp test test/posts_tests.blood
+vamp test</pre>
+<p>The repaired list must contain the published link and omit the draft’s text and link. Direct reads of a draft and a missing post must both return 404. The published post must still open.</p>
+<details><summary>Next change · Publish at noon UTC</summary>
+<p>A fresh maintainer extended the shared rule. Check 11:59:59, 12:00:00 and 12:00:01 with a supplied clock. At noon the scheduled post becomes readable. Withdrawal hides it immediately. Changing the comparison from ≤ to &lt; must break both boundary tests.</p>
+<p>One handoff passed eight app tests in 7 minutes 44 seconds. Token usage was unavailable. The separate reference case exercises the HTML refresh link.</p>
+<pre>blood test --engine native test/schedule_tests.blood</pre>
+</details>
+</section>
+"##
+}
+
+priv fn method() -> str {
+    r##"<details open><summary>How much context came back?</summary>
+<p>One measured run of the generated garden app. The guide stayed at 26 lines and 1,588 bytes, including before the first scaffold.</p>
+<div class="plot" aria-label="Post context response size on a 2048-byte scale">
+<span>1 resource</span><div class="track"><i class="bar"></i></div><b>1,215 B</b>
+<span>100 resources</span><div class="track"><i class="bar"></i></div><b>1,215 B</b>
+</div>
+<p class="meta">Scale ends at 2,048 bytes. CLI output was byte-identical as the app grew from 29 to 821 files. No model usage was inferred.</p>
+</details>"##
+}
+
+priv fn reproduction() -> str {
+    r##"<section id="replay">
+<h2>Replay locally</h2>
+<p>From the repository root with Blood 0.0.24, extract the pinned starter into a new directory. Add the current evaluator separately. It builds a disposable app, checks the failing case and verifies the repaired version.</p>
+<pre>mkdir replay &amp;&amp;
+git archive @starter@ framework | tar -x -C replay &amp;&amp;
+git archive HEAD framework/test/agent_cases_tests.blood framework/test/cases/agents | tar -x -C replay &amp;&amp;
+cd replay/framework &amp;&amp;
+blood test --engine native test/agent_cases_tests.blood</pre>
+<p>Remove the disposable replay directory after the run. The scheduling example uses the current framework checkout.</p>
+<p class="meta">The commands above are proposed steps. Use the pinned starter and keep independent assertions outside the agent’s working copy. Open the <a href="../fixtures/draft.json">reviewed fixture</a>, <a href="../../agents/README.md">method</a> and <a href="../../agents/observations/guide-scale.json">scale data</a> in this checkout.</p>
+</section>"##.replace("@starter@", STARTER)
+}
