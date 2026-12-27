@@ -4,6 +4,8 @@
 
 ## Web frameworks
 
+An exploratory loopback baseline for simple JSON and HTML requests (no database) compares Vampiric, Phoenix, Express and Rails under keep-alive load with `oha`. The [HTTP benchmark package](benchmarks/http/README.md) holds the four apps, the Blood harness, raw `oha` output and the static visual report. Treat it as a stack baseline on a shared host, not the Night Journal comparison below.
+
 Use Night Journal as the shared application. Build the app, benchmark harness and scoring tools in Blood. Compare external results for Rails and other frameworks only when their published methodology matches the response contract, fixtures, database, warmup, concurrency and hardware. Record versions, compiler flags and dependencies. Test correctness before timing anything.
 
 - Check that a draft stays off the list and returns the same response as a missing ID. Publish it and withdraw it again. Verify response bodies as well as status codes.
