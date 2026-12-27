@@ -3,6 +3,7 @@ namespace vamp_web
 pub const MAX_ASSET_BYTES: u64 = 4_194_304
 pub const MAX_BUNDLE_BYTES: u64 = 16_777_216
 pub const MAX_MANIFEST_BYTES: u64 = 524_288
+pub const CLIENT_ASSET: str = "vamp.wasm"
 
 @derive(Copy, Eq)
 pub enum AssetError { Declaration, Manifest, Limit }
@@ -18,6 +19,7 @@ pub struct AssetManifest {
 }
 
 pub fn asset_type(name: str) -> Option<str> {
+    if name.ends_with(".wasm") { return .Some("application/wasm") }
     if name.ends_with(".css") { return .Some("text/css; charset=utf-8") }
     if name.ends_with(".png") { return .Some("image/png") }
     if name.ends_with(".jpeg") || name.ends_with(".jpg") { return .Some("image/jpeg") }
@@ -33,7 +35,7 @@ pub fn asset_type(name: str) -> Option<str> {
 
 /// Accept only ordinary, relative names. There is no request-path fallback.
 pub fn asset_source(name: str) -> str fails { AssetError } {
-    if name.len() > 240 || asset_type(name) is .None { fail .Declaration }
+    if name.len() > 240 || name.ends_with(".wasm") || asset_type(name) is .None { fail .Declaration }
     for part in name.split("/") {
         if part.is_empty() || part.starts_with(".") || part.ends_with(".") { fail .Declaration }
         for i in 0..part.len() {
@@ -65,14 +67,20 @@ priv fn suffix(logical: str) -> str {
 }
 
 pub fn fingerprint(logical: str, bytes: [u8]) -> AssetEntry fails { AssetError } {
-    let _ = asset_source(logical)?
+    if logical == CLIENT_ASSET {
+        // The build checks the full ABI. At boot require the v1 header and
+        // compare the digest against the published manifest.
+        let header: Vec<u8> = [0, 97, 115, 109, 1, 0, 0, 0]
+        if bytes.len() < header.len() { fail .Declaration }
+        for i in 0..header.len() { if bytes[i] != header[i] { fail .Declaration } }
+    } else { let _ = asset_source(logical)? }
     if bytes.len() > MAX_ASSET_BYTES { fail .Limit }
     let digest = std.enc.hex_str(std.crypto.sha256(bytes))
     AssetEntry { logical: logical.clone(), file: "vamp-$digest.${suffix(logical)}" }
 }
 
 priv fn validate_entry(item: AssetEntry) fails { AssetError } {
-    let _ = asset_source(item.logical)?
+    if item.logical != CLIENT_ASSET { let _ = asset_source(item.logical)? }
     let ext = suffix(item.logical)
     if item.file.len() != 70 + ext.len() || !item.file.starts_with("vamp-") || !item.file.ends_with(".$ext") {
         fail .Manifest

@@ -17,6 +17,15 @@ From the framework workspace run `blood test --engine native server/server_tests
 The suite exercises invalid routes, early stop, bounded bodies and graceful and
 forced shutdown on real sockets. The journal smoke test covers app-level restart.
 
+## Optional client assets
+
+`load_assets` accepts one compiled client named `vamp.wasm` in the published
+manifest. Only its matching fingerprint URL can return `application/wasm`.
+Development declarations cannot include Wasm files. A missing, linked,
+unreadable or changed client drops out of the in-memory manifest. The server
+continues to serve HTML, CSS and images. Invalid manifests or broken required
+assets still fail startup. The asset handler never requests or runs a module.
+
 ## Database action handoff
 
 Generated applications give each database task its own connection and use

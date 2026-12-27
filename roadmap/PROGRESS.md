@@ -2,7 +2,21 @@
 
 The [verified checklist](../ROADMAP.md#verified-work) tracks complete tasks. The dated entries here record intermediate work too. To pick up one task, run `blood run tools/roadmap/main.blood -- --next` at the repository root, then replace `--next` with the chosen ID. Run the listed evidence checks from their package directories.
 
-## December 27, 2026 · Final framework verification
+## December 27, 2026 · Browser and mobile follow-up
+
+- **H03** · The host test now counts the module requests and ordinary
+  submissions in each pass. Deliberately blocking a different URL failed
+  the test. Chromium still rejected startup. `vamp doctor --browser --json`
+  reports the local compiler probe separately from that browser result.
+- **H05** · All 22 focused Blood asset and release tests passed after adding
+  [optional Wasm delivery](../framework/server/README.md#optional-client-assets).
+  The two new cases initially failed. Missing or modified client files now
+  leave the stylesheet and subsequent image entries usable.
+- **N04** · Both generated views handle Back during refresh. Check, lint and
+  27 native tests passed including the generated reader. The headless tests
+  exercise simulated inputs. Real device walkthroughs remain open.
+
+## December 27, 2026 · Framework verification before the follow-up
 
 On Linux with Blood 0.0.24, `blood test --list` in `framework/` reported
 **633 tests**. Across six native selections, **632 passed, one skipped
