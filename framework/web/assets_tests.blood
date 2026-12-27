@@ -1,0 +1,39 @@
+namespace vamp_web
+
+test "only declared local presentation types can produce an asset URL" {
+    for path in ["icons/light.png", "display.woff2", "theme.css", "image.webp", "email.jpg", "reader.otf"] {
+        let entry = fingerprint(path, "test")?
+        let manifest = AssetManifest { entries: [entry.clone()] }
+        assert manifest.url(path) == .Some("/assets/${entry.file}")
+        assert manifest.url("missing") is .None
+        assert read_asset_manifest(std.json.encode(manifest))? == manifest
+    }
+    for path in ["/root.css", "../data.png", "dir/../data.png", "data.png?script", ".token.css", "script.js", "a.svg", "a\\b.css", "sub//foo.png"] {
+        assert (try fingerprint(path, "test")) is .Err(_)
+    }
+}
+
+test "manifest bounds, sort order and ownership rule out a conflicting cleanup" {
+    let first = fingerprint("a.png", "first")?
+    let next = fingerprint("b.png", "next")?
+    let manifest = AssetManifest { entries: [next.clone(), first.clone()] }
+    assert (try read_asset_manifest(std.json.encode(manifest))) is .Err(_)
+    manifest.entries = [first.clone(), next.clone()]
+    manifest.expired = [first.clone()]
+    assert (try read_asset_manifest(std.json.encode(manifest))) is .Err(_)
+    manifest.expired = []
+    manifest.entries[0].file = "../../../private.png"
+    assert (try read_asset_manifest(std.json.encode(manifest))) is .Err(_)
+    assert (try read_asset_manifest("{\"version\":89,\"entries\":[]}")) is .Err(_)
+}
+
+test "two declarations sharing one digest cannot expire an active URL" {
+    let left = fingerprint("left.png", "x")?
+    let right = fingerprint("right.png", "x")?
+    let prior = AssetManifest { entries: [left.clone(), right.clone()] }
+    let changed = prior.advance([right.clone()])?
+    assert changed.expired.is_empty()
+    assert changed.url("right.png") == prior.url("left.png")
+    let empty = changed.advance([])?
+    assert empty.expired == [right]
+}

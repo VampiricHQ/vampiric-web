@@ -1,0 +1,136 @@
+namespace vamp_web
+
+pub const MAX_ASSET_BYTES: u64 = 4_194_304
+pub const MAX_BUNDLE_BYTES: u64 = 16_777_216
+pub const MAX_MANIFEST_BYTES: u64 = 524_288
+
+@derive(Copy, Eq)
+pub enum AssetError { Declaration, Manifest, Limit }
+
+@derive(std.Json, Eq)
+pub struct AssetEntry { pub logical: str, pub file: str }
+
+@derive(std.Json, Eq)
+pub struct AssetManifest {
+    pub version: u8 = 1
+    pub entries: Vec<AssetEntry> = []
+    pub expired: Vec<AssetEntry> = []
+}
+
+pub fn asset_type(name: str) -> Option<str> {
+    if name.ends_with(".css") { return .Some("text/css; charset=utf-8") }
+    if name.ends_with(".png") { return .Some("image/png") }
+    if name.ends_with(".jpeg") || name.ends_with(".jpg") { return .Some("image/jpeg") }
+    if name.ends_with(".gif") { return .Some("image/gif") }
+    if name.ends_with(".webp") { return .Some("image/webp") }
+    if name.ends_with(".avif") { return .Some("image/avif") }
+    if name.ends_with(".woff2") { return .Some("font/woff2") }
+    if name.ends_with(".woff") { return .Some("font/woff") }
+    if name.ends_with(".otf") { return .Some("font/otf") }
+    if name.ends_with(".ttf") { return .Some("font/ttf") }
+    .None
+}
+
+/// Accept only ordinary, relative names. There is no request-path fallback.
+pub fn asset_source(name: str) -> str fails { AssetError } {
+    if name.len() > 240 || asset_type(name) is .None { fail .Declaration }
+    for part in name.split("/") {
+        if part.is_empty() || part.starts_with(".") || part.ends_with(".") { fail .Declaration }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != '.' { fail .Declaration }
+        }
+    }
+    // The CSS under app/assets/vamp.css is a Tailwind recipe. Ship the compiled bytes.
+    if name == "vamp.css" { "public/assets/vamp.css" } else { "app/assets/$name" }
+}
+
+pub fn asset_names(text: str) -> Vec<str> fails { AssetError } {
+    let list = std.json.decode<Vec<str>>(text) ?? fail AssetError.Declaration
+    if list.len() > 256 || !list.contains("vamp.css") { fail .Declaration }
+    let seen: Vec<str> = []
+    for name in list {
+        let _ = asset_source(name)?
+        let key = name.ascii_lower_str()
+        if seen.contains(key) { fail .Declaration }
+        seen.push(key)
+    }
+    list.sort_by { a, b => a.cmp(b) }
+    list
+}
+
+priv fn suffix(logical: str) -> str {
+    let parts = logical.split(".")
+    parts[parts.len() - 1].clone()
+}
+
+pub fn fingerprint(logical: str, bytes: [u8]) -> AssetEntry fails { AssetError } {
+    let _ = asset_source(logical)?
+    if bytes.len() > MAX_ASSET_BYTES { fail .Limit }
+    let digest = std.enc.hex_str(std.crypto.sha256(bytes))
+    AssetEntry { logical: logical.clone(), file: "vamp-$digest.${suffix(logical)}" }
+}
+
+priv fn validate_entry(item: AssetEntry) fails { AssetError } {
+    let _ = asset_source(item.logical)?
+    let ext = suffix(item.logical)
+    if item.file.len() != 70 + ext.len() || !item.file.starts_with("vamp-") || !item.file.ends_with(".$ext") {
+        fail .Manifest
+    }
+    for i in 5..69u64 {
+        let b = item.file.byte(i)
+        if !std.text.is_ascii_digit(b) && !(b >= 'a' && b <= 'f') { fail .Manifest }
+    }
+}
+
+priv fn validate_assets(manifest: AssetManifest) fails { AssetError } {
+    if manifest.version != 1 || manifest.entries.len() > 256 || manifest.expired.len() > 1024 { fail .Manifest }
+    let previous = ""
+    let owned: Vec<str> = []
+    for item in manifest.entries {
+        validate_entry(item)?
+        if item.logical <= previous { fail .Manifest }
+        previous = item.logical.clone()
+        owned.push(item.file.clone())
+    }
+    for item in manifest.expired {
+        validate_entry(item)?
+        if owned.contains(item.file) { fail .Manifest }
+        owned.push(item.file.clone())
+    }
+}
+
+pub fn read_asset_manifest(text: str) -> AssetManifest fails { AssetError } {
+    if text.len() > MAX_MANIFEST_BYTES { fail .Limit }
+    let manifest = std.json.decode<AssetManifest>(text) ?? fail AssetError.Manifest
+    // Only our canonical output can confer ownership. Do not adopt a pre-existing user file.
+    if text.trim() != std.json.encode(manifest) { fail .Manifest }
+    validate_assets(manifest)?
+    manifest
+}
+
+pub fn AssetManifest.url(manifest: AssetManifest, logical: str) -> Option<str> {
+    for item in manifest.entries {
+        if item.logical == logical { return .Some("/assets/${item.file}") }
+    }
+    .None
+}
+
+pub fn AssetManifest.owns(manifest: AssetManifest, file: str) -> bool {
+    for item in manifest.entries { if item.file == file { return true } }
+    for item in manifest.expired { if item.file == file { return true } }
+    false
+}
+
+pub fn AssetManifest.advance(manifest: AssetManifest, move entries: Vec<AssetEntry>) -> AssetManifest fails { AssetError } {
+    let result = AssetManifest { entries }
+    for item in manifest.expired {
+        if !result.owns(item.file) { result.expired.push(item.clone()) }
+    }
+    for item in manifest.entries {
+        if !result.owns(item.file) { result.expired.push(item.clone()) }
+    }
+    validate_assets(result)?
+    if std.json.encode(result).len() > MAX_MANIFEST_BYTES { fail .Limit }
+    result
+}
