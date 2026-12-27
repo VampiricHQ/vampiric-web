@@ -22,6 +22,16 @@ recorded 23 actions and five focused passes for Page feedback. Token
 counts were unavailable. N04 still needs real mobile packaging and
 device checks on each platform.
 
+## December 27, 2026 · Cancelling mobile reads
+
+N04 mobile template 4 gives the worker a per-load cancellation token.
+Two [socket tests](../framework/vamp/templates/mobile/clients/mobile_http/client_tests.blood.in)
+failed with the old blocking read and passed with the new transport. Turning
+off cancellation for just the headers or just the body failed the matching
+test. The generated reader also passed publication, withdrawal and delayed
+delivery against a local server. Packaging and OS lifecycle checks on iOS
+and Android are still open.
+
 ## December 27, 2026 · Live reader updates
 
 H08 passed a [two-session WebKit test](../framework/test/browser/live_posts_tests.blood)

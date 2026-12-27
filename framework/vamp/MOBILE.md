@@ -33,21 +33,31 @@ Back as Escape and needs the `Screen.requests()` flags immediately after
 reply bit clear. These checks use simulated events and responses. Real gestures,
 device connectivity, packaging and launch still require the walkthroughs below.
 
-Mobile template 2 added Back. Template 3 adds the local HTTP provider. Older
-receipts keep their files. Compare a fresh app before adapting edited controls.
+Mobile template 2 added Back and template 3 added the local HTTP provider.
+Template 4 adds cancellable reads. Older receipts keep their files. Compare
+a fresh app before adapting edited controls.
 
 ## Local public reader
 
-The shared state and views have no network capability. On a host worker
-provide `vamp_mobile_http.ReaderHttp.Loopback(port)` and call
-`vamp_mobile_http.ReaderHttp.get(screen.client, load)` with the active load.
-The provider checks the ticket and reconstructs the public list or detail
+The shared state and views have no network capability. Give each load a new
+`std.tasks.CancelSource.new()`. Pass its token and a snapshot of the active
+client to a worker running
+`vamp_mobile_http.read_with_cancel(port, client, load, source.token())`.
+Provide Net, Poll, Clock and Tasks on the worker. Cancel the source on
+navigation, background or sign-out. Close it after the worker exits.
+An observed cancellation returns `.None`. A connection already in progress
+may still take up to its 1.5 second connection deadline. Check the ticket
+on delivery even if the worker finished just before cancellation.
+
+The original `ReaderHttp.Loopback(port)` provider still supports
+`ReaderHttp.get(client, load)` for reads that run to completion.
+Both paths check the ticket and reconstruct the public list or detail
 path before issuing a single GET to literal `127.0.0.1`. The host supplies
 the port. A simulator's loopback may differ from the development machine's.
 Do not send cookies, editor permission or database paths to this worker.
 
-The provider refuses a stale or substituted load without a request. It
-ignores redirects and returns an empty body for non-200 responses. Network,
+Both refuse a stale or substituted load without a request. They
+ignore redirects and return an empty body for non-200 responses. Network,
 encoding or size failures produce status zero. Deliver the reply on the UI
 thread with `screen.accept(reply.ticket(), reply.status(), reply.body())`.
 Each read has a 2.5 second deadline and a 1 MiB limit, including lists of
@@ -62,7 +72,11 @@ environment and two screens against one generated server. The test process
 alone holds the editor token. It publishes a draft, withdraws it while the
 reader is in the background and checks that a delayed success cannot restore
 the body before or after the fresh 404. The probe delays delivery of a
-completed read. Cancelling an in-flight worker still requires host testing.
+completed read. The [transport tests](templates/mobile/clients/mobile_http/client_tests.blood.in)
+also stall a real loopback socket before headers and after the first body
+byte. They require the peer to see EOF within 800 ms of cancellation and the
+worker to finish within one second without a reply. Both passed on Linux.
+Resuming from OS suspension still requires device testing.
 
 ## Check the local Android toolchain
 

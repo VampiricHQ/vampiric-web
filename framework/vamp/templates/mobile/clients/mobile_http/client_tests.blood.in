@@ -64,3 +64,74 @@ test "redirects, malformed UTF-8 and over-limit bodies never deliver content" {
         assert http.ClientStubCtrl.open_body_count() == 0
     }
 }
+
+priv fn readable_within(fd: std.os.Fd, ms: u64) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), .{ raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    std.sys.Poll.wait(mut poller, mut events, .Some(ms * 1_000_000))? != 0
+}
+
+// Only cancel after the real request arrives. Withhold the entire response
+// or its final byte, and require the client to close first in either case.
+priv fn stall_and_cancel(listener: std.os.Fd, stop: std.tasks.CancelSource, partial: bool) -> u64
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    if !readable_within(listener, 3000)? { return 0 }
+    let peer = std.sys.Net.accept_nonblocking(listener)?
+    defer std.sys.Net.close_quiet(move peer)
+    let head = ""
+    while !head.ends_with("\r\n\r\n") {
+        if head.len() >= 4096 || !readable_within(peer, 1500)? { return 0 }
+        let chunk = std.bytes.Bytes.new()
+        if std.sys.Net.recv_upto(peer, mut chunk, 4096)? == 0 { return 0 }
+        head.push(chunk.into_str()?)
+    }
+    if !head.starts_with("GET /api/v1/__PLURAL__?limit=50 HTTP/1.1\r\n") { return 0 }
+    if partial {
+        std.sys.Net.send(peer, std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n["))?
+    }
+    if readable_within(peer, 40)? { return 0 }
+    let start = std.sys.Clock.now()
+    stop.cancel()
+    if !readable_within(peer, 800)? { return 0 }
+    let end = std.bytes.Bytes.new()
+    if std.sys.Net.recv_upto(peer, mut end, 1)? != 0 { return 0 }
+    start
+}
+
+priv fn cancel_stalled_read(partial: bool)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks }
+    fails { std.sys.IoError, std.NotFound } {
+    let reader = vamp_public.Mobile {}
+    let load = reader.resume() ?? fail std.NotFound {}
+    let ip = std.sys.Ipv4Addr.from_bits(http.LOOPBACK)
+    let listener = std.sys.Net.listen(.V4 { ip, port: 0 }, .{})?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    let token = stop.token()
+    let (started, reply) = scope {
+        let worker = fork { read_with_cancel(port, reader, load, token) }
+        let start = stall_and_cancel(listener, stop, partial) ?? 0u64
+        (start, std.tasks.Task.join_ok(move worker))
+    }
+    assert started != 0
+    assert std.sys.Clock.now() - started < 1_000_000_000
+    assert reply is .None
+}
+
+@timeout(ms: 10_000)
+test "mobile cancellation closes a socket waiting for response headers" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        cancel_stalled_read(false)?
+    }
+}
+
+@timeout(ms: 10_000)
+test "mobile cancellation closes a socket stalled mid-body" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        cancel_stalled_read(true)?
+    }
+}

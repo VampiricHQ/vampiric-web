@@ -8,7 +8,8 @@ priv fn gate(stage: str) -> bool needs { std.sys.Stdio } {
     n == 1 && input.view_of()[0] == 49
 }
 
-priv fn exercise() -> u8 needs { vamp_mobile_http.ReaderHttp, std.sys.Stdio } {
+priv fn exercise(port: u16) -> u8 needs { vamp_mobile_http.ReaderHttp, std.sys.Stdio, std.sys.Net,
+                                        std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
     let index = vamp_ios.Screen.new()
     let detail = vamp_android.Screen.new()
     let draft = index.resume() ?? return 10
@@ -17,7 +18,9 @@ priv fn exercise() -> u8 needs { vamp_mobile_http.ReaderHttp, std.sys.Stdio } {
     if index.client.reader.phase != .Empty { return 12 }
     let _ = detail.resume() ?? return 13
     let hidden = detail.client.open(.Some(1)) ?? return 14
-    let denied = vamp_mobile_http.ReaderHttp.get(detail.client, hidden) ?? return 15
+    let first = std.tasks.CancelSource.new()
+    defer first.close()
+    let denied = vamp_mobile_http.read_with_cancel(port, detail.client, hidden, first.token()) ?? return 15
     detail.accept(denied.ticket(), denied.status(), denied.body())
     if denied.status() != 404 || detail.client.reader.phase != .Missing || !denied.body().is_empty() { return 16 }
     if !gate("draft") { return 17 }
@@ -29,12 +32,16 @@ priv fn exercise() -> u8 needs { vamp_mobile_http.ReaderHttp, std.sys.Stdio } {
     let row = index.client.reader.rows[0]
     if row.title != "First snow" || row.body != "By morning" { return 23 }
     let selected = detail.client.open(.Some(row.id)) ?? return 24
-    let visible = vamp_mobile_http.ReaderHttp.get(detail.client, selected) ?? return 25
+    let next = std.tasks.CancelSource.new()
+    defer next.close()
+    let visible = vamp_mobile_http.read_with_cancel(port, detail.client, selected, next.token()) ?? return 25
     detail.accept(visible.ticket(), visible.status(), visible.body())
     if detail.client.reader.phase != .Detail || detail.client.reader.rows[0].body != row.body { return 26 }
 
     // Delay the successful refresh in the test harness until after suspension.
     let refresh = detail.client.open(.Some(row.id)) ?? return 30
+    next.cancel()
+    if vamp_mobile_http.read_with_cancel(port, detail.client, refresh, next.token()) is .Some { return 36 }
     let delayed = vamp_mobile_http.ReaderHttp.get(detail.client, refresh) ?? return 31
     if delayed.status() != 200 || delayed.ticket() != refresh.ticket { return 32 }
     index.background()
@@ -66,9 +73,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     let port = args[0].parse_u64() ?? return 2
     if port == 0 || port > 65_535 { return 2 }
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
-              std.sys.TlsRoots.Live,
+              std.sys.TlsRoots.Live, std.tasks.PoolTasks,
               vamp_mobile_http.ReaderHttp.Loopback(port.to_u16()) } {
-        let result = exercise()
+        let result = exercise(port.to_u16())
         if result != 0 { std.sys.Stdio.eprintln("mobile reader failed at checkpoint $result") }
         result
     }
