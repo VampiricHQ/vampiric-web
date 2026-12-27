@@ -133,3 +133,18 @@ VAMP_TEST_PG=1 blood test --engine native test/journal_pg_tests.blood
 
 Each opted-in test must execute. Missing tools, startup failure or a skipped
 live case means the adapter has not been verified on that machine.
+
+## Opt into protected fields
+
+`vamp_web.FieldProtection` defaults to `Disabled`. Selecting a field is an application decision. Use `encrypt_field("memberships/4/7", "private_note", value)` and persist `field.version()` alongside `field.stored()`. Only call `field.reveal(identity, purpose)` after authorization. Keep the full stable identity, including tenant and every key part, and purpose identical on both paths. A changed context, invalid authenticator, unavailable key or missing provider fails the operation. Use `field.redacted()` in diagnostics. Keep the opaque field and its revealed value out of display, JSON, fixtures, forms, queries, job payloads, traces and logs.
+
+The optional `providers/sodium` Blood package links [libsodium's XChaCha20-Poly1305 implementation](https://doc.libsodium.org/secret-key_cryptography/aead/chacha20-poly1305/xchacha20-poly1305_construction). It uses the combined format with a new 24-byte random nonce prepended to each ciphertext and authenticates the key version, record identity and purpose. Run the isolated native test with a host installation of libsodium and its linker files.
+
+```sh
+blood test --engine native web/encrypted_field_tests.blood journal/test/encrypted_field_tests.blood
+VAMP_TEST_SODIUM=1 blood test --engine native test/encrypted_provider_tests.blood
+```
+
+To opt in, add this package as an application workspace member with `vamp_web` available. Grant the direct `vamp_sodium` dependency `caps: [.Fs, .Random]` and `allow_ffi: true`. Relock using Blood 0.0.24. At the application boundary provide `std.sys.SystemFs`, `std.sys.Random.Live` and `vamp_sodium.Sodium`, then `vamp_sodium.LocalFields(directory, active_version)` inside that scope. The default framework workspace and generated apps have no sodium grant. Supply a trusted absolute directory outside the checkout and releases. Provision independent 32-byte binary keys as `1.key`, `2.key` and so on using your approved secrets system. Limit access to the service account. Keep prior versions available until all data and retained backups can be recovered. Review [key lifecycle and access controls](https://cheatsheetseries.owasp.org/cheatsheets/Key_Management_Cheat_Sheet.html) before deployment. The local adapter reads a file per operation and does not promise locked memory or secure erasure.
+
+For existing rows, ship nullable encrypted and key-version columns and a persisted checkpoint first. The example in `journal/test/encrypted_field_tests.blood` demonstrates a `FieldArchive` adapter over SQLite. Use `protect_batch(limit)` with 1 to 100 records per call. Compare the source revision and previous checkpoint, write only an empty destination, read it back, verify against the source and advance the checkpoint within one transaction per record. Stop on conflicts, reload the checkpoint and resume. Coordinate concurrent writers so no legacy-only writes occur behind that checkpoint. Check coverage before switching readers. Plaintext removal requires a separate reviewed migration.
