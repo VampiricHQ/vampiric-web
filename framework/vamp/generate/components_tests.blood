@@ -87,3 +87,57 @@ test "migration and model creation stop on edits and keep migration numbers acro
         assert !generate_component("migration", "CreateComments", true).body.ok
     }
 }
+
+test "component registry exposes only implemented generators and refuses missing model dependencies" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        for kind in ["controller", "view", "fixture", "policy", "test", "route"] {
+            let result = generate_component(kind, "Post", true)
+            assert exit_code(result.status) == 3
+            assert result.body.errors[0].message.contains("vamp generate model Post")
+        }
+        for kind in ["migration", "model", "controller", "view", "route", "helper", "fixture", "test", "policy"] {
+            let request = ["generate", kind.clone(), "Post", "--dry-run", "--json"]
+            assert dispatch(request.to_vec()).action is .Generate(_)
+            let first = generate_component(kind, "Post", false)
+            std.r#test.assert_eq("$kind ${render(first)}", first.body.ok, true)
+            let repeat = generate_component(kind, "Post", false)
+            std.r#test.assert_eq("$kind ${render(repeat)}", repeat.body.ok, true)
+            for change in repeat.body.data.changes { assert change.operation == "unchanged" }
+        }
+        let routes = std.sys.Fs.read_text("/project/config/routes.blood")?
+        assert routes.count("posts_routes()") == 1
+        assert routes.count("posts_handle(req, action, config)") == 1
+        let edited = routes.replace("posts_handle", "custom_handle")
+        std.sys.write_text("/project/config/routes.blood", edited)?
+        assert !generate_component("route", "Post", false).body.ok
+        assert std.sys.Fs.read_text("/project/config/routes.blood")? == edited
+    }
+}
+
+test "a component can inherit field types and defaults from an existing model receipt" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        let model = GenerationRequest { name: "generate model", args: ["Post", "title:str", "heading:str=O'Brien $$6", "published:bool=false"], dry_run: false }
+        assert execute_generation("/project", generators(), model).body.ok
+        let policy = GenerationRequest { name: "generate policy", args: ["Post"], dry_run: false }
+        assert execute_generation("/project", generators(), policy).body.ok
+        let test_text = std.sys.Fs.read_text("/project/test/policies/post_tests.blood")?
+        assert test_text.contains("O'Brien $$$$6") && test_text.contains("published: false")
+        assert !generate_component("view", "Post", true).body.ok
+    }
+}
+
+test "independent reader routes link the actual migration without claiming it" {
+    provide { std.sys.MemFs } {
+        component_root()?
+        for kind in ["model", "view", "controller"] { assert generate_component(kind, "Post", false).body.ok }
+        assert !generate_component("test", "Post", true).body.ok
+        assert generate_component("migration", "Page", false).body.ok
+        assert generate_component("migration", "Post", false).body.ok
+        assert generate_component("route", "Post", false).body.ok
+        assert std.sys.Fs.read_text("/project/config/routes/posts.blood")?.contains("migration_path(create_posts_002())")
+        let receipt = std.json.decode<Receipt>(std.sys.Fs.read_text("/project/.vamp/generators/route-post.json")?)?
+        assert receipt.migration is .None
+    }
+}

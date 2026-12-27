@@ -1,0 +1,41 @@
+namespace vamp
+
+priv fn example_literal(field: FieldSpec) -> str {
+    if field.initial is .Some(value) { return blood_literal(value) }
+    match field.kind {
+        .Text => blood_literal(.Text("Sample ${field.name}")),
+        .Integer => "1",
+        .Boolean => "true",
+    }
+}
+
+priv fn fixture_source(app: str, spec: ResourceSpec) -> str {
+    let name = spec.names.singular
+    let record = spec.names.record
+    let source = "namespace $app\n\npriv fn ${name}_input() -> ${record}Input {\n    ${record}Input {\n"
+    for field in spec.fields {
+        if field.initial is .None { source.push("        ${field.name}: ${example_literal(field)},\n") }
+    }
+    source.push("    }\n}\n\n")
+    source.push("priv fn ${name}_fixture() -> $record needs { sql.Db } fails { ${record}Error, sql.Error } {\n")
+    source.push("    save_$name(.None, ${name}_input())?\n}\n")
+    source
+}
+
+priv fn policy_source(app: str, spec: ResourceSpec) -> str {
+    let source = "namespace $app\n\n/// Explicit opt-in only. Keep the reader query closed until the app defines its rule.\n"
+    source.push("priv fn can_read_${spec.names.singular}(row: ${spec.names.record}) -> bool {\n    false\n}\n")
+    source
+}
+
+/// A standalone policy may be generated before fixtures exist.
+priv fn policy_test_source(app: str, spec: ResourceSpec) -> str {
+    let record = spec.names.record
+    let source = "namespace $app\n\ntest \"$record policy denies a stored record by default\" {\n"
+    source.push("    let row = $record {\n        id: 1,\n")
+    for field in spec.fields {
+        source.push("        ${field.name}: ${example_literal(field)},\n")
+    }
+    source.push("    }\n    assert !can_read_${spec.names.singular}(row)\n}\n")
+    source
+}

@@ -1,0 +1,25 @@
+namespace vamp
+
+test "fixture builders use only required inputs in the declared order" {
+    let spec = parse_resource(["BlogPost", "title:str", "rank:i64", "flag:bool", "published:bool=true"])?
+    let builder = fixture_source("garden", spec)
+    assert builder.starts_with("namespace garden\n")
+    assert builder.contains("fn blog_post_input() -> BlogPostInput")
+    assert builder.contains("title: \"Sample title\"")
+    assert builder.contains("rank: 1") && builder.contains("flag: true")
+    assert !builder.contains("published") && !builder.contains("id:")
+    assert builder.contains("save_blog_post(.None, blog_post_input())?")
+}
+
+test "opt in policy starts closed with an independent test and no reader changes" {
+    let spec = parse_resource(["Page", "body:str", "active:bool=true", "score:i64=-1", "label:str=O'Brien $$7"])?
+    let policy = policy_source("garden", spec)
+    assert policy.contains("fn can_read_page(row: Page) -> bool")
+    assert policy.contains("false") && !policy.contains("row.active")
+    assert !model_source("garden", spec).contains("can_read_page")
+    let check = policy_test_source("garden", spec)
+    assert check.contains("active: true") && check.contains("score: -1")
+    assert check.contains("O'Brien $$$$7")
+    assert check.contains("assert !can_read_page(row)")
+    assert !check.contains("page_fixture(")
+}

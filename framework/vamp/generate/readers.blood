@@ -1,0 +1,152 @@
+namespace vamp
+
+priv fn render_component(template: str, ctx: RenderContext, spec: ResourceSpec) -> str {
+    template.replace("__APP__", ctx.app).replace("__RECORD__", spec.names.record)
+        .replace("__NAME__", spec.names.singular).replace("__PLURAL__", spec.names.plural)
+}
+
+priv fn controller_source(ctx: RenderContext, spec: ResourceSpec) -> str {
+    let source = r#"namespace __APP__
+
+priv fn __PLURAL___index() -> Vec<__RECORD__> needs { sql.Db } fails { sql.Error } {
+    visible___PLURAL__(.None)?
+}
+
+priv fn __PLURAL___show(id: i64) -> __RECORD__ needs { sql.Db } fails { sql.Error } {
+    let rows = visible___PLURAL__(.Some(id))?
+    if rows.is_empty() { fail .NotFound }
+    rows[0].clone()
+}
+"#
+    render_component(source, ctx, spec)
+}
+
+priv fn reader_source(ctx: RenderContext, spec: ResourceSpec) -> str {
+    let source = r#"namespace __APP__
+
+priv fn __NAME___document(body: html.Html) -> http.Response {
+    let page = html"""
+        <!doctype html>
+        <html lang="en">
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>__RECORD__ · __APP__</title>
+          <link rel="stylesheet" href="/assets/vamp.css">
+        </head>
+        <body>
+          <main class="mx-auto max-w-2xl px-5 py-10">$body</main>
+        </body>
+        </html>
+        """
+    http.Response.html(200, move page)
+}
+
+priv fn render___PLURAL__(items: [__RECORD__]) -> http.Response {
+    let rows: Vec<html.Html> = []
+    for item in items {
+        rows.push(html"""
+            <li class="list-row" id="__NAME___${item.id}">
+              <a class="link" href="/__PLURAL__/${item.id}">__LABEL__</a>
+            </li>
+            """)
+    }
+    let content = if rows.is_empty() {
+        html"<p>No __PLURAL__ yet.</p>"
+    } else {
+        html"""
+            <ul class="list">${html.Html.concat(rows)}</ul>
+            """
+    }
+    __NAME___document(html"""
+        <h1 class="mb-6 font-serif text-4xl tracking-tight">__PLURAL__</h1>
+        $content
+        """)
+}
+
+priv fn render___NAME__(item: __RECORD__) -> http.Response {
+    __NAME___document(html"""
+        <article id="__NAME___${item.id}">
+          <h1 class="mb-6 font-serif text-4xl tracking-tight">__LABEL__</h1>
+__FIELDS__        </article>
+        <a class="link" href="/__PLURAL__">All __PLURAL__</a>
+        """)
+}
+"#
+    let heading = "id"
+    let fields = ""
+    for field in spec.fields {
+        if field.kind == .Text && heading == "id" {
+            heading = field.name.clone()
+        } else {
+            fields.push("          <p>${field.name.replace("_", " ")} · $${item.${field.name}}</p>\n")
+        }
+    }
+    let label = if heading == "id" { "__RECORD__ #$${item.id}" } else { "$${item.$heading}" }
+    render_component(source.replace("__LABEL__", label).replace("__FIELDS__", fields), ctx, spec)
+}
+
+priv fn routing_source(ctx: RenderContext, spec: ResourceSpec, editor: bool) -> str {
+    let source = r#"namespace __APP__
+
+priv fn __PLURAL___routes() -> ResourceRoutes {
+    ResourceRoutes {
+        resource: vamp_web.ResourceInfo {
+            name: "__RECORD__", reader: "visible___PLURAL__", model: "app/models/__NAME__.blood",
+            controller: "app/controllers/__PLURAL__.blood", view: "app/views/__PLURAL__.blood",
+            migrations: [__MIGRATION__], request_test: "test/__PLURAL___tests.blood",
+        },
+        endpoints: [
+            Endpoint { method: .Get, pattern: "/__PLURAL__", name: "__PLURAL___index", handler: "__PLURAL___index" },
+            Endpoint { method: .Get, pattern: "/__PLURAL__/{id}", name: "__PLURAL___show", handler: "__PLURAL___show" },
+__EDITOR_ROUTES__        ],
+    }
+}
+
+priv fn __PLURAL___handle(req: http.Request, action: str, config: AppConfig) -> http.Response needs { sql.Db } {
+    if action == "__PLURAL___index" {
+        let rows = __PLURAL___index() ?? return http.Response.status(500)
+        return render___PLURAL__(rows)
+    }
+    if action == "__PLURAL___show" {
+        let id = vamp_web.positive_id(req.param(0) ?? "") ?? return http.Response.status(404)
+        return match (try __PLURAL___show(id)) {
+            .Ok(row) => render___NAME__(row),
+            .Err(err) => if err is .NotFound { http.Response.status(404) } else { http.Response.status(500) },
+        }
+    }
+__EDITOR_DISPATCH__    http.Response.status(404)
+}
+"#
+    let migration = if ctx.number.is_empty() { "" } else { "migration_path(create___PLURAL___${ctx.number}())" }
+    let extra = if editor {
+        r#"            Endpoint { method: .Get, pattern: "/editor/__PLURAL__/new", name: "__PLURAL___new", handler: "__PLURAL___editor", editor: true },
+            Endpoint { method: .Get, pattern: "/editor/__PLURAL__/{id}/edit", name: "__PLURAL___edit", handler: "__PLURAL___editor", editor: true },
+            Endpoint { method: .Post, pattern: "/editor/__PLURAL__", name: "__PLURAL___create", handler: "__PLURAL___editor", editor: true },
+            Endpoint { method: .Post, pattern: "/editor/__PLURAL__/{id}", name: "__PLURAL___update", handler: "__PLURAL___editor", editor: true },
+"#
+    } else { "" }
+    let serve = if editor { "    if config.editor is .Some(_) { return __PLURAL___editor(req, action, config) }\n" } else { "" }
+    render_component(source.replace("__MIGRATION__", migration).replace("__EDITOR_ROUTES__", extra)
+        .replace("__EDITOR_DISPATCH__", serve), ctx, spec)
+}
+
+priv fn model_test_source(ctx: RenderContext, spec: ResourceSpec) -> str {
+    let source = r#"namespace __APP__
+
+test "__RECORD__ reader scope denies an existing record on both paths" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let row = save___NAME__(.None, __RECORD__Input {
+__INPUT__        })?
+        assert visible___PLURAL__(.None)?.is_empty()
+        assert visible___PLURAL__(.Some(row.id))?.is_empty()
+    }
+}
+"#
+    let fields = ""
+    for field in spec.fields {
+        if field.initial is .None { fields.push("            ${field.name}: ${example_literal(field)},\n") }
+    }
+    render_component(source.replace("__INPUT__", fields), ctx, spec)
+}
