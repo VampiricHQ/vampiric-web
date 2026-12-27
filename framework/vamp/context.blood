@@ -277,14 +277,14 @@ priv fn detailed_context(app: Project, req: InspectRequest, index: vamp_web.Meta
     reply
 }
 
-priv fn focus_reply(app: Project, req: InspectRequest, index: vamp_web.Metadata) -> Reply
+priv fn focus_reply(app: Project, req: InspectRequest, index: vamp_web.Metadata, slot: str) -> Reply
     needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic } {
     let selected = inspect_reply(req, index)
     let .Some(resource) = selected.body.data.resource else { return selected }
     let proof = SourceProof {}
     let record = model_symbol(resource)
     if valid_identifier(resource.reader) && safe_token(record) {
-        let args: Vec<str> = ["show", "${app.name}.${resource.reader}", "${app.name}.$record"]
+        let args: Vec<str> = ["show", "${app.name}.${resource.reader}", "${app.name}.$record", "--slot", slot.clone()]
         let report = run_blood(app, args)?
         if report.status == 0 { proof = verify_source(app, resource, report.stdout) }
     }

@@ -26,7 +26,7 @@ usage. These are output sizes for one run, with no estimate of token savings.
 ## Replay
 
 Start from a fresh copy of the working H11 Journal before Page exists.
-Run commands from its root. Run context queries sequentially. During the
+Run commands from its root. During the
 trial the initial plain and JSON Post queries overlapped. Both started
 `blood --json check .`. The second reported `VAMP_TOOL_OUTPUT` with child
 status 2. Retrying unchanged succeeded. A sequential replay can omit
@@ -91,3 +91,18 @@ also found a disposable `tmp/bin/journal-inspect` binary. Post's declaration
 and view stayed untouched. This trial covers generation, metadata, the
 native rule and focused requests. It did not repackage the Wasm client
 or exercise Page in a browser.
+
+## December 27 follow-up on concurrent reads
+
+On a disposable Journal, two of three simultaneous queries failed before
+the fix. With a separate Blood compiler slot and a temporary inspector per
+active query, all three succeeded with the application set read-only.
+Introducing a controller type error made every reader return
+`VAMP_COMPILER` and `type_mismatch` without old route metadata. Restoring
+the controller restored all three original replies byte for byte.
+The measurements above retain the original failed query and retry.
+
+To repeat the [paired regression test](../../../../framework/test/context_smoke_tests.blood),
+run `blood test --engine native test/context_smoke_tests.blood` from
+`framework/`. It starts two overlapping queries before, during and after
+the type error, and checks that inspection leaves no application `tmp/`.

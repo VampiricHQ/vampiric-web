@@ -107,6 +107,45 @@ test "inspection compiles in a separate development slot without replacing the a
     assert build_leaf(app, true) != build_leaf(app, false)
 }
 
+test "context claims the first idle compiler slot and reuses it after an overlapping read" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let dir = temp.path()
+        let (one, first) = context_slot(dir)?
+        defer first.release()
+        assert one == "vamp-inspect"
+        for _ in 0..3 {
+            let (two, second) = context_slot(dir)?
+            defer second.release()
+            assert two == "vamp-inspect-1"
+        }
+        assert std.sys.Fs.list(dir)?.len() == 2
+    }
+}
+
+test "context uses a private user cache and refuses linked or shared-writable slot directories" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        let temp = std.r#test.TempDir.new_in("/tmp", "vamp-context-cache")?
+        defer temp.close_quiet()
+        let root = std.sys.Fs.resolve(temp.path())?
+        std.sys.Env.Test.set("HOME", root)
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "relative")
+        let cache = context_cache()?
+        assert cache == "$root/.cache/vamp"
+        assert (std.sys.Fs.stat(cache)?.mode & 63) == 0
+        std.sys.Env.Test.set("XDG_CACHE_HOME", root)
+        std.sys.Fs.symlink(cache, "$root/vamp")?
+        assert (try context_cache()) is .Err(_)
+        std.sys.Fs.remove("$root/vamp")?
+        std.sys.Fs.create_dir_mode("$root/vamp", 511)?
+        let file = std.sys.Fs.open("$root/vamp", .Read)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.set_file_mode(file, 511)?
+        assert (try context_cache()) is .Err(_)
+    }
+}
+
 test "both generated app profiles provide a read-only metadata entry" {
     for files in [bundled_app("garden"), bundled_api("garden")] {
         let found = 0u64

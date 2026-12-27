@@ -162,6 +162,65 @@ priv fn incomplete_context(app: Project, req: InspectRequest, move result: Reply
     result
 }
 
+// Blood supersedes overlapping commands with the same slot. Keep the
+// familiar first slot warm and allocate more only for simultaneous reads.
+priv fn context_slot(dir: str) -> (str, std.sys.Fs.Lock) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let index = 0u64
+    loop {
+        let slot = if index == 0 { "vamp-inspect" } else { "vamp-inspect-$index" }
+        index += 1
+        let guard = std.sys.Fs.try_lock_path(std.path.join(dir, slot))? ?? continue
+        return (slot, move guard)
+    }
+}
+
+priv fn context_cache() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let root = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+    if !std.path.is_abs(root) {
+        let home = std.sys.Env.var("HOME") ?? ""
+        root = if std.path.is_abs(home) { std.path.join(home, ".cache") } else { std.sys.Env.var("TMPDIR") ?? "" }
+        if !std.path.is_abs(root) { root = "/tmp" }
+    }
+    std.sys.Fs.make_dir_all(root)?
+    let dir = std.path.join(std.sys.Fs.resolve(root)?, "vamp")
+    if (try std.sys.Fs.create_dir_mode(dir, 448)) is .Err(error) && error.kind != .Exists {
+        fail error.clone()
+    }
+    let info = std.sys.Fs.stat(dir)?
+    // Lock names must stay on the same inode while any reader holds them.
+    if info.kind != .Dir || (info.mode & 18) != 0 || std.sys.Fs.resolve(dir)? != dir {
+        fail std.sys.io(.Invalid, dir)
+    }
+    dir
+}
+
+priv fn read_metadata(app: Project, req: InspectRequest, binary: str, slot: str) -> Reply
+    needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic } {
+    let args: Vec<str> = ["metadata"]
+    if req.route is .Some(query) {
+        args.push("--route")
+        args.push(query.clone())
+    }
+    let child = ToolRunner.run(tool_command(app.root, binary, move args))?
+    let invalid = Diagnostic { code: "VAMP_METADATA", message: "Could not read the app route declarations." }
+    if child.status != 0 { return failure(req.name, invalid) }
+    let index = std.json.decode<vamp_web.Metadata>(child.stdout) ?? return failure(req.name, invalid)
+    if req.name == "context" { return focus_reply(app, req, index, slot)? }
+    inspect_reply(req, index)
+}
+
+priv fn read_context(app: Project, req: InspectRequest) -> Reply
+    needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let (slot, guard) = context_slot(context_cache()?)?
+    defer guard.release()
+    let stage = std.r#test.TempDir.new()?
+    defer stage.close_quiet()
+    let binary = stage.join(build_leaf(app, true))?
+    let build = compile_app(app, binary, .{}, false, true, slot)?
+    if !build.body.ok { return incomplete_context(app, req, move build) }
+    read_metadata(app, req, binary, slot)?
+}
+
 priv fn execute_inspect(req: InspectRequest) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } {
     try {
         if req.command is .Some(name) { return command_focus(std.sys.Fs.resolve(".")?, name)? }
@@ -169,6 +228,7 @@ priv fn execute_inspect(req: InspectRequest) -> Reply needs { std.sys.Env, std.s
         if req.name == "about" {
             return success(req.name, Data { version: vamp_web.version(), summary: "${app.name}  Blood ${app.pin}" })
         }
+        if req.name == "context" { return read_context(app, req)? }
         let build = build_app(app, .{}, false, req.name != "api schema")?
         if !build.body.ok { return incomplete_context(app, req, move build) }
         if req.name == "api schema" {
@@ -176,18 +236,7 @@ priv fn execute_inspect(req: InspectRequest) -> Reply needs { std.sys.Env, std.s
             let child = ToolRunner.run(cmd)?
             return schema_reply(child.status, child.stdout)
         }
-        let args: Vec<str> = ["metadata"]
-        if req.route is .Some(query) {
-            args.push("--route")
-            args.push(query.clone())
-        }
-        let cmd = tool_command(app.root, "${app.root}/${build.body.data.binary}", move args)
-        let child = ToolRunner.run(cmd)?
-        let invalid = Diagnostic { code: "VAMP_METADATA", message: "Could not read the app route declarations." }
-        if child.status != 0 { return failure(req.name, invalid) }
-        let index = std.json.decode<vamp_web.Metadata>(child.stdout) ?? return failure(req.name, invalid)
-        if req.name == "context" { return focus_reply(app, req, index)? }
-        inspect_reply(req, index)
+        read_metadata(app, req, "${app.root}/${build.body.data.binary}", "vamp-inspect")?
     } catch {
         std.sys.IoError { path, .. } => failure(req.name, Diagnostic { code: "VAMP_IO", message: "Could not access $path." }),
         diagnostic => failure(req.name, diagnostic),
