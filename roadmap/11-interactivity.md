@@ -199,6 +199,8 @@ From `framework/`, run `VAMP_TEST_WASM=1 blood test --engine native vamp/behavio
 
 ## H11 Demonstrate the complete interaction in a generated app
 
+**In progress** · The [second editor experiment](../bench/agents/tasks/interactive-journal/AGENT_TRIAL.md) used compact context to add Page title feedback, ran the focused tests and measured 23 actions. One overlapping context check needed a retry. The browser comparison is separate from this task.
+
 **Requires** H08 H10 S12 T05
 
 **Files** `framework/test/browser/interactive_journal_tests.blood`, `bench/http/`, `bench/agents/tasks/interactive-journal/`, `framework/journal/README.md`, [benchmark plan](../BENCHMARKS.md).

@@ -155,6 +155,14 @@ Keep them separate from throughput, browser paint and model token counts.
 
 ## AI efficiency and accuracy
 
+In the [second editor trial](bench/agents/tasks/interactive-journal/AGENT_TRIAL.md),
+an agent added Page title feedback to a generated Journal in 23 actions.
+The three scoped context replies totaled 3,522 bytes. All 16 JSON
+responses, including one failed query, totaled 10,643 bytes. The scaffold
+and behavior changed 15 files. The agent edited two of them by hand.
+Five focused tests passed. The harness supplied no token counts or
+paired baseline for this run.
+
 The [evaluation and showcase plan](roadmap/10-proof.md) specifies the fixtures, failure cases, scoring checks and a public walkthrough. Compare ordinary repository search with [focused app context](roadmap/09-agents.md) on the same task and starter. Publish a trace only after review. Keep illustrative transcripts separate from recorded results.
 
 Inspired by [Agents on Rails](https://rubyonrails.org/ai), use working application tasks. Start with adding the publication rule, renaming a field and preserving a form after a failed save. Keep acceptance tests independent from the implementation.

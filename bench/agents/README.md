@@ -12,6 +12,11 @@ blood run -- --task resource
 
 Choose [draft](tasks/draft.md), [form](tasks/form.md), [rename](tasks/rename.md) or [resource](tasks/resource.md). The last compares hand assembly with a scaffold. The [noon scheduling handoff](../../roadmap/10-proof.md#t02-show-that-another-maintainer-can-extend-the-rule) is a separate follow-up on a different starting point. Keep it out of these paired totals.
 
+The [generated Journal trial](tasks/interactive-journal/AGENT_TRIAL.md)
+records a separate run in which one agent added feedback to a second
+editor. It includes a failed overlapping context query and a successful
+retry. Keep its byte counts separate from paired token measurements.
+
 ## Recreate the four tasks
 
 1. From the repository root extract `git archive 4ff852e8123bdfc3f1c08018b017695c576762cd framework` into a new private directory. This pins the compiler, CLI, web package and templates. Copy [the evaluator](../../framework/test/agent_cases_tests.blood) and [independent assertions](../../framework/test/cases/agents/) into its matching framework/test paths for the evaluator only. Run `blood test --engine native test/agent_cases_tests.blood` from that framework. This creates and removes its own native fixture. It must fail each mutated app for the expected reason, accept each repair and pass the complete repaired app suite.
