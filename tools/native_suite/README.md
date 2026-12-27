@@ -40,6 +40,35 @@ individually. Prefer that path for a single test or when investigating
 the build itself. The launcher always pays for two builds, including
 when a filter matches no integration tests.
 
+## Recheck a browser failure in a generated app
+
+Use the same launcher when a nested temporary directory or an installed
+CLI might affect the result. Start at the checkout root with Chromium,
+matching ChromeDriver and the [Wasm build tools](../../framework/probes/wasm/README.md)
+on PATH. Export the offline report once, then select the affected suites.
+
+```sh
+(cd bench/report && blood run)
+cd tools/native_suite
+VAMP_TEST_BROWSER=1 VAMP_TEST_REPORT=1 VAMP_TEST_WASM_BROWSER=1 \
+BLOOD_NO_VERDICT_CACHE=1 blood run -- \
+  test/browser/keyboard_tests.blood test/browser/report_tests.blood \
+  test/browser/wasm_host_tests.blood test/distribution_smoke_tests.blood \
+  test/cli_smoke_tests.blood --slowest 8
+```
+
+The keyboard and report checks need a working browser. A recognized Wasm
+loader rejection counts as a skip only after both ordinary form checks
+pass. A browser startup failure is an error. Chromium profiles use short
+temporary paths under `/tmp` so the profile sockets fit when the app root
+is deeply nested. The packaged CLI and generated applications still use
+their own isolated directories.
+
+For the [generated Post journey](../../framework/test/browser/README.md#generated-app-system-checks)
+use `VAMP_TEST_SYSTEM=1 VAMP_TEST_SYSTEM_CI=1 blood run -- test/browser/browser_tests.blood`
+from this directory. These flags enable both the direct CLI command and
+the generated application's CI profile.
+
 ## Verify the launcher
 
 Run `blood check`, `blood lint` and `blood test --engine native` here.
