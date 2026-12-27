@@ -1,12 +1,5 @@
 namespace vamp_test
 
-priv fn build_journal(path: str) needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
-    let cmd = std.sys.command("blood")
-    cmd.args = ["build", "journal.main", "-o", path.clone()]
-    cmd.timeout_ns = 180_000_000_000
-    let build = std.sys.Process.run_status(cmd)?
-    std.r#test.assert_eq(build.stderr, build.status, .Code(0))
-}
 
 priv fn journal_command(bin: str, args: [str]) -> std.sys.Command {
     let cmd = std.sys.command(bin)
@@ -16,36 +9,158 @@ priv fn journal_command(bin: str, args: [str]) -> std.sys.Command {
     cmd
 }
 
-test "journal rejects malformed commands and applies migrations only on request" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+priv fn check_commands(bin: str, path: str)
+    needs { std.sys.Process, std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError } {
+    let invalid: Vec<Vec<str>> = [
+        ["start"],
+        ["server", "--database"],
+        ["db", "migrate", "--database", ""],
+        ["db", "migrate", "--database", path.clone(), "--editor"],
+        ["server", "--port", "65536", "--database", path.clone()],
+        ["server", "--port", "12x", "--database", path.clone()],
+        ["server", "--port", "0", "--database", path.clone(), "--other"],
+    ]
+    for args in invalid {
+        let rejected = std.sys.Process.run_status(journal_command(bin, args))?
+        std.r#test.assert_eq("invalid args must exit with usage error", rejected.status, .Code(2))
+        assert rejected.stderr.contains("usage")
+        assert rejected.stdout.is_empty()
+    }
+    let start = journal_command(bin, ["server", "--port", "0", "--database", path.clone()])
+    let missing = std.sys.Process.run_status(start)?
+    assert missing.status == .Code(1)
+    assert missing.stderr.contains("db migrate")
+    assert !std.sys.Fs.exists(path)?
+
+    let migrate = journal_command(bin, ["db", "migrate", "--database", path.clone()])
+    let first = std.sys.Process.run_status(migrate)?
+    std.r#test.assert_eq(first.stderr, first.status, .Code(0))
+    assert first.stdout == "{\"applied\":1}\n"
+    let again = std.sys.Process.run_status(migrate)?
+    assert again.status == .Code(0)
+    assert again.stdout == "{\"applied\":0}\n"
+}
+
+@derive(std.Json)
+priv struct Ready {
+    event: str,
+    port: u16,
+}
+
+priv fn launch(bin: str, path: str, editor: bool) -> std.sys.IoChild
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = journal_command(bin, ["server", "--database", path.clone(), "--port", "0"])
+    if editor { cmd.args.push("--editor") }
+    cmd.timeout_ns = 30_000_000_000
+    std.sys.spawn_io(cmd, .{
+        stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true,
+    })?
+}
+
+priv fn ready_port(mut child: std.sys.IoChild) -> u16
+    needs { std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 256 {
+        if child.read_stdout_within(mut bytes, 5_000_000_000)? == 0 { break }
+        if bytes.view_of()[bytes.len() - 1] == 10 { break }
+    }
+    assert bytes.len() > 0 && bytes.len() < 256
+    assert bytes.view_of()[bytes.len() - 1] == 10
+    let ready = std.json.decode_bytes<Ready>(bytes.view_of())?
+    assert ready.event == "ready" && ready.port > 0
+    ready.port
+}
+
+priv fn stop(mut child: std.sys.IoChild)
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.os.Errno } {
+    std.sys.Process.kill(child.pid().to_u64(), std.os.SIGTERM)?
+    assert child.wait_within(6_000_000_000)? == .Some(.Code(0))
+}
+
+priv fn fetch(port: u16, path: str, status: u16) -> str
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError } {
+    let req = http.ClientRequest.get("http://127.0.0.1:$port$path").with_timeout(.{ total_ms: 3_000 })
+    let res = http.Client.execute(req)?
+    std.r#test.assert_eq("GET $path", res.status, status)
+    res.text()?
+}
+
+priv fn submit(port: u16, path: str, form: str) -> str
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, http.InvalidHeader } {
+    let origin = "http://127.0.0.1:$port"
+    let req = http.ClientRequest.post("$origin$path").with_timeout(.{ total_ms: 3_000 })
+        .with_text_body(form)
+        .with_header("Origin", origin)?
+        .with_header("Content-Type", "application/x-www-form-urlencoded")?
+    let res = http.Client.execute(req)?
+    std.r#test.assert_eq("POST $path", res.status, 303)
+    res.headers.get("Location") ?? ""
+}
+
+priv fn token(form: str) -> str fails { std.NotFound } {
+    form.split_once("name=\"token\" value=\"")?.after.split_once("\"")?.before.clone()
+}
+
+priv fn readers(port: u16, id: str, visible: bool)
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError } {
+    let list = fetch(port, "/posts", 200)?
+    assert list.contains("First snow") == visible
+    assert list.contains("/posts/$id") == visible
+    let detail = fetch(port, "/posts/$id", if visible { 200 } else { 404 })?
+    assert detail.contains("First snow") == visible
+    assert detail.contains("By morning") == visible
+    if !visible { assert detail == fetch(port, "/posts/999999", 404)? }
+}
+
+@timeout(ms: 240_000)
+test "journal survives a graceful restart and keeps draft visibility consistent on real sockets" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let bin = temp.join("journal")?
         let path = temp.join("local journal.db")?
-        build_journal(bin)?
-        let invalid: Vec<Vec<str>> = [
-            ["start"],
-            ["server", "--database"],
-            ["db", "migrate", "--database", ""],
-            ["db", "migrate", "--database", path.clone(), "--editor"],
-            ["server", "--port", "65536", "--database", path.clone()],
-            ["server", "--port", "12x", "--database", path.clone()],
-            ["server", "--port", "0", "--database", path.clone(), "--other"],
-        ]
-        for args in invalid {
-            let rejected = std.sys.Process.run_status(journal_command(bin, args))?
-            std.r#test.assert_eq("invalid args must exit with usage error", rejected.status, .Code(2))
-            assert rejected.stderr.contains("usage")
-            assert rejected.stdout.is_empty()
-        }
-        assert !std.sys.Fs.exists(path)?
+        build_example("journal.main", bin, "journal-smoke")?
+        check_commands(bin, path)?
 
-        let migrate = journal_command(bin, ["db", "migrate", "--database", path.clone()])
-        let first = std.sys.Process.run_status(migrate)?
-        std.r#test.assert_eq(first.stderr, first.status, .Code(0))
-        assert first.stdout == "{\"applied\":1}\n"
-        let again = std.sys.Process.run_status(migrate)?
-        assert again.status == .Code(0)
-        assert again.stdout == "{\"applied\":0}\n"
+        let disabled = launch(bin, path, false)?
+        defer disabled.abort()
+        let port = ready_port(mut disabled)?
+        let _ = fetch(port, "/editor/posts/new", 404)?
+        assert fetch(port, "/assets/vamp.css", 200)?.contains(".list-row")
+        let collision = journal_command(bin, ["server", "--port", "$port", "--database", path.clone()])
+        let busy = std.sys.Process.run_status(collision)?
+        assert busy.status == .Code(1)
+        assert busy.stderr.contains("bind") && busy.stdout.is_empty()
+        stop(mut disabled)?
+
+        let writer = launch(bin, path, true)?
+        defer writer.abort()
+        let first = ready_port(mut writer)?
+        let key = token(fetch(first, "/editor/posts/new", 200)?)?
+        let edit = submit(first, "/editor/posts", "token=$key&title=First+snow&body=By+morning")?
+        let id = edit.strip_prefix("/editor/posts/")?.strip_suffix("/edit")?
+        assert std.text.parse_u64(id)? > 0
+        assert fetch(first, edit, 200)?.contains("First snow")
+        readers(first, id, false)?
+        stop(mut writer)?
+
+        let restarted = launch(bin, path, true)?
+        defer restarted.abort()
+        let second = ready_port(mut restarted)?
+        let saved = fetch(second, edit, 200)?
+        assert saved.contains("First snow") && saved.contains("By morning")
+        readers(second, id, false)?
+        let next = token(saved)?
+        assert next != key
+        assert submit(second, "/editor/posts/$id/publish", "token=$next")? == edit
+        readers(second, id, true)?
+        assert submit(second, "/editor/posts/$id/withdraw", "token=$next")? == edit
+        readers(second, id, false)?
+        stop(mut restarted)?
     }
 }
