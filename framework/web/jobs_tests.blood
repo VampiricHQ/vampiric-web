@@ -1,0 +1,35 @@
+namespace vamp_web
+
+test "registered record jobs validate a narrow versioned payload and reject unknown or unbounded input" {
+    let kinds = [JobKind { name: "PublishPost" }]
+    let job = record_job("PublishPost", 42, due_at: 100, key: .Some("post:42"))
+    assert validate_job(kinds, job)?.record_id == 42
+    assert (try validate_job([], job)) is .Err(.Unknown)
+    assert (try validate_job([kinds[0].clone(), kinds[0].clone()], job)) is .Err(.Registry)
+    job.version = 2
+    assert (try validate_job(kinds, job)) is .Err(.Version)
+    job.version = 1
+    job.payload = std.text.repeat("x", MAX_JOB_BYTES + 1)
+    assert (try validate_job(kinds, job)) is .Err(.Size)
+    for value in ["{}", "42", "{\"record_id\":0}", "{\"record_id\":42,\"body\":\"private\"}", "{\"record_id\":42,\"record_id\":43}"] {
+        job.payload = value.clone()
+        assert (try validate_job(kinds, job)) is .Err(.Payload)
+    }
+}
+
+test "queue and key bounds prevent invalid identifiers from reaching work lists or wake messages" {
+    let kinds = [JobKind { name: "PublishPost" }]
+    let job = record_job("PublishPost", 42)
+    for name in ["", "bad queue", "with\ncontrol", std.text.repeat("q", 65)] {
+        job.queue = name.clone()
+        assert (try validate_job(kinds, job)) is .Err(.Queue)
+    }
+    job.queue = "important"
+    for key in ["", "\n", std.text.repeat("k", 193)] {
+        job.key = .Some(key.clone())
+        assert (try validate_job(kinds, job)) is .Err(.Key)
+    }
+    job.key = .None
+    job.due_at = -1
+    assert (try validate_job(kinds, job)) is .Err(.Time)
+}

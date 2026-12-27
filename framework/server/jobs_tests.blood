@@ -1,0 +1,95 @@
+namespace vamp_server
+
+priv fn install_test_jobs() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([sql.Migration { version: 1, name: "create_vamp_jobs", up: vamp_web.job_schema(false) }])?
+}
+
+priv fn test_job_kinds() -> Vec<vamp_web.JobKind> { [.{ name: "PublishPost" }, .{ name: "ArchivePost" }] }
+
+priv fn test_job() -> vamp_web.Job {
+    vamp_web.record_job("PublishPost", 42, due_at: 100, key: .Some("post:42"))
+}
+
+priv fn conflict(job: vamp_web.Job) -> bool needs { sql.Db, vamp_web.Events } fails { sql.Error, vamp_web.JobIssue } {
+    try {
+        let _ = enqueue(test_job_kinds(), job)?
+        false
+    } catch {
+        vamp_web.JobIssue.Conflict => true,
+        _ => ?,
+    }
+}
+
+test "queue insert rolls back with the application transaction and does not dispatch a wake" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+        install_test_jobs()?
+        let _ = sql"CREATE TABLE posts (id INTEGER PRIMARY KEY)".exec()?
+        let result = try sql.tx_write(|mut tx: sql.Tx| -> vamp_web.PendingChanges {
+            let _ = tx.exec(sql"INSERT INTO posts (id) VALUES (42)")?
+            let changes = vamp_web.PendingChanges {}
+            let _ = enqueue_in(tx, test_job_kinds(), test_job(), mut changes)?
+            fail sql.Error.Transaction
+        })
+        assert result is .Err(sql.Error.Transaction)
+        assert sql"SELECT COUNT(*) FROM posts".scalar<i64>()? == 0
+        assert sql"SELECT COUNT(*) FROM vamp_jobs".scalar<i64>()? == 0
+    }
+}
+
+test "keyed inserts use the first ID forever while separate kinds and null keys remain independent" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+        install_test_jobs()?
+        let kinds = test_job_kinds()
+        let first = test_job()
+        let (id, changes) = sql.tx_write(|mut tx: sql.Tx| -> (i64, vamp_web.PendingChanges) {
+            let pending = vamp_web.PendingChanges {}
+            let a = enqueue_in(tx, kinds, first, mut pending)?
+            assert a == enqueue_in(tx, kinds, first, mut pending)?
+            (a, pending)
+        })?
+        assert changes.topics == ["jobs:default"]
+        assert sql"SELECT COUNT(*) FROM vamp_jobs".scalar<i64>()? == 1
+        let _ = sql"UPDATE vamp_jobs SET state = 'done', due_at = 101 WHERE id = $id".exec()?
+        assert enqueue(kinds, first)? == id
+        let changed = test_job()
+        changed.due_at = 101
+        assert conflict(changed)?
+        changed = test_job()
+        changed.payload = "{\"record_id\":2}"
+        assert conflict(changed)?
+        changed.kind = "ArchivePost"
+        assert enqueue(kinds, changed)? != id
+        changed.key = .None
+        assert enqueue(kinds, changed)? != enqueue(kinds, changed)?
+        assert sql"SELECT COUNT(*) FROM vamp_jobs".scalar<i64>()? == 4
+    }
+}
+
+priv service JobWakeAudit {
+    fn observed() -> u64
+    fn missed() -> u64
+}
+
+priv layer MissedJobWake: vamp_web.Events, JobWakeAudit needs { sql.Db } {
+    let observed_rows: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let misses: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn posts_changed(_payload: str) -> bool { false }
+    fn resource_changed(topic: str) -> bool {
+        let rows = sql"SELECT COUNT(*) FROM vamp_jobs WHERE state = 'ready'".scalar<i64>() ?? return false
+        if topic == "jobs:default" { observed_rows.store(rows.to_u64(), .Release) }
+        false
+    }
+    fn record_miss() { let _ = misses.fetch_add(1, .AcqRel) }
+    fn observed() -> u64 { observed_rows.load(.Acquire) }
+    fn missed() -> u64 { misses.load(.Acquire) }
+}
+
+test "post-commit wakes see durable work, missed delivery keeps it eligible and replay sends no wake" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, MissedJobWake } {
+        install_test_jobs()?
+        let id = enqueue(test_job_kinds(), test_job())?
+        assert JobWakeAudit.observed() == 1 && JobWakeAudit.missed() == 1
+        assert enqueue(test_job_kinds(), test_job())? == id && JobWakeAudit.missed() == 1
+        assert sql"SELECT id FROM vamp_jobs WHERE state = 'ready' AND due_at <= 100".scalar<i64>()? == id
+    }
+}
