@@ -6,7 +6,7 @@ priv enum BenchIssue { Build, Migrate, Ready, Acceptance, Client, Sample, Stop, 
 @derive(Copy, Eq)
 priv enum Work { Form, Detail, Write, Mixed }
 
-priv struct Page { status: u16, body: str = "", location: str = "" }
+priv struct Page { status: u16, body: str = "", location: str = "", retry_after: str = "" }
 priv struct Fixture { port: u16, form: str, detail: str, token: str }
 priv struct Batch { times: Vec<u64> = [], failed: u64 = 0 }
 priv struct CpuSample { ids: Vec<str>, ns: u64 }
@@ -42,7 +42,7 @@ priv fn request(port: u16, path: str, payload: str = "") -> Page
     }
     let response = http.Client.execute(req.with_timeout(.{ total_ms: 5_000 })) ?? fail BenchIssue.Client
     Page { status: response.status, body: response.text() ?? fail BenchIssue.Client,
-        location: response.headers.get("Location") ?? "" }
+        location: response.headers.get("Location") ?? "", retry_after: response.headers.get("Retry-After") ?? "" }
 }
 
 priv fn checked_form(port: u16) -> (str, str) needs { http.Client } fails { BenchIssue } {
@@ -303,7 +303,59 @@ priv fn prepare(config: ChildConfig) -> str needs { std.sys.Process, http.Client
     expected.body
 }
 
-priv fn exercise(config: ChildConfig) -> str
+priv fn accepted_overlap(write: Page, detail: Page, expected: str) -> bool {
+    write.status == 503 && write.retry_after == "1" && write.body == "Service Unavailable\n" &&
+        accepted(.Detail, detail, expected)
+}
+
+// A separate client holds BEGIN IMMEDIATE. The writer must exhaust its
+// busy timeout. A second client reads a different, already published row.
+priv fn overlap(input: Fixture, workers: u64, run: u64) -> str
+    needs { sql.Db, http.Client, std.sys.Clock, std.tasks.Tasks } fails { BenchIssue } {
+    let held = sql.Db.begin(.Immediate) ?? fail BenchIssue.Sample
+    defer { let _ = try sql.Db.rollback(held) }
+    let started = std.sync.WaitFlag.new()
+    let finished = std.sync.WaitFlag.new()
+    scope {
+        let writer = fork {
+            let start = std.sys.Clock.now()
+            started.notify_all()
+            let write = try request(input.port, "/editor/posts/2", write_body(input.token, "Uncommitted"))
+            let elapsed = std.sys.Clock.now() - start
+            finished.notify_all()
+            (write, elapsed)
+        }
+        let running = started.wait_cancel(.Some(2_000_000_000)) && !finished.wait_cancel(.Some(100_000_000))
+        let read_start = std.sys.Clock.now()
+        let response = try request(input.port, "/posts/1")
+        let read_ns = std.sys.Clock.now() - read_start
+        let early = !finished.is_set()
+        let (result, write_ns) = std.tasks.Task.join_ok(move writer)
+        let .Ok(page) = response else { fail BenchIssue.Sample }
+        let .Ok(write) = result else { fail BenchIssue.Sample }
+        if !running || !accepted_overlap(write, page, input.detail) { fail .Sample }
+        "overlap workers=$workers run=$run read_ns=$read_ns write_ns=$write_ns read_first=$early status=200 write_status=503 retry_after=1\n"
+    }
+}
+
+priv fn held_writer(input: Fixture, config: ChildConfig) -> str
+    needs { std.sys.Fs, http.Client, std.sys.Clock, std.tasks.Tasks } fails { BenchIssue } {
+    let output = "case name=held_writer lead_ms=100 runs=3\n"
+    try {
+        provide { sql.sqlite.Open(config.database, busy_ms: 500) } {
+            for run in 1..4 {
+                output.push(overlap(input, config.workers, run)?)
+            }
+        }
+    } catch {
+        _ => fail BenchIssue.Sample,
+    }
+    let saved = request(input.port, "/editor/posts/2/edit")?
+    if saved.status != 200 || !saved.body.contains("Seed") || saved.body.contains("Uncommitted") { fail .Sample }
+    output
+}
+
+priv fn exercise(config: ChildConfig, check_lock: bool) -> str
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio,
             http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll }
     fails { std.sys.IoError, BenchIssue } {
@@ -323,6 +375,7 @@ priv fn exercise(config: ChildConfig) -> str
     let mixed_bytes = write_body(input.token, "mixed_1").len()
     output.push("payload html_bytes=${input.form.len()} detail_bytes=${input.detail.len()} write_bytes=$write_bytes mixed_write_bytes=$mixed_bytes\n")
     visibility(port, true)?
+    if check_lock { output.push(held_writer(input, config)?) }
     for kind in [Work.Form, Work.Detail, Work.Write] {
         output.push(measure(input, child.pid(), workers, kind)?)
     }
@@ -365,7 +418,7 @@ priv fn limits() -> str needs { std.sys.Fs } {
     "host cpu=${std.json.encode(cpu_name)} allowed=$allowed cpu_max=${std.json.encode(cpu)} memory_max=$memory\n"
 }
 
-priv fn run() -> str
+priv fn run(check_lock: bool) -> str
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio, std.sys.Env,
             http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll }
     fails { std.sys.IoError, BenchIssue } {
@@ -388,20 +441,24 @@ priv fn run() -> str
     output.push("start_unix_ns=${std.sys.Clock.wall().ns} load=${std.json.encode(resource("/proc/loadavg"))}\n")
     for workers in [1u64, 2u64] {
         let config = ChildConfig { root: "$root/journal", binary: binary.clone(), database: temp.join("run$workers.sqlite3")?, workers }
-        output.push(exercise(config)?)
+        output.push(exercise(config, check_lock)?)
     }
     output.push("end_unix_ns=${std.sys.Clock.wall().ns} load=${std.json.encode(resource("/proc/loadavg"))}\n")
     output
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
-    if !std.os.args().is_empty() { std.sys.Stdio.write_err_bytes("Run blood run in bench/http with no arguments.\n")?; return 2 }
+    let args = std.os.args()
+    if !args.is_empty() && args != ["--held-writer"] {
+        std.sys.Stdio.write_err_bytes("Run blood run in bench/http, optionally with -- --held-writer.\n")?
+        return 2
+    }
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks,
               std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Random.Live,
               std.sys.TlsRoots.Live, http.DnsLookup, http.TlsNone,
               http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
         try {
-            let result = run()?
+            let result = run(!args.is_empty())?
             std.sys.Stdio.write_out(result)?
             0
         } catch {

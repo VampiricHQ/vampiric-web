@@ -5,7 +5,7 @@ From this directory, run `blood check && blood lint && blood test`, then
 `../../framework/journal`, creates a private SQLite database per worker
 configuration, binds only to loopback on ephemeral ports, and reaps the
 servers and deletes temporary files on exit. The run accepts no network
-targets or workload parameters. The source revision comes from Git or,
+targets. The source revision comes from Git or,
 for an exported source tree, `VAMP_BENCH_REVISION`.
 
 ## Correctness gate
@@ -41,6 +41,25 @@ verification read is outside both measurements.
 | `mixed` | Eight of each operation per batch, with two additional idle `GET /posts/events` connections opened before warmup. |
 
 After the mixed batch, withdrawing the public post must deliver a refresh to each idle client. These post-run checks are outside the measured batch.
+
+### Optional SQLite contention check
+
+Run `blood run -- --held-writer` in this directory to add three trials per
+worker count before the standard cases. A separate SQLite connection takes
+an immediate transaction on the disposable database. One client tries to
+update the private draft. After waiting 100 ms for that request to remain
+pending, the other client requests the already published post. The first
+request must get a 503, the standard body and a one-second retry hint. The
+read must match the complete accepted detail. The editor must still show
+the original private draft after all three rollbacks.
+
+Each `overlap` row records both end-to-end durations. `read_first` indicates
+which client finished first. The lead starts on the client, so the probe
+cannot establish the exact instant the server began its transaction. The
+Journal socket regression separately observes the database checkout itself.
+These trials deliberately provoke contention and are excluded from the
+throughput cases. A slow write can occupy the only HTTP worker even with
+independent database readers.
 
 ## Reading results
 
@@ -98,3 +117,46 @@ throughput varied from 1,229 to 4,842 requests/s between batches.
 This short, sequential shared-host run cannot establish scaling or a
 recommended worker count. Repeat on an isolated machine with longer
 batches and alternating worker order before making deployment decisions.
+
+## SQLite read isolation on 2026-12-27
+
+The same driver ran `blood run -- --held-writer` against release builds of
+[2f8de26e5b1b](held-writer-before.txt) and [that revision with the WAL
+reader change](held-writer-after.txt). The identifiers in these exports came
+from `VAMP_BENCH_REVISION`. To reproduce the comparison, use this directory
+unchanged with the corresponding version of `../../framework`. To reconstruct
+the candidate, apply the [Journal changes in 0b60f5f](https://github.com/maplepreneur/vampiric-web/commit/0b60f5f)
+under `framework/journal/` to the baseline. The trial used only those changed
+files on top of the baseline. Both used
+Blood 0.0.24 on the shared Linux host above. At 06:09:22 UTC the load
+averages were 41.94, 38.18 and 33.87. At 06:13:23 UTC they were 40.40,
+40.03 and 35.66. Both runs had CPUs 0–23 available and no reported cgroup
+CPU or memory limit.
+
+| Version | HTTP workers | Detail reads in trial order (ms) | Median (ms) | Read finished first |
+| --- | ---: | --- | ---: | ---: |
+| One database queue | 1 | 408.431, 400.875, 400.796 | 400.875 | 0 of 3 |
+| WAL reader change | 1 | 400.815, 406.355, 401.333 | 401.333 | 0 of 3 |
+| One database queue | 2 | 400.726, 401.868, 401.903 | 401.868 | 0 of 3 |
+| WAL reader change | 2 | 3.203, 1.192, 1.403 | 1.403 | 3 of 3 |
+
+Both versions returned the same 1,061-byte published detail. Every blocked
+POST timed out as expected after roughly 500 ms. With two workers the read
+could finish while the write was still pending. One worker still had to
+finish the blocked request first. The editor-enabled detail route here
+performs a projection directly. A fragment lookup can still wait for the
+writer because it can update expiry.
+
+Both builds also passed all 576 regular timed requests and the SSE checks.
+The environment was busy, the runs were sequential and each condition has
+only three trials. The evidence concerns read latency during a specific
+write stall. It does not establish a general throughput gain or support a
+recommended worker count. The two-worker process also used more resident
+memory in this run, reaching 14,164 KiB versus 12,292 KiB across regular
+batch snapshots.
+
+For completeness, the two-worker median rates in the short regular batches
+were 3,979 → 2,967 requests/s for the fixed form, 909 → 2,354 for a detail,
+648 → 2,090 for contended writes and 1,166 → 1,315 for mixed traffic.
+Even the single-worker control varied substantially across runs. Repeat
+those loads on an idle machine before drawing conclusions about throughput.
