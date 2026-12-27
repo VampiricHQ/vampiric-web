@@ -43,11 +43,12 @@ pub fn save_batch(tx: sql.Tx, lease: JobLease, flow: vamp_web.Workflow, batch: v
     let next = flow.after(expected, processed, end_of_step) ?? fail sql.Error.Usage
     let position = next.position.to_i64()
     let complete = if next.complete { 1i64 } else { 0i64 }
-    let _ = tx.exec(sql"INSERT INTO vamp_checkpoints(job_id, workflow_version, step_position, step_name, cursor, complete)
+    let saved = tx.exec(sql"INSERT INTO vamp_checkpoints(job_id, workflow_version, step_position, step_name, cursor, complete)
         VALUES (${lease.id}, ${next.version}, $position, ${next.step}, ${next.cursor}, $complete)
         ON CONFLICT(job_id) DO UPDATE SET workflow_version = excluded.workflow_version,
         step_position = excluded.step_position, step_name = excluded.step_name,
         cursor = excluded.cursor, complete = excluded.complete")?
+    if saved != 1 { fail sql.Error.Transaction }
 }
 
 /// Generated workers release the job between batches. A successful batch begins
