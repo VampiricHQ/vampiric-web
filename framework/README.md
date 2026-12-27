@@ -37,6 +37,10 @@ and two test workers report the same injected failure. The [Git fixture](test/im
 checks that the focused and full test runs both detect a broken detail lookup.
 See [the CLI guide](vamp/README.md) for focused test selection and CI output.
 
+## Package the CLI
+
+[Build and verify a local Linux x64 archive](../tools/package_cli/README.md). Run `blood test --engine native test/distribution_smoke_tests.blood` here to exercise the moved installation. Keep Blood 0.0.24 and both framework packages available for app creation.
+
 ## Run the executables
 
 ```sh
