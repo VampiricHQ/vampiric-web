@@ -4,6 +4,17 @@ namespace vamp_server
 /// The caller allocates the pool before binding and releases it after this call.
 pub fn serve_workers(move server: http.BoundServer, signals: std.sys.SignalWatcher, pool: http.WorkerPool,
     limits: Option<vamp_web.ServerLimits> = .None)
+    needs { http.Exchange, http.Ticker, http.SseHub, http.WorkerHandler, http.PipeLane,
+            std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError, http.RouteConflict } {
+    provide { vamp_web.Instrumentation.Silent } {
+        serve_observed_workers(move server, signals, pool, limits)?
+    }
+}
+
+/// Use with Observed and an application-provided recorder to measure admission wait.
+pub fn serve_observed_workers(move server: http.BoundServer, signals: std.sys.SignalWatcher, pool: http.WorkerPool,
+    limits: Option<vamp_web.ServerLimits> = .None)
     needs { http.Exchange, http.Ticker, http.SseHub, http.WorkerHandler, http.PipeLane, vamp_web.Instrumentation,
             std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError, http.RouteConflict } {
