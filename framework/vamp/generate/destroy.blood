@@ -1,0 +1,92 @@
+namespace vamp
+
+priv fn pending_migration(rows: [vamp_web.MigrationInfo], version: u64, name: str) -> bool {
+    if rows.is_empty() { return false }
+    let previous = 0i64
+    let pending = false
+    for row in rows {
+        if row.id <= previous || row.name.trim().is_empty() { return false }
+        if row.state == "pending" { pending = true } else if row.state != "applied" || pending { return false }
+        previous = row.id
+    }
+    let last = rows[rows.len() - 1]
+    last.id > 0 && last.id.to_u64() == version && last.name == name && last.state == "pending"
+}
+
+priv fn reject_overlap(state: Snapshot, receipt: str, expected: Receipt) fails { Diagnostic } {
+    for file in state.files {
+        if file.path == receipt || !file.path.starts_with(".vamp/generators/") { continue }
+        let invalid = plan_problem(file.path, "Review this related or invalid receipt before removing generated files")
+        let saved = file.content ?? fail invalid
+        if file.path == ".vamp/generators/new.json" {
+            let app = std.json.decode<AppReceipt>(saved) ?? fail invalid
+            if app.version != 1 || app.template != 1 || !valid_identifier(app.app) { fail invalid }
+            // The app owns the original registry files. It never owns a later keyed fragment.
+            for output in expected.outputs {
+                if output.key is .Some(_) { continue }
+                for original_file in app.outputs {
+                    if original_file.path.eq_ignore_ascii_case(output.path) { fail invalid }
+                }
+            }
+            continue
+        }
+        let other = std.json.decode<Receipt>(saved) ?? fail invalid
+        if other.version != expected.version || other.template != generator_template(other.generator) { fail invalid }
+        if expected.migration is .Some(n) && (other.model == expected.model || other.migration == .Some(n)) {
+            fail invalid
+        }
+        for output in expected.outputs {
+            for existing in other.outputs {
+                if output.path.eq_ignore_ascii_case(existing.path) &&
+                    (output.key is .None || existing.key is .None || output.key == existing.key) {
+                    fail invalid
+                }
+            }
+        }
+    }
+}
+
+/// Re-render known outputs first. A path from an untrusted receipt never becomes a deletion target.
+priv fn inverse_batch(root: str, batch: Batch) -> Prepared needs { std.sys.Fs } fails { Diagnostic } {
+    let expected = receipt_for(batch)
+    let work = prepare(root, batch)?
+    let saved = original(work.state, work.receipt)? ?? fail plan_problem(work.receipt, "Missing generation receipt")
+    if saved != "${std.json.encode(expected)}\n" {
+        fail plan_problem(work.receipt, "Review the receipt schema and template version")
+    }
+    reject_overlap(work.state, work.receipt, expected)?
+    if expected.migration is .Some(n) {
+        let registry = original(work.state, "db/migrations.blood")? ?? fail plan_problem(work.receipt, "Missing migration registry")
+        let next = migration_number(work.state.migrations, registry, .None)?
+        if n == 0 || n != next - 1 {
+            fail plan_problem(work.receipt, "Only the newest pending migration can be removed")
+        }
+    }
+    let plan = Plan {}
+    for path in proposal_paths(batch.proposals) {
+        let before = original(work.state, path)? ?? fail plan_problem(path, "Generated file is missing")
+        let remaining = before.clone()
+        let whole_file = false
+        for output in batch.proposals {
+            if output.path != path { continue }
+            verify_owned(before, output)?
+            if output.registration is .Some(_) {
+                remaining = remaining.replace(owned_text(output), "")
+            } else {
+                whole_file = true
+            }
+        }
+        let reason = if path.starts_with("db/migrate/") {
+            "verify pending migration in development before removal"
+        } else if whole_file { "unchanged generated file" } else { "remove only the matching registrations" }
+        plan.edits.push(Edit {
+            change: Change { path: path.clone(), operation: if whole_file { "delete" } else { "remove" }, reason },
+            before: .Some(before.clone()), after: if whole_file { .None } else { .Some(remaining) },
+        })
+    }
+    plan.edits.push(Edit {
+        change: Change { path: work.receipt.clone(), operation: "delete", reason: "remove the receipt last" },
+        before: .Some(saved), after: .None,
+    })
+    Prepared { state: work.state, receipt: work.receipt, plan }
+}
