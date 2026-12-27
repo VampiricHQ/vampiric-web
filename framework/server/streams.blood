@@ -1,0 +1,74 @@
+namespace vamp_server
+
+pub struct PublicStream {
+    pub route: u32,
+    pub topic: str,
+}
+
+priv fn public_topic(topic: str) -> bool {
+    if topic.is_empty() { return false }
+    for i in 0..topic.len() {
+        let ch = topic.byte(i)
+        if ch >= 97 && ch <= 122 { continue }
+        if i == 0 || (ch != 95 && (ch < 48 || ch > 57)) { return false }
+    }
+    true
+}
+
+pub fn publish_refresh(topic: str) -> bool needs { http.SseHub } {
+    if !public_topic(topic) { return false }
+    let listeners = http.SseHub.subscriber_count(topic)
+    let frame = http.SseFrame { event: "${topic}_changed", data: "refresh" }
+    http.SseHub.publish(topic, frame) >= listeners
+}
+
+priv fn refresh_registered(entries: [PublicStream], topic: str) -> bool needs { http.SseHub } {
+    for entry in entries {
+        if entry.topic == topic { return publish_refresh(topic) }
+    }
+    true
+}
+
+pub layer PublicEvents(entries: Vec<PublicStream>): vamp_web.Events needs { http.SseHub, StreamStats } {
+    fn posts_changed(payload: str) -> bool {
+        payload == "refresh" && refresh_registered(entries, "posts")
+    }
+    fn resource_changed(topic: str) -> bool { refresh_registered(entries, topic) }
+    fn record_miss() { StreamStats.miss() }
+}
+
+/// Every route uses the same admission, subscribe and disconnect hooks as a single stream.
+pub layer Streams(entries: Vec<PublicStream>, policy: StreamPolicy): http.Exchange
+    needs { http.Exchange, http.SseHub, StreamStats } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        for entry in entries {
+            if meta.route_id == entry.route {
+                return provide { Stream(entry.route, entry.topic, policy) } {
+                    http.Exchange.handle(meta, mut req, body)
+                }
+            }
+        }
+        http.Exchange.handle(meta, mut req, body)
+    }
+
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        for entry in entries {
+            if meta.route_id == entry.route {
+                provide { Stream(entry.route, entry.topic, policy) } { http.Exchange.on_send(meta, mut head) }
+                return
+            }
+        }
+        http.Exchange.on_send(meta, mut head)
+    }
+
+    fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) {
+        for entry in entries {
+            if meta.route_id == entry.route {
+                provide { Stream(entry.route, entry.topic, policy) } { http.Exchange.on_close(meta, reason) }
+                return
+            }
+        }
+        http.Exchange.on_close(meta, reason)
+    }
+    ..
+}

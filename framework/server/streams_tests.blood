@@ -1,0 +1,43 @@
+namespace vamp_server
+
+priv layer SampleExchange: http.Exchange {
+    fn routes(mut _router: http.RouterBuilder) fails { http.RouteConflict } {}
+    fn handle(_meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(http.Response.status(404))
+    }
+}
+
+test "stream registrations isolate clients, ignore unregistered topics and release the final subscription" {
+    let registry: Vec<PublicStream> = [.{ route: 7, topic: "posts" }, .{ route: 9, topic: "notes" }]
+    let policy = http.SseHubConfig { max_pending_per_conn: 2, max_topics: 2, max_topics_per_conn: 1 }
+    provide { std.sys.Random.Live, http.SseHub.Memory(policy), StreamStats.Memory, SampleExchange,
+              Streams(registry, .{}), PublicEvents(registry) } {
+        let post = http.RequestMeta { route_id: 7, conn_id: .{ slot: 1, gen: 1 } }
+        let note = http.RequestMeta { route_id: 9, conn_id: .{ slot: 2, gen: 1 } }
+        let head = http.ResponseHead.ok()
+        http.Exchange.on_send(post, mut head)
+        http.Exchange.on_send(note, mut head)
+        assert http.SseHub.subscriber_count("posts") == 1
+        assert http.SseHub.subscriber_count("notes") == 1
+        assert vamp_web.Events.resource_changed("pages")
+        assert !vamp_web.Events.posts_changed("draft content")
+        assert http.SseHub.drain_pending().is_empty()
+        assert vamp_web.Events.resource_changed("notes")
+        let frames = http.SseHub.drain_pending()
+        assert frames.len() == 1 && frames[0].frame == http.SseFrame { event: "notes_changed", data: "refresh" }
+        http.Exchange.on_close(post, .WriteTimeout)
+        http.Exchange.on_close(note, .Overflow)
+        assert http.SseHub.subscriber_count("posts") == 0 && http.SseHub.subscriber_count("notes") == 0
+        assert StreamStats.snapshot().slow == 2
+    }
+}
+
+test "native reader destinations stay within the declared public resource" {
+    let detail = PublicReader.new("blog_posts", .Some(7))
+    assert detail.path() == .Some("/blog_posts/7")
+    assert PublicReader.new("pages", .None).path() == .Some("/pages")
+    assert PublicReader.new("pages", .Some(0)).path() is .None
+    for invalid in ["", "../private", "pages?all", "pages/1", "UPPER", "a\n"] {
+        assert PublicReader.new(invalid, .None).path() is .None
+    }
+}

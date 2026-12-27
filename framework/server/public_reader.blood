@@ -1,0 +1,102 @@
+namespace vamp_server
+
+@derive(Copy)
+pub enum FeedError { Disconnected, Backoff, InvalidTopic }
+
+/// A native client can refresh only its public collection or one numeric detail path.
+pub struct PublicReader {
+    priv topic: str,
+    priv id: Option<u64>,
+    pub view: vamp_web.Refresh,
+    priv parser: http.SseParser,
+    priv retrying: bool = false,
+}
+
+pub fn PublicReader.new(topic: str, id: Option<u64>) -> PublicReader {
+    PublicReader { topic: topic.clone(), id, view: vamp_web.Refresh.new(id is .Some), parser: http.SseParser.new() }
+}
+
+pub fn PublicReader.path(reader: PublicReader) -> Option<str> {
+    if !public_topic(reader.topic) || reader.id == .Some(0) { return .None }
+    if reader.id is .Some(id) { return .Some("/${reader.topic}/$id") }
+    .Some("/${reader.topic}")
+}
+
+priv fn fetch_reader(mut reader: PublicReader, port: u16) -> bool needs { http.Client } {
+    let ticket = reader.view.begin() ?? return false
+    let path = reader.path() ?? return false
+    let req = http.ClientRequest.get("http://127.0.0.1:$port$path").with_timeout(.{ total_ms: 4_000 })
+    let result: Option<http.ClientResponse> = try http.Client.execute(req)
+    if result is .Some(response) {
+        if response.status == 404 && reader.id is .Some {
+            reader.view.finish(ticket, 404, "")
+            return true
+        }
+        let body: Option<str> = try response.text()
+        if response.status == 200 && body is .Some(page) {
+            reader.view.finish(ticket, 200, page.clone())
+            return true
+        }
+    }
+    reader.view.finish(ticket, 503, "")
+    false
+}
+
+priv fn offline(mut reader: PublicReader) needs { std.sys.Clock } {
+    reader.retrying = true
+    reader.view.disconnected(std.sys.Clock.now() / 1_000_000)
+}
+
+pub fn PublicReader.connect(mut reader: PublicReader, port: u16) -> http.HttpStream
+    needs { http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { FeedError } {
+    if reader.path() is .None { fail .InvalidTopic }
+    let now = std.sys.Clock.now() / 1_000_000
+    if reader.retrying && !reader.view.can_connect(now) { fail .Backoff }
+    let req = http.ClientRequest.get("http://127.0.0.1:$port/${reader.topic}/events")
+        .with_timeout(.{ total_ms: 0, idle_ms: 25_000, headers_ms: 4_000 })
+    let stream = try {
+        http.HttpStream.open(req, .{ allow_http: true, allow_private_ips: true })?
+    } catch {
+        _ => {
+            offline(mut reader)
+            fail FeedError.Disconnected
+        },
+    }
+    if stream.status() != 200 || !(stream.header("Content-Type") ?? "").contains("text/event-stream") {
+        stream.close()
+        offline(mut reader)
+        fail .Disconnected
+    }
+    reader.retrying = false
+    reader.parser = http.SseParser.new()
+    reader.view.opened(now)
+    let _ = fetch_reader(mut reader, port)
+    move stream
+}
+
+pub fn PublicReader.receive(mut reader: PublicReader, mut stream: http.HttpStream, port: u16) -> bool
+    needs { http.Client, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FeedError } {
+    loop {
+        let packet = stream.next_chunk() ?? .None
+        let bytes = packet ?? {
+            offline(mut reader)
+            fail FeedError.Disconnected
+        }
+        let data = std.bytes.Bytes.new()
+        data.push_bytes(bytes)
+        let changed = std.sync.WaitFlag.new()
+        let expected = "${reader.topic}_changed"
+        let valid = reader.parser.feed(data, 0, data.len(), |frame: http.SseEvent| {
+            if frame.event == expected && frame.data == "refresh" { changed.notify_all() }
+            true
+        }) ?? false
+        if !valid {
+            offline(mut reader)
+            fail .Disconnected
+        }
+        if changed.is_set() { reader.view.changed() }
+        reader.view.tick(std.sys.Clock.now() / 1_000_000)
+        if fetch_reader(mut reader, port) { return true }
+    }
+}
