@@ -39,6 +39,7 @@ priv struct EditorReply {
     path: str
     status: u16
     location: Option<str> = .None
+    opaque_redirect: bool = false
     revision: str = ""
     media: str = ""
     candidate: VisitRegion = .Missing
@@ -222,6 +223,14 @@ priv fn editor_region(req: EditRequest, root: EditorRoot, reply: EditorReply) ->
 
 priv fn finish_write(mut state: FrameEditor, ticket: EditTicket, root: EditorRoot,
                     req: EditRequest, page: EditorReply) -> EditResult needs { FormHost } {
+    // Fetch hides the status and Location of a manual redirect. Only a
+    // declared read-back on this same mount may follow it. Never repost.
+    if page.opaque_redirect {
+        if page.status == 0 && page.location is .None && req.shell == root.shell && valid_editor(root) {
+            return get_editor(mut state, root, .Follow, root.readback)
+        }
+        return mark_uncertain(mut state)
+    }
     if page.status == 303 && page.location is .Some(path) && editor_path(page.origin, path, root) {
         return get_editor(mut state, root, .Follow, path)
     }

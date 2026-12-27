@@ -129,7 +129,7 @@ Journal's [reader tests](../framework/journal/test/visit_tests.blood) verify a s
 
 ## H07 Edit in place and preserve rejected input
 
-**In progress** · The [frame editor](../framework/client/FORMS.md) uses the H06 visit policy. Fourteen native tests include reversed reads, 422 corrections, duplicate submits, busy controls, access changes and uncertain writes. Four run in the VM too. The default host leaves forms alone. Verifying persisted writes in a browser still needs a mounted editor and H06 integration.
+**In progress** · The [frame editor](../framework/client/FORMS.md) uses the H06 visit policy. Fifteen native tests include reversed reads, 422 corrections, duplicate submits, busy controls, access changes, manual redirects and uncertain writes. Four run in the VM too. The default host leaves forms alone. Verifying persisted writes in a browser still needs a mounted editor and H06 integration.
 
 **Requires** H04 H06
 
