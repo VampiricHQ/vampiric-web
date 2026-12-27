@@ -1,0 +1,61 @@
+namespace native_suite
+
+priv fn compile_command(root: str, run: str, name: str, id: u64) -> std.sys.Command {
+    let cmd = std.sys.command("blood")
+    cmd.cwd = root.clone()
+    cmd.args = ["build", "$name.main", "--frozen", "--slot", "native-$id-$name", "-o", "$run/$name"]
+    cmd.timeout_ns = 600_000_000_000
+    cmd
+}
+
+priv fn test_command(root: str, run: str, args: [str], id: u64) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = std.sys.command("blood")
+    cmd.cwd = root.clone()
+    cmd.args = ["test", "--engine", "native", "--slot", "native-$id-test"]
+    for argument in args { cmd.args.push(argument.clone()) }
+    // Keep the caller's optional database, browser and other test gates.
+    let env: Vec<str> = []
+    for (key, value) in std.sys.Env.vars() {
+        if key != "VAMP_TEST_EXAMPLES" { env.push("$key=$value") }
+    }
+    env.push("VAMP_TEST_EXAMPLES=$run")
+    cmd.env = .Some(env)
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    cmd
+}
+
+priv fn exit_code(status: std.sys.Exit) -> u8 {
+    if status is .Code(code) { code } else { 1 }
+}
+
+pub fn main() -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    for arg in args {
+        if arg == "--engine" || arg.starts_with("--engine=") || arg == "--slot" || arg.starts_with("--slot=") {
+            std.sys.Stdio.write_err_bytes_no_sigpipe("The native suite supplies the engine and slot. Pass test targets or filters after --.\n")?
+            return 2
+        }
+    }
+    let root = std.sys.Fs.resolve("../../framework")?
+    let temp = std.r#test.TempDir.new()?
+    defer temp.close_quiet()
+    let run = std.sys.Fs.resolve(temp.path())?
+    let id = std.perf.now_ns()
+    for name in ["vamp", "journal"] {
+        let start = std.perf.now_ns()
+        let result = std.sys.Process.run_status(compile_command(root, run, name, id))?
+        if result.status != .Code(0) {
+            std.sys.Stdio.write_err_bytes_no_sigpipe("Could not build $name.main\n${result.stdout}${result.stderr}")?
+            return exit_code(result.status)
+        }
+        let elapsed = (std.perf.now_ns() - start) / 1_000_000
+        std.sys.Stdio.write_err_bytes_no_sigpipe("Built $name.main in ${elapsed}ms\n")?
+    }
+    // Publish only after both builds succeed. The parent retains the directory
+    // until all child tests have exited. No artifact survives into another run.
+    std.sys.write_text("$run/workspace", root)?
+    let result = std.sys.Process.run_status(test_command(root, run, args, id))?
+    exit_code(result.status)
+}

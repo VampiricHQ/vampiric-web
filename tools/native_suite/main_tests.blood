@@ -1,0 +1,32 @@
+namespace native_suite
+
+test "only the CLI and Journal are staged in the private run directory" {
+    for name in ["vamp", "journal"] {
+        let cmd = compile_command("/workspace", "/test run", name, 53)
+        assert cmd.program == "blood" && cmd.cwd == "/workspace"
+        assert cmd.args == ["build", "$name.main", "--frozen", "--slot", "native-53-$name", "-o", "/test run/$name"]
+        assert cmd.timeout_ns == 600_000_000_000
+    }
+}
+
+test "the native runner passes test selection and host gates through while overriding a stale run" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("VAMP_TEST_PG", "1")
+        std.sys.Env.Test.set("BLOOD_JOBS", "2")
+        std.sys.Env.Test.set("VAMP_TEST_EXAMPLES", "stale")
+        let cmd = test_command("/workspace", "/test run", ["test/cli_smoke_tests.blood", "-k", "one case", "--slowest", "5"], 53)
+        assert cmd.program == "blood" && cmd.cwd == "/workspace"
+        assert cmd.args == ["test", "--engine", "native", "--slot", "native-53-test",
+                            "test/cli_smoke_tests.blood", "-k", "one case", "--slowest", "5"]
+        let env = cmd.env ?? []
+        assert env.contains("VAMP_TEST_EXAMPLES=/test run") && !env.contains("VAMP_TEST_EXAMPLES=stale")
+        assert env.contains("VAMP_TEST_PG=1") && env.contains("BLOOD_JOBS=2")
+        assert cmd.timeout_ns == 0
+    }
+}
+
+test "the launcher returns the failing gate's code and cannot turn a signal into success" {
+    assert exit_code(.Code(0)) == 0
+    assert exit_code(.Code(9)) == 9
+    assert exit_code(.Signal(15)) != 0 && exit_code(.Unknown) != 0
+}

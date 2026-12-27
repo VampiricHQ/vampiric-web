@@ -12,3 +12,9 @@ For roadmap edits, keep each ID stable and declare direct prerequisites. Give ea
 - For artwork, follow the [brand guide](brand/README.md). Keep the demo self-contained and leave font binaries out of commits.
 
 Use fictional posts. Please keep proposals for the future CLI separate from instructions people can run today.
+
+For a broad native framework test run, the [optional Blood launcher](tools/native_suite/README.md)
+builds the CLI and Journal once per invocation. Generated applications and
+release checks still build independently. From `tools/native_suite/`, run
+`blood run -- --slowest 20`. For a single focused test, keep using
+`blood test --engine native` with the test path from `framework/`.
