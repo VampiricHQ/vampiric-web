@@ -1,0 +1,59 @@
+namespace vamp_server
+
+/// Transfer a complete buffered request to an app task that owns its database connection.
+pub struct ActionJob {
+    priv request: http.Request,
+    priv reply: std.sync.Sink<http.Response>,
+}
+
+pub fn discard_action(move job: ActionJob) {
+    let ActionJob { reply, .. } = move job
+    reply.release()
+}
+
+pub fn handle_actions(queue: std.sync.Channel<ActionJob>) needs { http.App } {
+    loop {
+        let job = queue.recv() ?? return
+        let ActionJob { request, reply } = move job
+        let response = http.App.handle(mut request)
+        let _ = reply.try_send(move response)
+        reply.release()
+    }
+}
+
+priv fn unavailable() -> http.Response {
+    http.Response.status(503).with_header("Retry-After", "1")
+}
+
+priv fn dispatch_action(queue: std.sync.Channel<ActionJob>, req: http.Request) -> http.Response {
+    let rx = std.bytes.Bytes.new()
+    rx.push_bytes(req.rx.view_of())
+    let copy = http.Request { head: req.head, body_span: req.body_span, trailers: req.trailers,
+                              params: req.params, param_count: req.param_count, route_id: req.route_id,
+                              match_status: req.match_status, allow: req.allow.clone(), pattern: req.pattern.clone(), rx }
+    let reply = std.sync.Channel.new<http.Response>(1)
+    defer reply.release()
+    let job = ActionJob { request: move copy, reply: reply.sink() }
+    match queue.try_send(move job) {
+        .Ok(_) => (),
+        .Err(.Full { item }) => {
+            discard_action(move item)
+            return unavailable()
+        },
+        .Err(.Closed { item }) => {
+            discard_action(move item)
+            return unavailable()
+        },
+    }
+    match reply.recv_timeout(3_000_000_000) {
+        .Ok(response) => response,
+        .Err(_) => unavailable(),
+    }
+}
+
+pub layer ActionWorkers(queue: std.sync.Channel<ActionJob>): http.WorkerHandler {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.cancelled { return .Reply(unavailable()) }
+        .Reply(dispatch_action(queue, req))
+    }
+}
