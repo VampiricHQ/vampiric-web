@@ -1,0 +1,53 @@
+namespace vamp_web
+
+priv fn example_mail() -> MailEnvelope fails { MailIssue } {
+    mail_envelope(.{ sender: "digest@example.invalid", recipient: "alex+weekly@example.invalid", subject: "Weekly issue",
+        text: "Calm <sea> & sky", html: mail_heading("Calm <sea> & sky")? })?
+}
+
+test "a typed mail message keeps plain text and escapes the HTML body exactly once" {
+    let letter = example_mail()?
+    assert letter.text == "Calm <sea> & sky"
+    assert letter.html.contains("&lt;sea&gt; &amp; sky") && !letter.html.contains("&amp;lt;")
+    assert std.json.decode<MailEnvelope>(std.json.encode(letter))? == letter
+}
+
+test "mail headers reject extra recipients, broken domains, control characters and line folding" {
+    for address in ["", "@a.test", "a@.example", "a@-test.invalid", "a@test-.invalid", "a@test", "a..b@example.invalid",
+        "a+tag@example..invalid", "a b@example.invalid", "a@example.invalid,b@example.invalid",
+        "a@bad@example.invalid", "alex@example.invalid\r\nCc: b@example.invalid", "a@example.invalid\n"] {
+        let bad = try mail_envelope(.{ sender: "from@example.invalid", recipient: address.clone(), subject: "Weekly",
+            text: "hello", html: "<p>hello</p>" })
+        assert bad is .Err(.Address)
+    }
+    for header in ["", " \t ", "Subject\rOverridden", "Issue\nBcc: hidden@example.invalid", "Issue\u{1b}[0m"] {
+        let bad = try mail_envelope(.{ sender: "a@example.invalid", recipient: "b@example.invalid",
+            subject: header.clone(), text: "x", html: "<p>x</p>" })
+        assert bad is .Err(.Header)
+    }
+}
+
+test "recording delivery rechecks consent and visibility on each attempt and deduplicates the successful attempt" {
+    let mailbox = RecordingMail.new(1)
+    let current = MailTarget { address: "alex+weekly@example.invalid", title: "Calm <sea> & sky",
+        consent: true, visible: true }
+    let letter = example_mail()?
+    assert mailbox.deliver("job:1", current, letter) == .Retry
+    current.consent = false
+    assert mailbox.deliver("job:1", current, letter) == .Suppressed
+    current.consent = true
+    current.visible = false
+    assert mailbox.deliver("job:1", current, letter) == .Suppressed
+    current.visible = true
+    current.address = "new@example.invalid"
+    assert mailbox.deliver("job:1", current, letter) == .Suppressed
+    assert mailbox.messages().is_empty()
+    current.address = letter.recipient.clone()
+    assert mailbox.deliver("job:1", current, letter) == .Accepted
+    assert mailbox.deliver("job:1", current, letter) == .Accepted
+    assert mailbox.messages().len() == 1
+    let changed = example_mail()?
+    changed.subject = "new subject"
+    assert mailbox.deliver("job:1", current, changed) == .Rejected
+    assert mailbox.messages().len() == 1
+}
