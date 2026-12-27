@@ -1,0 +1,151 @@
+namespace vamp_client
+
+@derive(Copy, Eq)
+priv enum ReaderTarget { Posts, Post(i64) }
+
+// The host compares inert row contents and issues local revision tokens.
+// Nothing in this policy can select an editor root or carry markup.
+@derive(Copy, Eq)
+priv struct ReaderRow { key: i64, revision: u64 }
+
+priv struct ReaderImage {
+    target: ReaderTarget
+    rows: Vec<ReaderRow>
+    permission: u64
+    chrome: u64
+}
+
+@derive(Copy, Eq)
+priv enum RowOp { Remove(i64), Replace(i64), Prepend(i64), Append(i64) }
+
+@derive(Eq)
+priv enum RegionResult { Discard, Keep, Clear, Reload, Refresh, Patch(Vec<RowOp>) }
+
+// Journal pages have at most 100 keyed rows. Validate before planning any edits.
+priv fn reader_keys(image: ReaderImage) -> Option<Vec<i64>> {
+    if image.rows.len() > 100 { return .None }
+    if image.target is .Post(id) && (image.rows.len() != 1 || image.rows[0].key != id) { return .None }
+    let keys: Vec<i64> = []
+    for row in image.rows {
+        if row.key <= 0 || keys.contains(row.key) { return .None }
+        keys.push(row.key)
+    }
+    .Some(keys)
+}
+
+// Refresh consumes a verified complete region. Reload discards the candidate
+// and requires an ordinary GET. Never partially apply an ambiguous diff.
+priv fn reconcile_rows(target: ReaderTarget, current: ReaderImage, fresh: ReaderImage) -> RegionResult {
+    if current.target != target || fresh.target != target { return .Reload }
+    let keys = reader_keys(fresh) ?? return .Reload
+    if current.permission != fresh.permission || current.chrome != fresh.chrome ||
+       reader_keys(current) is .None { return .Refresh }
+
+    let retained: Vec<ReaderRow> = []
+    let edits: Vec<RowOp> = []
+    for row in current.rows {
+        if keys.contains(row.key) { retained.push(row) }
+        else { edits.push(.Remove(row.key)) }
+    }
+    let start = 0u64
+    if !retained.is_empty() {
+        start = keys.index_of(retained[0].key) ?? return .Refresh
+        if start + retained.len() > keys.len() { return .Refresh }
+        for i in 0..retained.len() {
+            let row = fresh.rows[start + i]
+            // A move or an insertion between retained siblings cannot be
+            // expressed by appending or prepending without losing identity.
+            if row.key != retained[i].key { return .Refresh }
+            if row.revision != retained[i].revision { edits.push(.Replace(row.key)) }
+        }
+        for i in 0..start { edits.push(.Prepend(keys[start - i - 1])) }
+    }
+    for i in (start + retained.len())..keys.len() { edits.push(.Append(keys[i])) }
+    if edits.is_empty() { .Keep } else { .Patch(move edits) }
+}
+
+@derive(Copy, Eq)
+priv struct RegionMount { visit: u64, mount: u64, target: ReaderTarget }
+
+@derive(Copy, Eq)
+priv struct RegionRead { owner: RegionMount, revision: u64 }
+
+@derive(Copy, Eq)
+priv enum RegionSignal { Changed, Reconnected, Poll, Restored, Permission }
+
+@derive(Copy, Eq)
+priv enum ReadSource { Refresh, FollowForm }
+
+@derive(Copy, Eq)
+priv struct RegionStop { cancel: Option<RegionRead> }
+
+@derive(Copy, Eq)
+priv enum QueuedRead { None, Poll, Changed }
+
+priv struct RegionReads {
+    owner: RegionMount
+    revision: u64 = 0
+    active: Option<RegionRead> = .None
+    queued: QueuedRead = .Changed
+    hidden: bool = false
+    stopped: bool = false
+}
+
+// The S07 transport owns the stream, reconnect delays and periodic tick.
+// A real invalidation outranks a due poll, even if another poll arrives.
+priv fn signal_region(mut reads: RegionReads, signal: RegionSignal) -> RegionResult {
+    if reads.stopped { return .Discard }
+    if signal == .Poll {
+        if reads.queued == .None { reads.queued = .Poll }
+    } else { reads.queued = .Changed }
+    if signal == .Restored || signal == .Permission {
+        reads.hidden = true
+        return .Clear
+    }
+    .Discard
+}
+
+// Reserve the ticket before the GET. A form's follow-up read can supply the
+// same authorized public region. If busy, queue a fresh GET instead.
+priv fn begin_region(mut reads: RegionReads, source: ReadSource = .Refresh) -> Option<RegionRead> {
+    if reads.stopped { return .None }
+    if source == .FollowForm { reads.queued = .Changed }
+    if reads.active is .Some || reads.queued == .None { return .None }
+    reads.revision += 1
+    reads.active = .Some(.{ owner: reads.owner, revision: reads.revision })
+    reads.queued = .None
+    reads.active
+}
+
+priv fn finish_region(mut reads: RegionReads, read: RegionRead, current: ReaderImage, status: u16,
+                      fresh: Option<ReaderImage> = .None) -> RegionResult {
+    if reads.stopped || reads.active != .Some(read) { return .Discard }
+    reads.active = .None
+    // A newer event supersedes the data, but retaining an old access
+    // decision until the next read could leave privileged UI visible.
+    let superseded = reads.queued == .Changed
+    let access_changed = superseded && status == 200 && fresh is .Some(page) &&
+                         page.target == read.owner.target && current.permission != page.permission
+    if access_changed || status == 401 || status == 403 || status == 404 || status == 410 {
+        reads.hidden = true
+        return .Clear
+    }
+    if superseded || status == 0 || status >= 500 { return .Discard }
+    if status != 200 { return .Reload }
+    let candidate = fresh ?? return .Reload
+    let decision = reconcile_rows(read.owner.target, current, candidate)
+    if decision is .Reload { return .Reload }
+    if reads.hidden {
+        reads.hidden = false
+        return .Refresh
+    }
+    decision
+}
+
+// The first removal or drain owns cancellation and subscription release.
+priv fn stop_region(mut reads: RegionReads) -> Option<RegionStop> {
+    if reads.stopped { return .None }
+    reads.stopped = true
+    reads.queued = .None
+    .Some(.{ cancel: std.mem.replace(mut reads.active, .None) })
+}

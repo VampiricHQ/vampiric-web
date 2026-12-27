@@ -142,6 +142,8 @@ On December 27 the [portable client](../framework/client/README.md) shared Journ
 
 ## H08 Reconcile live HTML updates without leaking drafts
 
+**In progress** · The [reader planner](../framework/client/RECONCILE.md) bounds each mounted region to one active read and one queued refresh. Eleven tests cover replay over 256 pairs of ordered lists, stale completions, a burst of 500 signals and immediate clearing on loss of access. Browser transport, mounted DOM updates and the two-reader trial remain open.
+
 **Requires** H07 S07 D01
 
 **Files** `framework/client/{reconcile,reconcile_tests}.blood`, `framework/web/events.blood`, `framework/journal/app/views/posts.blood`, `framework/test/browser/live_posts_tests.blood`.
