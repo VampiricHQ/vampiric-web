@@ -3,12 +3,27 @@ namespace journal
 priv const POSTS_INDEX: u32 = 1
 priv const POSTS_SHOW: u32 = 2
 priv const STYLESHEET: u32 = 3
+priv const POSTS_NEW: u32 = 4
+priv const POSTS_EDIT: u32 = 5
+priv const POSTS_CREATE: u32 = 6
+priv const POSTS_UPDATE: u32 = 7
+priv const POSTS_PUBLISH: u32 = 8
+priv const POSTS_WITHDRAW: u32 = 9
 
 priv layer Journal(config: AppConfig): http.App needs { sql.Db } {
     fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
         router.add(.Get, "/posts", POSTS_INDEX)?
         router.add(.Get, "/posts/{id}", POSTS_SHOW)?
         if !config.css.is_empty() { router.add(.Get, "/assets/vamp.css", STYLESHEET)? }
+        if config.editor is .Some {
+            let policy = http.RoutePolicy { max_body: .Some(vamp_web.MAX_FORM_BYTES) }
+            router.add(.Get, "/editor/posts/new", POSTS_NEW)?
+            router.add(.Get, "/editor/posts/{id}/edit", POSTS_EDIT)?
+            router.add(.Post, "/editor/posts", POSTS_CREATE, policy)?
+            router.add(.Post, "/editor/posts/{id}", POSTS_UPDATE, policy)?
+            router.add(.Post, "/editor/posts/{id}/publish", POSTS_PUBLISH, policy)?
+            router.add(.Post, "/editor/posts/{id}/withdraw", POSTS_WITHDRAW, policy)?
+        }
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -17,6 +32,11 @@ priv layer Journal(config: AppConfig): http.App needs { sql.Db } {
         if req.route_id == POSTS_SHOW { return posts_show(req.param(0) ?? "") }
         if req.route_id == STYLESHEET {
             return http.Response.text(200, config.css.clone()).with_header("Content-Type", "text/css; charset=utf-8")
+        }
+        if config.editor is .Some(local) {
+            return editor_request(req, local)
+                .with_header("Cache-Control", "no-store")
+                .with_header("X-Frame-Options", "DENY")
         }
         error_page(404)
     }

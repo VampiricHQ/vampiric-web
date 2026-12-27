@@ -68,6 +68,8 @@ Build the smallest useful framework around Night Journal. The independent exampl
 
 ## J03 Add the local editor and preserve rejected form input
 
+- [x] Verified draft, publish and withdraw through the [local editor](../framework/journal/README.md#local-editor), including rejected edits and host, origin and form checks.
+
 **Requires** J02
 
 **Files** Under `framework/journal/` change `config/{app,routes}.blood`, `app/{controllers,views}/posts.blood`, `test/posts_tests.blood`. Put common form decoding and error rendering in `framework/web/forms.blood` with sibling tests.
