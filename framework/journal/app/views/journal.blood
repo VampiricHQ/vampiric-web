@@ -56,6 +56,7 @@ priv struct TextForm {
     back_label: str,
     transition: Option<(str, str)>,
     target: Option<vamp_web.Frame> = .None,
+    title_client: Option<str> = .None,
     messages: Option<vamp_web.LocaleCatalog> = .None,
     today: str = "",
 }
@@ -95,14 +96,19 @@ priv fn text_form(form: TextForm, title: str, body: str, token: str, invalid: bo
         <h1 class="mb-6 font-serif text-4xl leading-tight tracking-tight sm:text-5xl">${form.heading}</h1>
         """
     let body_prefix = "\n"
-    let fields = html"""
-        <form method="post" action="${form.action}">
+    let feedback = if form.title_client is .Some {
+        html"""
+            <output id="feedback" for="title" aria-live="polite" data-vamp-blank="${label(messages, "form.blank")}"></output>
+            """
+    } else { html.Html.empty() }
+    let inputs = html"""
           $token_input
           $summary
           <fieldset class="fieldset">
             <legend class="fieldset-legend">${form.legend}</legend>
             <label for="title" class="text-sm font-semibold">$title_label</label>
             $title_input
+            $feedback
             <label for="body" class="mt-4 text-sm font-semibold">${label(messages, "form.body")}</label>
             <textarea id="body" name="body" class="textarea min-h-48 w-full">$body_prefix$body</textarea>
           </fieldset>
@@ -110,9 +116,21 @@ priv fn text_form(form: TextForm, title: str, body: str, token: str, invalid: bo
             <button class="btn" type="submit">${form.submit}</button>
             <a class="btn btn-ghost" href="${form.back}">${form.back_label}</a>
           </div>
-        </form>
-        $controls
         """
+    // Inert metadata. A compatible host can add hints without changing the POST.
+    let fields = if form.title_client is .Some(asset) {
+        html"""
+            <form method="post" action="${form.action}" data-vamp-behavior="title_feedback" data-vamp-client="$asset">
+              $inputs
+            </form>
+            $controls
+            """
+    } else {
+        html"""
+            <form method="post" action="${form.action}">$inputs</form>
+            $controls
+            """
+    }
     let status: u16 = if invalid { 422 } else { 200 }
     if form.target is .Some(target) {
         let editor = html"""

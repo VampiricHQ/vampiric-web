@@ -1,0 +1,62 @@
+namespace vamp_host_extension
+
+// AssetUrls supplies the fingerprint. Reject aliases, absolute URLs, query
+// strings and fragments before requesting anything on the editor's behalf.
+priv fn client_path(path: str) -> bool {
+    let file = path.strip_prefix("/assets/vamp-") ?? return false
+    if file.len() != 69 || !file.ends_with(".wasm") { return false }
+    for i in 0..64u64 {
+        let b = file.byte(i)
+        if !std.text.is_ascii_digit(b) && !(b >= 'a' && b <= 'f') { return false }
+    }
+    true
+}
+
+priv fn unique(root: u64, selector: std.ffi.CStr) -> u64 needs { Dom, WasmApi } {
+    if root == 0 { return 0 }
+    let key = Dom.string(WasmApi.context(root), selector)
+    defer wasm_unref(key)
+    let matches = method(root, c"querySelectorAll", [key])
+    defer wasm_unref(matches)
+    if matches == 0 || wasm_scalar(WasmApi.property(matches, c"length")) != .Some(1) { return 0 }
+    WasmApi.element(matches, 0)
+}
+
+priv fn title_root(ctx: u64) -> u64 needs { Dom, WasmApi } {
+    let document = Dom.global(ctx, c"document")
+    defer wasm_unref(document)
+    unique(document, c"form[data-vamp-behavior=title_feedback][data-vamp-client]")
+}
+
+priv fn read_attr(node: u64, name: std.ffi.CStr) -> u64 needs { Dom, WasmApi } {
+    if node == 0 { return 0 }
+    let key = Dom.string(WasmApi.context(node), name)
+    defer wasm_unref(key)
+    method(node, c"getAttribute", [key])
+}
+
+priv fn title_resource(ctx: u64) -> u64 needs { Dom, WasmApi } {
+    let root = title_root(ctx)
+    defer wasm_unref(root)
+    let path = read_attr(root, c"data-vamp-client")
+    if path == 0 { return 0 }
+    if Dom.read(path) is .Some(raw) {
+        defer Dom.free(raw.as_ptr())
+        if client_path(raw.to_str() ?? "") { return path }
+    }
+    WasmApi.unref(path)
+    0
+}
+
+priv fn fetch_asset(ctx: u64, window: u64, resource: u64) -> u64 needs { Dom, WasmApi, Network } {
+    let options = Network.object(ctx, 0, 0)
+    let mode = Dom.string(ctx, c"same-origin")
+    let redirect = Dom.string(ctx, c"error")
+    defer wasm_unref(options)
+    defer wasm_unref(mode)
+    defer wasm_unref(redirect)
+    if options == 0 || mode == 0 || redirect == 0 { return 0 }
+    Dom.set(options, c"mode", mode)
+    Dom.set(options, c"redirect", redirect)
+    method(window, c"fetch", [resource, options])
+}

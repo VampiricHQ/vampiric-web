@@ -88,11 +88,11 @@ The [Chromium host probe](../framework/probes/wasm/README.md#chromium-host-probe
 
 ## H05 Package optional Wasm through vamp
 
-**In progress** · [Browser toolchain diagnostics](../framework/vamp/README.md#check-the-browser-toolchain) distinguish a missing linker and a verified probe module from H03's browser results. `vamp doctor --browser --json` leaves local browser capabilities unknown.
+- [x] Verified [packaging and startup](../tools/webkit/README.md#test-the-packaged-client) with the dedicated WebKitGTK host on Linux x86-64. [Browser toolchain diagnostics](../framework/vamp/README.md#check-the-browser-toolchain) report linker and probe status separately from the two dated browser results. Local browser capabilities remain unknown.
 
 On December 27 the [portable client](../framework/client/README.md) shared Journal's title rules with no imports. Wasmtime executed both versioned exports. Blood 0.0.24 can resolve sibling namespaces in a larger workspace, so the [boundary test](../framework/test/client_boundary_tests.blood) builds with just the two permitted members. It then verifies that server, storage, CLI, filesystem and environment references fail.
 
-[`vamp assets build --wasm`](../framework/vamp/README.md#package-the-blood-client) now stages the two packages privately, validates the module and publishes it with CSS. The [CLI exercise](../framework/test/wasm_assets_tests.blood) verifies a missing linker, repeatability, a changed rule, an invalid function signature, an interrupted build and cleanup. The server drops an unavailable module from its active URLs. No page requests a module by default. Page activation and a successful browser exercise remain open.
+[`vamp assets build --wasm`](../framework/vamp/README.md#package-the-blood-client) stages the two packages privately, validates the module and publishes it with CSS. The [CLI exercise](../framework/test/wasm_assets_tests.blood) verifies a missing linker, repeatability, a changed rule, an invalid function signature, an interrupted build and cleanup. In the [real browser exercise](../framework/test/browser/packaged_client_tests.blood), the reader requested only CSS. The post editor loaded its declared client. A missing file removed the binding and an incompatible ABI disabled it. All three cases preserved the same submitted text and followed the native redirect.
 
 **Requires** H03 W02 C02
 

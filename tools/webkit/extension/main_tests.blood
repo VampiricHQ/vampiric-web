@@ -1,12 +1,24 @@
 namespace vamp_host_extension
 
-test "the native extension is inert outside two exact loopback test pages" {
+test "the native extension is inert outside the loopback fixtures" {
     assert fixture_path("http://127.0.0.1:3012/vamp-host") == .Some("/journal.wasm")
     assert fixture_path("http://127.0.0.1:65535/vamp-unavailable") == .Some("/blocked.wasm")
+    assert fixture_path("http://127.0.0.1:3012/editor/posts/new") == .Some("editor")
     for url in ["https://example.net/vamp-host", "http://127.0.0.1:0/vamp-host",
         "http://127.0.0.1:65536/vamp-host", "http://127.0.0.1:123@example.net/vamp-host",
         "http://127.0.0.1:80/vamp-host?file=remote", "http://127.0.0.1:443/check",
         "http://127.0.0.1:3012//vamp-host", "http://127.0.0.1:3012/vamp-host#other"] {
         assert fixture_path(url) is .None
+    }
+}
+
+test "only fingerprinted local clients qualify for a title binding" {
+    let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let path = "/assets/vamp-$digest.wasm"
+    assert client_path(path)
+    for invalid in ["/assets/vamp.wasm", "https://example.net$path", "/$path",
+                    "/assets/vamp-a$digest.wasm", "/assets/vamp-$digest.css", "$path?query",
+                    "$path#fragment", path.replace("a", "A"), path.replace("3", "/")] {
+        assert !client_path(invalid)
     }
 }

@@ -17,6 +17,10 @@ Blood host on Linux x86-64. It exercises actual Wasm title validation and
 listener removal without adding browser scripts. Follow its setup guide
 before enabling `VAMP_TEST_WEBKIT=1`.
 
+The [packaged client test](packaged_client_tests.blood) drives the real
+Journal server with three asset configurations. See the [host setup and
+command](../../../tools/webkit/README.md#test-the-packaged-client).
+
 The separate [Wasm host probe](../../probes/wasm/README.md#chromium-host-probe) tests pre-submit feedback with scripts enabled. It reports a blocked browser capability as skipped.
 
 The keyboard suite also verifies reader refresh with scripts disabled. It opens the draft-only list, publishes from a separate Blood client, clicks **Refresh** and follows the new post link. After withdrawal, the detail page's **Refresh** link must replace the old article with the missing-page heading. This passed on Chromium and ChromeDriver 159.0.8154.112. Automatic browser refresh remains gated by the [Wasm host probe](../../probes/wasm/README.md#chromium-host-probe).

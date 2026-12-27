@@ -109,14 +109,18 @@ priv fn wasm_clear_trap(exports: u64) -> bool needs { WasmApi } {
     true
 }
 
-priv fn start_instance(instance: u64) -> bool needs { WasmApi } {
+priv fn start_instance(instance: u64, client: bool) -> bool needs { WasmApi } {
     let exports = wasm_object(instance, c"exports")
     if exports == 0 { return false }
     defer WasmApi.unref(exports)
     let ctor = wasm_call(exports, c"__wasm_call_ctors", [])
     if ctor == 0 { return false }
     WasmApi.unref(ctor)
-    wasm_scalar(wasm_call(exports, c"journal_version", [])) == .Some(1) && wasm_clear_trap(exports)
+    let version = if client { c"vamp_client_abi_v1" } else { c"journal_version" }
+    let title = wasm_object(exports, if client { c"vamp_title_utf8_v1" } else { c"journal_title_utf8_v1" })
+    defer wasm_unref(title)
+    title != 0 && WasmApi.is_function(title) != 0 &&
+        wasm_scalar(wasm_call(exports, version, [])) == .Some(1) && wasm_clear_trap(exports)
 }
 
 priv fn wasm_write(exports: u64, offset: u32, title: str) -> bool needs { WasmApi } {
@@ -128,7 +132,7 @@ priv fn wasm_write(exports: u64, offset: u32, title: str) -> bool needs { WasmAp
     target != 0 && WasmApi.copy(target, title, title.len()) == target
 }
 
-priv fn check_input(instance: u64, title: str) -> Option<u32> needs { WasmApi } {
+priv fn check_input(instance: u64, title: str, client: bool) -> Option<u32> needs { WasmApi } {
     let exports = wasm_object(instance, c"exports")
     if exports == 0 { return .None }
     defer WasmApi.unref(exports)
@@ -141,7 +145,8 @@ priv fn check_input(instance: u64, title: str) -> Option<u32> needs { WasmApi } 
     }
     let result: Option<u32> = .None
     if n == 0 || wasm_write(exports, offset, title) {
-        result = wasm_scalar(wasm_pair(exports, c"journal_title_utf8_v1", offset, n))
+        let name = if client { c"vamp_title_utf8_v1" } else { c"journal_title_utf8_v1" }
+        result = wasm_scalar(wasm_pair(exports, name, offset, n))
         if !wasm_clear_trap(exports) { result = .None }
     }
     if n > 0 {
