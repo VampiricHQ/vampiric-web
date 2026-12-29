@@ -1,6 +1,6 @@
 # Progress and completion notes
 
-The [verified checklist](../ROADMAP.md#verified-work) tracks complete tasks. The dated entries here record intermediate work too. To pick up one task, run `blood run tools/roadmap/main.blood -- --next` at the repository root, then replace `--next` with the chosen ID. Run the listed evidence checks from their package directories.
+The [verified checklist](../ROADMAP.md#verified-work) covers the first **94 of 98 tasks**. The four [connected app experiments](12-connected-apps.md) remain open. Dated entries below record the work and intermediate checkpoints that led here. Run `blood run tools/roadmap/main.blood -- --next` and `--check` at the repository root to check status. Replace `--next` with an ID to print that brief. Run each card's evidence checks from its package directory.
 
 ## December 27, 2026 · Native targets moved out of the roadmap
 

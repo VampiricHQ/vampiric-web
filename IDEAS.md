@@ -1,9 +1,9 @@
 # Ideas outside the roadmap
 
-Items here are exploratory ideas, not committed roadmap work. They are not
-tracked by `tools/roadmap/main.blood`, do not count toward roadmap completion
-and carry no schedule. Promote an idea into a numbered chapter only after its
-host, toolchain and proof requirements can actually run.
+These notes collect exploratory ideas and host requirements. The
+[connected apps roadmap](roadmap/12-connected-apps.md) now tracks a shared
+mobile reader experiment. Desktop clients and cross-target server bundles
+remain outside the numbered chapters. There is no release schedule.
 
 ## Native desktop and mobile clients (and cross-target server bundles)
 

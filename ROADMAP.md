@@ -2,11 +2,11 @@
 
 **Goal** — Bring the everyday [Rails 8.1 workflows](https://guides.rubyonrails.org/) to Blood. A maintainer should be able to predict where a rule lives. A coding agent should be able to locate it, change it and prove the result without reading the entire app. The framework is Vampiric Web. Its one executable is **`vamp`**.
 
-**Today** — The pre-release [development workspace](framework/README.md) builds the native CLI and Night Journal. The [CLI guide](framework/vamp/README.md) covers installed commands. Use the checklist below for verified work and the numbered chapters for remaining implementation and acceptance criteria.
+**Today** — The pre-release [development workspace](framework/README.md) builds the native CLI and Night Journal. The [CLI guide](framework/vamp/README.md) covers installed commands. The first 94 tasks are verified. Four [connected app experiments](roadmap/12-connected-apps.md) remain open.
 
 [App conventions and sample transcript](roadmap/CONVENTIONS.md) · [Command and generator catalog](roadmap/CLI.md) · [Agent showcase](roadmap/10-proof.md#t04-give-visitors-a-reproducible-agent-walkthrough) · [Ideas outside the roadmap](IDEAS.md)
 
-[Progress and completion notes](roadmap/PROGRESS.md) link landed work to its checks and list what still needs exercising. Run `blood run tools/roadmap/main.blood -- --next` for the current count and unblocked tasks.
+[Progress and completion notes](roadmap/PROGRESS.md) link landed work to its checks, record verified scope boundaries and preserve dated checkpoints. Run `blood run tools/roadmap/main.blood -- --next` for the current count and unblocked tasks.
 
 ## Give one task to a coding agent
 
@@ -142,6 +142,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 | 4 · Generate and safely change an app | G01–G09, L02, L04, C07, T01 | Create an app outside the checkout. Preview and apply a scaffold, migrate, rename a field, fix the compiler error and pass independent tests |
 | 5 · Prove the agent workflow | L05–L06, T02–T04 and their prerequisites | Reproduce the draft fix, compare matched runs and give the noon change to a different maintainer without the chat |
 | 6 · Broader Rails workflows | C06, D, W, A, B, S09–S12, P, T05–T06 | Each supported feature has a generator or documented entry, focused tests, failure behavior, an independent example and an explicit support boundary |
+| 7 · Connected app experiments | [R01–R04](roadmap/12-connected-apps.md) | Recover authorized subscriptions after a disconnect, compare SQLite replicas with fresh reads and run one reader on the web, iOS and Android from a shared Blood repository |
 
 The table prioritizes outcomes. Use the task's **Requires** line for exact dependencies. For example, scheduling at noon need not wait for a queue. The query checks the clock. Jobs can notify subscribers later.
 
@@ -161,7 +162,7 @@ The table prioritizes outcomes. Use the task's **Requires** line for exact depen
 | [L01–L06](roadmap/09-agents.md) | Convention over configuration for people and tools | Predictable files, small context responses, change-aware checks and protected hand edits |
 | [T01–T06](roadmap/10-proof.md) | Test suites, CI, system tests and benchmarks | Independent acceptance, repeatable agent comparisons, local replay, maintainability handoff and optional docs tools |
 
-Native cross-target bundles, desktop windows and iOS/Android clients are outside the roadmap. They are recorded with their existing experimental code, host limits and open proof requirements in [IDEAS.md](IDEAS.md); iOS testing still requires a macOS host and remains to be completed.
+The [one-repository mobile experiment](roadmap/12-connected-apps.md#r04-deliver-the-same-reader-on-ios-and-android) requires installed iOS and Android tests. The [host notes](IDEAS.md) track the existing adapters, the need for a macOS host for iOS and separate ideas for desktop windows and cross-target server bundles.
 ## Product decisions to test
 
 **Use Blood throughout.** The framework, CLI, generators, applications, developer tools, browser logic, benchmarks and test harnesses must be written in Blood. HTML, CSS, SQL and data files are application assets. Keep complete HTML responses and native streaming clients working if the pinned browser target cannot provide live updates using Blood alone.

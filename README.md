@@ -12,6 +12,8 @@ We’re building Vampiric in [Blood](https://blood-lang.org/) to be great for co
 
 ## Build the framework
 
+The first 94 [roadmap](ROADMAP.md) tasks are verified on Linux x86-64 with Blood 0.0.24. [Subscriptions, SQLite sync and mobile delivery](roadmap/12-connected-apps.md) remain experimental.
+
 The [implementation roadmap](ROADMAP.md) maps Rails workflows to Blood, from a working journal to a parallel server and live reader updates. The CLI is **`vamp`**. Explore the [app conventions](roadmap/CONVENTIONS.md) and [command catalog](roadmap/CLI.md).
 
 Give a coding agent [task F01](roadmap/01-foundation.md#f01-bootstrap-a-pinned-blood-workspace) directly. The framework, CLI, generated apps and development tools use Blood. To print a self-contained brief with Blood 0.0.24, run this from the checkout root.
