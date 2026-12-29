@@ -4,6 +4,7 @@
 - Use the pinned Blood 0.0.24 toolchain. Check unknown APIs with `blood show`. Run `blood check`, `blood lint` and `blood test` from the package or workspace being changed.
 - Read the requested task in [ROADMAP.md](ROADMAP.md) and confirm its prerequisites exist. The optional `blood run tools/roadmap/main.blood -- F01` prints one brief from the checkout root.
 - The CLI is `vamp`. Keep proposed commands separate from instructions that run today. Preserve the [application conventions](roadmap/CONVENTIONS.md).
+- Keep private application names, dependency inventories and migration plans in the private Obsidian vault, outside this checkout. Use fictional examples and reproducible public fixtures in code, benchmarks, documentation and Git history.
 
 ## Find code with Blood tools
 

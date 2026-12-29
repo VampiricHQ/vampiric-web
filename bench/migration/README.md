@@ -38,7 +38,7 @@ Each ratio divides the two unrounded throughput medians. See the
 These are **short bursts**. At eight clients the list varied from 2,895
 to 5,822 requests/s for Rails and 43,833 to 72,261 for Vampiric. Some Blood
 batches lasted only 0.12 seconds. The shared host, short durations and tiny
-working set limit extrapolation to a full membership application.
+working set limit extrapolation to production workloads.
 
 ## What the numbers cover
 
@@ -58,17 +58,15 @@ are counted by size. The harness emits one CSV only after all checks pass.
   Each raw sample records the host's one-minute load average before timing.
 * Rails 8.1.4.1 used Ruby 4.0.10, Puma 8.2.1, two worker processes with
   three threads each, the production environment, fatal logging and the
-  sqlite3 2.10.2 gem. The audited application locked Puma 8.2.0.
+  sqlite3 2.10.2 gem.
 * Vampiric Web at `f794c27` used the Blood 0.0.24 `--release` compiler flag
   and the generated app's default development runtime profile, two HTTP
   workers, two SQLite tasks and 64 in-flight slots. Both databases were
   files on tmpfs. The tiny working set fits in memory.
-* This excludes startup, writes, TLS, tenant authorization, browser rendering,
-  jobs and calls to external services. For a migration decision, next replay
-  an anonymized tenant-scoped list and detail at realistic cardinality,
-  verify denied access, then include a concurrent writer and report p95,
-  memory and error rate at the same offered load. Measure payment callbacks
-  separately, including duplicates and retries.
+* This excludes startup, writes, TLS, authorization, browser rendering,
+  jobs and calls to external services. For a capacity estimate, repeat the
+  comparison at the same offered load with representative data and traffic.
+  Report p95 latency, memory use and error rate alongside throughput.
 
 **Capacity limit.** A preliminary time-based load trial returned HTTP 429 after
 the generated app accepted 60,000 requests in one minute. The harness discarded
