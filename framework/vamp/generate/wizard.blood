@@ -39,7 +39,7 @@ priv fn choose_browser(full: bool) -> bool needs { std.sys.Stdio } fails { std.s
 }
 
 priv fn web_location() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    if std.sys.Env.var("VAMP_WEB") is .Some(value) && !value.is_empty() { return .Some(value.clone()) }
+    if distribution_web() is .Some(web) { return .Some(web.clone()) }
     for base in ["framework/web", "web"] {
         if std.sys.Fs.exists("$base/package.blood") ?? false { return .Some(base.clone()) }
     }
@@ -51,6 +51,7 @@ priv fn web_location() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
 priv fn startup(argv: Vec<str>) -> Invocation needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     if argv.len() < 2 || argv[0] != "new" || argv[1].starts_with("-") { return dispatch(argv) }
     let local = argv.contains("--local")
+    for arg in argv { if arg.starts_with("--local=") { local = true } }
     let ask = (argv.len() == 2 || (argv.len() == 4 && argv[2] == "--local" && !argv[3].starts_with("-"))) &&
         valid_identifier(argv[1]) && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
     let args = argv.clone()

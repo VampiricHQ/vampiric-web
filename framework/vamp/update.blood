@@ -272,19 +272,9 @@ priv fn verify_upgrade(app: Project, work: Prepared) needs { std.sys.Fs, std.sys
     apply_plan(app.root, work)?
 }
 
-// Only infer a source checkout from the running executable. Never choose an
-// arbitrary web/ directory in the application being upgraded.
-priv fn update_source(options: UpdateOptions) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
-    if options.local is .Some { return options.local.clone() }
-    if std.sys.Env.var("VAMP_WEB") is .Some(web) && !web.is_empty() { return .Some(web.clone()) }
-    let exe = std.sys.Fs.resolve("/proc/self/exe") ?? return .None
-    let root = exe.strip_suffix("/framework/tmp/bin/vamp") ?? return .None
-    .Some("$root/framework/web")
-}
-
 priv fn update_app(app: Project, request: UpdateRequest) -> Reply
     needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
-    let local = update_source(request.options)
+    let local = if request.options.local is .Some { request.options.local.clone() } else { distribution_web() }
     let base = plan_upgrade(app, local is .Some)?
     let work = if local is .Some(web) {
         if !(std.sys.Fs.exists("$web/package.blood") ?? false) {

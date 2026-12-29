@@ -1,5 +1,15 @@
 namespace vamp
 
+test "new uses the configured update source unless the caller requests a different checkout" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("VAMP_WEB", "/release/web")
+        let .New(site) = startup(["new", "garden", "--static", "--dry-run"]).action else { fail std.NotFound {} }
+        assert site.local == "/release/web"
+        let .New(api) = startup(["new", "garden", "--api", "--local", "/other/web"]).action else { fail std.NotFound {} }
+        assert api.local == "/other/web"
+    }
+}
+
 test "new prompts only for interactive choices and treats EOF as cancellation" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
         std.sys.Stdio.Capture.set_tty(true)

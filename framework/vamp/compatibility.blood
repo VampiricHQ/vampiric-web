@@ -5,6 +5,15 @@ priv const BINDING_VERSION: u64 = 1
 priv const APP_TEMPLATE: u64 = 2
 priv const APP_RECEIPT: u64 = 1
 
+// Infer the installed distribution only from the running executable.
+// A project's own web/ directory must never supply an implicit update.
+priv fn distribution_web() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var("VAMP_WEB") is .Some(web) && !web.is_empty() { return .Some(web.clone()) }
+    let exe = std.sys.Fs.resolve("/proc/self/exe") ?? return .None
+    let root = exe.strip_suffix("/framework/tmp/bin/vamp") ?? return .None
+    .Some("$root/framework/web")
+}
+
 priv fn compatibility_summary() -> str {
     "vamp and both libraries ${vamp_web.version()}, Blood $VAMP_BLOOD, plugin $BINDING_VERSION, app template $APP_TEMPLATE, receipt $APP_RECEIPT. Run vamp doctor in the app before upgrading. Each generator tracks its own template revision."
 }

@@ -494,9 +494,10 @@ change. The generator leaves edited files in place.
 ## Create an independent app
 
 Run `vamp new garden` in a terminal to choose a project and a browser
-target. Set `VAMP_WEB` to the absolute path of this checkout's
-`framework/web` directory or pass `--local WEB`. The wizard also recognizes
-`framework/web` and `web` in the current directory.
+target. Like `vamp update`, the wizard uses `--local WEB`, then `VAMP_WEB`,
+then the checkout containing the Linux CLI built at `framework/tmp/bin/vamp`.
+If none is available, the wizard also checks `framework/web` and `web` in
+the current directory.
 
 | Choice | Command for CI and agents | Output |
 | --- | --- | --- |
