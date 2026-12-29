@@ -1,0 +1,78 @@
+namespace vamp
+
+priv const SAMPLE_RELEASE: str = r#"{
+  "id": 123, "tag_name": "v0.3.2", "draft": false, "prerelease": false,
+  "assets": [
+    { "name": "notes.txt", "size": 1, "state": "uploaded", "browser_download_url": "https://example.org", "digest": null },
+    { "name": "vamp-0.3.2-linux-x64.tar", "size": 3, "state": "uploaded",
+      "browser_download_url": "https://github.com/maplepreneur/vampiric-web/releases/download/v0.3.2/vamp-0.3.2-linux-x64.tar",
+      "digest": "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" }
+  ]
+}"#
+
+test "only the stable published archive with a bounded size and SHA-256 digest is eligible" {
+    let fixture = SAMPLE_RELEASE
+    let release = published_release(fixture)?
+    assert release.version == "0.3.2" && release.size == 3 && release.digest == upgrade_digest("abc")
+    for version in ["latest", "0.3", "0.03.2", "0.3.2-rc", "../other", "x?name"] {
+        assert (try published_release(fixture.replace("0.3.2", version))) is .Err(_)
+    }
+    for change in [["false", "true"], ["v0.3.2", "0.3.2"], ["linux-x64", "linux-arm64"], ["uploaded", "new"],
+                   ["vampiric-web/", "unknown/"], ["sha256:", "sha1:"], ["ba7816bf", "ZZZZZZZZ"],
+                   ["ba7816bf", ""], ["size\": 3", "size\": 0"], ["size\": 3", "size\": 136314881"]] {
+        assert (try published_release(fixture.replace(change[0], change[1]))) is .Err(_)
+    }
+    let duplicate = std.json.decode<GitHubRelease>(fixture)?
+    duplicate.assets.push(duplicate.assets[1].clone())
+    assert (try published_release(std.json.encode(duplicate))) is .Err(_)
+    assert (try published_release("{}")) is .Err(_)
+}
+
+priv layer ToolRunner.ReleaseDownload(mode: str): ToolRunner needs { std.sys.Fs } {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        let unexpected = download_problem("Unexpected download command")
+        let args = cmd.args
+        if cmd.program != "curl" || args[0] != "--disable" || !args.contains("--fail") ||
+           !args.contains("--proto") || !args.contains("=https") || !args.contains("--max-filesize") ||
+           !args.contains("--max-time") || args.contains("--insecure") { fail unexpected }
+        let url = args[args.len() - 1]
+        if url == "https://api.github.com/repos/maplepreneur/vampiric-web/releases/latest" {
+            if !args.contains("1048576") || args.contains("--location") { fail unexpected }
+            if mode == "offline" { return ChildReport { status: 22, stdout: "private-marker" } }
+            return ChildReport { status: 0, stdout: SAMPLE_RELEASE }
+        }
+        if url != "https://github.com/maplepreneur/vampiric-web/releases/download/v0.3.2/vamp-0.3.2-linux-x64.tar" ||
+           !args.contains("--location") || !args.contains("--proto-redir") || !args.contains("--max-redirs") ||
+           !args.contains("3") || !args.contains("--output") || !args.contains("release.tar") ||
+           !cmd.cwd.starts_with("/stage/") { fail unexpected }
+        if mode == "interrupted" { return ChildReport { status: 18, stdout: "private-marker" } }
+        let source = match mode { "short" => "ab", "long" => "abcd", "damaged" => "abd", _ => "abc" }
+        std.sys.write_text("${cmd.cwd}/release.tar", source) ?? fail unexpected
+        ChildReport { status: 0, stdout: "" }
+    }
+}
+
+test "download checks the exact size and digest, drops private response text and cleans its stage" {
+    for mode in ["ok", "short", "long", "damaged", "interrupted", "offline"] {
+        provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.ReleaseDownload(mode) } {
+            std.sys.Fs.create_dir("/stage")?
+            let result = try {
+                let release = latest_release()?
+                let data = download_release(release, "/stage")?
+                data.to_str() ?? ""
+            } catch {
+                std.sys.IoError { .. } => "I/O error",
+                issue => issue.message.clone(),
+            }
+            let expected = match mode {
+                "ok" => "abc",
+                "offline" => "Cannot read the latest",
+                "interrupted" => "Could not download",
+                _ => "size or SHA-256 digest",
+            }
+            std.r#test.assert_eq("$mode $result", result.contains(expected), true)
+            assert !result.contains("private-marker")
+            assert std.sys.Fs.list("/stage")?.is_empty()
+        }
+    }
+}

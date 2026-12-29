@@ -1,0 +1,114 @@
+namespace vamp
+
+priv fn release_target(installed: str, latest: str) -> bool fails { Diagnostic } {
+    if !vamp_distribution.valid_version(installed) || !vamp_distribution.valid_version(latest) {
+        fail install_issue("The release and installed CLI must use numeric major.minor.patch versions.")
+    }
+    if !sdk_version_at_least(latest, installed) {
+        fail install_issue("Installed vamp $installed is newer than release $latest. Refusing a downgrade.")
+    }
+    if installed.split(".")[0] != latest.split(".")[0] {
+        fail install_issue("Release $latest changes the major version. Review the release migration guide before installing it manually.")
+    }
+    installed != latest
+}
+
+priv fn update_project(cwd: str) -> Option<Project> needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let .Some(root) = find_root(cwd, "package.blood")? else { return .None }
+    let receipt = "$root/$UPGRADE_RECEIPT"
+    if !std.sys.Fs.exists(receipt)? {
+        if std.sys.Fs.exists("$root/vendor/vamp_web/package.blood")? {
+            fail plan_problem(UPGRADE_RECEIPT, "Restore this app's generator receipt or run vamp update --cli-only.")
+        }
+        return .None
+    }
+    .Some(locate_project(root)?)
+}
+
+priv fn unpack_release(bytes: [u8], root: str, version: str) needs { std.sys.Fs } fails { Diagnostic } {
+    let unpacked: Option<()> = try vamp_distribution.unpack(bytes, root, version)
+    if unpacked is .None {
+        fail install_issue("Could not verify and extract the Vampiric release. Check free disk space and the release archive.")
+    }
+}
+
+// The candidate owns its template transitions. Explicit --local and the
+// offline app command avoid recursively checking for another release.
+priv fn run_app_update(root: str, app: Option<Project>, preview: bool) -> Reply
+    needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let .Some(project) = app else { return success("update", Data {}) }
+    let args: Vec<str> = ["app", "update", "--local", "$root/web", "--json"]
+    if preview { args.push("--dry-run") }
+    let cmd = tool_command(project.root, "$root/bin/vamp", move args)
+    cmd.timeout_ns = 3_600_000_000_000
+    let env = cmd.env ?? []
+    for key in ["BLOOD_JOBS", "LD_LIBRARY_PATH"] {
+        if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
+    }
+    cmd.env = .Some(env)
+    let output = ToolRunner.run(cmd)?
+    let invalid = install_issue("The downloaded CLI did not return a valid app upgrade report.")
+    let body = std.json.decode<Envelope>(output.stdout) ?? fail invalid
+    if body.v != 1 || body.command != "app update" || body.ok != (output.status == 0) { fail invalid }
+    body.command = "update"
+    let status: Status = if body.ok { .Success } else if output.status == 3 { .Conflict } else { .Failed }
+    Reply { status, body }
+}
+
+priv fn release_candidate(root: str, version: str, app: Option<Project>) -> Reply
+    needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let probe = ToolRunner.run(tool_command(root, "$root/bin/vamp", ["version", "--json"]))?
+    let invalid = install_issue("The verified CLI did not run or reported a different version. Check the Linux x64 host and release.")
+    let reply = std.json.decode<Envelope>(probe.stdout) ?? fail invalid
+    if probe.status != 0 || !reply.ok || reply.command != "version" || reply.data.version != version { fail invalid }
+    run_app_update(root, app, true)?
+}
+
+priv fn installation_report(report: Reply, version: str, backup: Option<str>) -> Reply {
+    if !report.body.ok { return report.clone() }
+    let result = report.clone()
+    let previous = vamp_web.version()
+    let change = if previous == version { "vamp $version" } else { "vamp $previous → $version" }
+    let summary = if backup is .Some { "Installed $change." } else { "Would install $change." }
+    if !report.body.data.summary.is_empty() { summary.push("\n${report.body.data.summary}") }
+    if backup is .Some(path) { summary.push("\nPrevious launcher saved at $path") }
+    result.body.data.summary = summary
+    result.body.data.version = version.clone()
+    result.body.data.changes.push(Change { path: "bin/vamp", operation: "install", reason: "Verified Linux x64 release $version" })
+    result
+}
+
+priv fn check_release(request: UpdateRequest) -> Reply
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    if host_spelling() != "linux-x64" {
+        fail install_issue("Automatic installation currently supports Linux x64. Use vamp update --local WEB with a build for your platform.")
+    }
+    let app: Option<Project> = if request.options.cli_only { .None } else { update_project(std.sys.Fs.resolve(".")?)? }
+    let release = latest_release()?
+    let version = release.version
+    if !release_target(vamp_web.version(), version)? && installed_distribution() is .Some(root) {
+        if app is .Some(project) {
+            let local = request.clone()
+            local.options.local = .Some("$root/web")
+            return update_app(project, local)?
+        }
+        return success("update", Data { version: version.clone(), summary: "The installed CLI is already current." })
+    }
+    let temp = std.r#test.TempDir.new()?
+    defer temp.close_quiet()
+    let bytes = download_release(release, temp.path())?
+    if request.options.dry_run {
+        unpack_release(bytes.view_of(), temp.path(), version)?
+        let plan = release_candidate(temp.path(), version, app)?
+        return installation_report(plan, version, .None)
+    }
+    install_release(release, bytes.view_of(), app)?
+}
+
+priv fn online_update(request: UpdateRequest) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+    try { check_release(request)? } catch {
+        std.sys.IoError { .. } => failure("update", install_issue("Check the installation path, temporary directory and available disk space.")),
+        problem => if problem.code == "VAMP_PLAN_CONFLICT" { plan_reply("update", Plan { errors: [problem] }) }
+                   else { failure("update", problem) },
+    }
+}

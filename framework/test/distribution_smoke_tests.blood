@@ -37,6 +37,7 @@ test "an extracted vamp archive creates and packages an application after reloca
         let verified = std.sys.Process.run_status(pack_command(packer, ["--verify", path.clone()]))?
         std.r#test.assert_eq(verified.stderr, verified.status, .Code(0))
         assert verified.stdout.contains("bin/vamp") && !verified.stdout.contains(tmp.path())
+        assert verified.stdout.contains("web/package.blood") && verified.stdout.contains("server/package.blood")
         original[512] ^= 1
         let bad = tmp.join("bad.tar")?
         std.sys.Fs.write(bad, original)?
@@ -63,8 +64,7 @@ test "an extracted vamp archive creates and packages an application after reloca
         let help = installed_command(install, tmp.path(), ["docs", "scaffold"])?
         assert help.status == .Code(0) && help.stdout.contains("visible_posts")
         std.sys.Stdio.eprintln("Verified offline docs")
-        let web = std.sys.Fs.resolve("web")?
-        let new = installed_command(install, tmp.path(), ["new", "garden", "--local", web, "--json"])?
+        let new = installed_command(install, tmp.path(), ["new", "garden", "--no-wasm", "--json"])?
         std.r#test.assert_eq(new.stdout, new.status, .Code(0))
         let root = tmp.join("garden")?
         for command in ["check", "test"] {

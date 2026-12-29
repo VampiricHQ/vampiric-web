@@ -1,27 +1,9 @@
 namespace package_cli
 
-test "a local distribution contains exactly the checked payload and a manifest" {
-    let bundle = Bundle { version: "0.0.1", binary: [1,2,3], license: "Copyright", guide: "Offline" }
-    let output = archive(bundle)?
-    assert output == archive(bundle)?
-    let manifest = verify(output)?
-    assert manifest.version == "0.0.1" && manifest.blood == "0.0.24"
-    assert manifest.files.len() == 3 && manifest.files[0].name == "bin/vamp"
-    assert manifest.files[0].size == 3 && manifest.files[0].mode == 493
-    assert manifest.files[1].name == "LICENSE" && manifest.files[2].name == "README.md"
-    let partial: Option<Distribution> = try verify(output[0..1024])
-    assert partial is .None
-    output[512] = 255
-    let corrupt: Option<Distribution> = try verify(output)
-    assert corrupt is .None
-}
-
-test "refuse unknown versions and empty content before staging" {
-    let bundle = Bundle { version: "../night", binary: [1], license: "MIT", guide: "Usage" }
-    let invalid: Option<Vec<u8>> = try archive(bundle)
-    assert invalid is .None
-    bundle.version = "0.0.1"
-    bundle.binary = []
-    let empty: Option<Vec<u8>> = try archive(bundle)
-    assert empty is .None
+test "distribution arguments retain the original working directory" {
+    assert pack_arguments([], "/work") == .Some(["--out", "/work/tmp"])
+    assert pack_arguments(["--out", "bundle"], "/work") == .Some(["--out", "/work/bundle"])
+    assert pack_arguments(["--verify", "/build/vamp.tar"], "/work") == .Some(["--verify", "/build/vamp.tar"])
+    assert pack_arguments(["--verify", ""], "/work") is .None
+    assert pack_arguments(["--invalid"], "/work") is .None
 }

@@ -1,78 +1,25 @@
 namespace package_cli
 
-@derive(std.Json)
-priv struct Version { version: str }
-@derive(std.Json)
-priv struct VersionReply { ok: bool, data: Version }
-
-priv fn run_child(program: str, root: str, args: [str]) -> str
-    needs { std.sys.Process } fails { std.sys.IoError, InvalidDistribution } {
-    let cmd = std.sys.command(program)
-    cmd.args = args.to_vec()
-    cmd.cwd = root.clone()
-    cmd.timeout_ns = 600_000_000_000
-    let result = std.sys.Process.run_status(cmd)?
-    if result.status != .Code(0) { fail InvalidDistribution {} }
-    result.stdout.clone()
-}
-
-priv fn package_cli(folder: str) -> str
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, InvalidDistribution, tar.Error } {
-    if !(std.os.target() is .Linux && std.os.host_arch() == .Some(.X86_64)) { fail InvalidDistribution {} }
-    let root = std.sys.Fs.resolve("../../framework")?
-    std.sys.Fs.make_dir_all(folder)?
-    let output = std.sys.Fs.resolve(folder)?
-    let tmp = std.r#test.TempDir.new_in(output, "build")?
-    defer tmp.close_quiet()
-    let binary = tmp.join("vamp")?
-    let _ = run_child("blood", root, ["build", "vamp.main", "--frozen", "--slot", "vamp-package", "-o", binary.clone()])?
-    let version = run_child(binary, tmp.path(), ["version", "--json"])?
-    let reply = std.json.decode<VersionReply>(version) ?? fail InvalidDistribution {}
-    if !reply.ok || !valid_version(reply.data.version) { fail InvalidDistribution {} }
-    let tag = reply.data.version
-    for path in ["web", "server", "vamp"] {
-        let source = std.sys.Fs.read_text("$root/$path/package.blood")?
-        if source.count("version: \"$tag\"") != 1 { fail InvalidDistribution {} }
-    }
-    let bundle = Bundle { version: tag.clone(), binary: std.sys.Fs.read(binary)?,
-                           license: std.sys.Fs.read_text("../../LICENSE")?,
-                           guide: std.sys.Fs.read_text("$root/vamp/README.md")? }
-    let bytes = archive(bundle)?
-    let checked = verify(bytes)?
-    if checked.version != tag { fail InvalidDistribution {} }
-    let name = "vamp-$tag-${checked.target}.tar"
-    let path = "$output/$name"
-    let payload = tmp.join(name)?
-    std.sys.Fs.write(payload, bytes)?
-    let saved = std.sys.Fs.read_regular_bounded_nofollow(payload, 136_314_880)?
-    if verify(saved.view_of())? != checked { fail InvalidDistribution {} }
-    std.sys.Fs.rename(payload, path)?
-    name
+// Resolve paths before changing workspaces. Both the updater and the release
+// tool use the same archive codec and policy in framework/distribution.
+priv fn pack_arguments(args: [str], cwd: str) -> Option<Vec<str>> {
+    if args.is_empty() { return .Some(["--out", "$cwd/tmp"]) }
+    if args.len() != 2 || !(args[0] == "--out" || args[0] == "--verify") || args[1].is_empty() { return .None }
+    .Some([args[0].clone(), std.path.join(cwd, args[1])])
 }
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
-    let args = std.os.args()
-    if args.len() == 2 && args[0] == "--verify" {
-        let input = std.sys.Fs.read_regular_bounded_nofollow(args[1], 136_314_880)?
-        let checked: Option<Distribution> = try verify(input.view_of())
-        if checked is .Some(metadata) {
-            std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(metadata)}\n")?
-            return 0
-        }
-        std.sys.Stdio.write_err_bytes_no_sigpipe("Invalid vamp archive. Rebuild the distribution before extracting.\n")?
-        return 1
-    }
-    let output = if args.is_empty() { "tmp" } else if args.len() == 2 && args[0] == "--out" && !args[1].is_empty() {
-        args[1].clone()
-    } else {
+    let .Some(options) = pack_arguments(std.os.args(), std.sys.Fs.resolve(".")?) else {
         std.sys.Stdio.write_err_bytes_no_sigpipe("Usage: blood run -- [--out DIRECTORY | --verify ARCHIVE]\n")?
         return 2
     }
-    let result: Option<str> = try package_cli(output)
-    if result is .Some(name) {
-        std.sys.Stdio.write_out_no_sigpipe("$name\n")?
-        return 0
-    }
-    std.sys.Stdio.write_err_bytes_no_sigpipe("Cannot build local release. Check Linux x64, pinned Blood, package versions and frozen lock.\n")?
-    1
+    let cmd = std.sys.command("blood")
+    cmd.cwd = std.sys.Fs.resolve("../../framework")?
+    cmd.args = ["run", "--frozen", "--slot", "vamp-packer", "vamp_pack.main", "--", options[0].clone(), options[1].clone()]
+    cmd.timeout_ns = 900_000_000_000
+    let result = std.sys.Process.run_status(cmd)?
+    std.sys.Stdio.write_out_no_sigpipe(result.stdout)?
+    std.sys.Stdio.write_err_bytes_no_sigpipe(result.stderr)?
+    let .Code(status) = result.status else { return 1 }
+    status
 }

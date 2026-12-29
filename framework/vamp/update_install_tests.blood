@@ -1,0 +1,111 @@
+namespace vamp
+
+test "update selects the public release by default and keeps an offline path for app maintenance" {
+    let .Update(auto) = dispatch(["update", "--json"]).action else { fail std.NotFound {} }
+    assert !auto.options.offline && !auto.options.cli_only && auto.options.local is .None
+    let .Update(tool) = dispatch(["update", "--cli-only", "--dry-run"]).action else { fail std.NotFound {} }
+    assert tool.options.cli_only && tool.options.dry_run
+    let .Update(local) = dispatch(["update", "--offline"]).action else { fail std.NotFound {} }
+    assert local.options.offline
+    assert !immediate(["help", "update"]).body.data.commands[0].requires_app
+    assert immediate(["help", "app", "update"]).body.data.commands[0].requires_app
+    let bad: Vec<Vec<str>> = [["update", "--cli-only", "--offline"], ["update", "--cli-only", "--local", "web"],
+                              ["update", "--local", "web", "--offline"], ["app", "update", "--cli-only"]]
+    for args in bad { assert !immediate(args).body.ok }
+}
+
+test "automatic releases stay within the current major and never downgrade" {
+    assert release_target("0.0.9", "0.0.10")?
+    assert !release_target("1.4.5", "1.4.5")?
+    for other in ["2.0.0", "1.2.9", "1.4.6-rc", "main", "1.4.06"] {
+        assert (try release_target("1.4.5", other)) is .Err(_)
+    }
+}
+
+test "only a generated application is updated, including when invoked in its subdirectory" {
+    provide { std.sys.MemFs } {
+        let app = previous_app(false)?
+        assert update_project("/garden/config")? is .Some(project) && project.root == app.root
+        std.sys.Fs.make_dir_all("/other")?
+        assert update_project("/other")? is .None
+        std.sys.write_text("/other/package.blood", "Unrelated project")?
+        assert update_project("/other")? is .None
+        std.sys.Fs.remove("/garden/$UPGRADE_RECEIPT")?
+        let missing: Option<Option<Project>> = try update_project("/garden")
+        assert missing is .None
+    }
+}
+
+priv layer ToolRunner.InstallTest(mode: str): ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        let unexpected = install_issue("Unexpected candidate invocation")
+        if cmd.program != "/release/bin/vamp" { fail unexpected }
+        if cmd.args == ["version", "--json"] {
+            let version = if mode == "mismatch" { "0.1.2" } else { "0.1.1" }
+            return ChildReport { status: 0, stdout: std.json.encode(success("version", Data { version }).body) }
+        }
+        if cmd.cwd != "/garden" || cmd.args.len() < 5 ||
+           cmd.args.slice(0, 5) != ["app", "update", "--local", "/release/web", "--json"] { fail unexpected }
+        let preview = cmd.args.contains("--dry-run")
+        if mode == "conflict" || (!preview && mode == "failed") {
+            let issue = plan_problem("config/boot.blood", "Keep local edits")
+            return ChildReport { status: 3, stdout: std.json.encode(plan_reply("app update", Plan { errors: [issue] }).body) }
+        }
+        if !preview && mode == "interrupt" { fail unexpected }
+        if !preview && mode == "malformed" { return ChildReport { status: 0, stdout: "wrong" } }
+        let edit = Change { path: UPGRADE_RECEIPT, operation: "replace", reason: "template" }
+        return ChildReport { status: 0, stdout: std.json.encode(success("app update", Data { changes: [edit] }).body) }
+    }
+}
+
+priv fn test_launcher(link: bool) -> Launcher needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/release/bin")?
+    std.sys.Fs.make_dir_all("/bin")?
+    std.sys.write_text("/release/bin/vamp", "new")?
+    if link {
+        std.sys.write_text("/bin/old", "old")?
+        std.sys.Fs.symlink("old", "/bin/vamp")?
+    } else { std.sys.write_text("/bin/vamp", "old")? }
+    launcher_for("/bin/vamp", std.sys.Fs.resolve("/bin/vamp")?)?
+}
+
+test "verified candidates keep the original launcher for both regular files and relative links" {
+    for link in [false, true] {
+        provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.InstallTest("ready") } {
+            let app = previous_app(true)?
+            let launcher = test_launcher(link)?
+            let reply = install_ready(launcher, "/release", "/bin/previous", "0.1.1", .Some(app))?
+            assert reply.body.ok && reply.body.command == "update" && reply.body.data.changes.len() == 2
+            assert std.sys.Fs.read_text("/bin/vamp")? == "new" && std.sys.Fs.read_text("/bin/previous")? == "old"
+            if link { assert std.sys.Fs.read_link("/bin/previous")? == "old" }
+        }
+    }
+}
+
+test "version mismatch, preflight conflict, child failure or invalid report leave the old launcher working" {
+    for mode in ["mismatch", "conflict", "failed", "interrupt", "malformed"] {
+        provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.InstallTest(mode.clone()) } {
+            let app = previous_app(false)?
+            let launcher = test_launcher(true)?
+            let report: Option<Reply> = try install_ready(launcher, "/release", "/bin/previous", "0.1.1", .Some(app))
+            if mode == "failed" || mode == "conflict" {
+                assert report is .Some(reply) && !reply.body.ok && reply.status is .Conflict
+                if mode == "failed" { assert report is .Some(restored) && restored.body.data.summary.contains("Restored") }
+            } else { assert report is .None }
+            assert std.sys.Fs.read_link("/bin/vamp")? == "old"
+            assert std.sys.Fs.read_text("/bin/vamp")? == "old"
+            assert !std.sys.Fs.exists("/bin/previous")?
+        }
+    }
+}
+
+test "an intervening launcher change aborts publication" {
+    provide { std.sys.MemFs } {
+        let launcher = test_launcher(false)?
+        std.sys.write_text("/bin/vamp", "changed by a different installation")?
+        let updated: Option<()> = try switch_launcher(launcher, "/release/bin/vamp", "/bin/previous")
+        assert updated is .None
+        assert std.sys.Fs.read_text("/bin/vamp")? == "changed by a different installation"
+        assert !std.sys.Fs.exists("/bin/previous")?
+    }
+}

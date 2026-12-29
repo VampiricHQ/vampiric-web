@@ -5,10 +5,17 @@ priv const BINDING_VERSION: u64 = 1
 priv const APP_TEMPLATE: u64 = 2
 priv const APP_RECEIPT: u64 = 1
 
+priv fn installed_distribution() -> Option<str> needs { std.sys.Fs } {
+    let exe = std.sys.Fs.resolve("/proc/self/exe") ?? return .None
+    let root = exe.strip_suffix("/bin/vamp") ?? return .None
+    if vamp_distribution.installed(root, vamp_web.version()) { .Some(root.clone()) } else { .None }
+}
+
 // Infer the installed distribution only from the running executable.
 // A project's own web/ directory must never supply an implicit update.
 priv fn distribution_web() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
     if std.sys.Env.var("VAMP_WEB") is .Some(web) && !web.is_empty() { return .Some(web.clone()) }
+    if installed_distribution() is .Some(root) { return .Some("$root/web") }
     let exe = std.sys.Fs.resolve("/proc/self/exe") ?? return .None
     let root = exe.strip_suffix("/framework/tmp/bin/vamp") ?? return .None
     .Some("$root/framework/web")

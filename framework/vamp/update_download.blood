@@ -1,0 +1,107 @@
+namespace vamp
+
+priv const VAMP_RELEASES_API: str = "https://api.github.com/repos/maplepreneur/vampiric-web/releases/latest"
+priv const VAMP_DOWNLOADS: str = "https://github.com/maplepreneur/vampiric-web/releases/download"
+
+priv struct VampRelease { version: str, size: u64, digest: str }
+
+@derive(std.Json)
+priv struct GitHubAsset {
+    name: str
+    state: str
+    browser_download_url: str
+    size: u64
+    digest: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct GitHubRelease {
+    tag_name: str
+    draft: bool
+    prerelease: bool
+    assets: Vec<GitHubAsset>
+}
+
+priv fn download_problem(message: str) -> Diagnostic {
+    Diagnostic { code: "VAMP_UPDATE_DOWNLOAD", message: message.clone() }
+}
+
+priv fn release_filename(version: str) -> str { "vamp-$version-linux-x64.tar" }
+
+priv fn release_url(version: str) -> str { "$VAMP_DOWNLOADS/v$version/${release_filename(version)}" }
+
+priv fn validate_download(release: VampRelease) fails { Diagnostic } {
+    if !vamp_distribution.valid_version(release.version) || release.size == 0 || release.size > vamp_distribution.MAX_ARCHIVE {
+        fail download_problem("Invalid Vampiric release version or archive size.")
+    }
+    let bad = download_problem("The release has no valid SHA-256 digest.")
+    if release.digest.len() != 64 { fail bad }
+    for i in 0..64u64 {
+        let b = release.digest.byte(i)
+        if !std.text.is_ascii_digit(b) && (b < 'a' || b > 'f') { fail bad }
+    }
+}
+
+// Trust only the stable release published for this repository. Derive the
+// requested URL from the numeric version and compare it with GitHub's record.
+priv fn published_release(text: str) -> VampRelease fails { Diagnostic } {
+    let invalid = download_problem("Expected a published Vampiric release tagged vMAJOR.MINOR.PATCH.")
+    let data = std.json.decode<GitHubRelease>(text) ?? fail invalid
+    let version = data.tag_name.strip_prefix("v") ?? fail invalid
+    if data.draft || data.prerelease || !vamp_distribution.valid_version(version) { fail invalid }
+    let name = release_filename(version)
+    let selected: Option<u64> = .None
+    for i in 0..data.assets.len() {
+        let item = data.assets[i]
+        if item.name != name { continue }
+        if selected is .Some || item.state != "uploaded" || item.browser_download_url != release_url(version) {
+            fail download_problem("Expected one uploaded $name from the Vampiric repository.")
+        }
+        selected = .Some(i)
+    }
+    let index = selected ?? fail download_problem("The latest Vampiric release is missing $name.")
+    let asset = data.assets[index]
+    let digest = (asset.digest ?? "").strip_prefix("sha256:") ?? ""
+    let release = VampRelease { version, size: asset.size, digest }
+    validate_download(release)?
+    release
+}
+
+priv fn release_curl_args(limit: u64) -> Vec<str> {
+    // --disable must be first to prevent ~/.curlrc changing the request.
+    ["--disable", "--fail", "--silent", "--proto", "=https", "--connect-timeout", "10",
+     "--max-time", "100", "--max-filesize", "$limit"]
+}
+
+priv fn latest_release() -> VampRelease needs { std.sys.Env, ToolRunner } fails { Diagnostic } {
+    let args = release_curl_args(1_048_576)
+    args.push("--header")
+    args.push("Accept: application/vnd.github+json")
+    args.push("--header")
+    args.push("X-GitHub-Api-Version: 2026-03-10")
+    args.push(VAMP_RELEASES_API.clone())
+    let report = ToolRunner.run(tool_command("/", "curl", move args))?
+    if report.status != 0 {
+        fail download_problem("Cannot read the latest Vampiric release from GitHub. Check connectivity and GitHub API limits, then retry.")
+    }
+    published_release(report.stdout)?
+}
+
+priv fn download_release(release: VampRelease, dir: str) -> std.bytes.Bytes
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    validate_download(release)?
+    let temp = std.r#test.TempDir.new_in(dir, "download")?
+    defer temp.close_quiet()
+    let args = release_curl_args(release.size)
+    for option in ["--location", "--proto-redir", "=https", "--max-redirs", "4", "--output", "release.tar"] {
+        args.push(option.clone())
+    }
+    args.push(release_url(release.version))
+    let report = ToolRunner.run(tool_command(temp.path(), "curl", move args))?
+    if report.status != 0 { fail download_problem("Could not download the Vampiric archive from GitHub. Retry the update.") }
+    let mismatch = download_problem("Vampiric archive size or SHA-256 digest differs from the published release.")
+    let path = temp.join("release.tar")?
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, release.size) ?? fail mismatch
+    if bytes.len() != release.size || std.enc.hex_str(std.crypto.sha256(bytes.view_of())) != release.digest { fail mismatch }
+    bytes
+}

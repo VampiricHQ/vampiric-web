@@ -47,7 +47,7 @@ See [the CLI guide](vamp/README.md) for focused test selection and CI output.
 
 ## Package the CLI
 
-[Build and verify a local Linux x64 archive](../tools/package_cli/README.md). Run `blood test --engine native test/distribution_smoke_tests.blood` here to exercise the moved installation. Keep Blood 0.0.24 and both framework packages available for app creation.
+[Build and verify a Linux x64 archive](../tools/package_cli/README.md). Run `blood test --engine native test/distribution_smoke_tests.blood` here to exercise the moved installation. The archive bundles the web and server packages. Keep Blood 0.0.24 available for app creation. See [automatic upgrades](vamp/README.md#upgrade-a-generated-application) for `vamp update`.
 
 ## Run the executables
 

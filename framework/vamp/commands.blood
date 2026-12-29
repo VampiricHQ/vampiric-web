@@ -178,6 +178,10 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
             .Add => parse_add(cli.parse<AddOptions>(args)?),
             .Update => {
                 let options = cli.parse<UpdateOptions>(args)?
+                if (options.cli_only && (name != "update" || options.offline || options.local is .Some)) ||
+                   (options.offline && (name != "update" || options.local is .Some)) {
+                    return .Print(spec_error(name, "mode", "Use vamp update with just one of --cli-only, --offline or --local WEB"))
+                }
                 if options.local is .Some(path) && path.trim().is_empty() {
                     return .Print(spec_error(name, "--local", "Supply the path to framework/web"))
                 }

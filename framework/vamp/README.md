@@ -544,10 +544,11 @@ from the journal so generated applications work without an asset build.
 
 ## Upgrade a generated application
 
-Commit or back up your app first, including `vendor/`, `package.lock` and
-`.vamp/generators/new.json`. Build the CLI from the trusted framework checkout
-you want to use. Follow the build instructions above with Blood 0.0.24 and
-Clang. Then, from your app, run the following commands.
+On Linux x64, run `vamp update` to install the
+[latest published release](https://github.com/maplepreneur/vampiric-web/releases/latest).
+Inside a generated app this also updates its runtime and template. Commit
+or back up your app first, including `vendor/`, `package.lock` and
+`.vamp/generators/new.json`.
 
 ```sh
 vamp update --dry-run
@@ -555,16 +556,30 @@ vamp update
 vamp doctor
 ```
 
-The Linux CLI built at `framework/tmp/bin/vamp` finds the matching source
-checkout automatically. Elsewhere, set `VAMP_WEB` to the absolute path of
-that checkout’s `framework/web` directory. For a one-off source, pass
-`--local /path/to/framework/web` to both commands. Explicit paths take
-precedence. Without a source, the CLI checks the installed library versions
-and offers template changes only. It never downloads code or replaces itself.
-`vamp app update` remains an alias. Use `vamp docs upgrade` for offline help.
+| Command | What changes |
+| --- | --- |
+| `vamp update --dry-run --json` | Checks GitHub and previews the proposed installation and app changes. Downloads and runs a verified candidate in a temporary directory when needed. |
+| `vamp update --cli-only` | Installs the CLI and its bundled libraries. Use this anywhere to leave app files alone. |
+| `vamp update --offline` | Updates just the app from the installed distribution or `VAMP_WEB`. The older `vamp app update` command also uses this local path. |
+| `vamp update --local /path/to/framework/web` | Uses a matching local checkout for the app and skips the GitHub check. |
+
+**What gets installed.** The updater uses `curl` over HTTPS and requires a
+writable directory containing the `vamp` launcher. It checks the asset size
+and SHA-256 against GitHub’s release metadata, verifies every archive member
+against the bundled manifest, and checks the executable’s version. This
+trusts the project’s GitHub release and the local toolchain. A source build
+without a bundled runtime installs the distribution even at the same version.
+An up-to-date distribution skips the download and still checks the app.
+
+New versions go under `.vamp-releases/` beside the launcher. Vampiric switches
+the launcher atomically and prints the path of its saved predecessor. If an
+app upgrade fails, the updater restores the previous launcher. To roll back
+manually, move the saved file or link back over the launcher and restore your
+app backup. Keep the corresponding version directories while you need them.
+No shell configuration changes are required. Use `vamp docs upgrade` for help.
 
 **Review the plan.** `vamp update --dry-run --json` lists paths, operations
-and conflicts without invoking the compiler. Both source packages must match
+and conflicts without invoking the compiler. Both runtime packages must match
 the CLI. A runtime refresh can add, replace or retire Blood files owned by the
 generator under `vendor/vamp_web` and `vendor/vamp_server`. An edited or
 untracked file there stops the upgrade. Move custom code into the app or an
@@ -573,7 +588,8 @@ jumps and unknown templates are refused.
 
 **Apply and verify.** When changes are needed, Vampiric stages a copy, checks
 the frozen dependencies, runs tests and builds a release for the app’s target.
-Have the locked dependencies available locally. HTML apps need their compiled
+Keep Blood 0.0.24, Clang and the locked dependencies available locally.
+HTML apps need their compiled
 CSS and WebAssembly apps need the tools listed by `vamp doctor --browser`.
 The CLI rechecks inputs before publishing and writes the receipt last. Your
 extension pins, editable starters, data and existing build outputs stay in
@@ -588,7 +604,11 @@ matching CLI.
 
 ### Shipping the next version
 
-Keep the CLI, web and server package versions in sync. A runtime-only
+Keep the CLI, web and server package versions in sync. Build and verify the
+[release archive](../../tools/package_cli/README.md) from a clean checkout.
+Publish the matching `vamp-X.Y.Z-linux-x64.tar` asset on the `vX.Y.Z`
+GitHub release before marking it latest. Use a new version for each build.
+A runtime-only
 release can use the existing update path. If generated boot code must
 change, add a reviewed transition in `update.blood` and a previous-version
 fixture before raising `APP_TEMPLATE`. Keep the receipt format version

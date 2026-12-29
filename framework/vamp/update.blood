@@ -107,11 +107,19 @@ priv fn plan_upgrade(app: Project, refresh: bool = false) -> Prepared needs { st
 }
 
 @derive(cli.Command)
-priv struct UpdateOptions { dry_run: bool = false, local: Option<str> }
+priv struct UpdateOptions { dry_run: bool = false, local: Option<str>, offline: bool = false, cli_only: bool = false }
 
 priv struct UpdateRequest { name: str, options: UpdateOptions }
 
 priv fn update_command(name: str) -> Command {
+    if name == "update" {
+        return Command { handler: .Update, info: CommandInfo {
+            path: "update", usage: "vamp update [--cli-only | --offline | --local WEB] [--dry-run]",
+            arguments: ["[--cli-only | --offline | --local WEB]", "[--dry-run]"],
+            description: "Download and verify the latest Vampiric release. Update the CLI and, inside a generated app, its runtime and template.",
+            mutating: true, examples: ["vamp update", "vamp update --dry-run --json", "vamp update --cli-only", "vamp update --offline"],
+        } }
+    }
     Command { handler: .Update, info: CommandInfo {
         path: name.clone(), usage: "vamp $name [--local WEB] [--dry-run]", arguments: ["[--local WEB]", "[--dry-run]"],
         description: "Upgrade a generated app to the installed template and matching local runtime. Preview edits with --dry-run.",
@@ -304,6 +312,9 @@ priv fn update_app(app: Project, request: UpdateRequest) -> Reply
 
 priv fn execute_update(request: UpdateRequest) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
     let name = request.name.clone()
+    if name == "update" && !request.options.offline && request.options.local is .None {
+        return online_update(request)
+    }
     try {
         let app = locate_project(std.sys.Fs.resolve(".")?)?
         update_app(app, request)?
