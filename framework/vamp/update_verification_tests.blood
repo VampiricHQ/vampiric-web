@@ -1,0 +1,137 @@
+namespace vamp
+
+test "upgrade stages declared binary assets and browser sources but excludes unpublished files" {
+    provide { std.sys.MemFs } {
+        let app = previous_app(false)?
+        std.sys.Fs.make_dir_all("/garden/app/assets/fonts")?
+        std.sys.write_text("/garden/$ASSET_DECLARATION", r#"["vamp.css","fonts/title.woff2","other.css"]"#)?
+        let font: Vec<u8> = [255, 0, 42]
+        std.sys.Fs.write("/garden/app/assets/fonts/title.woff2", font)?
+        std.sys.write_text("/garden/app/assets/other.css", "body{}")?
+        std.sys.write_text("/garden/app/assets/unpublished.png", "draft")?
+        let files: Vec<Proposal> = []
+        add_browser_starter(mut files)
+        std.sys.Fs.make_dir_all("/garden/clients/browser")?
+        for file in files {
+            let path = file.path
+            std.sys.write_text("/garden/$path", file.content)?
+        }
+        let inputs = upgrade_listing(app.root)?
+        std.sys.Fs.create_dir("/staged")?
+        copy_upgrade(app, "/staged", plan_upgrade(app)?, inputs)?
+        assert std.sys.Fs.read("/staged/app/assets/fonts/title.woff2")? == font
+        assert std.sys.Fs.read_text("/staged/app/assets/other.css")? == "body{}"
+        assert std.sys.Fs.exists("/staged/app/assets/vamp.css")?
+        assert !std.sys.Fs.exists("/staged/app/assets/unpublished.png")?
+        assert starter_wasm("/staged")?
+        std.sys.Fs.remove("/garden/app/assets/fonts/title.woff2")?
+        let missing: Option<Vec<ReleaseFile>> = try upgrade_listing(app.root)
+        assert missing is .None
+    }
+}
+
+priv layer ToolRunner.Upgrade(mode: str): ToolRunner needs { std.sys.Fs } {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        let unexpected = plan_problem(".", "Unexpected command during staged update")
+        let root = cmd.cwd
+        if root == "/garden" { fail unexpected }
+        if cmd.program == "blood" && cmd.args == ["--json", "check", "--frozen"] {
+            if mode == "check" { return ChildReport { status: 1, stdout: "private-marker" } }
+            return ChildReport { status: 0, stdout: r#"{"ok":true,"defs":4}"# }
+        }
+        if cmd.program == "blood" && cmd.args == ["--json", "test", "--frozen"] {
+            let env = cmd.env ?? []
+            if !env.contains("VAMP_ENV=test") || !env.contains("BLOOD_NO_VERDICT_CACHE=1") { fail unexpected }
+            if mode == "skips" { return ChildReport { status: 0, stdout: r#"{"ok":true,"picked":2,"skipped":2,"passed":0}"# } }
+            if mode == "lock" { std.sys.write_text("$root/package.lock", "drift") ?? fail unexpected }
+            return ChildReport { status: 0, stdout: r#"{"ok":true,"picked":2,"passed":2}"# }
+        }
+        if cmd.program == "blood" && cmd.args.contains("garden.site.main") && cmd.args.contains("--frozen") {
+            return ChildReport { status: 0, stdout: r#"{"ok":true}"# }
+        }
+        if cmd.program == "$root/tmp/vamp-static/render" && cmd.args.len() == 1 {
+            if mode == "export" { return ChildReport { status: 1, stdout: "private-marker" } }
+            if mode == "drift" { std.sys.write_text("$root/config/boot.blood", "modified") ?? fail unexpected }
+            let pages: Vec<SiteDocument> = [.{ path: "/", markup: "hello" }]
+            return ChildReport { status: 0, stdout: std.json.encode(pages) }
+        }
+        fail unexpected
+    }
+}
+
+test "frozen staging verifies the static exporter and keeps generated output outside the app" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.Upgrade("ok") } {
+        std.sys.Fs.make_dir_all("/tmp")?
+        std.sys.Env.Test.set("TMPDIR", "/tmp")
+        let app = runtime_fixture(true)?
+        let workspace = postgres_workspace(std.sys.Fs.read_text("/garden/workspace.blood")?)?
+        std.sys.write_text("/garden/workspace.blood", workspace)?
+        let previous = std.sys.Fs.read_text("/garden/package.blood")?
+        let driver = r#"Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }"#
+        let manifest = previous.replace("    deps: [", "    deps: [\n        $driver,")
+        assert manifest != previous
+        std.sys.write_text("/garden/package.blood", manifest)?
+        std.sys.write_text("/garden/package.lock", "existing sql.pg lock")?
+        std.sys.write_text("/garden/config/static.blood", STATIC_SOURCE)?
+        let work = refresh_preview(app)?
+        verify_upgrade(app, work)?
+        assert std.sys.Fs.read_text("/garden/workspace.blood")? == workspace
+        assert std.sys.Fs.read_text("/garden/package.lock")? == "existing sql.pg lock"
+        assert std.sys.Fs.read_text("/garden/package.blood")? == manifest
+        assert std.sys.Fs.exists("/garden/$UPGRADE_TEST")?
+        assert std.sys.Fs.read_text("/garden/vendor/vamp_web/page.blood")? == "revised\n"
+        assert std.sys.Fs.read_text("/garden/vendor/local_plugin/entry.blood")? == "plugin"
+        assert !std.sys.Fs.exists("/garden/vendor/vamp_server/retired.blood")?
+        assert refresh_preview(app)?.plan.edits.is_empty()
+        assert !std.sys.Fs.exists("/garden/dist")?
+        assert !std.sys.Fs.exists("/garden/.vamp-apply")?
+    }
+}
+
+test "a failed final receipt exchange rolls back the template and both vendored libraries" {
+    provide { std.sys.MemFs } {
+        let app = runtime_fixture(true)?
+        let before = upgrade_listing(app.root)?
+        let receipt = std.sys.Fs.read_text("/garden/$UPGRADE_RECEIPT")?
+        let work = refresh_preview(app)?
+        let last = work.plan.edits.len() - 1
+        assert work.plan.edits[last].change.path == UPGRADE_RECEIPT
+        let result = try transaction(app.root, work, |step| {
+            if step == last { Option.Some(plan_problem(UPGRADE_RECEIPT, "Interrupted")) } else { .None }
+        })
+        assert result is .Err(problem) && problem.message == "Interrupted"
+        assert std.sys.Fs.read_text("/garden/$UPGRADE_RECEIPT")? == receipt
+        assert upgrade_listing(app.root)? == before
+        assert !std.sys.Fs.exists("/garden/.vamp-apply")?
+    }
+}
+
+test "compiler failures, skipped tests, lock drift, failed exports and source edits preserve the original app" {
+    for mode in ["check", "skips", "lock", "export", "drift"] {
+        provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.Upgrade(mode) } {
+            std.sys.Fs.make_dir_all("/tmp")?
+            std.sys.Env.Test.set("TMPDIR", "/tmp")
+            let app = previous_app(false)?
+            std.sys.write_text("/garden/config/static.blood", STATIC_SOURCE)?
+            let receipt = std.sys.Fs.read_text("/garden/$UPGRADE_RECEIPT")?
+            let work = plan_upgrade(app)?
+            let message = try { verify_upgrade(app, work)?; "" } catch {
+                std.sys.IoError { .. } => "I/O error",
+                issue => issue.message.clone(),
+            }
+            let expected = match mode {
+                "check" => "Staged check failed",
+                "skips" => "Staged tests failed",
+                "lock" => "changed the dependency lock",
+                "export" => "Staged release build failed",
+                _ => "Inputs changed",
+            }
+            std.r#test.assert_eq(message, message.contains(expected), true)
+            assert !message.contains("private-marker")
+            assert std.sys.Fs.read_text("/garden/$UPGRADE_RECEIPT")? == receipt
+            assert std.sys.Fs.read_text("/garden/package.lock")? == "lock-v1"
+            assert !std.sys.Fs.exists("/garden/$UPGRADE_TEST")?
+            assert !std.sys.Fs.exists("/garden/.vamp-apply")?
+        }
+    }
+}

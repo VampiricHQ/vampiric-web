@@ -1,0 +1,148 @@
+namespace vamp
+
+priv fn runtime_path(path: str) -> bool {
+    path.starts_with("vendor/vamp_web/") || path.starts_with("vendor/vamp_server/")
+}
+
+priv fn runtime_version(text: str, member: str) -> str fails { Diagnostic } {
+    let path = "vendor/$member/package.blood"
+    let invalid = plan_problem(path, "Expected $member with a numeric major.minor.patch version")
+    if string_field(text, path, "name")? != member { fail invalid }
+    let version = string_field(text, path, "version")?
+    let parts = version.split(".")
+    if parts.len() != 3 { fail invalid }
+    for part in parts {
+        let number = part.parse_u64() ?? fail invalid
+        if "$number" != part { fail invalid }
+    }
+    version
+}
+
+/// Use exactly the same source selection and manifest normalization as new.
+/// Only a local checkout matching the running CLI can provide the next pair.
+priv fn runtime_sources(local: str) -> Vec<Proposal> needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if local.is_empty() { fail plan_problem("--local", "Use the framework/web package directory") }
+    let web = std.sys.Fs.resolve(local)?
+    let parent = std.path.parent(web) ?? fail plan_problem("--local", "Use the framework/web package directory")
+    let sources: Vec<Proposal> = []
+    let directories = [web, std.path.join(parent, "server")]
+    let members = ["vamp_web", "vamp_server"]
+    for i in 0..2u64 {
+        let member = members[i]
+        let dir = directories[i]
+        if std.sys.Fs.lstat(dir)?.kind != .Dir { fail plan_problem("--local", "Expected a local $member directory") }
+        let manifest = vendor_manifest(manifest_text("$dir/package.blood")?)?
+        if runtime_version(manifest, member)? != vamp_web.version() {
+            fail plan_problem("--local", "Use the $member sources matching vamp ${vamp_web.version()}")
+        }
+        vendor_files(dir, "vendor/$member", mut sources)?
+        if upgrade_file(sources, "vendor/$member/package.blood")? != manifest {
+            fail plan_problem("--local", "The $member manifest changed. Preview again")
+        }
+    }
+    sources.sort_by { a, b => a.path.cmp(b.path) }
+    sources
+}
+
+/// Unlike the incoming checkout, the installed tree has no ignored sources.
+/// A local addition, special file or symlink cannot be adopted by an upgrade.
+priv fn runtime_inventory(root: str, dir: str, expected: Vec<str>)
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    for entry in std.sys.Fs.list("$root/$dir")? {
+        let path = "$dir/${entry.name}"
+        if entry.kind == .Dir && safe_relative(path) {
+            runtime_inventory(root, path, expected)?
+        } else if entry.kind != .File || !expected.contains(path) {
+            fail plan_problem(path, "Untracked runtime file or indirect path. Move local changes outside the vendored package")
+        }
+    }
+}
+
+priv fn runtime_inputs(app: Project, base: Snapshot, receipt: SourceVersion, sources: [Proposal]) -> Snapshot
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let paths: Vec<str> = []
+    for file in base.files { paths.push(file.path.clone()) }
+    let expected: Vec<str> = []
+    for output in receipt.outputs {
+        if !runtime_path(output.path) { continue }
+        if !output.path.ends_with(".blood") || output.path.contains("/.") {
+            fail plan_problem(UPGRADE_RECEIPT, "Unexpected vendored path in the app receipt")
+        }
+        paths.push(output.path.clone())
+        expected.push(output.path.clone())
+    }
+    let installed = ""
+    for member in ["vamp_web", "vamp_server"] {
+        let dir = "vendor/$member"
+        let path = "$dir/package.blood"
+        let text = original(base, path)? ?? fail plan_problem(path, "Restore the installed package")
+        let version = runtime_version(text, member)?
+        if !installed.is_empty() && installed != version { fail plan_problem(path, "Installed runtime versions must match") }
+        installed = version
+        let current = vamp_web.version()
+        if installed.split(".")[0] != current.split(".")[0] || !sdk_version_at_least(current, installed) {
+            fail plan_problem(path, "Use a CLI from the same major release at least as new as $installed")
+        }
+        if !expected.contains(path) || !inspect_path(app.root, dir, true)? {
+            fail plan_problem(path, "Restore both original runtime packages and their ownership entries")
+        }
+        runtime_inventory(app.root, dir, expected)?
+    }
+    for file in sources { paths.push(file.path.clone()) }
+    let state = snapshot(app.root, paths)?
+    let stale = plan_problem(UPGRADE_RECEIPT, "Application changed while preparing the update. Preview again")
+    if base.migrations != state.migrations { fail stale }
+    for file in base.files { if original(state, file.path)? != file.content { fail stale } }
+    for file in sources {
+        if !expected.contains(file.path) && original(state, file.path)? is .Some { fail stale }
+    }
+    state
+}
+
+/// Compose the runtime refresh with any reviewed template edits. Local
+/// workspace libraries do not own entries in the app's extension lockfile.
+priv fn plan_runtime(app: Project, local: str, base: Prepared) -> Prepared
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let invalid = plan_problem(UPGRADE_RECEIPT, "Restore this app's original generation receipt")
+    if base.receipt != UPGRADE_RECEIPT || !base.plan.errors.is_empty() { fail invalid }
+    let before = original(base.state, UPGRADE_RECEIPT)? ?? fail invalid
+    let next = before.clone()
+    let plan = Plan {}
+    for edit in base.plan.edits {
+        if edit.change.path == UPGRADE_RECEIPT { next = edit.after.clone() ?? fail invalid }
+        else if !runtime_path(edit.change.path) { plan.edits.push(edit.clone()) }
+    }
+    let receipt = std.json.decode<SourceVersion>(next) ?? fail invalid
+    if receipt.app != app.name || receipt.version != APP_RECEIPT || receipt.template != APP_TEMPLATE { fail invalid }
+    let sources = runtime_sources(local)?
+    let state = runtime_inputs(app, base.state, receipt, sources)?
+    let retained: Vec<OutputDigest> = []
+    let incoming = proposal_paths(sources)
+    let start = plan.edits.len()
+    for output in receipt.outputs {
+        if !runtime_path(output.path) { retained.push(output.clone()); continue }
+        let path = output.path
+        let edited = plan_problem(path, "Missing or modified vendored file. Reconcile local changes before updating")
+        let current = original(state, path)? ?? fail edited
+        if upgrade_digest(current) != output.digest { fail edited }
+        if !incoming.contains(path) {
+            plan.edits.push(Edit { change: .{ path: path.clone(), operation: "delete", reason: "Remove retired runtime source" },
+                                   before: .Some(current), after: .None })
+        }
+    }
+    for source in sources {
+        let current = original(state, source.path)?
+        retained.push(OutputDigest { path: source.path.clone(), key: .None, digest: upgrade_digest(source.content) })
+        if current is .Some(text) && text == source.content { continue }
+        let operation = if current is .None { "create" } else { "replace" }
+        plan.edits.push(Edit { change: .{ path: source.path.clone(), operation, reason: "Install vamp ${vamp_web.version()} runtime source" },
+                               before: current, after: .Some(source.content.clone()) })
+    }
+    if plan.edits.len() == start {
+        return Prepared { state, plan: base.plan.clone(), receipt: UPGRADE_RECEIPT }
+    }
+    receipt.outputs = retained
+    plan.edits.push(Edit { change: .{ path: UPGRADE_RECEIPT, operation: "replace", reason: "Record verified runtime ownership last" },
+                           before: .Some(before), after: .Some("${std.json.encode(receipt)}\n") })
+    Prepared { state, plan, receipt: UPGRADE_RECEIPT }
+}

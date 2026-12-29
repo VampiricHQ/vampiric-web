@@ -12,7 +12,7 @@ tmp/bin/vamp commands --json
 
 The executable is named `vamp`. This checkout builds it under `tmp/bin/`. Run it without arguments for help. Use `vamp COMMAND --help` for one command.
 
-For tooling, add `--json` before or after the command. Read one versioned document on stdout, including on usage errors. `next` contains suggested commands for review. An exit status of 0 means success, 1 means runtime failure and 2 means incorrect usage. Human-readable errors go to stderr.
+For tooling, add `--json` before or after the command. Read one versioned document on stdout, including on usage errors. `next` contains suggested commands for review. An exit status of 0 means success, 1 means runtime failure, 2 means incorrect usage and 3 means a conflict. Human-readable errors go to stderr.
 
 ```sh
 blood test vamp/
@@ -543,29 +543,60 @@ from the journal so generated applications work without an asset build.
 
 ## Upgrade a generated application
 
-`vamp docs upgrade` covers the supported move from template 1 to template 2.
-Commit or back up your checkout, including the lockfile and the receipt at
-`.vamp/generators/new.json`. Use the matching local web and server libraries,
-Blood 0.0.24 and Clang. An offline run needs the pinned dependencies available
-locally. HTML applications also need the compiled `public/assets/vamp.css`.
-The CLI stages this input separately from the Tailwind recipe and builds
-fresh fingerprints in a temporary workspace. Existing public files stay put.
+Commit or back up your app first, including `vendor/`, `package.lock` and
+`.vamp/generators/new.json`. Build the CLI from the trusted framework checkout
+you want to use. Follow the build instructions above with Blood 0.0.24 and
+Clang. Then, from your app, run the following commands.
 
-1. Run `vamp app update --dry-run --json` twice and compare the proposed paths.
-   Resolve boot file conflicts by hand. Save any customizations before restoring
-   original files for the upgrade.
-2. Run `vamp app update`. It verifies the vendor pins, re-locks the staged app,
-   runs its checks and tests and builds a release. The reviewed changes reject
-   padded database paths in `config/boot.blood`, add a regression test, and
-   link the guide from an unmodified `AGENTS.md`. The receipt changes last.
-   Existing registrations and migrations are untouched.
-3. Reapply any saved customizations, run `vamp check` and `vamp test`, and
-   confirm a repeat preview has no edits. Check `vamp db status` and run
-   `vamp db prepare` separately if required. The update runs no migrations.
+```sh
+vamp update --dry-run
+vamp update
+vamp doctor
+```
 
-To revert, restore the saved checkout, receipt and lockfile together, removing
-the new test if it was absent from your backup. Restore a database backup
-separately if you applied schema changes afterward.
+The Linux CLI built at `framework/tmp/bin/vamp` finds the matching source
+checkout automatically. Elsewhere, set `VAMP_WEB` to the absolute path of
+that checkout’s `framework/web` directory. For a one-off source, pass
+`--local /path/to/framework/web` to both commands. Explicit paths take
+precedence. Without a source, the CLI checks the installed library versions
+and offers template changes only. It never downloads code or replaces itself.
+`vamp app update` remains an alias. Use `vamp docs upgrade` for offline help.
+
+**Review the plan.** `vamp update --dry-run --json` lists paths, operations
+and conflicts without invoking the compiler. Both source packages must match
+the CLI. A runtime refresh can add, replace or retire Blood files owned by the
+generator under `vendor/vamp_web` and `vendor/vamp_server`. An edited or
+untracked file there stops the upgrade. Move custom code into the app or an
+extension, restore the original, and preview again. Downgrades, major-version
+jumps and unknown templates are refused.
+
+**Apply and verify.** When changes are needed, Vampiric stages a copy, checks
+the frozen dependencies, runs tests and builds a release for the app’s target.
+Have the locked dependencies available locally. HTML apps need their compiled
+CSS and WebAssembly apps need the tools listed by `vamp doctor --browser`.
+The CLI rechecks inputs before publishing and writes the receipt last. Your
+extension pins, editable starters, data and existing build outputs stay in
+place. Run a repeat preview to confirm the update and rebuild for deployment.
+
+Template 1 apps also receive the template 2 boot fix for padded database
+paths, a regression test and a guide link in an unmodified `AGENTS.md`.
+Reconcile boot edits first. Database preparation remains separate. Review
+`vamp db status` and use `vamp db prepare` only when required. To revert,
+restore the saved app tree, including the lockfile and receipt, and use its
+matching CLI.
+
+### Shipping the next version
+
+Keep the CLI, web and server package versions in sync. A runtime-only
+release can use the existing update path. If generated boot code must
+change, add a reviewed transition in `update.blood` and a previous-version
+fixture before raising `APP_TEMPLATE`. Keep the receipt format version
+separate. From `framework/`, run the following checks before release.
+
+```sh
+blood test --engine native vamp/update_tests.blood vamp/update_runtime_tests.blood vamp/update_verification_tests.blood
+blood test --engine native test/update_smoke_tests.blood
+```
 
 ## Generate a resource with a composite key
 

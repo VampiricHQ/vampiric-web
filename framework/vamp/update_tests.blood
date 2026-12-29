@@ -75,11 +75,43 @@ test "a changed migration after preview aborts before publishing any boot change
     }
 }
 
-test "app update is a discoverable explicit mutation with a separate dry run and local guide" {
-    assert dispatch(["app", "update", "--dry-run", "--json"]).action is .Update(true)
-    assert dispatch(["app", "update"]).action is .Update(false)
-    assert dispatch(["app", "update", "--force"]).action is .Print(reply) && !reply.body.ok
+test "update and the app update alias share a preview, a target and a local guide" {
+    let variants: Vec<Vec<str>> = [["update"], ["app", "update"]]
+    for prefix in variants {
+        let name = std.text.join(prefix, " ")
+        let .Update(run) = dispatch(prefix).action else { fail std.NotFound {} }
+        assert run.name == name && !run.options.dry_run && run.options.local is .None
+        let args = prefix.clone()
+        for option in ["--local", "/src/web", "--dry-run", "--json"] { args.push(option.clone()) }
+        let .Update(preview) = dispatch(args).action else { fail std.NotFound {} }
+        assert preview.name == name && preview.options.dry_run && preview.options.local == .Some("/src/web")
+    }
+    assert immediate(["help", "update"]).body.data.commands[0].mutating
+    assert !immediate(["app", "update", "--force"]).body.ok
+    assert !immediate(["update", "--local", " "]).body.ok
+    assert !immediate(["update", "--force"]).body.ok
     assert render(immediate(["docs", "upgrade"])).contains("template 1")
+}
+
+test "update previews use the specified checkout, then VAMP_WEB, without running any tools" {
+    provide { std.sys.MemFs, std.sys.Env.Test, OfflineAdd } {
+        let app = runtime_fixture(true)?
+        let before = std.sys.Fs.read_text("/garden/$UPGRADE_RECEIPT")?
+        let request = UpdateRequest { name: "update", options: .{ dry_run: true, local: .Some("/source/web") } }
+        std.sys.Env.Test.set("VAMP_WEB", "/missing/web")
+        let first = update_app(app, request)?
+        assert first.body.ok && first.body.command == "update"
+        assert first.body.data.summary.contains("0.0.0 → ${vamp_web.version()}")
+        let changes = first.body.data.changes
+        assert changes[changes.len() - 1].path == UPGRADE_RECEIPT
+        request.options.local = .None
+        let missing: Option<Reply> = try update_app(app, request)
+        assert missing is .None
+        std.sys.Env.Test.set("VAMP_WEB", "/source/web")
+        assert update_app(app, request)?.body == first.body
+        assert std.sys.Fs.read_text("/garden/$UPGRADE_RECEIPT")? == before
+        assert !std.sys.Fs.exists("/garden/$UPGRADE_TEST")?
+    }
 }
 
 test "upgrade verification carries compiled CSS but leaves public output and secrets outside the candidate" {
