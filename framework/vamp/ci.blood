@@ -107,9 +107,10 @@ priv fn execute_ci(app: Project, workers: u64) -> Reply
         return ci_stop(move refused, move run, "test")
     }
     run.steps.push("test")
-    let built = build_app(app, .{}, true)?
+    let built = build_project(app, .{}, true)?
     if !built.body.ok { return ci_stop(move built, move run, "build") }
     run.steps.push("build")
-    let summary = "CI passed  ${run.passed}/${run.picked} tests  ${run.skipped} skipped  ${built.body.data.binary}"
-    success("ci", Data { ci: .Some(run), summary, binary: built.body.data.binary })
+    let output = if built.body.data.binary.is_empty() { "dist/" } else { built.body.data.binary.clone() }
+    let summary = "CI passed  ${run.passed}/${run.picked} tests  ${run.skipped} skipped  $output"
+    success("ci", Data { ci: .Some(run), summary, binary: built.body.data.binary, files: built.body.data.files })
 }

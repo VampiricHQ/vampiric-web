@@ -123,3 +123,17 @@ test "new apps carry a Rails directory guide specific to the chosen stack" {
         assert guide.contains("vamp generate api Post") == api
     }
 }
+
+test "new static preview shares one vendoring plan and includes only the selected client" {
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.NoCompiler } {
+        local_fixture()?
+        let request = NewRequest { app: "coast", local: "/source/web", static: true, dry_run: true }
+        let bare = create_app("/work", request)
+        assert bare.body.ok && std.json.encode(bare.body).contains("coast/config/static.blood")
+        assert !std.json.encode(bare.body).contains("clients/browser/")
+        request.wasm = true
+        let plan = create_app("/work", request)
+        assert plan.body.ok && std.json.encode(plan.body).contains("clients/browser/main.blood")
+        assert std.sys.Fs.list("/work")?.is_empty()
+    }
+}

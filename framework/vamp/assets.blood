@@ -41,14 +41,14 @@ priv fn verify_asset_file(root: str, item: vamp_web.AssetEntry) needs { std.sys.
     }
 }
 
-priv fn stage_asset(root: str, stage: str, old: vamp_web.AssetManifest, mut publish: Vec<str>,
+priv fn stage_asset(root: str, stage: str, old: Option<vamp_web.AssetManifest>, mut publish: Vec<str>,
                     name: str, bytes: [u8]) -> vamp_web.AssetEntry
     needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError, vamp_web.AssetError } {
     let item = vamp_web.fingerprint(name, bytes)?
     let file = item.file
     let path = "public/assets/$file"
-    if inspect_path(root, path, false)? {
-        if !old.owns(file) { fail asset_problem(path, "Unowned fingerprint already exists") }
+    if old is .Some(previous) && inspect_path(root, path, false)? {
+        if !previous.owns(file) { fail asset_problem(path, "Unowned fingerprint already exists") }
         verify_asset_file(root, item)?
     } else if !publish.contains(file) {
         let fd = std.sys.Fs.open("$stage/$file", .CreateNew)?
@@ -59,7 +59,8 @@ priv fn stage_asset(root: str, stage: str, old: vamp_web.AssetManifest, mut publ
     item
 }
 
-priv fn stage_assets(root: str, stage: str, old: vamp_web.AssetManifest, mut publish: Vec<str>, client: [u8]) -> vamp_web.AssetManifest
+/// A fresh static export has no previous manifest. Always write its full bundle.
+priv fn stage_assets(root: str, stage: str, old: Option<vamp_web.AssetManifest>, mut publish: Vec<str>, client: [u8]) -> vamp_web.AssetManifest
     needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError, vamp_web.AssetError } {
     let names: Vec<str> = if inspect_path(root, ASSET_DECLARATION, false)? {
         vamp_web.asset_names(asset_text(root, ASSET_DECLARATION)?)?
@@ -78,7 +79,8 @@ priv fn stage_assets(root: str, stage: str, old: vamp_web.AssetManifest, mut pub
         entries.push(stage_asset(root, stage, old, mut publish, vamp_web.CLIENT_ASSET, client)?)
         entries.sort_by { a, b => a.logical.cmp(b.logical) }
     }
-    old.advance(move entries)?
+    let previous = old ?? vamp_web.AssetManifest {}
+    previous.advance(move entries)?
 }
 
 /// The staging directory is also the build/clean lock. A hard link publishes
@@ -100,7 +102,7 @@ priv fn update_assets(root: str, clean: bool, client: [u8] = []) -> vamp_web.Ass
         for item in old.entries { verify_asset_file(root, item)? }
         for item in old.expired { verify_asset_file(root, item)? }
         vamp_web.AssetManifest { entries: old.entries.clone() }
-    } else { stage_assets(root, stage, old, mut publish, client)? }
+    } else { stage_assets(root, stage, .Some(old.clone()), mut publish, client)? }
     exclusive("$stage/manifest.json", "${std.json.encode(next)}\n")?
     let linked: Vec<str> = []
     let removed: Vec<str> = []
@@ -126,7 +128,7 @@ priv fn execute_assets(request: AssetRequest) -> Reply needs { std.sys.Fs, std.s
     let name = request.name
     try {
         let app = locate_project(std.sys.Fs.resolve(".")?)?
-        if request.wasm {
+        if request.wasm || (name == "assets build" && starter_wasm(app.root)?) {
             let client = compile_client(app)?
             return execute_assets_at(name, app.root, client.view_of())
         }

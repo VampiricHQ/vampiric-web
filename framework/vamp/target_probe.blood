@@ -93,7 +93,7 @@ priv fn compile_target(cwd: str, spec: BuildTarget, tools: TargetTools) -> Targe
     ])
     let env = cmd.env.clone() ?? []
     for key in ["BLOOD_CC", "BLOOD_WASM_LD", "BLOOD_IOS_SDK",
-                "BLOOD_IOS_SIMULATOR_SDK", "DEVELOPER_DIR", "SDKROOT", "LD_LIBRARY_PATH"] {
+                "BLOOD_IOS_SIMULATOR_SDK", "DEVELOPER_DIR", "SDKROOT"] {
         if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
     }
     if spec.os == "android" { android_environment(mut env) }
@@ -133,7 +133,7 @@ priv fn target_doctor(app: Project, name: Option<str>, browser: bool = false) ->
     if name is .Some(requested) {
         let spec = target_named(requested) ?? return usage_error("doctor", code: "VAMP_UNKNOWN_TARGET", message: "Unknown target.", next: "vamp targets")
         let report = probe_target(spec, tools)?
-        if browser { return browser_reply(report, tools.wasm_ld) }
+        if browser { return browser_reply(report, tools.wasm_ld, std.sys.which("wasm-validate", .BinaryOnly) is .Some) }
         let ok = report.state == "executed" || report.state == "built"
         let reply = success("doctor", Data { targets: [report] })
         if !ok {

@@ -1,0 +1,267 @@
+namespace vamp
+
+priv fn static_views(name: str) -> str {
+    let source = r##"namespace __APP__
+
+// Add a page here and the exporter will write an index document for its path.
+pub struct SitePage {
+    pub path: str
+    title: str
+    label: str
+    heading: str
+    summary: str
+    caption: str
+    section: str
+    paragraphs: Vec<str>
+}
+
+pub fn site_pages() -> Vec<SitePage> {
+    [
+        .{
+            path: "/", title: "After the spring tide", label: "Field note 01",
+            heading: "After the spring tide.",
+            summary: "A morning on the rocks at West Head, following the silver line where the sea stopped last night.",
+            caption: "West Head at first light", section: "The high-water mark",
+            paragraphs: [
+                "At six the harbour was quiet enough to hear pebbles roll under the last of the ebb. A long rope of kelp crossed the path above the beach. Yesterday I could walk here without looking down.",
+                "I followed the kelp to the foot of the light. Tangled in its folds were two blue mussel shells, a gull feather and a scrap of yellow fishing line. I put the line in my pocket.",
+                "By the time I turned back, the little pools between the rocks had joined up. The first boat was coming round the point.",
+            ],
+        },
+        .{
+            path: "/about", title: "About", label: "About the journal",
+            heading: "One mile of coast.",
+            summary: "Soundings is a field journal about returning to the same short stretch of shoreline, season after season.",
+            caption: "West Head at dusk", section: "A habit of looking",
+            paragraphs: [
+                "The walk starts at the harbour steps and ends at the lighthouse. I used to take it as a shortcut. Then one winter a storm moved the beach, and I started carrying a notebook.",
+                "Each entry pairs a few observations from the walk with a print of the headland. The colours come from the day itself, sometimes a buoy, sometimes the underside of a cloud.",
+            ],
+        },
+    ]
+}
+
+// A small coastal print drawn in the stylesheet. The caption carries the setting.
+priv fn headland(caption: str) -> html.Html fails { html.Error } {
+    html.strict"""
+        <figure class="print">
+          <div class="headland" aria-hidden="true">
+            <span class="disc"></span>
+            <span class="gulls"></span>
+            <span class="ridge"></span>
+            <span class="sea"></span>
+            <span class="glint"></span>
+            <span class="beacon"><span class="lantern"></span></span>
+            <span class="bluff"></span>
+            <span class="rocks"></span>
+          </div>
+          <figcaption><span>$caption</span><span aria-hidden="true">Plate I</span></figcaption>
+        </figure>
+        """?
+}
+
+pub fn render_site_page(page: SitePage, stylesheet: str) -> html.Html fails { html.Error } {
+    let css = html.Url.parse_local(stylesheet)?
+    let home = page.path == "/"
+    let tone = if home { "journal" } else { "journal twilight" }
+    let current = if home { "page" } else { "false" }
+    let about = if home { "false" } else { "page" }
+    let illustration = headland(page.caption)?
+    let paragraphs: Vec<html.Html> = []
+    for paragraph in page.paragraphs {
+        paragraphs.push(html.strict"<p>$paragraph</p>"?)
+    }
+    let copy = html.Html.concat(paragraphs)
+    let next = if home {
+        html.strict"""
+            <a href="/about">About the journal <span aria-hidden="true">→</span></a>
+            """?
+    } else {
+        html.strict"""
+            <a href="/">Read the field note <span aria-hidden="true">→</span></a>
+            """?
+    }
+    html.strict"""
+        <!doctype html>
+        <html lang="en" class="soundings" data-theme="light">
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <meta name="description" content="${page.summary}">
+          <title>${page.title} · Soundings</title>
+          <link rel="stylesheet" href="$css">
+        </head>
+        <body class="$tone">
+          <a class="skip" href="#main">Skip to content</a>
+          <header class="mast">
+            <a class="brand" href="/"><span aria-hidden="true" class="mark"></span>Soundings</a>
+            <nav aria-label="Main">
+              <a href="/" aria-current="$current">Journal</a>
+              <a href="/about" aria-current="$about">About</a>
+            </nav>
+          </header>
+          <main id="main">
+            <article>
+              <header class="cover">
+                <div class="intro">
+                  <p class="kicker">${page.label}</p>
+                  <h1>${page.heading}</h1>
+                  <p class="summary">${page.summary}</p>
+                  <a class="read" href="#entry">Read on <span aria-hidden="true">↓</span></a>
+                </div>
+                $illustration
+              </header>
+              <section class="entry" id="entry">
+                <h2>${page.section}</h2>
+                <div class="prose">$copy</div>
+              </section>
+            </article>
+          </main>
+          <footer><span>Soundings</span>$next</footer>
+        </body>
+        </html>
+        """?
+}
+"##
+    source.replace("__APP__", name)
+}
+
+priv fn static_styles() -> str {
+    r##"/* Soundings. Change the type, paper and ink here, and the stories in app/views/pages.blood. */
+html.soundings { --paper: #f9f6eb; background: var(--paper); color-scheme: light; }
+body.journal {
+  --ink: #102f35;
+  --muted: #4c655f;
+  --accent: #ae361d;
+  --rule: #b7c0b4;
+  --display: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --sans: "Avenir Next", "Helvetica Neue", Arial, sans-serif;
+  margin: 0 auto;
+  width: min(1180px, 88%);
+  background: var(--paper);
+  color: var(--ink);
+  font: 1rem/1.55 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+.journal :where(h1, h2, p, figure) { margin: 0; }
+.journal a { color: inherit; text-decoration: none; }
+.journal a:hover { color: var(--accent); text-decoration: underline; text-underline-offset: .3em; }
+.journal a:focus-visible { outline: 3px solid var(--accent); outline-offset: .35rem; }
+.journal .skip { position: absolute; z-index: 1; top: 1rem; padding: .75rem; background: var(--paper); }
+.journal .skip:not(:focus) { clip-path: inset(100%); }
+.journal :where(.mast, .brand, nav, figcaption, footer) { display: flex; align-items: center; justify-content: space-between; }
+.journal .mast { padding: 1.6rem 0; border-bottom: 1px solid var(--ink); gap: 1rem; flex-wrap: wrap; }
+.journal .brand { gap: .55rem; font: bold clamp(1.55rem, 3vw, 2.15rem)/1.2 var(--display); letter-spacing: -.055em; }
+.journal .mark {
+  width: 1.1em;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: linear-gradient(#d94928 0 46%, var(--paper) 46% 53%, transparent 53%),
+              repeating-linear-gradient(var(--ink) 0 9%, transparent 9% 17%);
+}
+.journal nav { gap: clamp(1rem, 4vw, 2.7rem); }
+.journal :where(nav, footer, .read) { font-size: .95rem; font-weight: 600; }
+.journal nav a { border-bottom: 2px solid transparent; padding: .32em 0; }
+.journal nav a[aria-current="page"] { border-color: var(--accent); }
+.journal .cover { display: grid; grid-template-columns: 1fr 1.18fr; align-items: center; gap: 6%; padding: clamp(3rem, 7vw, 6.5rem) 0; }
+.journal :where(.kicker, figcaption) { font: 600 .79rem/1.5 ui-monospace, monospace; text-transform: uppercase; letter-spacing: .095em; }
+.journal .kicker { display: flex; gap: .9em; align-items: center; color: var(--accent); }
+.journal .kicker::before { content: ""; width: 2.6em; height: 2px; background: currentColor; }
+.journal h1 {
+  margin-block: .32em;
+  font: 400 clamp(3.75rem, 7.6vw, 6.75rem)/.97 var(--display);
+  letter-spacing: -.065em;
+  text-wrap: balance;
+}
+.journal .summary { max-width: 36ch; font-size: clamp(1.1rem, 1.6vw, 1.32rem); color: var(--muted); }
+.journal .read { display: inline-block; margin-top: 2rem; padding-block: .25em; border-bottom: 1px solid; }
+.journal :where(.read, footer) a span, .journal .read span { padding-left: .55em; color: var(--accent); }
+.journal figcaption { margin-top: .9rem; color: var(--muted); font-size: .72rem; gap: 1rem; }
+.journal .entry { display: grid; grid-template-columns: 1fr 2fr; gap: 7%; border-top: 1px solid var(--rule); padding: clamp(2.8rem, 7vw, 5.5rem) 0; }
+.journal h2 { font: 400 clamp(2.3rem, 4vw, 3.5rem)/1.06 var(--display); letter-spacing: -.05em; text-wrap: balance; }
+.journal .prose { max-width: 55ch; font: 400 clamp(1.25rem, 2vw, 1.5rem)/1.6 var(--display); }
+.journal .prose p + p { margin-top: 1.15em; }
+.journal footer { border-top: 1px solid var(--ink); padding: 1.75rem 0 3rem; gap: 1rem; flex-wrap: wrap; }
+.journal footer > span { font: 700 1.4rem var(--display); letter-spacing: -.04em; }
+
+/* A screen print assembled from silhouettes. The second page switches to the evening palette. */
+.journal .headland {
+  --sky: #f2d8ab;
+  --sun: #f45c32;
+  --hills: #96afa3;
+  --water: #45898a;
+  --light: #ffe9ad;
+  --rock: #13363d;
+  --face: #28535a;
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: 11 / 10;
+  background: var(--sky);
+  isolation: isolate;
+}
+.journal.twilight .headland {
+  --sky: #36546b;
+  --sun: #ffe6a8;
+  --hills: #637c88;
+  --water: #2e6377;
+  --light: #f4c792;
+  --rock: #102533;
+  --face: #1f4052;
+}
+.headland span, .headland ::before, .headland ::after { position: absolute; display: block; }
+.headland .disc { width: 39%; aspect-ratio: 1; background: var(--sun); border-radius: 50%; top: 16%; left: 12%; }
+.twilight .disc { width: 21%; top: 19%; left: 19%; }
+.headland .ridge {
+  inset: 40% 0 30%;
+  background: var(--hills);
+  clip-path: polygon(0 21%, 10% 34%, 18% 48%, 26% 52%, 40% 65%, 54% 58%, 70% 32%, 77% 0, 100% 11%, 100% 100%, 0 100%);
+}
+.headland .sea {
+  inset: 58% 0 0;
+  background: repeating-linear-gradient(177deg, transparent 0 8%, #10384833 8% 9%, transparent 9% 14%),
+              repeating-linear-gradient(#fff2cc33 0 1%, transparent 1% 6%), var(--water);
+}
+.headland .glint {
+  inset: 58% 49% 0 11%;
+  background: repeating-linear-gradient(var(--light) 0 2%, transparent 2% 6%);
+  clip-path: polygon(18% 0, 85% 0, 60% 10%, 80% 18%, 55% 23%, 76% 28%, 58% 33%, 93% 43%, 67% 45%, 79% 55%, 61% 58%, 91% 84%, 57% 88%, 79% 100%, 0 100%, 34% 80%, 15% 64%, 40% 53%, 0 46%, 33% 34%, 15% 24%, 36% 11%);
+}
+.headland .bluff {
+  inset: 45% 0 0 32%;
+  background: linear-gradient(117deg, transparent 55%, var(--face) 55% 62%, transparent 62% 70%, var(--face) 70% 75%, transparent 75%), var(--rock);
+  clip-path: polygon(0 74%, 16% 67%, 22% 53%, 31% 51%, 35% 28%, 46% 20%, 49% 9%, 60% 7%, 74% 7%, 79% 0, 100% 5%, 100% 100%, 81% 100%, 66% 87%, 45% 88%, 40% 77%);
+}
+.headland .rocks {
+  inset: 85% 0 0;
+  background: var(--rock);
+  clip-path: polygon(0 47%, 12% 20%, 18% 42%, 22% 40%, 36% 87%, 43% 72%, 52% 83%, 61% 69%, 68% 78%, 77% 29%, 100% 14%, 100% 100%, 0 100%);
+}
+.headland .beacon { width: 10%; height: 29%; bottom: 49%; left: 69%; }
+.headland .beacon::before {
+  content: "";
+  inset: 0;
+  background: radial-gradient(ellipse 6% 5% at 40% 62%, var(--rock) 90%, transparent),
+              linear-gradient(90deg, transparent 55%, #06283136 55%),
+              linear-gradient(#fff7d9 24%, #cd452c 24% 44%, #fff7d9 44%);
+  clip-path: polygon(23% 0, 77% 0, 98% 100%, 2% 100%);
+}
+.headland .lantern { inset: -18% 21% 100%; background: linear-gradient(90deg, var(--rock) 12%, var(--light) 12% 45%, var(--rock) 45% 55%, var(--light) 55% 88%, var(--rock) 88%); }
+.headland .lantern::before { content: ""; inset: -85% -20% 95%; background: var(--rock); clip-path: polygon(50% 0, 100% 85%, 100% 100%, 0 100%, 0 85%); }
+.headland .lantern::after { content: ""; inset: 86% -35% -13%; background: var(--rock); }
+.headland .gulls {
+  inset: 15% 45% 75% 44%;
+  background: var(--rock);
+  clip-path: polygon(0 30%, 23% 32%, 48% 53%, 67% 25%, 94% 18%, 68% 36%, 49% 69%, 23% 42%);
+  transform: rotate(-12deg);
+}
+.headland::after { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(45deg, #ffeeca12 0 1px, transparent 1px 3px); }
+@media (max-width: 48rem) {
+  .journal .mast { padding: 1.1rem 0; }
+  .journal .cover, .journal .entry { grid-template-columns: 1fr; gap: 2rem; }
+  .journal h1 { max-width: 10ch; font-size: clamp(3.4rem, 13vw, 5.5rem); }
+  .journal .summary { max-width: 42ch; }
+  .journal .read { margin-top: 1.2rem; }
+  .journal footer { font-size: .85rem; }
+}
+"##
+}

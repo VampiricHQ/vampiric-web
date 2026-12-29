@@ -1,0 +1,271 @@
+namespace vamp
+
+priv const STATIC_EXPORTER: str = "config/static.blood"
+priv const STATIC_DIRECTORY: str = "// vamp:static directory"
+
+/// The optional entry only writes rendered documents to stdout. The CLI owns
+/// filesystem access, path checks, asset compilation and publication.
+priv const STATIC_SOURCE: str = r#"namespace __APP__.site
+
+@derive(std.Json)
+priv struct SiteDocument { path: str, markup: str }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let documents: Vec<SiteDocument> = []
+    for page in __APP__.site_pages() {
+        let view = __APP__.render_site_page(page, args[0]) ?? return 1
+        documents.push(SiteDocument { path: page.path.clone(), markup: view.as_str().to_owned() })
+    }
+    std.sys.Stdio.write_out_no_sigpipe(std.json.encode(documents))?
+    0
+}
+"#
+
+priv const SITE_ROUTES: str = r#"    for page in site_pages() {
+        let name = if page.path == "/" { "site_root" } else { "site${page.path.replace("/", ".")}" }
+        table.routes.push(Route {
+            method: .Get, info: vamp_web.RouteInfo {
+                method: "GET",
+                pattern: page.path.clone(), name,
+                handler: "render_site_page", origin: "app/views/pages.blood",
+            },
+        })
+    }
+"#
+
+priv const SITE_HANDLER: str = r#"    if info.handler == "render_site_page" {
+        for page in site_pages() {
+            if page.path == info.pattern {
+                let css = config.assets.manifest.url("vamp.css") ?? "/assets/vamp.css"
+                let view = render_site_page(page, css) ?? return http.Response.status(500)
+                return http.Response.html(200, move view)
+            }
+        }
+        return http.Response.status(404)
+    }
+"#
+
+priv const SITE_TESTS: str = r#"
+test "every public site page renders as typed HTML and has a working GET route" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        assert http.call(.Get, "/").status == 200
+        for page in site_pages() {
+            let document = render_site_page(page, "/assets/vamp.css")?
+            assert document.as_str().contains("/assets/vamp.css")
+            assert http.call(.Get, page.path).status == 200
+        }
+    }
+}
+"#
+
+priv const SITE_GUIDE: str = r#"## Build the static site
+
+Edit `site_pages` and `render_site_page` in `app/views/pages.blood`.
+Use `/` for the home page and paths like `/about` or `/guide/start` for more pages.
+The starter includes Tailwind CSS and daisyUI. Keep custom rules in
+`app/assets/vamp.css` and rebuild `public/assets/vamp.css` with your Tailwind
+workflow. Run `vamp test test/boot_tests.blood` and `vamp build`.
+Publish only `dist/` to a static host such as Cloudflare Pages.
+Rebuild after each edit. Keep hand-written files outside `dist/`.
+
+## Add server features
+
+`config/routes.blood` already serves the same views. Run `vamp db prepare`
+and `vamp server` to preview them. Remove `config/static.blood` to make
+`vamp build` produce the server executable and keep all pages and routes.
+"#
+
+priv fn bundled_static(name: str) -> Vec<Proposal> {
+    let files = bundled_app(name)
+    for i in 0..files.len() {
+        let path = files[i].path
+        if path == "config/routes.blood" {
+            let routes = "    if realtime {"
+            let handler = "    if info.name == \"up\""
+            files[i].content = files[i].content.replace(routes, "$SITE_ROUTES$routes").replace(handler, "$SITE_HANDLER$handler")
+        } else if path == "test/boot_tests.blood" {
+            files[i].content.push(SITE_TESTS)
+        } else if path == "public/assets/vamp.css" || path == "app/assets/vamp.css" {
+            files[i].content.push("\n${static_styles()}\n")
+        } else if path == ".gitignore" {
+            files[i].content.push("/dist/\n")
+        } else if path == "README.md" {
+            let rest = files[i].content.split_once("## Add a resource") ?? continue
+            files[i].content = "# $name\n\n$SITE_GUIDE\n## Add a resource${rest.after}"
+        } else if path == "AGENTS.md" {
+            files[i].content = files[i].content.replace("# Working on $name\n", "# Working on $name\n\n$SITE_GUIDE")
+        } else if path == ".agents/skills/vamp-app/SKILL.md" {
+            files[i].content = files[i].content.replace("# Change a resource in $name\n", "# Change $name\n\n$SITE_GUIDE\n## Change a resource\n")
+        }
+    }
+    files.push(Proposal { path: STATIC_EXPORTER, content: STATIC_SOURCE.replace("__APP__", name) })
+    files.push(Proposal { path: "app/views/pages.blood", content: static_views(name) })
+    files
+}
+
+@derive(std.Json)
+priv struct SiteDocument { path: str, markup: str }
+
+priv fn site_error(path: str, message: str) -> Diagnostic {
+    Diagnostic { code: "VAMP_STATIC", path: .Some(path.clone()), message: message.clone() }
+}
+
+priv fn site_output(path: str) -> str fails { Diagnostic } {
+    if path == "/" { return "index.html" }
+    let invalid = site_error("app/views/pages.blood", "Use / or a lowercase page path such as /guide/start. Keep /assets, /up and /ready for the framework.")
+    let slug = path.strip_prefix("/") ?? fail invalid
+    if !safe_relative(slug) || slug.len() > 512 || slug.contains(".") || slug != slug.ascii_lower_str() ||
+       slug == "up" || slug == "ready" || slug == "assets" || slug.starts_with("assets/") { fail invalid }
+    "$slug/index.html"
+}
+
+priv fn write_site_pages(site: str, pages: [SiteDocument]) needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let seen: Vec<str> = []
+    for page in pages {
+        let file = site_output(page.path)?
+        if seen.contains(file) || page.markup.trim().is_empty() {
+            fail site_error("app/views/pages.blood", "Each page needs a unique path and nonempty HTML.")
+        }
+        seen.push(file.clone())
+        let path = "$site/$file"
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? site)?
+        exclusive(path, page.markup)?
+    }
+    if !seen.contains("index.html") { fail site_error("app/views/pages.blood", "Declare a home page at /.") }
+}
+
+priv struct SiteInventory {
+    entries: Vec<ReleaseFile> = []
+    files: u64 = 0
+    directories: u64 = 0
+    pages: u64 = 0
+    bytes: u64 = 0
+}
+
+/// Walk each directory once. Include directories in the digest so even an
+/// empty directory added by hand prevents the old output being discarded.
+priv fn site_inventory(root: str, prefix: str, mut inventory: SiteInventory)
+    needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    for entry in std.sys.Fs.list("$root/$prefix")? {
+        let path = "$prefix${entry.name}"
+        if !safe_relative(path) || entry.name.starts_with(".") || (entry.kind != .Dir && entry.kind != .File) {
+            fail site_error("dist", "Use plain public filenames and directories without symlinks.")
+        }
+        if entry.kind == .Dir {
+            inventory.directories += 1
+            if inventory.directories > 2048 { fail site_error("dist", "Static output exceeds 2048 directories.") }
+            inventory.entries.push(ReleaseFile { path: "$path/", bytes: 0, sha256: "" })
+            site_inventory(root, "$path/", mut inventory)?
+        } else {
+            inventory.files += 1
+            if inventory.files > 25_000 { fail site_error("dist", "Static output exceeds 25000 files.") }
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/$path", 209_715_200 - inventory.bytes)?
+            if path == "index.html" && bytes.len() == 0 {
+                fail site_error(STATIC_EXPORTER, "The home page is empty.")
+            }
+            inventory.bytes += bytes.len()
+            if path.ends_with(".html") { inventory.pages += 1 }
+            let digest = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+            inventory.entries.push(ReleaseFile { path, bytes: bytes.len(), sha256: digest })
+        }
+    }
+}
+
+priv fn site_digest(root: str, mut inventory: SiteInventory) -> str needs { std.sys.Fs }
+    fails { Diagnostic, std.sys.IoError } {
+    site_inventory(root, "", mut inventory)?
+    inventory.entries.sort_by { a, b => a.path.cmp(b.path) }
+    std.enc.hex_32(std.crypto.sha256(std.json.encode(inventory.entries)))
+}
+
+/// Keep ownership proof outside the deployed directory. Never adopt an
+/// unrelated dist/ or remove a locally edited file on a later build.
+priv fn publish_site(root: str, stage: str) -> Data needs { std.sys.Fs }
+    fails { Diagnostic, std.sys.IoError } {
+    let site = "$stage/site"
+    let output = "$root/dist"
+    if !inspect_path(stage, "site/index.html", false)? {
+        fail site_error(STATIC_EXPORTER, "The static exporter must write index.html at the site root.")
+    }
+    let inventory = SiteInventory {}
+    let digest = site_digest(site, mut inventory)?
+    let paths: Vec<str> = []
+    if inventory.files <= 100 {
+        for file in inventory.entries { if !file.path.ends_with("/") { paths.push("dist/${file.path}") } }
+    }
+    let pages = if inventory.pages == 1 { "1 page" } else { "${inventory.pages} pages" }
+    let total = if inventory.files == 1 { "1 file" } else { "${inventory.files} files" }
+    let data = Data { summary: "Built $pages, $total in dist/",
+                      count: .Some(inventory.pages), files: paths }
+    let receipt = "tmp/static.sha256"
+    let owned = inspect_path(root, receipt, false)?
+    let previous = inspect_path(root, "dist", true)?
+    if previous {
+        let old = SiteInventory {}
+        let expected = if owned { manifest_text("$root/$receipt")? } else { "" }
+        if expected.is_empty() || expected != site_digest(output, mut old)? {
+            fail site_error("dist", "The output is untracked or edited. Move dist/ aside and rebuild.")
+        }
+        if expected == digest { return data }
+    }
+    exclusive("$stage/digest", digest)?
+    if previous { std.sys.Fs.exchange(site, output)? } else { std.sys.Fs.rename(site, output)? }
+    errdefer {
+        if previous { let _ = try std.sys.Fs.exchange(site, output) }
+        else { let _ = try std.sys.Fs.rename(output, site) }
+    }
+    std.sys.Fs.rename("$stage/digest", "$root/$receipt")?
+    data
+}
+
+priv fn build_site(app: Project, options: ReportOptions, frozen: bool) -> Reply
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    if !inspect_path(app.root, "tmp", true)? { std.sys.Fs.create_dir("${app.root}/tmp")? }
+    let stage = "${app.root}/tmp/vamp-static"
+    std.sys.Fs.create_dir_mode(stage, 448)?
+    defer { let _ = try std.sys.Fs.remove_tree(stage) }
+    let executable = "$stage/render"
+    let exporter = app.clone()
+    exporter.entry = "${app.name}.site.main"
+    let args = build_arguments(exporter, executable, frozen, true, "vamp-static")
+    let built = adapt_report(app, "build", run_blood(app, args)?, options)
+    if !built.body.ok { return built }
+    std.sys.Fs.create_dir("$stage/site")?
+    let config = manifest_text("${app.root}/$STATIC_EXPORTER")?
+    if config.lines().contains(STATIC_DIRECTORY) {
+        // Existing Blood sites can emit binary assets and large documents
+        // directly. They share the starter's validation and publication.
+        let render = tool_command(app.root, executable, ["$stage/site"])
+        render.timeout_ns = 600_000_000_000
+        if ToolRunner.run(render)?.status != 0 {
+            fail site_error(STATIC_EXPORTER, "The static directory exporter failed. Check the site entry point.")
+        }
+    } else { render_site_pages(app, executable, stage)? }
+    success("build", publish_site(app.root, stage)?)
+}
+
+priv fn render_site_pages(app: Project, executable: str, stage: str)
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let assets = "$stage/site/assets"
+    std.sys.Fs.make_dir_all(assets)?
+    let emitted: Vec<str> = []
+    let manifest = try {
+        if starter_wasm(app.root)? {
+            let client = compile_client(app)?
+            stage_assets(app.root, assets, .None, mut emitted, client.view_of())?
+        } else { stage_assets(app.root, assets, .None, mut emitted, [])? }
+    } catch {
+        vamp_web.AssetError.Declaration | vamp_web.AssetError.Manifest | vamp_web.AssetError.Limit =>
+            fail asset_problem(ASSET_DECLARATION, "Check asset names, sizes and the stylesheet"),
+        _ => ?,
+    }
+    exclusive("$assets/manifest.json", "${std.json.encode(manifest)}\n")?
+    let css = manifest.url("vamp.css") ?? fail asset_problem(ASSET_DECLARATION, "Missing vamp.css")
+    let rendered = ToolRunner.run(tool_command(app.root, executable, [css]))?
+    let invalid = site_error(STATIC_EXPORTER, "Could not render static pages. Check site_pages and render_site_page.")
+    if rendered.status != 0 { fail invalid }
+    let pages = std.json.decode<Vec<SiteDocument>>(rendered.stdout) ?? fail invalid
+    write_site_pages("$stage/site", pages)?
+}

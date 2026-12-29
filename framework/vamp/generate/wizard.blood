@@ -1,0 +1,79 @@
+namespace vamp
+
+priv fn new_answer(prompt: str) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out_no_sigpipe(prompt)?
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 4096 {
+        if std.sys.Stdio.read_in_max(mut bytes, 1)? == 0 { break }
+        if bytes.view_of()[bytes.len() - 1] == '\n' {
+            let line = bytes.to_str() ?? break
+            return line.trim()
+        }
+    }
+    fail std.sys.io(.Invalid, "<stdin>")
+}
+
+priv fn choose_project() -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    loop {
+        match new_answer("Project    [1] Full stack    2 Static site    3 JSON API\nChoose 1–3 > ")? {
+            "" | "1" | "full" | "full-stack" => return "--full-stack",
+            "2" | "static" => return "--static",
+            "3" | "api" => return "--api",
+            _ => std.sys.Stdio.eprintln("Choose full-stack, static or api."),
+        }
+    }
+}
+
+priv fn choose_browser(full: bool) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let choices = if full { "1 HTML and CSS    [2] Include Blood WebAssembly" } else {
+        "[1] HTML and CSS    2 Include Blood WebAssembly"
+    }
+    loop {
+        match new_answer("Browser    $choices\nChoose 1–2 > ")? {
+            "" => return full,
+            "1" | "html" => return false,
+            "2" | "wasm" => return true,
+            _ => std.sys.Stdio.eprintln("Choose html or wasm."),
+        }
+    }
+}
+
+priv fn web_location() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("VAMP_WEB") is .Some(value) && !value.is_empty() { return .Some(value.clone()) }
+    for base in ["framework/web", "web"] {
+        if std.sys.Fs.exists("$base/package.blood") ?? false { return .Some(base.clone()) }
+    }
+    .None
+}
+
+// The command grammar is also the automation API. A preview, an explicit
+// mode, a pipe or a JSON request must never read even one byte from stdin.
+priv fn startup(argv: Vec<str>) -> Invocation needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    if argv.len() < 2 || argv[0] != "new" || argv[1].starts_with("-") { return dispatch(argv) }
+    let local = argv.contains("--local")
+    let ask = (argv.len() == 2 || (argv.len() == 4 && argv[2] == "--local" && !argv[3].starts_with("-"))) &&
+        valid_identifier(argv[1]) && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+    let args = argv.clone()
+    try {
+        if ask {
+            let mode = choose_project()?
+            args.push(mode.clone())
+            if mode != "--api" { args.push(if choose_browser(mode == "--full-stack")? { "--wasm" } else { "--no-wasm" }) }
+        }
+        if !local {
+            if web_location() is .Some(path) {
+                args.push("--local")
+                args.push(path.clone())
+            } else if ask {
+                let path = new_answer("Path to framework/web > ")?
+                if path.is_empty() { fail std.sys.io(.Invalid, "<stdin>") }
+                args.push("--local")
+                args.push(path)
+            }
+        }
+        dispatch(args)
+    } catch {
+        std.sys.IoError { .. } => Invocation { json: false, action: .Print(spec_error("new", "input",
+            "Setup stopped before creating files. Pass --static, --full-stack or --api and --local WEB to skip the prompts")) },
+    }
+}

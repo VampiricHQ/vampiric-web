@@ -78,11 +78,14 @@ test "Rails navigation and package installation are available offline in text an
     assert body.ok && body.data.topics.len() == 1
     assert body.data.topics[0].summary.contains("blood pkg add")
     assert body.data.topics[0].summary.contains("package.lock")
+    assert body.data.topics[0].summary.contains("vamp docs postgres")
+    let pg = render(doc_result(["docs", "postgres"]))
+    assert pg.contains("sql.pg.Open") && pg.contains("vamp add postgres --dry-run")
 }
 
 test "every runtime extension has an offline, versioned install command with explicit host access" {
     let index = render(doc_result(["docs", "extensions"]))
-    for name in ["stripe", "resend", "pagination", "filters", "calendar", "archive", "throttle", "markdown", "llm", "auth", "permissions", "admin", "daisyui", "sqlite"] {
+    for name in ["stripe", "resend", "s3", "pagination", "filters", "calendar", "archive", "throttle", "markdown", "seo", "llm", "mcp", "auth", "permissions", "admin", "daisyui", "sqlite", "mysql", "mongodb"] {
         assert index.contains(name)
         let reply = doc_result(["docs", name.clone()])
         assert reply.body.ok && reply.body.data.topics.len() == 1
@@ -90,15 +93,26 @@ test "every runtime extension has an offline, versioned install command with exp
         let tag = if name == "auth" || name == "llm" { "v0.0.2" } else { "v0.0.1" }
         assert text.contains("blood pkg add github:maplepreneur/vamp_$name@$tag")
         assert text.contains("vamp check") && text.contains("vamp test")
-        if name == "stripe" || name == "resend" || name == "llm" {
+        if name == "stripe" || name == "resend" || name == "s3" || name == "llm" {
             assert text.contains("--caps Clock,Fs,Net,Process,Random,Scheduler")
             assert text.contains("pre-alpha")
+            if name == "s3" {
+                assert text.contains("S3Storage") && text.contains("conditional writes")
+            }
             if name == "llm" {
                 assert text.contains("vamp_llm.chat_with") && text.contains("VAMP_SECRET_LLM")
                 assert text.contains("OpenAI") && text.contains("Anthropic") && text.contains("Ollama")
                 assert text.contains("http.Client.Stub") && text.contains("cloud")
             }
-        } else if name == "sqlite" {
+        } else if name == "mcp" {
+            assert text.contains("--caps Clock,Fs,Net,Process,Random,Scheduler")
+            assert text.contains("denied by default") && text.contains("extension_mcp")
+        } else if name == "seo" {
+            assert !text.contains("--caps") && text.contains("extension_seo_head")
+            assert text.contains("/sitemap.xml") && text.contains("/robots.txt")
+        } else if name == "mongodb" {
+            assert text.contains("--allow-ffi") && !text.contains("--caps")
+        } else if name == "sqlite" || name == "mysql" {
             assert text.contains("--caps Clock --allow-ffi")
         } else if name == "throttle" {
             assert text.contains("--caps Clock,Fs,Stdio")
@@ -106,6 +120,13 @@ test "every runtime extension has an offline, versioned install command with exp
             assert !text.contains("--caps")
         }
     }
+}
+
+test "offline guidance describes static promotion and built-in PostgreSQL" {
+    let site = render(doc_result(["docs", "static"]))
+    assert site.contains("app/views/pages.blood") && site.contains("config/static.blood") && site.contains("dist/")
+    let databases = render(doc_result(["docs", "databases"]))
+    assert databases.contains("sql.pg") && databases.contains("vamp_mysql") && databases.contains("vamp_mongodb")
 }
 
 test "testing and debugging share one command and the toolkit points to CI" {

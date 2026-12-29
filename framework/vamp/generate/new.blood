@@ -4,33 +4,53 @@ namespace vamp
 priv struct NewOptions {
     local: Option<str>
     api: bool = false
+    static: bool = false
+    full_stack: bool = false
+    wasm: bool = false
+    no_wasm: bool = false
     dry_run: bool = false
     @cli.Command(positional: true)
     names: Vec<str>
 }
 
-priv struct NewRequest { app: str, local: str, dry_run: bool, api: bool = false }
+priv struct NewRequest {
+    app: str
+    local: str
+    dry_run: bool
+    api: bool = false
+    static: bool = false
+    wasm: bool = false
+}
 
 priv fn new_command() -> Command {
-    let info = CommandInfo { path: "new", usage: "vamp new NAME [--api] [--local WEB] [--dry-run]",
-        description: "Stage and verify a local Blood application.", arguments: ["NAME", "[--api]", "[--local WEB]", "[--dry-run]"],
-        examples: ["vamp new journal --local /path/to/framework/web --dry-run --json", "vamp new catalog --api"], mutating: true }
+    let info = CommandInfo { path: "new", usage: "vamp new NAME [--full-stack | --static | --api] [--wasm | --no-wasm] [--local WEB] [--dry-run]",
+        description: "Choose a project in a terminal or pass a mode to generate a verified Blood app.",
+        arguments: ["NAME", "[--full-stack | --static | --api]", "[--wasm | --no-wasm]", "[--local WEB]", "[--dry-run]"],
+        examples: ["vamp new journal", "vamp new guide --static --local /path/to/framework/web --dry-run --json", "vamp new catalog --api"], mutating: true }
     Command { info, handler: .New }
 }
 
 priv fn parse_new(options: NewOptions) -> Action {
-    if options.local is .None && !options.api {
+    if options.wasm && options.no_wasm {
+        return .Print(spec_error("new", "--wasm", "Choose either --wasm or --no-wasm"))
+    }
+    if (options.api && (options.static || options.full_stack || options.wasm)) || (options.static && options.full_stack) {
+        return .Print(spec_error("new", "mode", "Choose one of --static, --full-stack or --api. Only a site can use --wasm"))
+    }
+    if options.local is .None && !options.api && !options.static && !options.full_stack && !options.wasm && !options.no_wasm {
         return .Print(spec_error("new", "--local", "Supply the path to framework/web until a release is pinned"))
     }
     try {
         let app = parse_app_name(options.names)?
         let local = options.local ?? "web"
-        if local.is_empty() || app == "vamp_web" || app == "vamp_server" || app == "vamp" ||
+        if local.is_empty() || app == "vamp_web" || app == "vamp_server" || app == "vamp" || app == "vamp_client" ||
             app == "vamp_public" || app == "vamp_desktop" || app == "vamp_mobile" || app == "vamp_mobile_http" ||
             app == "vamp_ios" || app == "vamp_android" {
             return .Print(spec_error("new", app, "Use an app name distinct from the framework and a nonempty --local path"))
         }
-        .New(NewRequest { app, local: local.clone(), dry_run: options.dry_run, api: options.api })
+        // Legacy unattended --local calls have no browser toolchain dependency.
+        .New(NewRequest { app, local: local.clone(), dry_run: options.dry_run, api: options.api,
+            static: options.static, wasm: options.wasm || (options.full_stack && !options.no_wasm) })
     } catch {
         SpecError { argument, hint } => .Print(spec_error("new", argument, hint)),
     }
@@ -62,7 +82,10 @@ priv fn app_sources(parent: str, request: NewRequest) -> Vec<Proposal>
     if !valid_identifier(request.app) || inspect_path(parent, request.app, true)? {
         fail plan_problem(request.app, "Choose an absent snake_case app directory")
     }
-    let files = if request.api { bundled_api(request.app) } else { bundled_app(request.app) }
+    let files = if request.api { bundled_api(request.app) } else if request.static {
+        bundled_static(request.app)
+    } else { bundled_app(request.app) }
+    if request.wasm { add_browser_starter(mut files) }
     let web = std.sys.Fs.resolve(request.local)?
     let framework = std.path.parent(web) ?? fail plan_problem("--local", "Expected the framework/web package directory")
     let source_dirs = [web.clone(), std.path.join(framework, "server")]
@@ -127,8 +150,12 @@ priv fn create_app(parent: str, request: NewRequest) -> Reply needs { std.sys.Fs
             stage_boot(stage, app, files)?
             publish_app(parent, leaf, app)?
         }
+        let next: Vec<str> = ["cd $app", "vamp check", "vamp test"]
+        if request.wasm { next.push("vamp doctor --browser") }
+        if request.static { next.push("vamp build") }
+        else if request.wasm { next.push("vamp assets build --wasm") }
         let body = Envelope { ok: true, command: "new", data: Data { changes },
-            next: if request.dry_run { ["vamp help new"] } else { ["cd $app", "vamp check", "vamp test"] } }
+            next: if request.dry_run { ["vamp help new"] } else { next } }
         Reply { status: .Success, body }
     } catch {
         std.sys.IoError { path, .. } => plan_reply("new", Plan { errors: [plan_problem(path, "Check --local WEB, sibling server package and staging directory")] }),

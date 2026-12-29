@@ -1,4 +1,4 @@
-# Which Ruby gems need a Vampiric equivalent?
+# Which extensions belong in Vampiric?
 
 **Snapshot taken December 29, 2026.** Start with what a developer wants to do. Keep application rules in the app, shared web behavior in Vampiric and general libraries in Blood. Add a separate package when an optional integration has its own API, release cycle or capability grants.
 
@@ -28,7 +28,7 @@ The [RubyGems download leaders](https://rubygems.org/stats?locale=en) and [next 
 | Bundler, Rake, Active Support | Blood packages and lockfiles, [named app tasks](../framework/vamp/generate/README.md#register-a-named-task), typed standard libraries | Port the helpers an app actually calls. |
 | Rack, Faraday, concurrent-ruby | Blood HTTP and tasks, Vampiric middleware | Keep network policy in the provider adapter. Use the same HTTP stub for tests. |
 | JSON, JMESPath | Typed JSON projections in [generated APIs](../framework/vamp/generate/README.md#read-only-json-service) | A dynamic JSON query language is optional. Typed projections cover fixed responses. |
-| AWS SDK core, partitions, event streams and signing | [Core storage](../framework/web/STORAGE.md) owns private blobs and access decisions. | Add one S3-compatible storage adapter for Spaces. Keep protocol dependencies inside it. |
+| AWS SDK core, partitions, event streams and signing | [Core storage](../framework/web/STORAGE.md) owns private blobs and access decisions. [vamp_s3](README.md) signs uploads, reads and deletes. | Test each provider’s conditional writes and error semantics before enabling it. |
 | I18n, TZInfo | [Core locales and civil time](../framework/web/LOCALES.md) cover English, French and system time zones. | Test other catalogs and recurring events across clock changes. |
 | Addressable, public_suffix | Blood URL parsing and encoding | Registrable-domain decisions require maintained suffix data. |
 | Nokogiri | Blood XML scanning, escaped views and [structured rich text](../framework/web/RICH_TEXT.md) | HTML import and sanitization need separate compatibility tests. Escaping cannot preserve an existing HTML document. |
@@ -38,6 +38,20 @@ The [RubyGems download leaders](https://rubygems.org/stats?locale=en) and [next 
 Start with `vamp docs testing`. Use `vamp test --watch --changed` while editing, `vamp test --failed` after a failure and `vamp test --route 'GET /posts/42'` to check a resource. Use `vamp context --route 'GET /posts/42'` to trace the handler and reader. Run `vamp ci` for a full check. Add `--system` when the [browser prerequisites](../framework/vamp/README.md#run-an-isolated-browser-check) are installed. See the [Vite+ and Vitest comparison](TOOLKIT.md) for decisions and limits.
 
 Port FactoryBot data into [fixtures](../framework/vamp/README.md#validate-fixtures-in-a-generated-app), WebMock interactions into HTTP stubs and Capybara journeys into system tests. Keep coverage, when available, attached to the same test results.
+
+## What to borrow from the web ecosystem
+
+The Rails survey reports preferences. The following directories document capabilities and do not share a comparable popularity measure. Group the ideas by the job a developer wants to do. A static site, a small SaaS app and an API should be able to share an integration.
+
+| Inspiration | Vampiric decision | Next useful proof |
+| --- | --- | --- |
+| [Nuxt rendering](https://nuxt.com/docs/4.x/guide/concepts/rendering) and [Next.js static exports](https://nextjs.org/docs/app/guides/static-exports) | [Static builds](../framework/vamp/STATIC.md) belong in the CLI. Render the same typed pages at build time or on a server. | Measure a one-page edit on a site with thousands of unchanged assets. |
+| [Nuxt modules](https://nuxt.com/modules) for testing, UI, lint and images | Keep tests and lint in the toolkit. Ship compiled Tailwind and daisyUI styles. Typed controls live in one extension. | Evaluate responsive image variants with a local manifest, explicit dimensions and an optional image CDN. |
+| [Next.js sitemaps](https://nextjs.org/docs/app/api-reference/file-conventions/metadata/sitemap) and [Astro integrations](https://astro.build/integrations/) | Use `vamp_seo` for metadata, sitemaps and robots rules. A single public route list should drive all three. | Test that unpublished documents and authenticated routes stay out of the sitemap. |
+| [Next.js Markdown and MDX](https://nextjs.org/docs/app/guides/mdx) and [Eleventy plugins](https://www.11ty.dev/docs/plugins/) | Use `vamp_markdown` for document text and Blood Highlight for Blood examples. Keep executable views in Blood. | Add one feed exporter for RSS and Atom with stable IDs, and a static search index when real content needs it. |
+| [Vite’s development loop](https://vite.dev/guide/why) and [the Rails Doctrine](https://rubyonrails.org/doctrine) | Keep one CLI for generation, diagnosis and CI. Give humans and agents the same preview and test commands. | Benchmark the time from saving a field change to the first useful diagnostic. |
+
+For a proposed connector, search `vamp docs extensions` and Blood’s standard packages first. For example, `sql.pg` already supplies PostgreSQL. MySQL needs its own wire driver and MongoDB has a different document model. Neither needs another test runner. The [extension guide](https://github.com/maplepreneur/vampiric.dev/blob/main/skills/vampiric-extension/SKILL.md) covers publication and review.
 
 ## Proposed priorities
 

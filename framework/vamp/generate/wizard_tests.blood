@@ -1,0 +1,40 @@
+namespace vamp
+
+test "new prompts only for interactive choices and treats EOF as cancellation" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("unknown\n2\n\n\n\n3\n")
+        let args: Vec<str> = ["new", "field_notes", "--local", "/source/web"]
+        let .New(site) = startup(args).action else { fail std.NotFound {} }
+        assert site.static && !site.api && !site.wasm
+        let .New(app) = startup(args).action else { fail std.NotFound {} }
+        assert !app.static && !app.api && app.wasm
+        let .New(service) = startup(args).action else { fail std.NotFound {} }
+        assert !service.static && service.api && !service.wasm
+        let .Print(cancel) = startup(args).action else { fail std.NotFound {} }
+        assert !cancel.body.ok && std.sys.Stdio.Capture.stdout_text()?.contains("WebAssembly")
+    }
+}
+
+test "automation has explicit modes, deterministic defaults and silent stdin" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("2\n")
+        for mode in ["--static", "--api", "--full-stack", "--wasm", "--no-wasm", "--json", "--dry-run"] {
+            let plan = startup(["new", "garden", "--local", "/work/web", mode.clone()])
+            let .New(request) = plan.action else { fail std.NotFound {} }
+            assert request.static == (mode == "--static")
+            assert request.api == (mode == "--api")
+            assert request.wasm == (mode == "--full-stack" || mode == "--wasm")
+        }
+        std.sys.Stdio.Capture.set_tty(false)
+        assert startup(["new", "garden", "--local", "/work/web"]).action is .New(_)
+        assert std.sys.Stdio.Capture.stdin_left() == 2 && std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+    for pair in [["--api", "--static"], ["--api", "--wasm"], ["--api", "--full-stack"],
+                 ["--static", "--full-stack"], ["--wasm", "--no-wasm"]] {
+        let plan = dispatch(["new", "garden", pair[0].clone(), pair[1].clone(), "--json"])
+        let .Print(problem) = plan.action else { fail std.NotFound {} }
+        assert !problem.body.ok && plan.json
+    }
+}

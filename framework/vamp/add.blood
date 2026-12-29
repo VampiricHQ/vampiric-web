@@ -24,9 +24,42 @@ priv fn parse_add(options: AddOptions) -> Action {
     .Add(AddOptions { name, dry_run: options.dry_run })
 }
 
+priv fn install_label(item: Extension) -> str {
+    if item.name == "postgres" { "sql.pg (Blood $VAMP_BLOOD)" } else { "vamp_${item.name} v${item.version}" }
+}
+
+priv const POSTGRES_GRANT: str = r#"Grant { via: ["sql.pg", "pg"], caps: [.Clock, .Fs, .Net, .Random] }"#
+
+priv fn postgres_workspace(before: str) -> str fails { Diagnostic } {
+    let marker = "    grants: [\n"
+    let conflict = plan_problem("workspace.blood", "Review the sql.pg to pg grant. Keep a single generated grants list.")
+    if before.count(marker) != 1 { fail conflict }
+    if before.contains("\"sql.pg\"") {
+        if before.count("\"sql.pg\"") != 1 { fail conflict }
+        for line in before.lines() {
+            if line.trim() == POSTGRES_GRANT || line.trim() == "$POSTGRES_GRANT," { return before.clone() }
+        }
+        fail conflict
+    }
+    before.replace(marker, "${marker}        $POSTGRES_GRANT,\n")
+}
+
 // Only accept the single literal declaration written by the pinned Blood package manager.
 // Never change the source or grants of an existing package.
 priv fn installed_extension(item: Extension, manifest: str, lock: str) -> bool fails { Diagnostic } {
+    if item.name == "postgres" {
+        if !manifest.contains("\"sql.pg\"") { return false }
+        let expected = r#"Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }"#
+        let pinned = "name: \"sql.pg\"\n      url: \"https://github.com/anomalyco/blood.git\"\n      version: \"0.1.0\"\n      ref: \"refs/tags/v$VAMP_BLOOD\""
+        for line in manifest.lines() {
+            let row = line.trim()
+            if (row.strip_suffix(",") ?? row) == expected && manifest.count("\"sql.pg\"") == 1 {
+                if !lock.contains(pinned) { fail plan_problem("package.lock", "Check the official driver with blood pkg why sql.pg") }
+                return true
+            }
+        }
+        fail plan_problem("package.blood", "Review the existing sql.pg source and grants manually")
+    }
     let name = "vamp_${item.name}"
     let url = "https://github.com/maplepreneur/$name.git"
     let quoted = std.json.encode(name)
@@ -63,7 +96,7 @@ priv fn plan_add(app: Project, item: Extension) -> Prepared needs { std.sys.Fs }
         fail plan_problem("vendor/vamp_web", "Use a generated Vampiric app")
     }
     if (original(state, "config/api_only.blood")? ?? "").contains("priv const API_ONLY: bool = true") &&
-        (item.name == "admin" || item.name == "markdown" || item.name == "daisyui") {
+        (item.name == "admin" || item.name == "markdown" || item.name == "daisyui" || item.name == "seo") {
         fail plan_problem("config/api_only.blood", "This starter requires an HTML application")
     }
     let manifest = original(state, "package.blood")? ?? fail plan_problem("package.blood", "Restore the package")
@@ -76,6 +109,14 @@ priv fn plan_add(app: Project, item: Extension) -> Prepared needs { std.sys.Fs }
     } else if !installed {
         fail plan_problem(starter.path, "Move the existing app file before installing the starter")
     }
+    if item.name == "postgres" {
+        let before = original(state, "workspace.blood")? ?? fail plan_problem("workspace.blood", "Restore the app workspace")
+        let after = postgres_workspace(before)?
+        if before != after {
+            plan.edits.push(Edit { change: .{ path: "workspace.blood", operation: "update", reason: "grant sql.pg access to the Blood pg driver" },
+                before: .Some(before), after: .Some(after) })
+        }
+    }
     if item.name == "daisyui" {
         let before = original(state, css)? ?? fail plan_problem(css, "Supply the generated Tailwind recipe")
         let after = daisyui_stylesheet(before)?
@@ -87,7 +128,7 @@ priv fn plan_add(app: Project, item: Extension) -> Prepared needs { std.sys.Fs }
     if !installed {
         for path in ["package.blood", "package.lock"] {
             let before = original(state, path)?
-            plan.edits.push(Edit { change: .{ path: path.clone(), operation: "update", reason: "pin vamp_${item.name} v${item.version}" },
+            plan.edits.push(Edit { change: .{ path: path.clone(), operation: "update", reason: "pin ${install_label(item)}" },
                 before: before.clone(), after: before })
         }
     }
@@ -145,7 +186,7 @@ priv fn add_to(app: Project, options: AddOptions) -> Reply needs { std.sys.Fs, s
         }
         let reply = plan_reply("add", work.plan)
         let state = if unchanged { "Already installed" } else if options.dry_run { "Preview" } else { "Installed" }
-        reply.body.data.summary = "$state  vamp_${item.name} v${item.version}\n${extension_install(item)}\n${item.purpose}"
+        reply.body.data.summary = "$state  ${install_label(item)}\n${extension_install(item)}\n${item.purpose}"
         reply.body.next = if options.dry_run && !unchanged { ["vamp add ${item.name}"] } else {
             ["vamp docs ${item.name}", "vamp check", "vamp test"]
         }

@@ -212,6 +212,7 @@ an asset. Use `--browser` and `--target NAME` in separate invocations.
 | --- | --- |
 | `data.targets[0].state` | Build result or the reason the probe could not run |
 | `data.browser.linker` | Whether the configured `BLOOD_WASM_LD` or default `wasm-ld` was found |
+| `data.browser.validator` | Whether `wasm-validate` was found on PATH |
 | `data.browser.probe_module` | `inspected`, `invalid` or `not_built` for the disposable module |
 | `data.browser.local_browser` | `unknown` because this command does no browser testing |
 | `data.browser.reference` | The dated [Chromium observation](../probes/wasm/README.md#chromium-host-probe) on one Linux host |
@@ -492,13 +493,32 @@ change. The generator leaves edited files in place.
 
 ## Create an independent app
 
+Run `vamp new garden` in a terminal to choose a project and a browser
+target. Set `VAMP_WEB` to the absolute path of this checkout's
+`framework/web` directory or pass `--local WEB`. The wizard also recognizes
+`framework/web` and `web` in the current directory.
+
+| Choice | Command for CI and agents | Output |
+| --- | --- | --- |
+| Full stack (default) | `vamp new garden --full-stack` | Server, SQLite and a Blood WebAssembly package |
+| [Static site](STATIC.md) | `vamp new coast --static` | Typed views, routes and a static exporter for `dist/` |
+| JSON API | `vamp new catalog --api` | A service for independently managed clients |
+
+Use `--no-wasm` with full stack to keep just HTML and CSS, or `--wasm`
+with a static project to include the browser package. HTML projects ship
+precompiled Tailwind and daisyUI styles. The optional `vamp add daisyui`
+extension adds typed components. An explicit mode, redirected input or
+output, `--dry-run` and `--json` all skip the prompts. Legacy unattended
+commands without a mode retain the HTML-only server starter. Always pass
+the desired mode in scripts so a preview matches your next command.
+
 Build `vamp` as above. From the parent of a new app directory, use the
 absolute paths to the executable and the web package. For example, with
 `vamp` on PATH and `WEB` pointing to this checkout's `framework/web`, run
 
 ```sh
-vamp new garden --local "$WEB" --dry-run --json
-vamp new garden --local "$WEB"
+vamp new garden --full-stack --no-wasm --local "$WEB" --dry-run --json
+vamp new garden --full-stack --no-wasm --local "$WEB"
 cd garden
 vamp check
 vamp test
@@ -607,7 +627,12 @@ with the ordinary assets in one manifest. Journal already declares the
 required workspace members. The flag needs Blood 0.0.24, Clang with wasm32
 support, `wasm-ld` (or `BLOOD_WASM_LD`) and `wasm-validate` on PATH.
 `vamp doctor --browser --json` checks the compiler and linker separately.
-The ordinary build requires none of the Wasm tools.
+Apps with a generated `clients/browser/main.blood` and its
+`// vamp:browser v1` marker use this toolchain for `vamp build`,
+`vamp assets build` and `vamp ci`. Their sample module exposes a title
+hint through the v1 ABI. A browser host must instantiate the module and
+connect DOM events. The server remains authoritative. HTML-only builds
+work without the Wasm tools.
 
 When an app [registers a behavior](#find-and-check-an-editor-behavior),
 `vamp` stages the checked registry and registered declarations in an

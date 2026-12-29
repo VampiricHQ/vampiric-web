@@ -17,6 +17,9 @@ For a manual install without a starter, `vamp docs stripe` shows the exact comma
 
 | Repository | Current scope | App integration |
 | --- | --- | --- |
+| [vamp_mcp](https://github.com/maplepreneur/vamp_mcp/tree/v0.0.1) | Explicit JSON-RPC tool declarations, scalar inputs and a stateless HTTP or stdio dispatcher | Mount the generated service after checking caller access. It denies calls by default. |
+| [vamp_mysql](https://github.com/maplepreneur/vamp_mysql/tree/v0.0.1) | Prepared statements, transactions and savepoints with MariaDB Connector/C 3.x | Bind the configured `sql.Db` on a worker. Review migration SQL and connection lifetime. |
+| [vamp_mongodb](https://github.com/maplepreneur/vamp_mongodb/tree/v0.0.1) | Replace, fetch and delete keyed BSON records with libmongoc2 | Use a dedicated collection. Initialize the driver before workers start and shut it down after they stop. |
 | [vamp_auth](https://github.com/maplepreneur/vamp_auth/tree/v0.0.2) | Verify existing bcrypt passwords, TOTP and single-use backup codes with Botan 3 | Implement Directory, atomic claims and session storage. The live controller stays disabled until configured. |
 | [vamp_permissions](https://github.com/maplepreneur/vamp_permissions/tree/v0.0.1) | Tenant and owner rules, explicit denials, collection predicates | Resolve current membership in a policy. Apply the same scope to reads, mutations and delivery. |
 | [vamp_admin](https://github.com/maplepreneur/vamp_admin/tree/v0.0.1) | Resource registration and HTML lists, detail, create, edit and delete forms | Register only the routes you need. Check scope and writable fields in the controller. |
@@ -24,12 +27,14 @@ For a manual install without a starter, `vamp docs stripe` shows the exact comma
 | [vamp_sqlite](https://github.com/maplepreneur/vamp_sqlite/tree/v0.0.1) | Optional native SQLite and experimental multi-writer VFS | Keep generated apps on their built-in SQLite default. Evaluate concurrency on an isolated local file with identical connection settings. |
 | [vamp_stripe](https://github.com/maplepreneur/vamp_stripe/tree/v0.0.1) | Test-mode Checkout for payments and subscriptions, Connect account headers, portal sessions, refunds and signed snapshot events | Bind credentials in configuration. Keep order checks, event deduplication and job enqueue in app code. |
 | [vamp_resend](https://github.com/maplepreneur/vamp_resend/tree/v0.0.1) | Idempotent single-recipient email and Svix webhook verification | Recheck consent in the worker. Retain the delivery key on retry. |
+| [vamp_s3](https://github.com/maplepreneur/vamp_s3/tree/v0.0.1) | Signed binary uploads, reads and deletes on an S3-compatible HTTPS endpoint | Review the `S3Storage` adapter in `app/services/vamp_s3.blood`. Keep the bucket private, verify conditional creates and test with `http.Client.Stub`. |
 | [vamp_pagination](https://github.com/maplepreneur/vamp_pagination/tree/v0.0.1) | Named page parameters, bounded offsets, forward keysets and escaped HTML links | Parse in the controller and bind the cursor after tenant scoping in the model. |
 | [vamp_filters](https://github.com/maplepreneur/vamp_filters/tree/v0.0.1) | Allowlisted text, boolean and integer search filters with typed results | Bind each value as data in a scoped query. Preserve the decoded filter pairs in pagination links. |
 | [vamp_calendar](https://github.com/maplepreneur/vamp_calendar/tree/v0.0.1) | UTC iCalendar feeds, revisions and cancellations | Authorize the events before export. Keep each event UID stable. |
 | [vamp_archive](https://github.com/maplepreneur/vamp_archive/tree/v0.0.1) | Small in-memory ZIP files of UTF-8 documents | Redact exports before packaging. Gate every download. |
 | [vamp_throttle](https://github.com/maplepreneur/vamp_throttle/tree/v0.0.1) | Shared SQLite request counters by policy, tenant and opaque subject | Install the counter migration, enforce before sensitive actions and schedule pruning. |
 | [vamp_markdown](https://github.com/maplepreneur/vamp_markdown/tree/v0.0.1) | Markdown guides, tables, headings, lists and restricted links | Render to typed HTML in a view. Raw markup becomes escaped text and images retain only their labels. |
+| [vamp_seo](https://github.com/maplepreneur/vamp_seo/tree/v0.0.1) | Canonical links, social previews, XML sitemaps and robots.txt | Set the origin in `app/views/vamp_seo.blood`. Embed `extension_seo_head` once per page and include only public URLs in the sitemap. Static and server-rendered pages share the same helpers. |
 | [vamp_llm](https://github.com/maplepreneur/vamp_llm/tree/v0.0.2) | Text chat with OpenAI Chat Completions, Anthropic Messages, compatible gateways or local Ollama | [Try the generated service offline](#try-chat-offline). Keep endpoints, models and credentials under server control. |
 
 ## Try chat offline
@@ -64,6 +69,16 @@ Choose how the app will send messages.
 * **Hosted chat.** The starter calls `vamp_llm.chat_with(provider, api_key, messages)` with a fictional HTTPS endpoint and model. Edit both in the service. Use `.OpenAI` for Chat Completions or `.Anthropic` for Messages. For a compatible gateway, use its full URL for the chosen protocol. Declare only the name `VAMP_SECRET_LLM` in `config/credentials.json` and supply the value through the host's [credential manager](../framework/web/CONFIG.md#declare-names-only). Provide `vamp_web.Secrets.Process` and an HTTP client where you call the service. Keep member data out of prompts.
 * **Local Ollama.** The `extension_chat(model, messages)` helper uses an injected HTTP client without a key. For a trusted daemon at `127.0.0.1:11434`, `vamp_llm.loopback_chat` supplies a client for that address. Disable the daemon's cloud features to keep prompts local.
 * **A different API.** Implement [`vamp_llm.Adapter`](https://github.com/maplepreneur/vamp_llm/blob/v0.0.2/adapter_tests.blood) to translate credentials, requests and responses. Pass the adapter to `vamp_llm.chat_using`. The package handles transport and response limits.
+
+## Choose a database and object store
+
+SQLite remains the generated app default. Preview `vamp add postgres --dry-run`, then run `vamp add postgres`. This installs Blood’s `sql.pg` driver, grants it access to `pg` in `workspace.blood`, and adds a connection example in `app/services/vamp_postgres.blood`. Track those changes with `package.blood` and `package.lock`. Choose where to bind the pool and plan data migration separately.
+
+[The journal](../framework/journal/config/app.blood) demonstrates a PostgreSQL pool through Blood’s `sql.pg.Open`. The loopback fixture disables TLS. Keep certificate and hostname verification enabled for a remote server. Run `VAMP_TEST_PG=1 blood test --engine native journal/test/adapter_tests.blood web/database_pg_tests.blood` from the framework workspace with the PostgreSQL server tools on PATH.
+
+For MySQL or MongoDB, review the native dependency first. Both connectors can open network connections outside Blood’s capability checks. `vamp add mysql` and `vamp add mongodb` install a library and a service starter. Choose where to bind them. SQL dialect conversion, data migration and replacing the default generator’s SQLite setup are separate changes.
+
+For [Amazon RDS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_CommonTasks.Connect.html), match the database engine, endpoint and CA to the driver. Verify the connection, failure behavior and migrations on an isolated instance before deployment. Local engine tests do not establish compatibility with Aurora, IAM authentication or DocumentDB. For S3, review [the storage provider](https://github.com/maplepreneur/vamp_s3) and use a disposable bucket. The current `stage_blob` path holds a database write transaction while sending bytes. Measure that lock time before enabling remote uploads.
 
 ## Choose the right integration point
 

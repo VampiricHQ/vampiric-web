@@ -162,3 +162,19 @@ test "existing user manifest cannot be replaced by a first build" {
         assert std.sys.Fs.read_text("/app/public/assets/manifest.json")? == "{}"
     }
 }
+
+test "packaging a browser starter retains the verified module in public and release manifests" {
+    provide { std.sys.MemFs } {
+        asset_fixture()?
+        let client = abi_sample(.{})
+        let module = vamp_web.fingerprint(vamp_web.CLIENT_ASSET, client)?
+        let files: Vec<ReleaseFile> = []
+        let _ = package_assets("/app", "/release", mut files, client)?
+        assert valid_files("/release", files)
+        for root in ["/app", "/release"] {
+            let manifest = vamp_web.read_asset_manifest(asset_text(root, ASSET_MANIFEST)?)?
+            assert manifest.owns(module.file) && manifest.expired.is_empty()
+            verify_asset_file(root, module)?
+        }
+    }
+}

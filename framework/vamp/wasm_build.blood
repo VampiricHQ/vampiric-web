@@ -22,6 +22,11 @@ priv const RULES_PACKAGE: str = """
     """
 
 priv fn client_source_error(path: str) -> Diagnostic {
+    if path.starts_with("clients/browser/") {
+        return Diagnostic { code: "VAMP_WASM_SOURCE", path: .Some(path.clone()),
+            message: "Use the generated capability-free browser package.",
+            hint: .Some("Check clients/browser/package.blood and clients/browser/main.blood.") }
+    }
     Diagnostic { code: "VAMP_WASM_SOURCE", path: .Some(path.clone()),
         message: "Use the declared v1 client and journal_rules packages with no capabilities.",
         hint: .Some("Check $path against the pinned client example.") }
@@ -142,6 +147,7 @@ priv fn client_command(cwd: str, program: str, move args: Vec<str>) -> std.sys.C
     let cmd = tool_command(cwd, program, move args)
     let env = cmd.env.clone() ?? []
     for key in ["BLOOD_CC", "BLOOD_WASM_LD", "LD_LIBRARY_PATH"] {
+        if program == "blood" && key == "LD_LIBRARY_PATH" { continue }
         if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
     }
     cmd.env = .Some(env)
@@ -163,8 +169,10 @@ priv fn compile_client(app: Project) -> std.bytes.Bytes
         defer temp.close_quiet()
         let stage = temp.path()
         let bindings = behavior_bindings(app.root)?
+        let starter = bindings.is_empty() && starter_wasm(app.root)?
         let entry = if bindings.is_empty() {
-            prepare_client(app.workspace, stage)?
+            if starter { stage_browser(app.root, stage)? }
+            else { prepare_client(app.workspace, stage)? }
             "vamp_client.main"
         } else {
             stage_registered_client(app, stage, bindings)?
@@ -179,7 +187,9 @@ priv fn compile_client(app: Project) -> std.bytes.Bytes
         // not dispatch. Unreachable definitions cannot borrow server code.
         let check = client_command(stage, "blood", ["--json", "check", "--frozen"])
         if (!bindings.is_empty() && ToolRunner.run(check)?.status != 0) || ToolRunner.run(build)?.status != 0 {
-            let hint = if bindings.is_empty() {
+            let hint = if starter {
+                "Run vamp doctor --browser and check clients/browser/main.blood."
+            } else if bindings.is_empty() {
                 "Run vamp doctor --browser and check client/main.blood and journal_rules/title.blood."
             } else {
                 "Run vamp check. Keep config/behaviors.blood and its registered rules portable and capability-free."

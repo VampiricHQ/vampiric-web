@@ -5,7 +5,7 @@ priv fn extension_starter(name: str, app: str) -> Proposal {
     let place = match name {
         "admin" => "admin",
         "permissions" => "policies",
-        "daisyui" | "markdown" => "views",
+        "daisyui" | "markdown" | "seo" => "views",
         _ => "services",
     }
     let body = match name {
@@ -23,6 +23,30 @@ priv fn extension_admin_resource(visible: bool = false) -> vamp_admin.Resource {
         "daisyui" => r#"// Rebuild public/assets/vamp.css after updating the Tailwind recipe.
 priv fn extension_form_error(message: str) -> html.Html {
     vamp_daisyui.alert(message, .Error)
+}
+"#,
+        "postgres" => r#"// Supply server-owned settings and credentials. Bind sql.pg.Open(pool) around the worker.
+priv fn extension_postgres(host: str, port: u16, user: str, password: str, database: str) -> sql.pg.PoolConfig {
+    sql.pg.PoolConfig {
+        pg: .{ host: host.clone(), port, user: user.clone(), password: password.clone(),
+               database: database.clone(), sslmode: .VerifyFull, connect_timeout_ms: 3000 },
+        max_size: 4, acquire_timeout_ms: 500, test_on_checkout: true,
+    }
+}
+"#,
+        "mysql" => r#"// Build the endpoint from server configuration. Use .Tls with a trusted CA for remote hosts.
+priv fn extension_mysql(endpoint: vamp_mysql.Endpoint, password: str) -> vamp_mysql.Config {
+    vamp_mysql.Config { endpoint: endpoint.clone(), database: "garden", user: "garden", password: password.clone() }
+}
+"#,
+        "mongodb" => r#"// Resolve the URI from server secrets. Reserve a separate collection for these keyed documents.
+priv fn extension_mongodb(uri: str) -> vamp_mongodb.Collection {
+    vamp_mongodb.Collection { uri: uri.clone(), database: "garden", name: "cards" }
+}
+
+priv fn extension_card(uri: str, id: str) -> Option<str>
+    needs { vamp_mongodb.Native } fails { vamp_mongodb.Error } {
+    vamp_mongodb.get(extension_mongodb(uri), id)?
 }
 "#,
         "stripe" => r#"// Resolve the sandbox key from a secret provider only at the point of use.
@@ -65,6 +89,24 @@ priv fn extension_login_budget() -> vamp_throttle.Policy {
     vamp_markdown.render(source)?
 }
 "#,
+        "seo" => r#"// Replace this origin with the configured public site. Never derive it from request headers.
+priv fn extension_seo_site() -> vamp_seo.Site {
+    vamp_seo.Site { origin: "https://journal.example" }
+}
+
+priv fn extension_seo_head(page: vamp_seo.Page) -> html.Html fails { vamp_seo.SeoError } {
+    vamp_seo.head(extension_seo_site(), page)?
+}
+
+// Pass only published, indexable paths. Write the results as static files or serve them at the root.
+priv fn extension_sitemap(entries: [vamp_seo.Entry]) -> str fails { vamp_seo.SeoError } {
+    vamp_seo.sitemap(extension_seo_site(), entries)?
+}
+
+priv fn extension_robots() -> str fails { vamp_seo.SeoError } {
+    vamp_seo.robots(extension_seo_site())?
+}
+"#,
         "llm" => r#"// Start with http.Client.Stub and vamp_web.Secrets.Memory. Keep private data out of prompts.
 // Set the model and full endpoint here, never from request data. For .Anthropic use /v1/messages.
 // Declare only the name VAMP_SECRET_LLM in config/credentials.json for a hosted deployment.
@@ -86,11 +128,62 @@ priv fn extension_chat(model: str, messages: [vamp_llm.Message]) -> vamp_llm.Mes
     vamp_llm.chat(model, messages)?
 }
 "#,
+        "s3" => S3_ADAPTER,
+        "mcp" => MCP_ADAPTER,
         "sqlite" => SQLITE_ADAPTER,
         _ => "",
     }
     Proposal { path: "app/$place/vamp_$name.blood", content: "namespace $app\n\n$body" }
 }
+
+priv const S3_ADAPTER: str = r#"// Supply trusted configuration and server secrets explicitly. Start with http.Client.Stub.
+priv layer S3Storage(config: vamp_s3.Config, keys: vamp_s3.Credentials): vamp_server.BlobStorage
+    needs { http.Client, std.sys.Clock } {
+    fn put(key: str, bytes: [u8]) fails { vamp_web.StorageIssue } {
+        if !vamp_web.storage_key(key) { fail .Key }
+        if bytes.len() > vamp_web.MAX_UPLOAD_BYTES { fail .TooLarge }
+        match (try vamp_s3.put_new(config, keys, key, bytes)) {
+            .Ok(_) => {},
+            .Err(.Exists) => fail vamp_web.StorageIssue.Key,
+            .Err(.TooLarge) => fail vamp_web.StorageIssue.TooLarge,
+            .Err(_) => fail vamp_web.StorageIssue.Provider,
+        }
+    }
+
+    fn read(key: str) -> Vec<u8> fails { vamp_web.StorageIssue } {
+        if !vamp_web.storage_key(key) { fail .Key }
+        if config.max_bytes > vamp_web.MAX_UPLOAD_BYTES { fail .Provider }
+        vamp_s3.get(config, keys, key) ?? fail vamp_web.StorageIssue.Unavailable
+    }
+
+    fn remove(key: str) fails { vamp_web.StorageIssue } {
+        if !vamp_web.storage_key(key) { fail .Key }
+        vamp_s3.delete(config, keys, key) ?? fail vamp_web.StorageIssue.Provider
+    }
+}
+"#
+
+priv const MCP_ADAPTER: str = r#"// Register one tool and handler branch per operation. Return only client-safe text.
+priv layer SiteTools: vamp_mcp.Handler {
+    fn call(name: str, args: std.json.Value) -> vamp_mcp.Outcome {
+        match name {
+            "site_status" => .Text("Ready"),
+            _ => .Error("Unavailable"),
+        }
+    }
+}
+
+// Mount on /mcp after checking caller access. Keep browser origins disabled unless explicitly trusted.
+priv fn extension_mcp(req: http.Request, authorized: bool = false) -> http.Response {
+    let server = vamp_mcp.Server {
+        name: "website", version: "1.0.0",
+        tools: [.{ name: "site_status", description: "Show public service status", read_only: true }],
+    }
+    provide { SiteTools } {
+        vamp_mcp.respond(req, server, .{ authorized, origin: "" })
+    }
+}
+"#
 
 priv const AUTH_ADAPTER: str = r#"// Call only after session and CSRF validation. Supply server Unix time, never a form timestamp.
 // Provide vamp_auth.Botan and a Directory with shared limits and atomic claims in main.

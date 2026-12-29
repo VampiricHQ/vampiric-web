@@ -34,7 +34,11 @@ priv fn compatibility_issue(app: Project) -> Option<Diagnostic> needs { std.sys.
         }
         return .None
     }
+    // An existing directory exporter can vendor its own libraries without
+    // using the server stack. Still check any framework libraries it uses.
+    let independent = !generated && (context_source(root, STATIC_EXPORTER) ?? "").lines().contains(STATIC_DIRECTORY)
     for member in ["vamp_web", "vamp_server"] {
+        if independent && !(std.sys.Fs.exists("$root/vendor/$member") ?? true) { continue }
         let path = "vendor/$member/package.blood"
         let issue = incompatible_component("LIBRARY", path, "Restore $member ${vamp_web.version()} from the matching framework checkout.")
         let source = manifest_text("$root/$path") ?? return issue

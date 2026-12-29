@@ -59,12 +59,12 @@ test "a verified Wasm target never implies a browser or a DOM binding" {
     let spec = target_fixture("wasm32-unknown")?
     let available = linux_tools()
     available.wasm_ld = true
-    let built = browser_reply(target_result(spec, available, .None), true)
+    let built = browser_reply(target_result(spec, available, .None), true, true)
     let data = built.body.data
     let info = data.browser ?? fail std.NotFound {}
     assert built.body.ok && exit_code(built.status) == 0
     assert data.targets[0].target == spec.target && data.targets[0].state == "built"
-    assert info.linker == "found" && info.probe_module == "inspected"
+    assert info.linker == "found" && info.validator == "found" && info.probe_module == "inspected"
     assert info.local_browser == "unknown" && !info.enhancement_enabled
     assert info.reference.browser.contains("159.0.8154.112")
     assert info.reference.startup == "module_script_rejected" && info.reference.dom == "unknown"
@@ -77,18 +77,32 @@ test "a verified Wasm target never implies a browser or a DOM binding" {
     assert encoded.contains("\"enhancement_enabled\":false") && encoded.len() <= 1024
 }
 
+test "browser preflight refuses a missing validator even if the linker built a good probe" {
+    let spec = target_fixture("wasm32-unknown")?
+    let available = linux_tools()
+    available.wasm_ld = true
+    let result = browser_reply(target_result(spec, available, .None), true, false)
+    let info = result.body.data.browser ?? fail std.NotFound {}
+    assert !result.body.ok && exit_code(result.status) == 1
+    assert info.validator == "missing" && info.probe_module == "inspected"
+    assert result.body.data.targets[0].state == "missing_tool"
+    assert render(result).contains("wasm-validate  missing")
+    let hint = client_source_error(BROWSER_MANIFEST)
+    assert (hint.hint ?? "").contains("clients/browser/main.blood") && !hint.message.contains("journal_rules")
+}
+
 test "discovery distinguishes an absent linker, a failed link and a rejected architecture" {
     let spec = target_fixture("wasm32-unknown")?
-    let absent = browser_reply(target_readiness(spec, linux_tools()), false)
+    let absent = browser_reply(target_readiness(spec, linux_tools()), false, false)
     assert exit_code(absent.status) == 1 && !absent.body.ok
     let missing = absent.body.data.browser ?? fail std.NotFound {}
     assert missing.linker == "missing" && missing.probe_module == "not_built"
     let failed = browser_reply(target_build_failure(spec,
-        r#"{"error":"host_refused","message":"wasm-ld failed in /private/build"}"#), true)
+        r#"{"error":"host_refused","message":"wasm-ld failed in /private/build"}"#), true, true)
     let rejected = failed.body.data.browser ?? fail std.NotFound {}
     assert !failed.body.ok && rejected.linker == "found" && rejected.probe_module == "not_built"
     assert !std.json.encode(failed.body).contains("/private")
-    let wrong = browser_reply(target_report(spec, "invalid_artifact", "Unexpected architecture."), true)
+    let wrong = browser_reply(target_report(spec, "invalid_artifact", "Unexpected architecture."), true, true)
     let invalid = wrong.body.data.browser ?? fail std.NotFound {}
     assert !wrong.body.ok && invalid.linker == "found" && invalid.probe_module == "invalid"
 }

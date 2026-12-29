@@ -15,7 +15,7 @@ test "preview is offline, includes native access and produces a typed starter fo
     provide { std.sys.MemFs, std.sys.Env.Test, OfflineAdd } {
         let app = previous_app(false)?
         let manifest = std.sys.Fs.read_text("/garden/package.blood")?
-        assert extension_catalog().len() == 14
+        assert extension_catalog().len() == 19
         for item in extension_catalog() {
             let reply = add_to(app, AddOptions { name: item.name.clone(), dry_run: true })
             std.r#test.assert_eq(render(reply), reply.body.ok, true)
@@ -23,12 +23,48 @@ test "preview is offline, includes native access and produces a typed starter fo
             let text = render(reply)
             assert text.contains("github:maplepreneur/vamp_${item.name}@v${item.version}")
             assert text.contains("package.lock") && text.contains(starter.path)
-            assert text.contains("--allow-ffi") == (item.name == "auth" || item.name == "sqlite")
+            let native: Vec<str> = ["auth", "sqlite", "mysql", "mongodb"]
+            assert text.contains("--allow-ffi") == native.contains(item.name)
+            if item.name == "mysql" { assert starter.content.contains("vamp_mysql.Config") }
+            if item.name == "mongodb" { assert starter.content.contains("vamp_mongodb.get") }
             assert starter.content.contains("namespace garden") && starter.content.contains("vamp_${item.name}.")
             assert !std.sys.Fs.exists("/garden/${starter.path}")?
+            if item.name == "s3" {
+                assert starter.path == "app/services/vamp_s3.blood"
+                assert starter.content.contains("vamp_server.BlobStorage") && starter.content.contains("vamp_s3.put_new")
+                assert starter.content.contains("vamp_web.storage_key") && starter.content.contains("vamp_web.MAX_UPLOAD_BYTES")
+            }
+            if item.name == "seo" {
+                assert starter.path == "app/views/vamp_seo.blood"
+                assert starter.content.contains("vamp_seo.head") && starter.content.contains("https://journal.example")
+                assert starter.content.contains("vamp_seo.sitemap") && starter.content.contains("vamp_seo.robots")
+                assert !text.contains("--caps")
+            }
+            if item.name == "mcp" {
+                assert starter.path == "app/services/vamp_mcp.blood"
+                assert starter.content.contains("authorized: bool = false")
+                assert starter.content.contains("site_status") && starter.content.contains("vamp_mcp.respond")
+            }
         }
         assert std.sys.Fs.read_text("/garden/package.blood")? == manifest
         assert std.sys.Fs.read_text("/garden/package.lock")? == "lock-v1"
+    }
+}
+
+test "postgres previews the built-in driver and a single workspace grant without changing SQLite" {
+    provide { std.sys.MemFs, std.sys.Env.Test, OfflineAdd } {
+        let app = previous_app(false)?
+        let before = std.sys.Fs.read_text("/garden/workspace.blood")?
+        let reply = add_to(app, AddOptions { name: "postgres", dry_run: true })
+        let text = render(reply)
+        assert reply.body.ok && text.contains("blood pkg add sql.pg") && text.contains("workspace.blood")
+        assert !text.contains("github:maplepreneur/vamp_postgres")
+        let starter = extension_starter("postgres", app.name)
+        assert starter.content.contains(".VerifyFull") && !std.sys.Fs.exists("/garden/${starter.path}")?
+        assert std.sys.Fs.read_text("/garden/workspace.blood")? == before
+        let granted = postgres_workspace(before)?
+        assert granted.count(POSTGRES_GRANT) == 1 && postgres_workspace(granted)? == granted
+        assert (try postgres_workspace(granted.replace(POSTGRES_GRANT, "Grant { via: [\"sql.pg\"] }"))) is .Err(_)
     }
 }
 

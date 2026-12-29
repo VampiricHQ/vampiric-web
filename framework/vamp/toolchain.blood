@@ -44,6 +44,11 @@ priv fn tool_command(cwd: str, program: str, move args: Vec<str>) -> std.sys.Com
         let n = value.parse_u64() ?? 0
         if n > 0 { env.push("BLOOD_JOBS=$n") }
     }
+    // A local LLVM SDK can put both wasm-ld and native ld.lld on PATH.
+    // Blood needs the matching runtime libraries even for native tests.
+    if program == "blood" && std.sys.Env.var("LD_LIBRARY_PATH") is .Some(path) {
+        env.push("LD_LIBRARY_PATH=$path")
+    }
     for key in ["PATH", "HOME", "TMPDIR", "XDG_CACHE_HOME", "BLOOD_HOME"] {
         if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
     }
@@ -121,7 +126,7 @@ priv fn tool_commands() -> Vec<Command> {
             requires_app: true, examples: ["vamp targets --json"],
         } },
         Command { handler: .Tool, info: CommandInfo {
-            path: "build", usage: "vamp build [--release [--target linux-x64|linux-arm64]] [--limit N] [--verbose]", description: "Build the application or package a release.",
+            path: "build", usage: "vamp build [--release [--target linux-x64|linux-arm64]] [--limit N] [--verbose]", description: "Export static pages to dist/, build the application or package a release.",
             arguments: ["[--release]", "[--target linux-x64|linux-arm64]", "[--limit N]", "[--verbose]"],
             requires_app: true, mutating: true, examples: ["vamp build"],
         } },
@@ -325,7 +330,8 @@ priv fn build_arguments(app: Project, path: str, frozen: bool, inspect: bool, sl
     args
 }
 
-priv fn build_app(app: Project, options: ReportOptions = .{}, frozen: bool = false, inspect: bool = false) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+priv fn build_app(app: Project, options: ReportOptions = .{}, frozen: bool = false, inspect: bool = false,
+                  client: [u8] = []) -> Reply needs { std.sys.Env, std.sys.Fs, ToolRunner } fails { Diagnostic, std.sys.IoError } {
     let dir = std.path.join(app.root, "tmp/bin")
     if std.sys.Fs.resolve(dir)? != dir {
         fail Diagnostic { code: "VAMP_BUILD_PATH", message: "Expected a local tmp/bin directory." }
@@ -342,11 +348,33 @@ priv fn build_app(app: Project, options: ReportOptions = .{}, frozen: bool = fal
         compile_app(app, path, options, frozen, true, slot)?
     } else { compile_app(app, path, options, frozen, false)? }
     if result.body.ok {
+        if !client.is_empty() {
+            let assets = execute_assets_at("build", app.root, client)
+            if !assets.body.ok { return assets }
+            result.body.data.files = assets.body.data.files
+        }
         std.sys.Fs.rename(path, std.path.join(dir, leaf))?
         result.body.data.binary = "tmp/bin/$leaf"
         result.body.data.summary = "Built tmp/bin/$leaf"
     }
     result
+}
+
+/// Explicit builds and CI produce all selected artifacts. Inspector, runner
+/// and database commands can keep using just the native app.
+priv fn build_project(app: Project, options: ReportOptions, frozen: bool = false, release: bool = false,
+                      target: Option<str> = .None) -> Reply
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    if inspect_path(app.root, STATIC_EXPORTER, false)? {
+        if target is .Some { return failure("build", site_error(STATIC_EXPORTER, "Static pages run on any host. Omit --target.")) }
+        return build_site(app, options, frozen || release)?
+    }
+    if release { return release_app(app, options, target) }
+    if starter_wasm(app.root)? {
+        let client = compile_client(app)?
+        return build_app(app, options, frozen, false, client.view_of())?
+    }
+    build_app(app, options, frozen)?
 }
 
 priv fn compile_app(app: Project, path: str, options: ReportOptions, frozen: bool, inspect: bool,
@@ -407,8 +435,7 @@ priv fn execute_tool(tool: ToolRequest) -> Reply needs { std.sys.Env, std.sys.Fs
         if tool.name == "ci" { return execute_ci(app, tool.options.parallel ?? 2)? }
         let options = ReportOptions { limit: tool.options.limit, verbose: tool.options.verbose }
         if tool.name == "build" {
-            if tool.package_release { return release_app(app, options, tool.target) }
-            return build_app(app, options)?
+            return build_project(app, options, false, tool.package_release, tool.target)?
         }
         if tool.name == "check" { return check_project(app, tool, options)? }
         if tool.options.changed || tool.options.route is .Some { return run_selection(app, tool, options)? }

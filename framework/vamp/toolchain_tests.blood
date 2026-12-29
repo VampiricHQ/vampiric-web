@@ -74,6 +74,7 @@ test "tool invocation keeps arguments intact and forwards only build environment
         std.sys.Env.Test.set("API_TOKEN", "private")
         std.sys.Env.Test.set("BLOOD_JOBS", "2")
         std.sys.Env.Test.set("PATH", "/tools")
+        std.sys.Env.Test.set("LD_LIBRARY_PATH", "/tools/lib")
         let cmd = tool_command("/news room", "blood", ["--json", "test", "test/posts_tests.blood", "-k", "a b"])
         assert cmd.program == "blood" && cmd.cwd == "/news room"
         assert cmd.args.len() == 5 && cmd.args[4] == "a b"
@@ -81,6 +82,9 @@ test "tool invocation keeps arguments intact and forwards only build environment
         let env = cmd.env ?? []
         assert env.contains("PATH=/tools")
         assert env.contains("BLOOD_JOBS=2")
+        assert env.contains("LD_LIBRARY_PATH=/tools/lib")
+        let app = tool_command("/app", "/app/tmp/bin/site", [])
+        assert !(app.env ?? []).contains("LD_LIBRARY_PATH=/tools/lib")
         assert !env.contains("API_TOKEN=private")
     }
 }
