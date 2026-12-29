@@ -1,0 +1,48 @@
+namespace mix_client
+
+test "request intervals exhaust warmup and sample exactly" {
+    for p in ["95", "90", "50"] {
+        let c = config(["46200", "/posts", p.clone(), "4000"]) ?? fail std.NotFound {}
+        let percent = std.text.parse_u64(p) ?? fail std.NotFound {}
+        assert 500 % c.interval == 0
+        assert 2000 % c.interval == 0
+        assert c.count - c.count / c.interval == 40 * percent
+        assert config(["46200", "/posts", p.clone(), "3999"]) is .None
+    }
+    assert config(["46200", "/posts", "20", "4000"]) is .None
+    assert config(["46200", "/posts", "90", "0"]) is .None
+    assert config(["66200", "/posts", "90", "4000"]) is .None
+    assert config(["46200", "unexpected", "90", "4000"]) is .None
+}
+
+test "both applications receive matching JSON and loopback Host" {
+    for path in ["/posts", "/api/v1/posts"] {
+        let c = config(["46191", path.clone(), "90", "1000"]) ?? fail std.NotFound {}
+        let wire = request(c, true)
+        assert wire.starts_with("POST $path HTTP/1.1\r\nHost: 127.0.0.1:46191\r\n")
+        assert wire.ends_with("Content-Length: 40\r\n\r\n{\"post\":{\"title\":\"Trial\",\"body\":\"Test\"}}")
+        assert request(c, false).starts_with("GET $path/10 HTTP/1.1\r\n")
+    }
+}
+
+test "check complete and exact response including the generated id" {
+    let data = "{\"id\":21,\"title\":\"Trial\",\"body\":\"Test\"}"
+    let head = "HTTP/1.1 201 Created\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${data.len()}\r\n\r\n"
+    let reply = http.parse_reply(std.bytes.of_str("$head$data"), false)?
+    assert valid(reply, true, 21)
+    assert !valid(reply, true, 22)
+    assert !valid(reply, false, 21)
+    let incomplete: Option<http.Reply> = try http.parse_reply(std.bytes.of_str(head), false)
+    assert incomplete is .None
+    let read = r#"{"id":10,"title":"Meeting 10","body":"Open to members"}"#
+    let read_wire = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nContent-Length: ${read.len()}\r\n\r\n$read"
+    let good = http.parse_reply(std.bytes.of_str(read_wire), false)?
+    assert valid(good, false, 21)
+    let bad = http.parse_reply(std.bytes.of_str(read_wire.replace("Meeting 10", "Meeting 11")), false)?
+    assert !valid(bad, false, 21)
+}
+
+test "nearest rank uses first observation reaching percentile" {
+    assert percentile([1u64, 4, 7, 9], 50) == 4
+    assert percentile([1u64, 4, 7, 9], 95) == 9
+}

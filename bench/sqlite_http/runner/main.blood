@@ -1,0 +1,124 @@
+namespace run_mix
+
+@derive(Copy, Show)
+priv enum Rejected { Busy, Ready, Seed, Client, Sample, Stop, Verify }
+
+priv fn server(rails: bool, port: u16, path: str) -> std.sys.Command {
+    let cmd = std.sys.command("taskset")
+    cmd.cwd = if rails { "rails_matched" } else { "vamp_api" }
+    cmd.args = if rails {
+        ["-c", "0,1", "env", "RAILS_ENV=production", "RAILS_LOG_LEVEL=fatal", "RAILS_MAX_THREADS=3",
+         "DATABASE_URL=sqlite3:$path", "bundle", "exec", "puma", "-C", "-", "-b", "tcp://127.0.0.1:$port",
+         "-t", "3:3", "-w", "0"]
+    } else {
+        ["-c", "0,1", "env", "VAMP_PROFILE=release", "VAMP_REQUESTS_PER_MINUTE=30000",
+         "./api", "server", "--database", path.clone(),
+         "--port", "$port", "--workers", "2", "--max-in-flight", "64"]
+    }
+    cmd
+}
+
+priv fn probe(url: str) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("curl")
+    cmd.args = ["-q", "--noproxy", "*", "--max-time", "2", "--silent", "--write-out",
+                "\n%{http_code}", url.clone()]
+    cmd.timeout_ns = 3_000_000_000
+    let output = std.sys.Process.run(cmd) ?? return .None
+    .Some(output.stdout.clone())
+}
+
+priv fn expected_inserts(percent: u64) -> u64 {
+    // Each timed run of 20,000 follows 2,000 warmup operations in the same mix.
+    220 * (100 - percent)
+}
+
+priv fn verify(path: str, percent: u64) -> bool needs { std.sys.Process } {
+    // SQLite file header bytes 96..99 record the last writer's library version.
+    let version = std.sys.command("od")
+    version.args = ["--endian=big", "-j96", "-N4", "-tu4", "-An", path.clone()]
+    let header = std.sys.Process.run(version) ?? return false
+    if header.stdout.trim() != "3055000" { return false }
+    let cmd = std.sys.command("sqlite3")
+    let sql = "PRAGMA integrity_check; PRAGMA journal_mode; SELECT count(*), sum(id > 20 AND title = 'Trial' AND body = 'Test'), max(id) FROM posts;"
+    cmd.args = ["-batch", "-readonly", "-init", "/dev/null", path.clone(), sql]
+    let reply = std.sys.Process.run(cmd) ?? return false
+    let created = expected_inserts(percent)
+    let total = 20 + created
+    reply.stdout.trim() == "ok\nwal\n$total|$created|$total"
+}
+
+priv fn valid_sample(row: str, percent: u64) -> bool {
+    let fields = row.trim().split(",")
+    if fields.len() != 8 { return false }
+    if fields[0] != "${200 * percent}" || fields[1] != "${200 * (100 - percent)}" { return false }
+    for index in [2u64, 4, 5, 6, 7] {
+        if (std.text.parse_u64(fields[index]) ?? 0) == 0 { return false }
+    }
+    (std.num.parse_f64(fields[3]) ?? 0.0) > 0.0
+}
+
+priv fn measure(dir: str, rails: bool, round: u64, percent: u64, mut rows: str)
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, Rejected } {
+    let name = if rails { "rails" } else { "vamp" }
+    let port = if rails { 46210u16 } else { 46211u16 }
+    let uri = if rails { "/posts" } else { "/api/v1/posts" }
+    let url = "http://127.0.0.1:$port$uri/10"
+    let path = "$dir/$name-$round-$percent.sqlite3"
+    if std.sys.Fs.exists(path)? || probe(url) is .Some { fail Rejected.Busy }
+    let copy = std.sys.command("cp")
+    copy.args = ["--reflink=never", "-n", "$dir/$name.seed", path.clone()]
+    let _ = std.sys.Process.run(copy) ?? fail Rejected.Seed
+    let log = "$name.log"
+    let child = std.sys.spawn_io(server(rails, port, path), .{
+        stdin: .Null, stdout: .File { path: log.clone(), append: false },
+        stderr: .File { path: log.clone(), append: true }, own_group: true, reset_sigpipe: true,
+    })?
+    defer child.abort()
+    let deadline = std.sys.Clock.now() + 15_000_000_000
+    while probe(url) is .None {
+        if std.sys.Clock.now() >= deadline { fail Rejected.Ready }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    let load = (std.sys.Fs.read_text("/proc/loadavg") ?? "unavailable").split(" ")[0]
+    let cmd = std.sys.command("taskset")
+    cmd.args = ["-c", "4", "./mix-client", "$port", uri.clone(), "$percent", "20000"]
+    cmd.timeout_ns = 60_000_000_000
+    let result = std.sys.Process.run(cmd) ?? fail Rejected.Client
+    if !valid_sample(result.stdout, percent) { fail Rejected.Sample }
+    std.sys.Process.kill(child.pid().to_u64(), std.os.SIGINT) ?? fail Rejected.Stop
+    if child.wait_within(8_000_000_000)? != .Some(.Code(0)) { fail Rejected.Stop }
+    if !verify(path, percent) { fail Rejected.Verify }
+    rows.push("$round,$name,$percent,$load,${result.stdout.trim()}\n")
+    std.sys.Stdio.eprintln("Verified $round $name $percent")
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 || !args[0].starts_with("/") {
+        std.sys.Stdio.eprintln("Usage  run-mix ABSOLUTE_DIRECTORY_WITH_SEEDS")
+        return 2
+    }
+    let rows = "round,framework,read_percent,load_1m,reads,writes,elapsed_ns,ops_per_s,read_p50_ns,read_p95_ns,write_p50_ns,write_p95_ns\n"
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        for round in 1u64..5 {
+            let mixes = if round % 2 == 1 { [95u64, 90, 50] } else { [50u64, 90, 95] }
+            for percent in mixes {
+                let first = round == 1 || round == 4
+                for rails in [first, !first] {
+                    try { measure(args[0], rails, round, percent, mut rows)? } catch {
+                        std.sys.IoError { .. } => {
+                            std.sys.Stdio.eprintln("Process I/O failure in round $round")
+                            return 1
+                        },
+                        reason => {
+                            std.sys.Stdio.eprintln("Round $round ($percent, rails=$rails) failed ($reason)")
+                            return 1
+                        },
+                    }
+                }
+            }
+        }
+    }
+    std.sys.Stdio.write_out(rows)?
+    0
+}

@@ -1,0 +1,87 @@
+--- a/app/api/posts.blood
++++ b/app/api/posts.blood
+@@ -44,6 +44,8 @@
+         endpoints.push(Endpoint { method: endpoint.method, pattern: endpoint.path.clone(),
+             name: "api_v1_posts_${endpoint.operation}", handler: "posts_api_handle" })
+     }
++    endpoints.push(Endpoint { method: .Post, pattern: "/api/v1/posts",
++        name: "api_v1_posts_create", handler: "posts_api_handle" })
+     let schema: std.Result<vamp_web.ApiSchema, vamp_web.UnsupportedApi> = try vamp_server.api_schema<PublicPost>(contract, "PublicPost")
+     ResourceRoutes {
+         resource: vamp_web.ResourceInfo {
+@@ -56,6 +58,11 @@
+ }
+
+ priv fn posts_api_handle(req: http.Request, action: str) -> http.Response needs { sql.Db } {
++    if action == "api_v1_posts_create" {
++        let input = try { benchmark_post(req)? } catch { reason => return vamp_server.api_error(reason), }
++        let row = save_post(.None, input) ?? return vamp_server.api_error(.Internal)
++        return http.Response.json(201, public_post(row))
++    }
+     let collection = action == "api_v1_posts_list"
+     if vamp_server.api_guard(req, collection) is .Some(error) { return error }
+     let first = if collection { req.route_id } else { req.route_id - 1 }
+@@ -63,3 +70,21 @@
+     let at = http.At.new(req.clone(), move table)
+     provide { PostsApiReader } { PostsApi.Http.handle(mut at) }
+ }
++
++// Disposable loopback benchmark only. Accept the same nested JSON as the Rails scaffold.
++priv fn benchmark_post(req: http.Request) -> PostInput fails { vamp_web.ApiError } {
++    if req.header("Origin") is .Some { fail .Denied }
++    if !req.query().is_empty() { fail .Input }
++    let value = vamp_web.api_object(req.header("Content-Type") ?? "", req.body_bytes(), ["post"])?
++    let object = value.get("post") ?? fail vamp_web.ApiError.Fields
++    let .Object { keys, .. } = object else { fail .Fields }
++    if keys.len() != 2 { fail .Fields }
++    let title = object.get("title") ?? fail vamp_web.ApiError.Fields
++    let body = object.get("body") ?? fail vamp_web.ApiError.Fields
++    let input = PostInput {
++        title: title.as_str() ?? fail vamp_web.ApiError.Fields,
++        body: body.as_str() ?? fail vamp_web.ApiError.Fields,
++    }
++    validate_post(.None, input) ?? fail vamp_web.ApiError.Fields
++    input
++}
+--- a/test/posts_api_tests.blood
++++ b/test/posts_api_tests.blood
+@@ -16,7 +16,7 @@
+         assert http.call(.Get, "$url?private=true").status == 422
+         assert http.call(.Get, "$url/9?id=8").status == 400
+         assert http.call(.Get, url, "Origin: https://other.test\r\n").status == 403
+-        assert http.call(.Post, url).status == 405
++        assert http.call(.Post, url).status == 415
+         let client = PostsApi.Http.Client { base: "http://local" }
+         assert client.list(.Some(1), .None)?.is_empty()
+         let absent = http.call(.Get, "$url/9")
+@@ -27,5 +27,13 @@
+         assert page.len() == 1 && page[0].id == 10
+         assert client.detail(10)? == page[0]
+         assert http.call(.Get, "$url/21").status == 404
++        let hdr = "Content-Type: application/json\r\n"
++        assert http.call(.Post, url, hdr, r#"{"post":{"title":" ","body":"Test"}}"#).status == 422
++        assert http.call(.Post, url, hdr, r#"{"post":{"title":"A","body":"B","id":1}}"#).status == 422
++        let created = http.call(.Post, url, hdr, r#"{"post":{"title":"Trial","body":"Test"}}"#)
++        assert created.status == 201
++        assert std.bytes.to_str(created.body.as_bytes())? == r#"{"id":22,"title":"Trial","body":"Test"}"#
++        assert sql"SELECT body FROM posts WHERE id = 22".scalar<str>()? == "Test"
++        assert http.call(.Get, "$url/22").status == 404
+     }
+ }
+--- /dev/null
++++ b/test/profile_tests.blood
+@@ -0,0 +1,14 @@
++namespace vamp_api
++
++test "record the generated worker's SQLite settings" {
++    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio } {
++        let root = std.r#test.TempDir.new()?
++        defer root.close_quiet()
++        provide { sql.sqlite.Open(root.join("data.sqlite3")?, .{ busy_ms: 500 }) } {
++            let version = sql"SELECT sqlite_version()".scalar<str>()?
++            let wal = sql"PRAGMA journal_mode".scalar<str>()?
++            let sync = sql"PRAGMA synchronous".scalar<i64>()?
++            std.sys.Stdio.write_out("sqlite=$version journal=$wal synchronous=$sync\n")?
++        }
++    }
++}
