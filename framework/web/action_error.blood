@@ -1,0 +1,130 @@
+namespace vamp_web
+
+/// The only script offers local copy and the system share sheet on explicit clicks.
+/// The test pins its hash to the rendered bytes. The link works without scripts.
+pub const ERROR_PAGE_POLICY: str = "default-src 'none'; script-src 'sha256-ht/86UdaWpkvGBJy1/qpGeIq+LhmkrADyBDBMv0nmR8='; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+priv fn error_symbol(value: str) -> bool {
+    if value.is_empty() || value.len() > 96 || !std.text.is_ascii_alpha(value.byte(0)) { return false }
+    for i in 1..value.len() {
+        let c = value.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '_' { return false }
+    }
+    true
+}
+
+/// A handoff can become a terminal command. Restrict filenames to source files
+/// under the application root and ignore malformed or non-source metadata.
+priv fn error_source(path: str, prefix: str) -> bool {
+    if path.len() > 192 || !path.starts_with(prefix) || !path.ends_with(".blood") { return false }
+    let stem = path.strip_suffix(".blood") ?? return false
+    for part in stem.split("/") { if !error_symbol(part) { return false } }
+    true
+}
+
+priv fn error_route(route: RouteInfo) -> bool {
+    if route.pattern.len() > 192 || !route.pattern.starts_with("/") || route.pattern.contains("//") { return false }
+    for i in 0..route.pattern.len() {
+        let c = route.pattern.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '_' && c != '-' && c != '/' && c != '{' && c != '}' { return false }
+    }
+    match route.method {
+        "GET" | "POST" | "PATCH" | "PUT" | "DELETE" => true,
+        _ => false,
+    }
+}
+
+priv fn error_help(status: u16, route: RouteInfo) -> str {
+    if status == 503 {
+        if route.resource == "Identity" {
+            return "Generated sign-in starts disabled. Check the identity provider, session store, clock and attempt budget before enabling it. Preserve MFA and form protection."
+        }
+        return "Check provider availability, database readiness and the worker budget. Verify whether a write committed before retrying it."
+    }
+    if route.method == "GET" {
+        return "Follow the reader query through the controller into the view. Check the schema and rendering result. A missing or hidden row should still return 404."
+    }
+    "Check input binding, record permissions and the transaction result before inspecting the view. Confirm what committed before repeating a write."
+}
+
+priv fn error_details(route: RouteInfo, resources: [ResourceInfo]) -> (str, str) {
+    let trace = ""
+    if error_route(route) { trace.push("${route.method} ${route.pattern}\n") }
+    if error_symbol(route.name) { trace.push("action      ${route.name}\n") }
+    if error_symbol(route.handler) { trace.push("handler     ${route.handler}\n") }
+    if error_source(route.origin, "config/") { trace.push("routes      ${route.origin}\n") }
+    let checks = "vamp routes\nvamp check"
+    if !error_symbol(route.resource) { return (trace, checks) }
+    for item in resources {
+        if item.name != route.resource { continue }
+        if error_source(item.controller, "app/") { trace.push("controller  ${item.controller}\n") }
+        if error_source(item.model, "app/") { trace.push("model       ${item.model}\n") }
+        if error_symbol(item.reader) { trace.push("reader      ${item.reader}\n") }
+        if error_source(item.view, "app/") { trace.push("view        ${item.view}\n") }
+        checks = "vamp context ${item.name}\nvamp db status\n"
+        if error_source(item.request_test, "test/") || error_source(item.request_test, "app/engines/") {
+            checks.push("vamp test ${item.request_test}\n")
+        }
+        checks.push("vamp check")
+        break
+    }
+    (trace, checks)
+}
+
+pub fn action_error_page(environment: Environment, status: u16, request_id: Option<u64>,
+    route: RouteInfo, resources: [ResourceInfo]) -> Option<html.Html> {
+    if environment != .Development || (status != 500 && status != 503) { return .None }
+    let code = "error[VAMP_HTTP_$status]"
+    let heading = if status == 503 { "Service unavailable" } else { "Action failed" }
+    let reference = if request_id is .Some(id) { "Request $id" } else { "No request ID" }
+    let (trace, checks) = error_details(route, resources)
+    let help = error_help(status, route)
+    let prompt = "Investigate $code in this Vampiric app on Blood 0.0.24. $reference returned HTTP $status.\n\n$trace\n$help\n\nReproduce with synthetic data and add a focused failing test. Preserve authorization and existing error contracts. Make the smallest fix, then report the cause and checks run.\n\n$checks"
+    let page = html"""
+        <!doctype html>
+        <html lang="en">
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>$code · $heading</title>
+          <style>
+            *{box-sizing:border-box}body{margin:0;background:#171521;color:#f1edf9;font:16px/1.6 system-ui,sans-serif}
+            main{max-width:54rem;margin:auto;padding:clamp(1.2rem,5vw,4rem) 1.4rem}
+            header,footer{display:flex;gap:1rem;flex-wrap:wrap;align-items:center;justify-content:space-between}
+            header{color:#c7bcda;border-bottom:1px solid #453d56;padding-bottom:1.1rem}
+            h1{font-size:clamp(1.8rem,5vw,3rem);line-height:1.12;letter-spacing:-.035em;margin:.7rem 0 1.8rem}
+            h2{font-size:1.15rem;margin:1.75rem 0 .5rem}p{margin:.5rem 0 1rem;color:#d8d1e7}
+            code,pre,textarea{font: .95rem/1.6 ui-monospace,monospace}code{color:#ff85c7;display:block;margin-top:2rem}
+            pre,textarea{margin:0;background:#100f19;border:1px solid #433b55;border-radius:.6rem;color:#d4f6ff;padding:1rem;width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
+            textarea{resize:vertical;min-height:13rem}a{color:#bfe0ff;text-underline-offset:.25em}
+            button{border:0;border-radius:.45rem;background:#c7a0ff;color:#171521;font:inherit;font-weight:600;padding:.55rem 1rem;cursor:pointer}
+            :focus-visible{outline:3px solid #92f4d6;outline-offset:5px}footer{margin-top:.75rem;color:#92f4d6}
+            #agent-handoff{scroll-margin-top:1rem}#agent-handoff:target{border-color:#c7a0ff}
+          </style>
+        </head>
+        <body>
+          <main>
+            <header><strong>Vampiric · Development</strong><span>$reference</span></header>
+            <code>$code</code>
+            <h1>$heading</h1>
+            <a href="#agent-handoff">Prepare agent handoff ↓</a>
+            <h2>Request path through the app</h2>
+            <pre>$trace</pre>
+            <h2>What to check</h2>
+            <p>$help</p>
+            <pre>$checks</pre>
+            <h2><label for="agent-handoff">Agent handoff</label></h2>
+            <p id="instructions">Review and copy this prompt into your coding agent. Request values and response contents are omitted.</p>
+            <textarea id="agent-handoff" aria-describedby="instructions" rows="12" readonly spellcheck="false">$prompt</textarea>
+            <footer>
+              <button id="copy" type="button" hidden>Copy prompt</button>
+              <button id="share" type="button" hidden>Share prompt…</button>
+              <span id="result" role="status"></span>
+            </footer>
+          </main>
+          <script>const b=document.querySelector("#copy"),s=document.querySelector("#share"),t=document.querySelector("#agent-handoff"),r=document.querySelector("#result");b.hidden=false;b.onclick=async()=>{t.select();try{await navigator.clipboard.writeText(t.value);r.textContent="Copied"}catch{r.textContent="Selected. Press Ctrl+C or ⌘C."}};if(navigator.share){s.hidden=false;s.onclick=async()=>{r.textContent="";try{await navigator.share({text:t.value})}catch(e){if(e.name!=="AbortError")r.textContent="Sharing unavailable. Copy the prompt instead."}}}</script>
+        </body>
+        </html>
+        """
+    .Some(move page)
+}

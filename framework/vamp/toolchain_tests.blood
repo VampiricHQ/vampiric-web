@@ -1,5 +1,40 @@
 namespace vamp
 
+priv layer ToolRunner.StaticChecks(broken: bool): ToolRunner {
+    fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        if cmd.args == ["--json", "check", "."] {
+            return ChildReport { status: 0, stdout: r#"{"ok":true,"defs":3}"# }
+        }
+        if cmd.args == ["--json", "lint", "."] {
+            if broken {
+                return ChildReport { status: 1, stdout: r#"{"ok":false,"count":1,"findings":[{"rule":"unused","message":"unused import","span":null}]}"# }
+            }
+            return ChildReport { status: 0, stdout: r#"{"ok":true,"count":0}"# }
+        }
+        fail Diagnostic { code: "UNEXPECTED_TOOL", message: "Unexpected check arguments" }
+    }
+}
+
+test "check optionally runs lint in the same app scope and reports either failure" {
+    let .Tool(tool) = dispatch(["check", "--lint", "--json"]).action else { fail std.NotFound {} }
+    assert tool.lint && immediate(["test", "--lint"]).status is .Usage
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        context_example()?
+        provide { ToolRunner.StaticChecks(false) } {
+            let result = check_project(context_app(), tool, .{})?
+            assert result.body.ok && result.body.data.count == .Some(3)
+            assert result.body.data.lint_findings == .Some(0)
+            assert render(result).contains("0 lint findings")
+        }
+        provide { ToolRunner.StaticChecks(true) } {
+            let result = check_project(context_app(), tool, .{})?
+            assert !result.body.ok && result.body.command == "check"
+            assert result.body.errors[0].code == "VAMP_LINT"
+            assert result.body.next == ["vamp lint --json"]
+        }
+    }
+}
+
 test "resolve the nearest application and pin from an enclosing workspace" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/repo/news room/app/views")?

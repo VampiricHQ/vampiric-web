@@ -22,6 +22,7 @@ priv struct Diagnostic {
     @std.Json(omit_empty) hint: Option<str> = .None
     @std.Json(omit_empty) test_name: str = ""
     @std.Json(omit_empty) compiler_code: str = ""
+    @std.Json(omit_empty) agent_prompt: str = ""
     @std.Json(omit_empty) field: str = ""
     @std.Json(omit_empty) evidence: str = ""
     @std.Json(omit_empty) request: Option<vamp_web.RequestStatus> = .None
@@ -41,6 +42,7 @@ priv struct Data {
     @std.Json(omit_empty) summary: str = ""
     @std.Json(omit_empty) child_status: Option<u8> = .None
     @std.Json(omit_empty) count: Option<u64> = .None
+    @std.Json(omit_empty) lint_findings: Option<u64> = .None
     @std.Json(omit_empty) failed: Option<u64> = .None
     @std.Json(omit_empty) distinct: Option<u64> = .None
     @std.Json(omit_empty) tests: Vec<str> = []
@@ -107,8 +109,13 @@ priv fn render(reply: Reply) -> str {
     if reply.json { return "${std.json.encode(body)}\n" }
     let text = ""
     for error in body.errors {
-        text.push("${error.code}  ${error.message}\n")
+        if error.compiler_code.is_empty() {
+            text.push("${error.code}  ${error.message}\n")
+        } else {
+            text.push("error[${error.compiler_code}]  ${error.message}  (${error.code})\n")
+        }
         if error.path is .Some(path) && error.code != "VAMP_LINT" && error.line is .Some(line) {
+            if !error.compiler_code.is_empty() { text.push("  --> ") }
             text.push("$path:$line")
             if error.column is .Some(column) { text.push(":$column") }
             if !error.test_name.is_empty() { text.push("  ${error.test_name}") }
@@ -119,7 +126,10 @@ priv fn render(reply: Reply) -> str {
             text.push("${error.test_name}\n")
         }
         if !error.evidence.is_empty() { text.push("${error.evidence}\n") }
-        if error.hint is .Some(hint) { text.push("$hint\n") }
+        if error.hint is .Some(hint) {
+            if !error.compiler_code.is_empty() { text.push("  = help  ") }
+            text.push("$hint\n")
+        }
     }
     if !body.data.version.is_empty() { text.push("vamp ${body.data.version}\n") }
     if !body.data.summary.is_empty() { text.push("${body.data.summary}\n") }

@@ -79,6 +79,11 @@ priv fn execute_ci(app: Project, workers: u64) -> Reply
         let output = run_blood(app, [step.clone(), app.member.clone(), "--frozen"])?
         let checked = adapt_report(app, step, output)
         if !checked.body.ok { return ci_stop(move checked, move run, step) }
+        if step == "check" {
+            try { check_app_bindings(app.root, mut checked)? } catch {
+                issue => return ci_stop(failure(step, issue), move run, step),
+            }
+        }
         run.steps.push(step.clone())
     }
     let output = ToolRunner.run(test_command(app, ["test", app.member.clone()], workers, true))?

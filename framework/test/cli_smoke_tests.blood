@@ -71,7 +71,7 @@ test "vamp discovers commands outside apps and checks, tests and builds a dispos
 
 priv fn exercise_toolchain(executable: str)
 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts }
-fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+fails { std.sys.IoError, std.json.Bad, std.NotFound, std.os.Errno } {
     let work = std.r#test.TempDir.new()?
     defer work.close_quiet()
 
@@ -111,10 +111,12 @@ fails { std.sys.IoError, std.json.Bad, std.NotFound } {
     cmd.args = ["test", "-k", "hidden"]
     let failed = std.sys.Process.run_status(cmd)?
     assert failed.status == .Code(1) && failed.stderr.contains("journal.hidden")
+    assert failed.stderr.contains("test/posts_tests.blood:3")
     cmd.args = ["test", "--failed", "--json"]
     let again = std.sys.Process.run_status(cmd)?
     assert again.status == .Code(1) && again.stdout.contains("journal.hidden")
     assert !again.stdout.contains("unrelated")
+    exercise_test_watch(executable, root)?
 
     std.sys.write_text("$root/main.blood", "namespace journal\npub fn main(")?
     for verb in ["check", "build"] {
@@ -132,6 +134,28 @@ fails { std.sys.IoError, std.json.Bad, std.NotFound } {
     let missing = std.sys.Process.run_status(cmd)?
     assert missing.status == .Code(1)
     assert !std.json.decode<CliResponse>(missing.stdout)?.ok
+}
+
+priv fn exercise_test_watch(executable: str, root: str)
+    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, std.os.Errno } {
+    let cmd = std.sys.command(executable)
+    cmd.cwd = root.clone()
+    cmd.args = ["test", "-k", "journal.hidden", "--exact", "--watch", "--fail-fast", "--json"]
+    let child = std.sys.spawn_io(cmd, .{
+        stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true,
+    })?
+    defer child.abort()
+    wait_for_diagnostic(mut child, "test/posts_tests.blood:3")?
+    // The unrelated test still fails. The original selection must survive the edit.
+    std.sys.write_text("$root/test/posts_tests.blood", "namespace journal\ntest \"visible\" { assert false }\ntest \"hidden\" { assert true }")?
+    wait_for_diagnostic(mut child, "1/1 tests passed")?
+    std.sys.Process.kill(child.pid().to_u64(), std.os.SIGINT)?
+    assert child.wait_within(6_000_000_000)? == .Some(.Code(0))
+    let bytes = std.bytes.Bytes.new()
+    while child.read_stdout_within(mut bytes, 2_000_000_000)? > 0 { assert bytes.len() < 4096 }
+    let output = bytes.to_str() ?? ""
+    assert output.lines().len() == 1 && std.json.decode<CliResponse>(output)?.ok
 }
 
 @timeout(ms: 480_000)

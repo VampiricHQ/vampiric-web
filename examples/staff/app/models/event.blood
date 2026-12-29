@@ -1,0 +1,35 @@
+namespace staff
+
+@derive(sql.Row)
+priv struct Event { id: i64, tenant_id: i64, owner_id: i64, title: str, lock_version: i64 }
+
+/// All scope IDs originate in positive database integers. Bind them before lookup.
+priv fn event_filter(allowed: vamp_permissions.Scope) -> sql.Query {
+    let owner = match allowed.ownership {
+        .Any => sql"owner_id > 0",
+        .Only(id) => sql"owner_id = ${id.to_i64()}",
+        .Except(id) => sql"owner_id > 0 AND owner_id <> ${id.to_i64()}",
+    }
+    sql"tenant_id = ${allowed.tenant.to_i64()} AND $owner"
+}
+
+priv fn staff_events(allowed: vamp_permissions.Scope, id: Option<i64>) -> Vec<Event>
+    needs { sql.Db } fails { sql.Error } {
+    let filter = sql.where_all([event_filter(allowed), sql.opt(id, |value| sql"id = $value")])
+    sql"SELECT id, tenant_id, owner_id, title, lock_version FROM events $filter
+        ORDER BY id LIMIT 50".query_as<Event>()?
+}
+
+/// A single conditional statement checks the row, version, role and local identity together.
+priv fn rename_event(staff: StaffAccess, id: i64, version: i64, title: str)
+    -> bool needs { sql.Db } fails { sql.Error } {
+    let allowed = vamp_permissions.scope_for(staff.actor, staff.rules, "update", "event") ?? return false
+    let actor = staff.actor.id.to_i64()
+    let tenant = staff.actor.tenant.to_i64()
+    let filter = sql.where_all([
+        event_filter(allowed), sql"id = $id AND lock_version = $version",
+        sql"EXISTS (SELECT 1 FROM staff_roles AS r JOIN identities AS i ON i.id = r.identity_id
+            WHERE i.active = 1 AND i.id = $actor AND r.tenant_id = $tenant AND r.role = ${staff.role})",
+    ])
+    sql"UPDATE events SET title = $title, lock_version = lock_version + 1 $filter".exec()? == 1
+}

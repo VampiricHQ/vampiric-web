@@ -3,6 +3,7 @@ namespace vamp
 priv fn doc_result(args: Vec<str>) -> Reply {
     let invocation = dispatch(args)
     let .Print(reply) = invocation.action else { return usage_error("docs", code: "UNEXPECTED", message: "Read docs offline", next: "vamp help") }
+    reply.json = invocation.json
     reply
 }
 
@@ -66,4 +67,46 @@ test "docs JSON is deterministic across calls without reading the application" {
     assert decoded.data.topics[0].name.starts_with("generate ")
     assert decoded.data.topics[4].name.starts_with("generate ")
     assert decoded.data.changes.is_empty()
+}
+
+test "Rails navigation and package installation are available offline in text and JSON" {
+    let rails = doc_result(["docs", "rails"])
+    assert rails.body.ok && render(rails).contains("app/models/post.blood")
+    assert render(rails).contains("app/controllers/posts.blood") && render(rails).contains("app/views/posts.blood")
+    let packages = doc_result(["docs", "extensions", "--json"])
+    let body = std.json.decode<Envelope>(render(packages))?
+    assert body.ok && body.data.topics.len() == 1
+    assert body.data.topics[0].summary.contains("blood pkg add")
+    assert body.data.topics[0].summary.contains("package.lock")
+}
+
+test "every runtime extension has an offline, versioned install command with explicit host access" {
+    let index = render(doc_result(["docs", "extensions"]))
+    for name in ["stripe", "resend", "pagination", "filters", "calendar", "archive", "throttle", "markdown", "llm", "auth", "permissions", "admin", "daisyui", "sqlite"] {
+        assert index.contains(name)
+        let reply = doc_result(["docs", name.clone()])
+        assert reply.body.ok && reply.body.data.topics.len() == 1
+        let text = render(reply)
+        let tag = if name == "auth" { "v0.0.2" } else { "v0.0.1" }
+        assert text.contains("blood pkg add github:maplepreneur/vamp_$name@$tag")
+        assert text.contains("vamp check") && text.contains("vamp test")
+        if name == "stripe" || name == "resend" || name == "llm" {
+            assert text.contains("--caps Clock,Fs,Net,Process,Random,Scheduler")
+            if name == "llm" { assert text.contains("http.Client.Stub") && text.contains("cloud") } else { assert text.contains("pre-alpha") }
+        } else if name == "sqlite" {
+            assert text.contains("--caps Clock --allow-ffi")
+        } else if name == "throttle" {
+            assert text.contains("--caps Clock,Fs,Stdio")
+        } else {
+            assert !text.contains("--caps")
+        }
+    }
+}
+
+test "testing and debugging share one command and the toolkit points to CI" {
+    let tests = render(doc_result(["docs", "testing"]))
+    assert tests.contains("--watch") && tests.contains("--fail-fast") && tests.contains("--exact")
+    assert render(doc_result(["docs", "debugging"])).contains("vamp context --route")
+    let kit = render(doc_result(["docs", "toolkit"]))
+    assert kit.contains("vamp check --lint") && kit.contains("vamp ci")
 }

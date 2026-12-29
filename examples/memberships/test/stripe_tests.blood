@@ -1,0 +1,72 @@
+namespace memberships
+
+priv const SAMPLE_EVENT: str = r#"{"id":"evt_23","object":"event","type":"checkout.session.completed","livemode":false,"account":"acct_abc","data":{"object":{"id":"cs_test_12"}}}"#
+priv const SAMPLE_HEADER: str = "t=1700000000,v1=e057f54be06b5b5551d1eab178a877ad27ddbebf9eee3ade9cd7db15c1a7b9f1"
+
+priv fn checkout_fixtures() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate(migrations())?
+    let _ = sql"INSERT INTO checkouts (organization, account, session_id)
+                VALUES ('orchard', 'acct_abc', 'cs_test_12'), ('studio', 'acct_xyz', 'cs_test_12')".exec()?
+}
+
+test "a signed Connect event selects its own tenant, repeats safely and queues only a record ID" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+        checkout_fixtures()?
+        for _ in 0..2 {
+            assert stripe_webhook(SAMPLE_EVENT, SAMPLE_HEADER, "whsec_example", 1700000001).status == 200
+        }
+        assert sql"SELECT COUNT(*) FROM checkout_receipts".scalar<i64>()? == 1
+        assert sql"SELECT organization FROM checkouts JOIN checkout_receipts ON checkouts.id = checkout_receipts.checkout_id".scalar<str>()? == "orchard"
+        assert sql"SELECT COUNT(*) FROM vamp_jobs".scalar<i64>()? == 1
+        let job = sql"SELECT payload FROM vamp_jobs".scalar<str>()?
+        assert std.json.decode<vamp_web.RecordJob>(job)?.record_id == sql"SELECT id FROM checkout_receipts".scalar<i64>()?
+    }
+}
+
+test "invalid signatures, missing mappings and failed enqueue cannot consume the event" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+        checkout_fixtures()?
+        assert stripe_webhook("$SAMPLE_EVENT ", SAMPLE_HEADER, "whsec_example", 1700000001).status == 400
+        assert stripe_webhook(SAMPLE_EVENT, SAMPLE_HEADER, "whsec_example", 1700000400).status == 400
+        let _ = sql"DELETE FROM checkouts WHERE organization = 'orchard'".exec()?
+        assert stripe_webhook(SAMPLE_EVENT, SAMPLE_HEADER, "whsec_example", 1700000001).status == 503
+        assert sql"SELECT COUNT(*) FROM vamp_jobs".scalar<i64>()? == 0
+        let _ = sql"INSERT INTO checkouts (organization, account, session_id) VALUES ('orchard', 'acct_abc', 'cs_test_12')".exec()?
+        let _ = sql"DROP TABLE vamp_jobs".exec()?
+        assert stripe_webhook(SAMPLE_EVENT, SAMPLE_HEADER, "whsec_example", 1700000001).status == 503
+        assert sql"SELECT COUNT(*) FROM checkout_receipts".scalar<i64>()? == 0
+    }
+}
+
+test "the POST route stays disabled without a secret and receives the exact body" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        checkout_fixtures()?
+        let path = "/webhooks/stripe"
+        let signature = std.enc.hex_32(std.crypto.hmac_sha256("whsec_example", "1.$SAMPLE_EVENT"))
+        let headers = "Content-Type: application/json\r\nStripe-Signature: t=1,v1=$signature\r\n"
+        provide { Application(.{}, app_routes(false)) } {
+            assert http.call(.Post, path, headers, SAMPLE_EVENT).status == 503
+        }
+        let config = AppConfig { stripe_webhook_secret: .Some("whsec_example") }
+        provide { Application(config, app_routes(false)) } {
+            assert http.call(.Post, path, "", SAMPLE_EVENT).status == 400
+            assert http.call(.Post, path, headers, SAMPLE_EVENT).status == 200
+            assert http.call(.Post, path, headers, SAMPLE_EVENT).status == 200
+            assert sql"SELECT COUNT(*) FROM vamp_jobs".scalar<i64>()? == 1
+        }
+    }
+}
+
+test "a worker flags only the signed checkout and a later delivery creates no second effect" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.Random.Live, vamp_web.Events.Disabled } {
+        checkout_fixtures()?
+        assert stripe_webhook(SAMPLE_EVENT, SAMPLE_HEADER, "whsec_example", 1700000001).status == 200
+        assert work_once("default")?
+        assert sql"SELECT organization FROM checkouts WHERE review_required = 1".scalar<str>()? == "orchard"
+        assert sql"SELECT review_required FROM checkouts WHERE organization = 'studio'".scalar<i64>()? == 0
+        assert sql"SELECT state FROM vamp_jobs".scalar<str>()? == "done"
+        assert stripe_webhook(SAMPLE_EVENT, SAMPLE_HEADER, "whsec_example", 1700000001).status == 200
+        assert !work_once("default")?
+        assert sql"SELECT COUNT(*) FROM vamp_job_effects".scalar<i64>()? == 1
+    }
+}

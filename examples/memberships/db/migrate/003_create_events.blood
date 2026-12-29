@@ -1,0 +1,27 @@
+namespace memberships
+
+priv fn create_events_003() -> sql.Migration {
+    sql.Migration {
+        version: 3, name: "create_events",
+        up: "CREATE TABLE organizations (
+            id TEXT PRIMARY KEY NOT NULL,
+            host TEXT UNIQUE NOT NULL,
+            active INTEGER NOT NULL DEFAULT 0 CHECK (active IN (0,1))
+        );
+        CREATE TABLE events (
+            id TEXT PRIMARY KEY NOT NULL,
+            organization_id TEXT NOT NULL REFERENCES organizations(id),
+            slug TEXT NOT NULL CHECK (slug <> '' AND slug NOT GLOB '*[^a-z0-9-]*'),
+            title TEXT NOT NULL,
+            starts_at TEXT NOT NULL CHECK (strftime('%Y-%m-%dT%H:%M:%SZ', starts_at) IS starts_at),
+            ends_at TEXT NOT NULL CHECK (strftime('%Y-%m-%dT%H:%M:%SZ', ends_at) IS ends_at AND ends_at > starts_at),
+            status TEXT NOT NULL DEFAULT 'draft',
+            visibility TEXT NOT NULL DEFAULT 'members',
+            published_at TEXT,
+            discarded_at TEXT,
+            UNIQUE (organization_id, slug)
+        );
+        CREATE INDEX events_public ON events (organization_id, starts_at, id)
+            WHERE discarded_at IS NULL AND status = 'published' AND published_at IS NOT NULL AND visibility = 'public'",
+    }
+}

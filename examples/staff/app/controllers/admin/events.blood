@@ -1,0 +1,62 @@
+namespace staff
+
+priv fn staff_response(req: http.Request, action: str, host: str, secure: bool) -> http.Response
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities } {
+    let response = if host.is_empty() { http.Response.status(503) } else {
+        staff_action(req, action, host, secure)
+    }
+    response.with_header("Cache-Control", "no-store").with_header("X-Frame-Options", "DENY")
+}
+
+priv fn staff_action(req: http.Request, action: str, host: str, secure: bool) -> http.Response
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities } {
+    if !req.query().is_empty() { return http.Response.status(400) }
+    let update = action == "events_update"
+    let visit = if update {
+        let input = vamp_server.mutation_input(req, host, secure, .Form) ?? return http.Response.status(403)
+        let grant = vamp_web.mutation_session(input, true) ?? return http.Response.status(403)
+        if grant.verb != .Update { return http.Response.status(403) }
+        grant.visit
+    } else {
+        let input = vamp_server.session_input(req, host, secure) ?? return http.Response.status(403)
+        let cookie = vamp_web.session_handle(input.cookie) ?? return http.Response.status(403)
+        vamp_web.Sessions.visit(cookie ?? return http.Response.status(403), .None) ?? return http.Response.status(403)
+    }
+    let staff = current_staff(visit.handle) ?? return http.Response.status(403)
+    let resource = admin_resource(staff)
+    let operation = if update || action == "events_edit" { "update" } else { "read" }
+    let allowed = vamp_permissions.scope_for(staff.actor, staff.rules, operation, "event")
+        ?? return http.Response.status(404)
+    if action == "events_index" {
+        let events = staff_events(allowed, .None) ?? return http.Response.status(500)
+        let rows: Vec<vamp_admin.Row> = []
+        for event in events { rows.push(admin_row(staff, event)) }
+        let body = vamp_admin.index(resource, rows) ?? return http.Response.status(500)
+        return staff_page(resource, body)
+    }
+    let id = vamp_web.positive_id(req.param(0) ?? "") ?? return http.Response.status(404)
+    let events = staff_events(allowed, .Some(id)) ?? return http.Response.status(500)
+    if events.is_empty() { return http.Response.status(404) }
+    let row = admin_row(staff, events[0])
+    if action == "events_show" {
+        let body = vamp_admin.show(resource, row) ?? return http.Response.status(404)
+        return staff_page(resource, body)
+    }
+    if action == "events_edit" { return staff_editor(resource, row, visit.form_token) }
+    if !update { return http.Response.status(404) }
+    let keys = vamp_admin.update_fields(resource, row) ?? return http.Response.status(404)
+    let text = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? return http.Response.status(400)
+    let pairs = http.parse_query_pairs(text) ?? return http.Response.status(400)
+    let input = vamp_web.mutation_form(pairs, .Update, keys) ?? return http.Response.status(400)
+    let title = input.values[0]
+    row.values = [("title", title.clone())]
+    row.version = input.version
+    if title.trim().is_empty() || title.len() > 200 {
+        return staff_editor(resource, row, visit.form_token, 422, "Enter a title up to 200 bytes.")
+    }
+    let saved = rename_event(staff, id, input.version, title) ?? return http.Response.status(500)
+    if !saved {
+        return staff_editor(resource, row, visit.form_token, 409, "The event changed. Copy your edits before reloading.")
+    }
+    http.Response.status(303).with_header("Location", "/admin/events/$id")
+}

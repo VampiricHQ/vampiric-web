@@ -1,0 +1,78 @@
+namespace sqlite_bench
+
+priv const RETRY_LIMIT: u64 = 2048
+
+priv fn verify_pragmas() needs { sql.Db } fails { sql.Error } {
+    if sql"PRAGMA journal_mode".scalar<str>()? != "wal" ||
+       sql"PRAGMA synchronous".scalar<i64>()? != 2 ||
+       sql"PRAGMA busy_timeout".scalar<i64>()? != 0 { fail .Usage }
+}
+
+priv fn initialize(count: u64) needs { sql.Db } fails { sql.Error } {
+    verify_pragmas()?
+    let _ = sql"CREATE TABLE counters (id INTEGER PRIMARY KEY, n INTEGER NOT NULL, padding BLOB NOT NULL)".exec()?
+    for index in 0..count {
+        let key = index.to_i64() + 1
+        let _ = sql"INSERT INTO counters (id, n, padding) VALUES ($key, 0, zeroblob(3000))".exec()?
+    }
+}
+
+priv fn increment(key: i64) needs { sql.Db } fails { sql.Error } {
+    let changed = sql.tx_write(|mut tx: sql.Tx| -> i64 {
+        tx.exec(sql"UPDATE counters SET n = n + 1 WHERE id = $key")?
+    })?
+    if changed != 1 { fail .Internal }
+}
+
+/// Every worker opens a private connection before reaching this barrier.
+/// The latency clock spans the entire retry loop for one logical transaction.
+priv fn write_batch(ready: std.sync.Latch, index: u64, shared: bool, transactions: u64) -> Writer
+    needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    verify_pragmas()?
+    let key = if shared { 1i64 } else { index.to_i64() + 1 }
+    if sql"SELECT n FROM counters WHERE id = $key".scalar<i64>()? != 0 { fail .Internal }
+    let times = std.Vec.with_capacity<u64>(transactions)
+    let retries = 0u64
+    let failed = 0u64
+    ready.count_down()
+    if !ready.wait_timeout(std.time.millis(5_000)) { fail .Timeout }
+    let start = std.sys.Clock.now()
+    for n in 0..transactions {
+        let began = std.sys.Clock.now()
+        if began - start > 120_000_000_000 { fail .Timeout }
+        let attempt = 0u64
+        loop {
+            match (try increment(key)) {
+                .Ok(_) => {
+                    times.push(std.sys.Clock.now() - began)
+                    break
+                },
+                .Err(.Busy) => {
+                    if attempt >= RETRY_LIMIT { failed += 1; break }
+                    let step = if attempt < 10 { attempt + 1 } else { 10u64 }
+                    let jitter = (index * 31 + n * 17 + attempt * 7) % 100
+                    std.sys.Clock.sleep(std.time.nanos((step * 100 + jitter) * 1_000))
+                    attempt += 1
+                    retries += 1
+                },
+                .Err(error) => { fail error },
+            }
+        }
+    }
+    Writer { start, end: std.sys.Clock.now(), times, retries, failed }
+}
+
+/// Verify every counter on a new connection after all previous handles have closed.
+priv fn verify(writers: [Writer], shared: bool, commits: u64) needs { sql.Db } fails { sql.Error, Rejected } {
+    verify_pragmas()?
+    let count = if shared { 1u64 } else { writers.len() }
+    if sql"SELECT count(*) FROM counters".scalar<i64>()? != count.to_i64() { fail Rejected.Check }
+    for i in 0..count {
+        let key = i.to_i64() + 1
+        let expected = if shared { commits } else { writers[i].times.len() }
+        if sql"SELECT n FROM counters WHERE id = $key".scalar<i64>()? != expected.to_i64() {
+            fail Rejected.Check
+        }
+    }
+    if sql"PRAGMA integrity_check".scalar<str>()? != "ok" { fail Rejected.Check }
+}

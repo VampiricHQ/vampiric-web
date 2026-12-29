@@ -71,6 +71,12 @@ priv fn compiler_tag(text: str) -> str {
 }
 
 priv fn compiler_issue(app: Project, message: str, verbose: bool = false) -> Diagnostic {
+    let issue = compiler_location(app, message, verbose)
+    explain_issue(mut issue, terminal_line(message))
+    issue
+}
+
+priv fn compiler_location(app: Project, message: str, verbose: bool) -> Diagnostic {
     let line = terminal_line(message)
     let tag = compiler_tag(line)
     let code = match tag {
@@ -110,14 +116,28 @@ priv fn compiler_issue(app: Project, message: str, verbose: bool = false) -> Dia
     issue
 }
 
+priv fn locate_test_errors(app: Project, target: Option<str>, mut reply: Reply) needs { std.sys.Fs } {
+    if reply.body.ok { return }
+    for issue in reply.body.errors {
+        if issue.test_name.is_empty() { continue }
+        if target is .Some(file) && file.ends_with(".blood") {
+            if context_source(app.root, file) is .Some(text) { attach_test_locations(app, file, text, mut reply) }
+        } else {
+            locate_failures(app, "test", mut reply)
+        }
+        break
+    }
+}
+
 priv fn attach_test_locations(app: Project, file: str, source: str, mut reply: Reply) {
     let lines = source.lines()
     for i in 0..reply.body.errors.len() {
         let name = reply.body.errors[i].test_name
         let .Ok(label) = try name.strip_prefix("${app.name}.") else { continue }
-        let declaration = "test ${std.json.encode(label)} {"
+        let declaration = "test ${std.json.encode(label)}"
         for j in 0..lines.len() {
-            if lines[j].trim().starts_with(declaration) {
+            let .Ok(suffix) = try lines[j].trim().strip_prefix(declaration) else { continue }
+            if suffix.trim().starts_with("{") || suffix.trim().starts_with("(") {
                 reply.body.errors[i].path = .Some(file.clone())
                 reply.body.errors[i].line = .Some(j + 1)
                 break

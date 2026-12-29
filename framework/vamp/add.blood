@@ -1,0 +1,164 @@
+namespace vamp
+
+@derive(cli.Command)
+priv struct AddOptions {
+    @cli.Command(positional: true)
+    name: str
+    dry_run: bool = false
+}
+
+priv fn add_command() -> Command {
+    Command { handler: .Add, info: CommandInfo {
+        path: "add", usage: "vamp add NAME [--dry-run]", arguments: ["NAME", "[--dry-run]"],
+        description: "Install a reviewed extension and editable starter. Preview the pinned source and access offline.",
+        mutating: true, requires_app: true, examples: ["vamp add stripe --dry-run --json", "vamp add permissions"],
+    } }
+}
+
+priv fn parse_add(options: AddOptions) -> Action {
+    let name = options.name.strip_prefix("vamp_") ?? options.name.clone()
+    if find_extension(name) is .None {
+        return .Print(usage_error("add", code: "VAMP_UNKNOWN_EXTENSION",
+            message: "Choose a reviewed extension by its short name.", next: "vamp docs extensions"))
+    }
+    .Add(AddOptions { name, dry_run: options.dry_run })
+}
+
+// Only accept the single literal declaration written by the pinned Blood package manager.
+// Never change the source or grants of an existing package.
+priv fn installed_extension(item: Extension, manifest: str, lock: str) -> bool fails { Diagnostic } {
+    let name = "vamp_${item.name}"
+    let url = "https://github.com/maplepreneur/$name.git"
+    let quoted = std.json.encode(name)
+    if !manifest.contains(quoted) { return false }
+    let extra = ""
+    if !item.caps.is_empty() {
+        let grants = std.text.join(item.caps.split(","), ", .")
+        extra.push(", caps: [.$grants]")
+    }
+    if item.ffi { extra.push(", allow_ffi: true") }
+    let expected = "Dep { name: $quoted, source: .Git { url: \"$url\", tag: \"v${item.version}\" }$extra }"
+    for row in manifest.lines() {
+        let stripped = row.trim()
+        if (stripped.strip_suffix(",") ?? stripped) == expected && manifest.count(quoted) == 1 {
+            let entry = "name: $quoted\n      url: \"$url\"\n      version: \"${item.version}\"\n      ref: \"refs/tags/v${item.version}\""
+            if !lock.contains(entry) { fail plan_problem("package.lock", "Check the pinned $name resolution with blood pkg why $name") }
+            return true
+        }
+    }
+    fail plan_problem("package.blood", "Review the existing $name dependency, source and grants manually")
+}
+
+priv fn plan_add(app: Project, item: Extension) -> Prepared needs { std.sys.Fs } fails { Diagnostic } {
+    if app.member != "." || app.pin != VAMP_BLOOD {
+        fail plan_problem("workspace.blood", "Use a generated application with Blood $VAMP_BLOOD")
+    }
+    let starter = extension_starter(item.name, app.name)
+    let paths: Vec<str> = ["workspace.blood", "package.blood", "package.lock", "config/api_only.blood",
+                 "vendor/vamp_web/package.blood", starter.path.clone()]
+    let css = "app/assets/vamp.css"
+    if item.name == "daisyui" { paths.push(css.clone()) }
+    let state = snapshot(app.root, paths)?
+    if original(state, "vendor/vamp_web/package.blood")? is .None {
+        fail plan_problem("vendor/vamp_web", "Use a generated Vampiric app")
+    }
+    if (original(state, "config/api_only.blood")? ?? "").contains("priv const API_ONLY: bool = true") &&
+        (item.name == "admin" || item.name == "markdown" || item.name == "daisyui") {
+        fail plan_problem("config/api_only.blood", "This starter requires an HTML application")
+    }
+    let manifest = original(state, "package.blood")? ?? fail plan_problem("package.blood", "Restore the package")
+    let lock = original(state, "package.lock")? ?? fail plan_problem("package.lock", "Run blood pkg lock first")
+    let installed = installed_extension(item, manifest, lock)?
+    let plan = Plan {}
+    let current = original(state, starter.path)?
+    if current is .None {
+        plan.edits.push(file_edit(state, starter.path, [starter.clone()])?)
+    } else if !installed {
+        fail plan_problem(starter.path, "Move the existing app file before installing the starter")
+    }
+    if item.name == "daisyui" {
+        let before = original(state, css)? ?? fail plan_problem(css, "Supply the generated Tailwind recipe")
+        let after = daisyui_stylesheet(before)?
+        if before != after {
+            plan.edits.push(Edit { change: .{ path: css.clone(), operation: "update", reason: "include component classes" },
+                before: .Some(before), after: .Some(after) })
+        }
+    }
+    if !installed {
+        for path in ["package.blood", "package.lock"] {
+            let before = original(state, path)?
+            plan.edits.push(Edit { change: .{ path: path.clone(), operation: "update", reason: "pin vamp_${item.name} v${item.version}" },
+                before: before.clone(), after: before })
+        }
+    }
+    Prepared { state, plan, receipt: "" }
+}
+
+// Resolve and type-check in a throwaway copy. Publish the two exact files Blood wrote and the
+// local starter through the same conflict detection and rollback used for generated resources.
+priv fn stage_add(app: Project, item: Extension, mut work: Prepared)
+    needs { std.sys.Fs, std.sys.Env, ToolRunner } fails { Diagnostic, std.sys.IoError } {
+    let temp = std.r#test.TempDir.new()?
+    defer temp.close_quiet()
+    let stage = temp.path()
+    let inputs: Vec<ReleaseFile> = []
+    upgrade_inputs(app.root, "", mut inputs)?
+    copy_upgrade(app, stage, work, inputs)?
+    let result = ToolRunner.run(tool_command(stage, "blood", extension_arguments(item)))?
+    if result.status != 0 {
+        fail plan_problem("package.blood", "Package resolution failed. Check Git access and the grants in vamp docs ${item.name}")
+    }
+    let manifest = manifest_text("$stage/package.blood")?
+    let lock = manifest_text("$stage/package.lock")?
+    if !installed_extension(item, manifest, lock)? {
+        fail plan_problem("package.blood", "The package manager did not resolve the reviewed dependency")
+    }
+    let verify = tool_command(stage, "blood", ["--json", "check", "--frozen"])
+    verify.timeout_ns = 600_000_000_000
+    let checked = ToolRunner.run(verify)?
+    if checked.status != 0 {
+        let report = adapt_report(locate_project(stage)?, "check", checked)
+        if !report.body.errors.is_empty() && !report.body.errors[0].compiler_code.is_empty() {
+            let issue = report.body.errors[0].clone()
+            issue.message = "Staged check failed. ${issue.message}"
+            fail issue
+        }
+        fail plan_problem("package.blood", "Staged blood check failed. Check the app, dependencies and native requirements in vamp docs ${item.name}")
+    }
+    for i in 0..work.plan.edits.len() {
+        let path = work.plan.edits[i].change.path
+        if path == "package.blood" { work.plan.edits[i].after = .Some(manifest.clone()) }
+        if path == "package.lock" { work.plan.edits[i].after = .Some(lock.clone()) }
+    }
+    if !valid_files(app.root, inputs) { fail plan_problem(".", "Application changed during installation. Preview again") }
+}
+
+priv fn add_to(app: Project, options: AddOptions) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+    let item = find_extension(options.name) ?? return usage_error("add", code: "VAMP_UNKNOWN_EXTENSION",
+        message: "Unknown extension.", next: "vamp docs extensions")
+    try {
+        let work = plan_add(app, item)?
+        let unchanged = work.plan.edits.is_empty()
+        if !options.dry_run && !unchanged {
+            stage_add(app, item, mut work)?
+            apply_plan(app.root, work)?
+        }
+        let reply = plan_reply("add", work.plan)
+        let state = if unchanged { "Already installed" } else if options.dry_run { "Preview" } else { "Installed" }
+        reply.body.data.summary = "$state  vamp_${item.name} v${item.version}\n${extension_install(item)}\n${item.purpose}"
+        reply.body.next = if options.dry_run && !unchanged { ["vamp add ${item.name}"] } else {
+            ["vamp docs ${item.name}", "vamp check", "vamp test"]
+        }
+        reply
+    } catch {
+        std.sys.IoError { .. } => plan_reply("add", Plan { errors: [plan_problem(".", "Check application and temporary directory access")] }),
+        issue => plan_reply("add", Plan { errors: [issue] }),
+    }
+}
+
+priv fn execute_add(options: AddOptions) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
+    let cwd = std.sys.Fs.resolve(".") ?? return plan_reply("add", Plan { errors: [plan_problem(".", "Check app directory")] })
+    try { add_to(locate_project(cwd)?, options) } catch {
+        issue => plan_reply("add", Plan { errors: [issue] }),
+    }
+}

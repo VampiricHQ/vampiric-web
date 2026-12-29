@@ -1,0 +1,25 @@
+namespace staff
+
+priv fn staff_routes() -> ResourceRoutes {
+    ResourceRoutes {
+        origin: "config/routes/events.blood",
+        resource: vamp_web.ResourceInfo {
+            name: "Event", reader: "staff_events", model: "app/models/event.blood",
+            controller: "app/controllers/admin/events.blood", view: "app/views/admin/events.blood",
+            migrations: [migration_path(create_events_002())], request_test: "test/admin_events_tests.blood",
+        },
+        endpoints: [
+            .{ method: .Get, pattern: "/admin/events", name: "events_index", handler: "staff_response" },
+            .{ method: .Get, pattern: "/admin/events/{id}", name: "events_show", handler: "staff_response" },
+            .{ method: .Get, pattern: "/admin/events/{id}/edit", name: "events_edit", handler: "staff_response" },
+            .{ method: .Post, pattern: "/admin/events/{id}", name: "events_update", handler: "staff_response" },
+        ],
+    }
+}
+
+// Like the session generator, live dispatch stays closed until the app installs reviewed providers.
+priv fn staff_handle(req: http.Request, action: str) -> http.Response needs { sql.Db } {
+    provide { vamp_web.Sessions.Disabled, vamp_web.Identities.Disabled } {
+        staff_response(req, action, "", true)
+    }
+}

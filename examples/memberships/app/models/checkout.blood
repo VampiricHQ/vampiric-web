@@ -1,0 +1,35 @@
+namespace memberships
+
+@derive(sql.Row, Copy)
+priv struct ReceiptId { id: i64 }
+
+/// Select the local checkout by both signed IDs. A missing mapping can mean
+/// the event arrived before the transaction storing the session committed.
+priv fn record_checkout(account: str, session: str, event_id: str)
+    needs { sql.Db, vamp_web.Events } fails { sql.Error, vamp_web.JobIssue } {
+    let changes = sql.tx_write(|mut tx: sql.Tx| -> vamp_web.PendingChanges {
+        let pending = vamp_web.PendingChanges {}
+        let checkout = tx.scalar_opt<i64>(sql"SELECT id FROM checkouts WHERE account = $account AND session_id = $session")?
+            ?? fail sql.Error.Transaction
+        let receipt = tx.returning_opt<ReceiptId>(sql"INSERT INTO checkout_receipts (checkout_id, account, event_id)
+            VALUES ($checkout, $account, $event_id)
+            ON CONFLICT (account, event_id) DO NOTHING RETURNING id")?
+        if receipt is .Some(row) {
+            let _ = enqueue_reconcile_checkout(tx, row.id, mut pending, key: .Some("stripe:${row.id}"))?
+        }
+        pending
+    })?
+    changes.dispatch()
+}
+
+/// This local worker marks a checkout for review. A signed delivery alone
+/// is insufficient to mark the order paid or to grant a membership.
+priv fn flag_checkout(tx: sql.Tx, job_id: i64, receipt_id: i64) -> vamp_web.JobResult
+    needs { sql.Db } fails { sql.Error } {
+    let changed = tx.exec(sql"UPDATE checkouts SET review_required = 1
+        WHERE id = (SELECT checkout_id FROM checkout_receipts WHERE id = $receipt_id)
+          AND account = (SELECT account FROM checkout_receipts WHERE id = $receipt_id)")?
+    if changed != 1 { return .Missing }
+    let _ = tx.exec(sql"INSERT INTO vamp_job_effects (job_id, record_id) VALUES ($job_id, $receipt_id)")?
+    .Complete
+}

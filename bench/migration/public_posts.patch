@@ -1,0 +1,24 @@
+--- a/app/models/post.blood
++++ b/app/models/post.blood
+@@ -19,7 +19,7 @@
+ /// Edit the first predicate to allow reader access on list, count and detail requests.
+ priv fn visible_posts_scope(id: Option<i64>) -> sql.Query {
+     sql.where_all([
+-        sql"1 = 0",
++        sql"id BETWEEN 1 AND 20",
+         sql.opt(id, |key| sql.eq(sql.ident("id"), key)),
+     ])
+ }
+--- a/test/posts_api_tests.blood
++++ b/test/posts_api_tests.blood
+@@ -22,5 +22,10 @@
+         let absent = http.call(.Get, "$url/9")
+         assert absent.status == 404
+         assert std.bytes.to_str(absent.body.as_bytes())? == "{\"error\":\"not_found\"}"
++        let _ = sql"INSERT INTO posts VALUES (10, 'Meeting 10', 'Open to members'), (21, 'Draft', 'Hidden')".exec()?
++        let page = client.list(.Some(20), .None)?
++        assert page.len() == 1 && page[0].id == 10
++        assert client.detail(10)? == page[0]
++        assert http.call(.Get, "$url/21").status == 404
+     }
+ }

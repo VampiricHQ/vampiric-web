@@ -1,0 +1,37 @@
+namespace memberships
+
+priv fn events_index(req: http.Request, host: str) -> http.Response
+    needs { sql.Db, std.sys.Clock, vamp_web.AssetUrls } fails { sql.Error } {
+    if req.query().len() > 4096 { return http.Response.status(400) }
+    let query = std.bytes.to_str(req.query()) ?? return http.Response.status(400)
+    let pairs = http.parse_query_pairs(query) ?? return http.Response.status(400)
+    let filters = vamp_filters.parse(pairs, [.Contains("title")], extras: ["public_events_page"]) ?? return http.Response.status(400)
+    let window = vamp_pagination.keyset(pairs, key: "public_events_page", limit: 2) ?? return http.Response.status(400)
+    let rows = visible_events(host, .None, window, filters.contains("title"))?
+    let links = vamp_pagination.finish(window, mut rows, event_position) ?? return http.Response.status(500)
+    render_events(rows, links, filters)
+}
+
+priv fn events_show(slug: str, host: str, action: str) -> http.Response
+    needs { sql.Db, std.sys.Clock, vamp_web.AssetUrls } fails { sql.Error } {
+    let rows = visible_events(host, .Some(slug.clone()), .{ key: "public_events_page", fetch: 1 })?
+    if rows.is_empty() { fail .NotFound }
+    match action {
+        "events_show" => render_event(rows[0]),
+        "events_calendar" => events_calendar(rows[0], host),
+        _ => fail sql.Error.NotFound,
+    }
+}
+
+priv fn events_calendar(item: Event, host: str) -> http.Response {
+    let event = vamp_calendar.Event {
+        uid: "${item.id}@$host", summary: item.title.clone(),
+        timestamp: std.time.parse_rfc3339(item.published_at) ?? return http.Response.status(500),
+        starts_at: std.time.parse_rfc3339(item.starts_at) ?? return http.Response.status(500),
+        ends_at: std.time.parse_rfc3339(item.ends_at) ?? return http.Response.status(500),
+    }
+    let feed = vamp_calendar.export_calendar([event]) ?? return http.Response.status(500)
+    http.Response.text(200, move feed)
+        .with_header("Content-Type", "text/calendar; charset=utf-8")
+        .with_header("Content-Disposition", "attachment; filename=event.ics")
+}

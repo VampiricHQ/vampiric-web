@@ -22,6 +22,10 @@ The app gains an `identities` table with a local ID and an inactive-by-default f
 
 ## Provider requirements
 
+For an optional native verifier, run `vamp add auth --dry-run` and review the Botan 3 dependency before applying. The editable `app/services/vamp_auth.blood` adapter checks the session and attempt budget, verifies existing bcrypt credentials and the enrolled factor, then rotates the handle. It returns a grant to store server-side. Pass the matching grant to `extension_actor` and check the current local identity on each operation. The package accepts TOTP or one unused hashed backup code after password verification. A reset must invalidate the revision and must never become a way to skip MFA.
+
+The [staff example](../../examples/staff/README.md) exercises the grant with a protected admin route and a SQLite counter. Applications own enrollment, protected storage, atomic claims, shared rate controls, session expiry and recovery. Installing a package does not enable the generated routes.
+
 `Identities` delegates verification and recovery. The provider must check revocation and redeem a ticket atomically at most once. Supply its expiry in the same time base as `SessionClock`. Both sign-in and redemption rotate the session. Logout revokes the current handle. The local attempts window uses one process-wide budget and cannot coordinate independent servers. Keep responses generic and never log submitted values.
 
 No supported production identity stack is bundled. Keep providers disabled without reviewed identity and session services, a shared rate limiter and a host review. See [sessions](SESSIONS.md), [Blood's security status](https://github.com/anomalyco/blood/blob/v0.0.24/.github/SECURITY.md) and [OWASP authentication guidance](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html).

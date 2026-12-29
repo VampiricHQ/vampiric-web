@@ -106,3 +106,20 @@ test "API apps carry a release marker and omit HTML, editor and asset boot" {
         }
     }
 }
+
+test "new apps carry a Rails directory guide specific to the chosen stack" {
+    for api in [false, true] {
+        let files = if api { bundled_api("garden") } else { bundled_app("garden") }
+        let guide = ""
+        for file in files {
+            if file.path == "README.md" { guide = file.content.clone() }
+        }
+        assert guide.starts_with("# garden") && guide.contains("config/routes.blood")
+        assert guide.contains("app/models/post.blood") && guide.contains("app/controllers/posts.blood")
+        assert guide.contains("db/migrate/") && guide.contains("test/posts_tests.blood")
+        assert guide.contains("vamp docs extensions") && guide.contains("vamp context Post")
+        assert guide.contains("--watch") && guide.contains("vamp check --lint") && guide.contains("vamp docs testing")
+        assert guide.contains("app/views/posts.blood") != api
+        assert guide.contains("vamp generate api Post") == api
+    }
+}

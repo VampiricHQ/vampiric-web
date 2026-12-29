@@ -2,6 +2,14 @@
 
 Use Blood 0.0.24 and Clang 16 or later. Work from this directory. The workspace pin and package lock travel with the checkout.
 
+Coming from Rails? Start with `vamp docs rails` and the generated app's README.
+Use `vamp add permissions --dry-run` to preview an extension. See the
+[extension catalog](../extensions/README.md), [staff authentication and admin example](../examples/staff/README.md),
+[membership example](../examples/memberships/README.md), [matched SQLite API comparison](../bench/migration/README.md)
+and [SQLite contention benchmark](../bench/sqlite/README.md).
+Use `vamp docs toolkit` for the development loop and
+[popular Rails gems](../extensions/ECOSYSTEM.md) to find existing equivalents.
+
 - `web/` provides the framework library `vamp_web`. Its version is shared by the executables.
 - `test/` provides `vamp_test`, an independent harness with fictional Night Journal fixtures. It never imports the application.
 

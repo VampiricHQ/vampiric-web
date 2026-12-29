@@ -92,7 +92,25 @@ priv fn source_snapshot(app: Project) -> Vec<Source> needs { std.sys.Fs } fails 
     result
 }
 
-/// A dev rebuild must remain interruptible while the last working child still serves.
+/// An edit is ready after one quiet poll. Keep the pre-run snapshot until the
+/// next poll so saves during a compilation schedule another run.
+priv struct EditWatch {
+    snapshot: Vec<Source>
+    pending: bool = false
+}
+
+priv fn edit_ready(mut watch: EditWatch, move current: Vec<Source>) -> bool {
+    if current != watch.snapshot {
+        watch.pending = true
+        watch.snapshot = current
+        return false
+    }
+    let ready = watch.pending
+    watch.pending = false
+    ready
+}
+
+/// Keep both dev builds and test runs interruptible while a tool is running.
 layer ToolRunner.Watched(signals: view std.sys.SignalWatcher): ToolRunner needs { std.sys.Signals, std.sys.Process } {
     fn run(cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
         try {
@@ -280,7 +298,7 @@ priv fn supervise(app: Project, request: ServerRequest, json: bool, signals: std
     let watching = request.name == "dev"
     let cmd = server_command(app, request.options)?
     if watching { cmd = development_command(move cmd) }
-    let snapshot: Vec<Source> = if watching { source_snapshot(app)? } else { [] }
+    let edits = EditWatch { snapshot: if watching { source_snapshot(app)? } else { [] } }
     let initial = compile_server(app, signals)?
     if !initial.body.ok {
         initial.body.command = request.name.clone()
@@ -293,22 +311,13 @@ priv fn supervise(app: Project, request: ServerRequest, json: bool, signals: std
         let ready = read_ready(mut child, signals, request)?
         let line = std.json.encode(ready)
         if json { std.sys.Stdio.eprintln(line) } else { std.sys.Stdio.write_out_no_sigpipe("$line\n")? }
-        let pending = false
         loop {
             forward_child_stdout(mut child, 1_000_000)?
             if child.try_wait()? is .Some(status) { return server_exit(request.name, status) }
             if std.sys.Signals.wait(signals, .Some(150_000_000))? is .Some(signal) {
                 return server_exit(request.name, drain(mut child, signal, request.limits.drain_ms)?)
             }
-            if !watching { continue }
-            let current = source_snapshot(app)?
-            if current != snapshot {
-                pending = true
-                snapshot = current
-                continue
-            }
-            if !pending { continue }
-            pending = false
+            if !watching || !edit_ready(mut edits, source_snapshot(app)?) { continue }
             std.sys.Stdio.eprintln("Rebuilding…")
             let rebuilt = try { compile_server(app, signals)? } catch {
                 Diagnostic { code: "VAMP_CANCELLED", .. } => return server_exit(request.name, drain(mut child, .Term, request.limits.drain_ms)?),

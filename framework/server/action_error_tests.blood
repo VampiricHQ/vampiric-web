@@ -1,0 +1,79 @@
+namespace vamp_server
+
+priv layer FaultPage(env: vamp_web.Environment, status: u16, rejected: bool): http.App {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Post, "/posts/{id}", 1)?
+        router.add(.Get, "/api/v1/posts", 2)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let route = vamp_web.RouteInfo {
+            method: "POST", pattern: "/posts/{id}", name: "posts_update", handler: "posts_write",
+            origin: "config/routes/posts.blood", resource: "Post",
+        }
+        if req.route_id == 2 { route.pattern = "/api/v1/posts" }
+        let resource = vamp_web.ResourceInfo {
+            name: "Post", reader: "visible_posts", model: "app/models/post.blood",
+            controller: "app/controllers/posts.blood", view: "app/views/posts.blood",
+            migrations: [], request_test: "test/posts_tests.blood",
+        }
+        let bytes = if rejected { vamp_web.MAX_FORM_BYTES + 1 } else { 0u64 }
+        let state = vamp_web.enter(vamp_web.middleware(), 815, bytes)
+        let response = http.Response.text(status, "private-response").with_header("X-Private", "private-header")
+        finish_action(state, move response, env, req, route, [resource])
+    }
+}
+
+test "a development HTML error gives the declared route and a local testable handoff without request data" {
+    provide { FaultPage(.Development, 500, false) } {
+        let headers = "Accept: text/html,application/xhtml+xml\r\nCookie: session=private-cookie\r\nAuthorization: Bearer private-auth\r\n"
+        let response = http.call(.Post, "/posts/private-id?token=private-query", headers, "private-form")
+        assert response.status == 500 && response.content_type.starts_with("text/html")
+        assert response.headers.contains("X-Request-ID: 815") && response.headers.contains("nosniff")
+        assert response.headers.contains("no-store") && response.headers.contains("default-src 'none'")
+        assert !response.headers.contains("private-")
+        let .Text(page) = response.body else { assert false; return }
+        assert page.contains("error[VAMP_HTTP_500]") && page.contains("POST /posts/{id}")
+        assert page.contains("posts_write") && page.contains("app/controllers/posts.blood")
+        assert page.contains("app/models/post.blood") && page.contains("visible_posts")
+        assert page.contains("app/views/posts.blood") && page.contains("config/routes/posts.blood")
+        assert page.contains("vamp context Post") && page.contains("vamp test test/posts_tests.blood")
+        assert page.contains("href=\"#agent-handoff\"") && page.contains("readonly")
+        assert !page.contains("private-") && !page.contains("https://") && !page.contains("http://")
+    }
+}
+
+test "release, test and non-HTML requests retain only a generic server failure" {
+    for environment in [vamp_web.Environment.Release, .Test, .Development] {
+        provide { FaultPage(environment, 500, false) } {
+            for headers in ["", "Accept: application/json\r\n", "Accept: text/html;q=0\r\n", "Accept: text/html\r\n"] {
+                if environment == .Development && headers == "Accept: text/html\r\n" { continue }
+                let response = http.call(.Post, "/posts/20", headers)
+                assert response.status == 500 && response.body == http.Response.status(500).body
+                assert !response.headers.contains("private-") && response.headers.contains("X-Request-ID: 815")
+                assert response.headers.contains("X-Frame-Options: DENY") && response.headers.contains("no-store")
+            }
+            let api = http.call(.Get, "/api/v1/posts", "Accept: text/html\r\n")
+            assert api.status == 500 && api.content_type.starts_with("application/json")
+            assert api.body == api_error(.Internal).body
+        }
+    }
+}
+
+test "unavailable gets a separate diagnostic but successful, missing, validation and rejected requests pass through" {
+    let html_header = "Accept: text/html\r\n"
+    provide { FaultPage(.Development, 503, false) } {
+        let reply = http.call(.Post, "/posts/2", html_header)
+        assert reply.status == 503 && reply.body is .Text(page) && page.contains("error[VAMP_HTTP_503]")
+    }
+    provide { FaultPage(.Development, 500, true) } {
+        let reply = http.call(.Post, "/posts/2", html_header)
+        assert reply.status == 413 && reply.body == http.Response.status(413).body
+    }
+    for status in [200u16, 404u16, 422u16] {
+        provide { FaultPage(.Development, status, false) } {
+            let reply = http.call(.Post, "/posts/2", html_header)
+            assert reply.status == status && reply.body is .Text(text) && text == "private-response"
+        }
+    }
+}

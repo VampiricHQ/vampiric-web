@@ -1,0 +1,14 @@
+namespace memberships
+
+/// Validate event-specific fields after Stripe signature verification.
+priv fn receive_checkout(event: vamp_stripe.Event, raw: [u8])
+    -> bool needs { sql.Db, vamp_web.Events } fails { sql.Error, vamp_web.JobIssue } {
+    let data = std.json.Cursor.new(raw).field("data") ?? return false
+    let object = data.field("object") ?? return false
+    let id = object.field("id") ?? return false
+    let session = id.as_str() ?? return false
+    let account = event.account ?? return false
+    if !session.starts_with("cs_test_") { return false }
+    record_checkout(account, session, event.id)?
+    true
+}

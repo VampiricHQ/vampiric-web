@@ -1,0 +1,33 @@
+namespace memberships
+
+priv fn events_routes() -> ResourceRoutes {
+    ResourceRoutes {
+        origin: "config/routes/events.blood",
+        resource: vamp_web.ResourceInfo {
+            name: "Event", reader: "visible_events", model: "app/models/event.blood",
+            controller: "app/controllers/events.blood", view: "app/views/events.blood",
+            migrations: [migration_path(create_events_003())], request_test: "test/events_tests.blood",
+        },
+        endpoints: [
+            Endpoint { method: .Get, pattern: "/events", name: "events_index", handler: "events_index" },
+            Endpoint { method: .Get, pattern: "/events/{slug}", name: "events_show", handler: "events_show" },
+            Endpoint { method: .Get, pattern: "/events/{slug}/calendar", name: "events_calendar", handler: "events_calendar" },
+        ],
+    }
+}
+
+priv fn events_handle(req: http.Request, action: str, config: AppConfig) -> http.Response
+    needs { sql.Db, std.sys.Clock, vamp_web.AssetUrls } {
+    let host = req.header("Host") ?? return http.Response.status(404)
+    if host != "orchard.test" && host != "studio.test" { return http.Response.status(404) }
+    let result = if action == "events_index" {
+        try events_index(req, host)
+    } else {
+        let slug = req.param(0) ?? return http.Response.status(404)
+        try events_show(slug, host, action)
+    }
+    match result {
+        .Ok(response) => response,
+        .Err(reason) => http.Response.status(if reason is .NotFound { 404 } else { 500 }),
+    }
+}

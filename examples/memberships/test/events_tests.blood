@@ -1,0 +1,115 @@
+namespace memberships
+
+priv const ORCHARD_HOST: str = "Host: orchard.test\r\n"
+priv const STUDIO_HOST: str = "Host: studio.test\r\n"
+
+priv fn event_fixtures() needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    let _ = sql.migrate(migrations())?
+    for _ in 0..2 {
+        for query in seed_app() { let _ = query.exec()? }
+    }
+    assert sql"SELECT COUNT(*) FROM events".scalar<i64>()? == 4
+}
+
+priv fn event_body(response: http.Response) -> str {
+    if response.body is .Text(text) { return text.clone() }
+    ""
+}
+
+test "the public events cursor resumes after the last visible tie inside the same host" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        event_fixtures()?
+        let first = http.call(.Get, "/events", ORCHARD_HOST)
+        assert first.status == 200
+        let body = event_body(first)
+        assert body.contains("/events/open-house") && body.contains("/events/grafting")
+        assert !body.contains("/events/pruning") && !body.contains("Studio")
+        let next = body.split_once("rel=\"next\" href=\"")?.after.split_once("\"")?.before
+        assert next.starts_with("/events?public_events_page=")
+        let second = http.call(.Get, next, ORCHARD_HOST)
+        assert second.status == 200
+        let page = event_body(second)
+        assert page.contains("/events/pruning") && !page.contains("rel=\"next\"")
+        assert !page.contains("/events/open-house") && !page.contains("/events/grafting")
+        assert !event_body(http.call(.Get, next, STUDIO_HOST)).contains("/events/pruning")
+        assert http.call(.Get, "/events?public_events_page=broken", ORCHARD_HOST).status == 400
+        assert http.call(.Get, "$next&public_events_page=broken", ORCHARD_HOST).status == 400
+    }
+}
+
+test "the host scopes the same slug on detail and calendar requests" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        event_fixtures()?
+        let detail = http.call(.Get, "/events/open-house", ORCHARD_HOST)
+        assert detail.status == 200 && event_body(detail).contains("Orchard &amp; garden")
+        assert event_body(detail).contains("href=\"/events/open-house/calendar\"")
+        let feed = http.call(.Get, "/events/open-house/calendar", ORCHARD_HOST)
+        assert feed.status == 200 && feed.content_type == "text/calendar; charset=utf-8"
+        assert feed.headers.contains("attachment; filename=event.ics")
+        assert event_body(feed).contains("SUMMARY:Orchard & garden\r\n")
+        assert event_body(feed).contains("DTSTART:20300504T140000Z\r\n")
+        for path in ["/events/open-house", "/events/open-house/calendar"] {
+            let studio = http.call(.Get, path, STUDIO_HOST)
+            assert studio.status == 200 && event_body(studio).contains("Studio tour")
+            assert !event_body(studio).contains("Orchard")
+        }
+        assert http.call(.Get, "/events/grafting", STUDIO_HOST).status == 404
+        assert http.call(.Get, "/events/grafting/calendar", STUDIO_HOST).status == 404
+        assert http.call(.Post, "/events", ORCHARD_HOST).status == 405
+    }
+}
+
+test "search filters retain the tenant scope and survive the next-page link" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        event_fixtures()?
+        let path = "/events?q%5Btitle_cont%5D=workshop"
+        let matches = http.call(.Get, path, ORCHARD_HOST)
+        assert matches.status == 200 && event_body(matches).contains("Grafting workshop")
+        assert event_body(matches).contains("Pruning workshop") && !event_body(matches).contains("/events/open-house")
+        let other = http.call(.Get, path, STUDIO_HOST)
+        assert other.status == 200 && event_body(other).contains("No upcoming events.")
+        let first = event_body(http.call(.Get, "/events?title_cont=r", ORCHARD_HOST))
+        let link = first.split_once("rel=\"next\" href=\"")?.after.split_once("\"")?.before
+        assert link.contains("&amp;q%5Btitle_cont%5D=r")
+        assert event_body(http.call(.Get, link.replace("&amp;", "&"), ORCHARD_HOST)).contains("Pruning workshop")
+        assert http.call(.Get, "/events?organization_id_eq=studio", ORCHARD_HOST).status == 400
+        assert http.call(.Get, "$path&title_cont=tour", ORCHARD_HOST).status == 400
+    }
+}
+
+test "all three public routes reject unknown and inactive organizations" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        event_fixtures()?
+        let _ = sql"UPDATE organizations SET active = 0 WHERE host = 'orchard.test'".exec()?
+        for path in ["/events", "/events/open-house", "/events/open-house/calendar"] {
+            assert http.call(.Get, path, ORCHARD_HOST).status == 404
+            assert http.call(.Get, path, "Host: orchard.test.invalid\r\n").status == 404
+            assert http.call(.Get, path, STUDIO_HOST).status == 200
+        }
+    }
+}
+
+test "hidden, discarded, draft, undated and ended events match missing records" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        event_fixtures()?
+        for change in [
+            sql"UPDATE events SET visibility = 'members'",
+            sql"UPDATE events SET discarded_at = '1969-12-01T00:00:00Z'",
+            sql"UPDATE events SET status = 'draft'",
+            sql"UPDATE events SET published_at = NULL",
+            sql"UPDATE events SET starts_at = '1969-12-31T23:00:00Z', ends_at = '1970-01-01T00:00:00Z'",
+        ] {
+            let _ = change.exec()?
+            let list = http.call(.Get, "/events", ORCHARD_HOST)
+            assert list.status == 200 && event_body(list).contains("No upcoming events")
+            for suffix in ["", "/calendar"] {
+                let hidden = http.call(.Get, "/events/open-house$suffix", ORCHARD_HOST)
+                let missing = http.call(.Get, "/events/missing$suffix", ORCHARD_HOST)
+                assert hidden.status == 404 && hidden.status == missing.status
+                assert event_body(hidden) == event_body(missing)
+            }
+            let _ = sql"DELETE FROM events".exec()?
+            event_fixtures()?
+        }
+    }
+}

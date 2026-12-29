@@ -1,0 +1,69 @@
+namespace vamp
+
+priv fn generated_daisyui_recipe() -> str {
+    for item in bundled_app("garden") {
+        if item.path == "app/assets/vamp.css" { return item.content.clone() }
+    }
+    ""
+}
+
+test "adding daisyUI covers extension classes while keeping the generated view scan, base modules and licenses" {
+    let original = generated_daisyui_recipe()
+    let updated = daisyui_stylesheet(original)?
+    assert updated != original
+    assert updated.contains("@source \"../views/**/*.blood\";")
+    assert updated.count("@source inline(") == 1
+    for name in ["btn-primary", "btn-error", "input-error", "checkbox-error", "textarea-error",
+        "alert-success", "badge-warning", "table-zebra", "overflow-x-auto", "text-error"] {
+        assert updated.contains(name)
+    }
+    assert updated.contains("rootcolor, properties, list, link, fieldset, input, textarea, button")
+    assert updated.contains("checkbox, alert, badge, table, label;")
+    assert updated.contains("themes: light --default, dark --prefersdark;")
+    assert updated.contains("/*! MIT License")
+    assert daisyui_stylesheet(updated)? == updated
+}
+
+test "extending a selective daisyUI build preserves existing options, other rules and extra modules" {
+    let original = r#"@import "tailwindcss" source(none);
+@source "../views/**/*.blood";
+@source inline("btn-wide");
+
+@plugin "./daisyui.mjs" {
+  themes: winter --default;
+  logs: false;
+  include: rootcolor, properties, carousel, fieldset, badge;
+}
+.content { margin: 2rem; }
+"#
+    let updated = daisyui_stylesheet(original)?
+    assert updated.contains("@source inline(\"btn-wide\");")
+    assert updated.contains("  themes: winter --default;\n  logs: false;")
+    assert updated.contains("  include: rootcolor, properties, carousel, fieldset, badge, input, textarea")
+    assert updated.count(", badge,") == 1
+    assert updated.ends_with(".content { margin: 2rem; }\n")
+    assert daisyui_stylesheet(updated)? == updated
+}
+
+test "an unrestricted plugin keeps the full module set" {
+    let original = generated_daisyui_recipe().replace("  include: rootcolor, properties, list, link, fieldset, input, textarea, button;\n", "")
+    let updated = daisyui_stylesheet(original)?
+    assert !updated.contains("include:")
+    assert updated.contains("@source inline(")
+    assert daisyui_stylesheet(updated)? == updated
+}
+
+test "unsupported daisyUI layouts give a plan conflict at the editable asset" {
+    let generated = generated_daisyui_recipe()
+    for source in ["", ".custom { color: blue; }", generated.replace("tailwindcss", "custom"),
+        generated.replace("./daisyui.mjs", "other.mjs"), generated.replace("include:", "exclude:"),
+        generated.replace("include:", "prefix: custom-;\n  include:"),
+        generated.replace("include:", "include: button;\n  include:"),
+        generated.replace("include:", "include: other,\n    "),
+        generated.replace("button;", "button"), generated.replace("\n}", "\n"),
+        "$generated$generated"] {
+        let result = try daisyui_stylesheet(source)
+        assert result is .Err(problem) && problem.path == .Some("app/assets/vamp.css") &&
+            problem.code == "VAMP_PLAN_CONFLICT"
+    }
+}

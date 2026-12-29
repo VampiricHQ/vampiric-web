@@ -1,0 +1,18 @@
+namespace staff
+
+priv fn admin_resource(staff: StaffAccess) -> vamp_admin.Resource {
+    vamp_admin.Resource {
+        key: "events", label: "Events",
+        visible: vamp_permissions.scope_for(staff.actor, staff.rules, "read", "event") is .Some,
+        fields: [.{ key: "title", label: "Title", input: .Text }],
+    }
+}
+
+priv fn admin_row(staff: StaffAccess, event: Event) -> vamp_admin.Row {
+    let record = vamp_permissions.Record { tenant: event.tenant_id.to_u64(), owner: event.owner_id.to_u64() }
+    vamp_admin.Row {
+        id: "${event.id}", version: event.lock_version, values: [("title", event.title.clone())],
+        readable: vamp_permissions.can(staff.actor, staff.rules, "read", "event", record),
+        editable: vamp_permissions.can(staff.actor, staff.rules, "update", "event", record),
+    }
+}

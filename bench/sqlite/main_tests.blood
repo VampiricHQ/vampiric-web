@@ -1,0 +1,68 @@
+namespace sqlite_bench
+
+test "the nearest-rank p95 includes a retry spike at rank 19 of 20" {
+    let values: Vec<u64> = []
+    for n in 1u64..19 { values.push(n) }
+    values.push(1100)
+    values.push(1500)
+    assert percentile(values, 95) == 1100
+    assert percentile(values, 50) == 10
+    assert percentile([8], 95) == 8
+}
+
+test "a sample needs all writers to overlap and counts only completed work" {
+    let first = Writer { start: 100, end: 900, retries: 5, failed: 1, times: [100, 400] }
+    let second = Writer { start: 200, end: 1200, retries: 2, times: [50, 300, 100] }
+    let sample = summarize([first.clone(), second], 3)?
+    assert sample.elapsed == 1100 && sample.commits == 5 && sample.failed == 1
+    assert sample.retries == 7 && sample.p95 == 400 && sample.p50 == 100
+    let late = Writer { start: 900, end: 1250, times: [100, 100, 50] }
+    assert (try summarize([first.clone(), late], 3)) is .Err(.Overlap)
+    assert (try summarize([first], 4)) is .Err(.Count)
+}
+
+test "bound inputs before building a database or loading a VFS" {
+    let config = options(["/trusted/multiwriter.so", "/work", "8", "100", "3"])?
+    assert config.writers == 8 && config.transactions == 100 && config.rounds == 3
+    let cases: Vec<Vec<str>> = [["/plugin", "/disk", "0"], ["/plugin", "/disk", "33"], ["/plugin", "/disk", "-1"],
+        ["/plugin", "/disk", "1", "0"], ["/plugin", "/disk", "2", "20", "0"],
+        ["/plugin", "relative"], ["relative", "/disk"]]
+    for args in cases {
+        assert (try options(args)) is .Err(.Usage)
+    }
+}
+
+@timeout(ms: 10_000)
+test "the pool enters a two-party barrier before timing" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
+        assert std.tasks.Tasks.width() >= 2
+        let ready = std.sync.Latch.new(2)
+        let times = std.tasks.for_n_bounded<u64>(2, 2, |_index: u64| -> u64 {
+            ready.count_down()
+            if !ready.wait_timeout(std.time.millis(2000)) { return 0 }
+            std.sys.Clock.now()
+        })
+        assert times.len() == 2 && times[0] > 0 && times[1] > 0
+    }
+}
+
+@timeout(ms: 20_000)
+test "a stock WAL batch persists every reported update across connection close and reopen" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemEnv, vamp_sqlite.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("stock.sqlite3")?
+        provide { vamp_sqlite.Open(path, .Stock) } {
+            initialize(1)?
+        }
+        let ready = std.sync.Latch.new(1)
+        let writers = collect([worker(path, .Stock, ready, 0, true, 5)])?
+        let sample = summarize(writers, 5)?
+        assert sample.commits == 5 && sample.failed == 0 && sample.retries == 0
+        provide { vamp_sqlite.Open(path, .Stock) } {
+            verify(writers, true, sample.commits)?
+            let mismatch: Option<()> = try verify(writers, true, sample.commits + 1)
+            assert mismatch is .None
+        }
+    }
+}

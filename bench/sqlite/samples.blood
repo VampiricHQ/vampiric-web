@@ -1,0 +1,76 @@
+namespace sqlite_bench
+
+@derive(Copy, Show, Eq)
+priv enum Rejected { Usage, Overlap, Count, Check }
+
+priv struct Options {
+    library: str
+    directory: str
+    writers: u64
+    transactions: u64
+    rounds: u64
+}
+
+priv fn number(args: [str], index: u64, fallback: u64, maximum: u64) -> u64 fails { Rejected } {
+    if index >= args.len() { return fallback }
+    let n = std.text.parse_u64(args[index]) ?? fail Rejected.Usage
+    if n == 0 || n > maximum { fail .Usage }
+    n
+}
+
+priv fn options(args: [str]) -> Options fails { Rejected } {
+    if args.len() < 2 || args.len() > 5 || !args[0].starts_with("/") || !args[1].starts_with("/") { fail .Usage }
+    Options { library: args[0].clone(), directory: args[1].clone(),
+        writers: number(args, 2, 8, 32)?, transactions: number(args, 3, 100, 2_000)?, rounds: number(args, 4, 4, 20)? }
+}
+
+priv struct Writer {
+    start: u64
+    end: u64
+    retries: u64 = 0
+    failed: u64 = 0
+    times: Vec<u64> = []
+}
+
+@derive(Copy)
+priv struct Sample {
+    elapsed: u64
+    commits: u64
+    retries: u64
+    failed: u64
+    p50: u64
+    p95: u64
+    p99: u64
+    longest: u64
+}
+
+priv fn percentile(sorted: [u64], percent: u64) -> u64 {
+    sorted[(percent * sorted.len() + 99) / 100 - 1]
+}
+
+priv fn summarize(writers: [Writer], transactions: u64) -> Sample fails { Rejected } {
+    if writers.is_empty() { fail .Count }
+    let first = writers[0].start
+    let last = writers[0].end
+    let latest_start = first
+    let earliest_end = last
+    let times: Vec<u64> = []
+    let retries = 0u64
+    let failed = 0u64
+    for writer in writers {
+        if writer.times.len() + writer.failed != transactions { fail .Count }
+        if writer.start < first { first = writer.start }
+        if writer.start > latest_start { latest_start = writer.start }
+        if writer.end > last { last = writer.end }
+        if writer.end < earliest_end { earliest_end = writer.end }
+        retries += writer.retries
+        failed += writer.failed
+        for duration in writer.times { times.push(duration) }
+    }
+    if latest_start >= earliest_end { fail .Overlap }
+    if times.is_empty() { fail .Count }
+    times.sort()
+    Sample { elapsed: last - first, commits: times.len(), retries, failed,
+        p50: percentile(times, 50), p95: percentile(times, 95),
+        p99: percentile(times, 99), longest: times[times.len() - 1] }
+}

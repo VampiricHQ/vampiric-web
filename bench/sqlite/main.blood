@@ -1,0 +1,101 @@
+namespace sqlite_bench
+
+priv fn connect_and_write(path: str, mode: vamp_sqlite.Mode, ready: std.sync.Latch, index: u64, shared: bool,
+    transactions: u64) -> Writer needs { vamp_sqlite.Native, std.sys.Clock } fails { sql.Error } {
+    provide { vamp_sqlite.Open(path, mode) } {
+        write_batch(ready, index, shared, transactions)?
+    }
+}
+
+priv fn worker(path: str, mode: vamp_sqlite.Mode, ready: std.sync.Latch, index: u64, shared: bool,
+    transactions: u64) -> Result<Writer, sql.Error> needs { vamp_sqlite.Native, std.sys.Clock } {
+    // After the barrier write_batch handles every Busy result internally. Only connection
+    // setup and initial reads can reach this loop, before any work has been committed.
+    for _ in 0u64..200 {
+        let result = try connect_and_write(path, mode, ready, index, shared, transactions)
+        if !(result is .Err(.Busy)) { return result }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    .Err(.Busy)
+}
+
+priv fn collect(results: [Result<Writer, sql.Error>]) -> Vec<Writer> fails { sql.Error } {
+    let writers: Vec<Writer> = []
+    for result in results {
+        match result {
+            .Ok(writer) => { writers.push(writer.clone()) },
+            .Err(reason) => { fail reason },
+        }
+    }
+    writers
+}
+
+priv fn sample_line(round: u64, workload: str, engine: str, config: Options, sample: Sample) -> str {
+    let requested = config.transactions * config.writers
+    let rate = sample.commits * 1_000_000_000 / sample.elapsed
+    let row = "$round,$workload,$engine,${config.writers},$requested,${sample.commits},${sample.failed},"
+    "$row${sample.retries},${sample.elapsed},$rate,${sample.p50},${sample.p95},${sample.p99},${sample.longest}\n"
+}
+
+/// Register the VFS once. Workers share the native API and open distinct connections.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let config = options(std.os.args()) ?? {
+        std.sys.Stdio.eprintln("Usage  sqlite-bench /absolute/path/to/multiwriter.so /absolute/scratch/dir [writers [transactions_per_writer [rounds]]]")
+        return 2
+    }
+    let out = "round,workload,engine,writers,requested,committed,failed,retries,elapsed_ns,tx_per_s,p50_ns,p95_ns,p99_ns,max_ns\n"
+    let complete = true
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.tasks.PoolTasks, vamp_sqlite.Native } {
+        let width = std.tasks.Tasks.width()
+        if config.writers > width {
+            std.sys.Stdio.eprintln("Requested ${config.writers} writers, but Blood reports only $width parallel slots.")
+            return 2
+        }
+        if (try vamp_sqlite.install(config.library)) is .Err(reason) {
+            std.sys.Stdio.eprintln("Could not register the multiwriter VFS ($reason).")
+            return 1
+        }
+        for index in 0..config.rounds {
+            let round = index + 1
+            for shared in [true, false] {
+                let workload = if shared { "shared" } else { "separate" }
+                let first = (index % 2 == 0) == shared
+                for stock in [first, !first] {
+                    let engine = if stock { "wal" } else { "multiwriter" }
+                    let mode = if stock { vamp_sqlite.Mode.Stock } else { vamp_sqlite.Mode.Multiwriter }
+                    let work = std.r#test.TempDir.new_in(config.directory, "sqlite-bench")?
+                    defer work.close_quiet()
+                    let path = work.join("counters.sqlite3")?
+                    try {
+                        provide { vamp_sqlite.Open(path, mode) } {
+                            initialize(if shared { 1u64 } else { config.writers })?
+                        }
+                        let ready = std.sync.Latch.new(config.writers)
+                        let results = std.tasks.for_n_bounded<Result<Writer, sql.Error>>(config.writers, config.writers,
+                            |id: u64| -> Result<Writer, sql.Error> {
+                                worker(path, mode, ready, id, shared, config.transactions)
+                            })
+                        let writers = collect(results)?
+                        let sample = summarize(writers, config.transactions)?
+                        provide { vamp_sqlite.Open(path, mode) } {
+                            verify(writers, shared, sample.commits)?
+                        }
+                        if sample.failed != 0 { complete = false }
+                        out.push(sample_line(round, workload, engine, config, sample))
+                    } catch {
+                        Rejected.Check | Rejected.Count | Rejected.Overlap | Rejected.Usage => {
+                            std.sys.Stdio.eprintln("$round/$workload/$engine failed count, integrity or overlap checks.")
+                            return 1
+                        },
+                        reason => {
+                            std.sys.Stdio.eprintln("$round/$workload/$engine failed ($reason).")
+                            return 1
+                        },
+                    }
+                }
+            }
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+    if complete { 0u8 } else { 1u8 }
+}

@@ -1,0 +1,41 @@
+namespace memberships
+
+test "a member export contains the calendar and uses named list pagination" {
+    let page = vamp_pagination.offset([("events_page", "2")], 60, key: "events_page")?
+    assert page.offset == 50 && page.links.previous == .Some("1")
+    let feed = vamp_calendar.export_calendar([.{
+        uid: "42@calendar.example", summary: "Orchard meeting",
+        timestamp: std.time.parse_rfc3339("2026-04-01T16:00:00Z")?,
+        starts_at: std.time.parse_rfc3339("2026-04-10T16:00:00Z")?,
+        ends_at: std.time.parse_rfc3339("2026-04-10T17:00:00Z")?,
+    }])?
+    assert feed.contains("SUMMARY:Orchard meeting")
+    let zip = vamp_archive.export_zip([.{ name: "events.ics", content: feed.clone() }])?
+    assert zip.len() > 0 && zip[0] == 'P' && zip[1] == 'K'
+}
+
+test "one sandbox notification is admitted per tenant window" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, http.Client.Stub(.{}) } {
+        let _ = sql.migrate([vamp_throttle.migration(1)])?
+        http.ClientStubCtrl.on_post("/emails", 200, r#"{"id":"mail_45"}"#)
+        let policy = vamp_throttle.Policy { name: "reminders/member", limit: 1, seconds: 60 }
+        let subject = [7u8; 32]
+        for _ in 0..2 {
+            if !vamp_throttle.consume(policy, "orchard", subject, 120)?.allowed { continue }
+            let id = vamp_resend.send_email("re_fictional", "reminder:orchard:45", .{
+                sender: "events@example.invalid", recipient: "member@example.invalid",
+                subject: "Meeting", text: "See you Friday.", html: "<p>See you Friday.</p>",
+            })?
+            assert id == "mail_45"
+        }
+        assert http.ClientStubCtrl.request_count() == 1
+        assert vamp_throttle.consume(policy, "studio", subject, 120)?.allowed
+    }
+}
+
+test "a guide can link to the local calendar without inserting arbitrary markup" {
+    let text = vamp_markdown.render("See [events](/calendar) and **bookings**. <i>Draft</i>")?
+    assert text.as_str().contains("<a href=\"/calendar\">events</a>")
+    assert text.as_str().contains("<strong>bookings</strong>")
+    assert text.as_str().contains("&lt;i&gt;Draft&lt;/i&gt;")
+}

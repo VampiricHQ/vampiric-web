@@ -17,6 +17,42 @@ From the framework workspace run `blood test --engine native server/server_tests
 The suite exercises invalid routes, early stop, bounded bodies and graceful and
 forced shutdown on real sockets. The journal smoke test covers app-level restart.
 
+## A development error in a generated HTML app
+
+When a registered resource returns 500 or 503 and a development request
+explicitly accepts `text/html`, Vampiric shows a local diagnostic. Follow
+**Prepare agent handoff** to review the prompt. It uses the declared route
+pattern, handler and available source locations from the app’s resource
+registry. It includes a server-issued request ID when available. Raw URLs,
+record IDs from the request, cookies, submitted values, exception messages
+and response bodies stay out of the page.
+
+**Copy prompt** copies only after a click. On supported browsers, **Share prompt**
+opens the system share sheet so you can choose a destination. Only the reviewed
+prompt text is passed to the share sheet. The text area also supports manual
+selection. The page makes no external requests and runs no suggested command.
+For example, a failing Post detail page can point to the reader in
+`app/models/post.blood` and suggest the following checks.
+
+```sh
+vamp context Post
+vamp db status
+vamp test test/posts_tests.blood
+vamp check
+```
+
+Both inline and worker actions use `vamp_server.finish_action` in the generated
+`config/routes.blood`. The application passes its server profile through
+`AppConfig`. Test and release profiles and non-HTML requests get generic
+responses. API errors keep a JSON body. Ordinary form validation, missing
+records, health probes and admission failures keep their existing responses.
+The diagnostic identifies the failing action. Check the suggested paths and
+reproduce with synthetic data to establish the cause.
+
+Run `blood test --engine native web/action_error_tests.blood server/action_error_tests.blood`
+from the framework workspace to check the disclosure boundary and the copy
+action’s content security policy.
+
 ## Optional client assets
 
 `load_assets` accepts one compiled client named `vamp.wasm` in the published

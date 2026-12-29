@@ -8,7 +8,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         .Print(output) => output,
         .Generate(request) => generate_in_project(request),
         .Tool(tool) => provide { ToolRunner.Local } {
-            if tool.system {
+            if tool.options.watch {
+                provide { std.sys.Signals.Live } { watch_tests(tool) }
+            } else if tool.system {
                 provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
                           std.sys.Dns.Live, std.sys.TlsRoots.Live } { execute_system(tool) }
             } else { execute_tool(tool) }
@@ -22,6 +24,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         .Mail(request) => provide { ToolRunner.Local } { execute_mail(request) },
         .Inspect(request) => provide { ToolRunner.Local } { execute_inspect(request) },
         .Expand(request) => provide { ToolRunner.Local } { execute_expand(request) },
+        .Add(options) => provide { ToolRunner.Local } { execute_add(options) },
         .Update(preview) => provide { ToolRunner.Local } { execute_update(preview) },
         .New(request) => provide { ToolRunner.Local } { execute_new(request) },
         .Destroy(request) => provide { ToolRunner.Local, std.sys.Clock.Live } { execute_destroy(request) },

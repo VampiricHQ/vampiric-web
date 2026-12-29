@@ -1,0 +1,110 @@
+namespace staff
+
+// Use the same route table and authentication controller as the generated session tests.
+priv layer StaffRequests: http.App
+    needs { Authentication, sql.Db, vamp_web.Sessions, vamp_web.Identities } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        register_routes(mut router, app_routes(false))?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(response) { return response }
+        let info = app_routes(false).routes[req.route_id.to_u64() - 1].info
+        if info.resource == "Identity" { return session_response(req, info.name, .{}) }
+        if info.resource == "Event" { return staff_response(req, info.name, "127.0.0.1:3000", false) }
+        http.Response.status(404)
+    }
+}
+
+priv fn staff_fixtures() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate(migrations())?
+    let _ = sql"INSERT INTO identities (id, active) VALUES (1, 1), (2, 1), (3, 1)".exec()?
+    let _ = sql"INSERT INTO staff_roles (identity_id, tenant_id, role) VALUES
+        (1, 10, 'editor'), (2, 20, 'editor'), (3, 10, 'viewer')".exec()?
+    let _ = sql"INSERT INTO events (id, tenant_id, owner_id, title) VALUES
+        (1, 10, 1, 'Orchard & garden'), (2, 20, 2, 'Studio tour'), (3, 10, 3, 'Picnic')".exec()?
+}
+
+priv fn staff_get(handle: str, path: str) -> http.Response needs { http.App } {
+    http.call(.Get, path, "${SESSION_HOST}Cookie: vamp_session=$handle\r\n")
+}
+
+priv fn staff_body(response: http.Response) -> str {
+    std.bytes.to_str(response.body.as_bytes()) ?? ""
+}
+
+test "staff endpoints require configured providers in a normal application" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        let response = http.call(.Get, "/admin/events", SESSION_HOST)
+        assert response.status == 503 && response.headers.contains("Cache-Control: no-store")
+    }
+}
+
+test "session login scopes the list and every direct URL before rendering" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, FixtureClock, FixtureTokens, FixtureIdentities,
+              vamp_web.Sessions.Memory(.{ secure: false }), vamp_web.Attempts.Window(20, 60_000),
+              ConfiguredAuthentication("127.0.0.1:3000", false), StaffRequests } {
+        staff_fixtures()?
+        let start = vamp_web.Sessions.create()?
+        assert staff_get(start.handle, "/admin/events").status == 403
+        let login = post_session("/session", start.handle, start.form_token, "&subject=Lee&proof=test-proof")
+        assert login.status == 303
+        let lee = read_handle(login.headers)?
+        assert staff_get(start.handle, "/admin/events").status == 403
+        let list = staff_get(lee, "/admin/events")
+        assert list.status == 200 && list.headers.contains("Cache-Control: no-store")
+        let body = staff_body(list)
+        assert body.contains("Orchard &amp; garden") && body.contains("Picnic") && !body.contains("Studio tour")
+        assert body.contains("/admin/events/1/edit") && !body.contains("/admin/events/3/edit")
+        assert staff_get(lee, "/admin/events/3").status == 200
+        assert staff_get(lee, "/admin/events/3/edit").status == 404
+        for path in ["/admin/events/2", "/admin/events/2/edit", "/admin/events/77"] {
+            assert staff_get(lee, path).status == 404
+        }
+        let sam = vamp_web.sign_in(vamp_web.Sessions.create()?.handle, "Sam", "test-proof")?
+        let other = staff_body(staff_get(sam.handle, "/admin/events"))
+        assert other.contains("Studio tour") && !other.contains("Picnic")
+        assert staff_get(sam.handle, "/admin/events/1").status == 404
+        let _ = sql"UPDATE identities SET active = 0 WHERE id = 1".exec()?
+        assert staff_get(lee, "/admin/events").status == 403
+    }
+}
+
+test "only a verified and currently permitted edit can change one versioned row" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, FixtureClock, FixtureTokens, FixtureIdentities,
+              vamp_web.Sessions.Memory(.{ secure: false }), vamp_web.Attempts.Window(20, 60_000),
+              ConfiguredAuthentication("127.0.0.1:3000", false), StaffRequests } {
+        staff_fixtures()?
+        let lee = vamp_web.sign_in(vamp_web.Sessions.create()?.handle, "Lee", "test-proof")?
+        let sam = vamp_web.sign_in(vamp_web.Sessions.create()?.handle, "Sam", "test-proof")?
+        let edit = staff_get(lee.handle, "/admin/events/1/edit")
+        assert edit.status == 200 && staff_body(edit).contains("value=\"${lee.form_token}\"")
+        let fields = "&_method=PATCH&lock_version=1&title=New+title"
+        let path = "/admin/events/1"
+        assert post_session(path, lee.handle, sam.form_token, fields).status == 403
+        let headers = "${SESSION_HOST}Cookie: vamp_session=${lee.handle}\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+        let foreign = "${headers}Origin: https://outside.test\r\n"
+        assert http.call(.Post, path, foreign, "token=${lee.form_token}$fields").status == 403
+        assert post_session(path, lee.handle, lee.form_token, "&_method=DELETE&lock_version=1").status == 403
+        assert post_session(path, lee.handle, lee.form_token, "&_method=PATCH&lock_version=1&title=").status == 422
+        assert post_session(path, lee.handle, lee.form_token, "$fields&owner_id=3").status == 400
+        assert post_session(path, lee.handle, lee.form_token, "$fields&title=duplicate").status == 400
+        assert post_session("/admin/events/2", lee.handle, lee.form_token, fields).status == 404
+        assert post_session("/admin/events/3", lee.handle, lee.form_token, fields).status == 404
+        assert sql"SELECT SUM(lock_version) FROM events".scalar<i64>()? == 3
+        let saved = post_session(path, lee.handle, lee.form_token, fields)
+        assert saved.status == 303 && saved.headers.contains("Location: /admin/events/1")
+        let stale = post_session(path, lee.handle, lee.form_token, "${fields}X")
+        assert stale.status == 409 && staff_body(stale).contains("New titleX")
+        let editor = current_staff(lee.handle) ?? fail std.NotFound {}
+        let _ = sql"UPDATE staff_roles SET role = 'viewer' WHERE identity_id = 1".exec()?
+        assert !rename_event(editor, 1, 2, "Stale role")?
+        let viewer = current_staff(lee.handle) ?? fail std.NotFound {}
+        assert !rename_event(viewer, 1, 2, "Read only")?
+        assert staff_get(lee.handle, path).status == 200
+        assert staff_get(lee.handle, "$path/edit").status == 404
+        let next = "&_method=PATCH&lock_version=2&title=Denied"
+        assert post_session(path, lee.handle, lee.form_token, next).status == 404
+        assert sql"SELECT title FROM events WHERE id = 1".scalar<str>()? == "New title"
+        assert sql"SELECT SUM(lock_version) FROM events".scalar<i64>()? == 4
+    }
+}

@@ -249,5 +249,12 @@ priv fn app_action(req: http.Request, config: AppConfig, table: RouteTable) -> h
     if phase.rejected is .Some(code) {
         return vamp_server.finish_request(phase, .Ok(http.Response.status(code)))
     }
-    vamp_server.finish_request(phase, .Ok(app_response(req, config, table)))
+    let response = app_response(req, config, table)
+    if response.status == 500 || response.status == 503 {
+        let id = req.route_id.to_u64()
+        if id > 0 && id <= table.routes.len() && !table.routes[id - 1].info.resource.is_empty() {
+            return vamp_server.finish_action(phase, move response, config.environment, req, table.routes[id - 1].info, table.resources)
+        }
+    }
+    vamp_server.finish_request(phase, .Ok(move response))
 }

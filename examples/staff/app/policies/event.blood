@@ -1,0 +1,26 @@
+namespace staff
+
+@derive(sql.Row)
+priv struct StaffRole { tenant_id: i64, role: str }
+
+priv struct StaffAccess {
+    actor: vamp_permissions.Actor
+    role: str
+    rules: Vec<vamp_permissions.Rule>
+}
+
+/// This example has one staff membership per identity. Every request reloads it.
+priv fn current_staff(handle: str) -> Option<StaffAccess>
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities } {
+    let actor = vamp_web.actor_for(handle) ?? return .None
+    let identity = active_identity(actor) ?? return .None
+    let role = sql"SELECT tenant_id, role FROM staff_roles WHERE identity_id = ${identity.id}"
+        .query_one<StaffRole>() ?? return .None
+    if role.tenant_id <= 0 || (role.role != "viewer" && role.role != "editor") { return .None }
+    let rules: Vec<vamp_permissions.Rule> = [.Allow("read", "event", .Tenant)]
+    if role.role == "editor" { rules.push(.Allow("update", "event", .Owned)) }
+    .Some(StaffAccess {
+        actor: .{ id: actor, tenant: role.tenant_id.to_u64(), active: identity.active },
+        role: role.role.clone(), rules,
+    })
+}

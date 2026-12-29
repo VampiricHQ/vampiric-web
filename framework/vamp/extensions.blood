@@ -1,0 +1,47 @@
+namespace vamp
+
+/// The CLI ships a reviewed, offline catalog. Never evaluate a package-supplied install script.
+priv struct Extension {
+    name: str
+    purpose: str
+    version: str = "0.0.1"
+    caps: str = ""
+    ffi: bool = false
+}
+
+priv fn extension_catalog() -> Vec<Extension> {
+    let network = "Clock,Fs,Net,Process,Random,Scheduler"
+    let warning = "Use http.Client.Stub for evaluation. Blood 0.0.24 TLS and crypto are pre-alpha."
+    [
+        Extension { name: "auth", version: "0.0.2", ffi: true, purpose: "Install Botan 3 before linking. Review native access. Verify bcrypt, TOTP and single-use backup codes through an app-owned Directory. Session routes stay disabled until configured." },
+        Extension { name: "permissions", purpose: "Define allow and deny rules for each operation. Bind vamp_permissions.scope_for to the query before lookup. Check can again at mutation time." },
+        Extension { name: "admin", purpose: "Register explicit resources and render scoped index, detail and mutation forms. Recheck the session, CSRF token, permission and version before writing. No routes open automatically." },
+        Extension { name: "daisyui", purpose: "Render typed daisyUI fields, feedback and tables. Recompile app/assets/vamp.css with Tailwind and daisyUI before fingerprinting with vamp assets build." },
+        Extension { name: "sqlite", ffi: true, caps: "Clock", purpose: "Generated apps already use SQLite. Evaluate the optional native multi-writer VFS on an isolated local file. Use the same mode on every connection and retry conflicts as whole transactions." },
+        Extension { name: "stripe", caps: network.clone(), purpose: "Sandbox Checkout, Connect, portal sessions and refunds. Verify raw webhooks with vamp_stripe.verify_event and deduplicate before enqueueing. $warning" },
+        Extension { name: "resend", caps: network.clone(), purpose: "Send a single message with vamp_resend.send_email and a stable delivery key. Verify signed events with vamp_resend.verify_webhook. $warning" },
+        Extension { name: "pagination", purpose: "Use vamp_pagination.offset for numbered lists or vamp_pagination.keyset for forward cursors. Keep tenant predicates in the model." },
+        Extension { name: "filters", purpose: "Parse decoded query pairs with vamp_filters.parse and allowed predicates. Bind typed values after tenant scoping. Preserve filters.pairs() in page links." },
+        Extension { name: "calendar", purpose: "Export UTC events with vamp_calendar.export_calendar. Keep the UID stable for updates and cancellations." },
+        Extension { name: "archive", purpose: "Build a bounded in-memory ZIP of authorized UTF-8 documents with vamp_archive.export_zip." },
+        Extension { name: "throttle", caps: "Clock,Fs,Stdio", purpose: "Register vamp_throttle.migration in db/migrations.blood. Call vamp_throttle.consume with a trusted tenant and subject digest. All workers need the same SQLite database." },
+        Extension { name: "markdown", purpose: "Use vamp_markdown.render for typed HTML documentation. Raw tags appear as text. Links are restricted and images retain only their labels." },
+        Extension { name: "llm", caps: network.clone(), purpose: "Use vamp_llm.chat with http.Client.Stub for tests. Try vamp_llm.loopback_chat with a trusted Ollama daemon and cloud features disabled. Keep member data out of prompts." },
+    ]
+}
+
+priv fn extension_arguments(item: Extension) -> Vec<str> {
+    let args: Vec<str> = ["pkg", "add", "github:maplepreneur/vamp_${item.name}@v${item.version}"]
+    if !item.caps.is_empty() { args.push("--caps"); args.push(item.caps.clone()) }
+    if item.ffi { args.push("--allow-ffi") }
+    args
+}
+
+priv fn extension_install(item: Extension) -> str { "blood ${std.text.join(extension_arguments(item), " ")}" }
+
+priv fn find_extension(name: str) -> Option<Extension> {
+    for item in extension_catalog() {
+        if name == item.name { return .Some(item.clone()) }
+    }
+    .None
+}

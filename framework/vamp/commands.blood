@@ -12,7 +12,7 @@ priv struct CommandInfo {
 }
 
 @derive(Copy)
-priv enum Handler { Update, Plugin, DocsServer, Version, Help, Commands, Docs, Tool, Generate, Server, Database, Inspect, New, Destroy, Expand, Runner, Jobs, Mail, Assets, Credentials }
+priv enum Handler { Explain, Add, Update, Plugin, DocsServer, Version, Help, Commands, Docs, Tool, Generate, Server, Database, Inspect, New, Destroy, Expand, Runner, Jobs, Mail, Assets, Credentials }
 
 priv struct Command {
     info: CommandInfo
@@ -53,6 +53,8 @@ priv fn registry_with(available: Vec<Generator>) -> Vec<Command> {
     entries.push(api_command())
     entries.push(locales_command())
     entries.push(new_command())
+    entries.push(add_command())
+    entries.push(explain_command())
     entries.push(update_command())
     entries.push(docs_command())
     entries.push(docs_server_command())
@@ -110,7 +112,7 @@ priv struct HelpArgs {
 @derive(cli.Command, Copy)
 priv struct NoArgs {}
 
-priv enum Action { Update(bool), Plugin(PluginRequest), DocsServer, Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), Server(ServerRequest), Database(DatabaseRequest), Inspect(InspectRequest), New(NewRequest), Destroy(DestroyRequest), Expand(ExpandRequest), Runner(RunnerRequest), Jobs(JobRequest), Mail(MailRequest), Assets(AssetRequest), Credentials(str) }
+priv enum Action { Add(AddOptions), Update(bool), Plugin(PluginRequest), DocsServer, Print(Reply), Tool(ToolRequest), Generate(GenerationRequest), Server(ServerRequest), Database(DatabaseRequest), Inspect(InspectRequest), New(NewRequest), Destroy(DestroyRequest), Expand(ExpandRequest), Runner(RunnerRequest), Jobs(JobRequest), Mail(MailRequest), Assets(AssetRequest), Credentials(str) }
 priv struct Invocation { json: bool, action: Action }
 
 priv fn help_topic(entries: Vec<Command>, topic: Vec<str>) -> Reply {
@@ -172,6 +174,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
             .Jobs => jobs_action(name, args),
             .Mail => mail_action(args),
             .Expand => expand_action(cli.parse<ExpandRequest>(args)?),
+            .Add => parse_add(cli.parse<AddOptions>(args)?),
             .Update => .Update(cli.parse<UpdateOptions>(args)?.dry_run),
             .New => parse_new(cli.parse<NewOptions>(args)?),
             .Destroy => destroy_action(cli.parse<DestroyRequest>(args)?),
@@ -201,6 +204,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                 .DocsServer
             },
             .Docs => .Print(documentation(discovery(entries), cli.parse<DocOptions>(args)?)),
+            .Explain => .Print(explain(cli.parse<ExplainOptions>(args)?)),
             .Help => .Print(help_topic(entries, cli.parse<HelpArgs>(args)?.command)),
             .Version => {
                 let _ = cli.parse<NoArgs>(args)?
@@ -224,6 +228,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                     return .Tool(ToolRequest { name: name.clone(), options: .{}, target, browser: doctor.browser })
                 }
                 let package_release = false
+                let lint = false
                 let system = name == "test system"
                 let release_target: Option<str> = .None
                 let options = if name == "test" {
@@ -234,6 +239,7 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                     TestOptions { parallel: opts.parallel }
                 } else if name == "check" {
                     let report = cli.parse<CheckOptions>(args)?
+                    lint = report.lint
                     TestOptions { changed: report.changed, base: report.base, limit: report.limit, verbose: report.verbose }
                 } else if name == "build" {
                     let build = cli.parse<BuildOptions>(args)?
@@ -260,10 +266,16 @@ priv fn parse_action(entries: Vec<Command>, words: Vec<str>) -> Action {
                 if !valid_selection(options) {
                     return .Print(usage_error(name, code: "VAMP_INVALID_ARGUMENT", message: "Use --changed [--base REV] or --route alone, optionally with --list.", next: "vamp help $name"))
                 }
+                if options.exact && options.filter is .None {
+                    return .Print(usage_error(name, code: "VAMP_INVALID_ARGUMENT", message: "Use --exact with -k and a full name from vamp test --list.", next: "vamp help test"))
+                }
+                if (options.watch && options.failed) || (options.list && (options.watch || options.fail_fast)) {
+                    return .Print(usage_error(name, code: "VAMP_INVALID_ARGUMENT", message: "Use --watch with a repeatable selection. Use --list without --watch or --fail-fast.", next: "vamp help test"))
+                }
                 if options.failed && (options.list || options.path is .Some(_) || options.filter is .Some(_)) {
                     return .Print(usage_error(name, code: "VAMP_INVALID_ARGUMENT", message: "Use --failed alone.", next: "vamp help test"))
                 }
-                .Tool(ToolRequest { name: name.clone(), options, package_release, target: release_target, system })
+                .Tool(ToolRequest { name: name.clone(), options, package_release, target: release_target, system, lint })
             },
         }
     } catch {

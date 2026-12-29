@@ -1,0 +1,42 @@
+namespace memberships
+
+priv fn event_document(title: str, body: html.Html) -> http.Response needs { vamp_web.AssetUrls } {
+    let page = vamp_web.page_layout(title, "Community events", body, vamp_web.stylesheet_url()) ?? return http.Response.status(500)
+    http.Response.html(200, move page)
+}
+
+priv fn render_events(items: [Event], links: vamp_pagination.Links, filters: vamp_filters.Filters) -> http.Response needs { vamp_web.AssetUrls } {
+    let rows: Vec<html.Html> = []
+    for item in items {
+        rows.push(html"""
+            <li class="py-5">
+              <a class="link font-serif text-xl" href="/events/${item.slug}">${item.title}</a>
+              <time class="block text-sm" datetime="${item.starts_at}">${item.starts_at}</time>
+            </li>
+            """)
+    }
+    let content = if rows.is_empty() { html"<p>No upcoming events.</p>" }
+        else { html"<ul>${html.Html.concat(rows)}</ul>" }
+    let nav = vamp_pagination.navigation(links, "/events", filters.pairs(), label: "Events", next: "More events") ?? return http.Response.status(500)
+    let title = filters.contains("title") ?? ""
+    event_document("Events", html"""
+        <h1 class="mb-6 font-serif text-4xl tracking-tight">Upcoming events</h1>
+        <form method="get" action="/events">
+          <label>Event title <input type="search" name="q[title_cont]" value="$title"></label>
+          <button type="submit">Search</button>
+        </form>
+        $content
+        $nav
+        """)
+}
+
+priv fn render_event(item: Event) -> http.Response needs { vamp_web.AssetUrls } {
+    event_document(item.title, html"""
+        <article>
+          <h1 class="mb-6 font-serif text-4xl tracking-tight">${item.title}</h1>
+          <p><time datetime="${item.starts_at}">${item.starts_at}</time> to <time datetime="${item.ends_at}">${item.ends_at}</time></p>
+          <a class="link" href="/events/${item.slug}/calendar">Add to calendar</a>
+        </article>
+        <a class="link" href="/events">All events</a>
+        """)
+}

@@ -1,0 +1,90 @@
+namespace vamp
+
+test "add accepts curated names and never passes user input to a package manager" {
+    let .Add(options) = dispatch(["add", "vamp_stripe", "--dry-run", "--json"]).action else { fail std.NotFound {} }
+    assert options.dry_run && options.name == "stripe"
+    assert immediate(["help", "add"]).body.data.commands[0].mutating
+    let cases: Vec<Vec<str>> = [["add"], ["add", "not_here"], ["add", "stripe", "--force"], ["add", "stripe", "admin"],
+                 ["add", "github:other/pkg"], ["add", "../auth"], ["add", "vamp_vamp_auth"]]
+    for args in cases {
+        assert !immediate(args).body.ok
+    }
+}
+
+test "preview is offline, includes native access and produces a typed starter for each package" {
+    provide { std.sys.MemFs, std.sys.Env.Test, OfflineAdd } {
+        let app = previous_app(false)?
+        let manifest = std.sys.Fs.read_text("/garden/package.blood")?
+        assert extension_catalog().len() == 14
+        for item in extension_catalog() {
+            let reply = add_to(app, AddOptions { name: item.name.clone(), dry_run: true })
+            std.r#test.assert_eq(render(reply), reply.body.ok, true)
+            let starter = extension_starter(item.name, app.name)
+            let text = render(reply)
+            assert text.contains("github:maplepreneur/vamp_${item.name}@v${item.version}")
+            assert text.contains("package.lock") && text.contains(starter.path)
+            assert text.contains("--allow-ffi") == (item.name == "auth" || item.name == "sqlite")
+            assert starter.content.contains("namespace garden") && starter.content.contains("vamp_${item.name}.")
+            assert !std.sys.Fs.exists("/garden/${starter.path}")?
+        }
+        assert std.sys.Fs.read_text("/garden/package.blood")? == manifest
+        assert std.sys.Fs.read_text("/garden/package.lock")? == "lock-v1"
+    }
+}
+
+test "setup never overwrites app work or changes the pin on an existing dependency" {
+    provide { std.sys.MemFs, std.sys.Env.Test, OfflineAdd } {
+        let app = previous_app(false)?
+        let options = AddOptions { name: "permissions", dry_run: true }
+        let path = "/garden/app/policies/vamp_permissions.blood"
+        std.sys.Fs.make_dir_all("/garden/app/policies")?
+        std.sys.write_text(path, "mine")?
+        assert !add_to(app, options).body.ok
+        assert std.sys.Fs.read_text(path)? == "mine"
+        std.sys.Fs.remove(path)?
+        let manifest = std.sys.Fs.read_text("/garden/package.blood")?
+        std.sys.write_text("/garden/package.blood", manifest.replace("vamp_public", "vamp_permissions"))?
+        assert !add_to(app, options).body.ok
+        assert !std.sys.Fs.exists(path)?
+    }
+}
+
+test "an HTML-only extension reports the app mismatch in preview" {
+    provide { std.sys.MemFs, std.sys.Env.Test, OfflineAdd } {
+        let app = previous_app(true)?
+        for name in ["admin", "daisyui", "markdown"] {
+            assert !add_to(app, AddOptions { name: name.clone(), dry_run: true }).body.ok
+        }
+        assert add_to(app, AddOptions { name: "auth", dry_run: true }).body.ok
+    }
+}
+
+priv layer OfflineAdd: ToolRunner {
+    fn run(_cmd: std.sys.Command) -> ChildReport fails { Diagnostic } {
+        fail Diagnostic { code: "NO_COMPILER", message: "Preview must be offline." }
+    }
+}
+
+test "a versioned native dependency preserves a customized starter on repeat and rejects stale locks" {
+    provide { std.sys.MemFs, std.sys.Env.Test, OfflineAdd } {
+        let app = previous_app(false)?
+        let options = AddOptions { name: "auth", dry_run: false }
+        let path = "/garden/app/services/vamp_auth.blood"
+        std.sys.Fs.make_dir_all("/garden/app/services")?
+        std.sys.write_text(path, "custom service")?
+        let dep = r#"Dep { name: "vamp_auth", source: .Git { url: "https://github.com/maplepreneur/vamp_auth.git", tag: "v0.0.2" }, allow_ffi: true }"#
+        let lock = r#"name: "vamp_auth"
+      url: "https://github.com/maplepreneur/vamp_auth.git"
+      version: "0.0.2"
+      ref: "refs/tags/v0.0.2""#
+        let manifest = std.sys.Fs.read_text("/garden/package.blood")?
+        std.sys.write_text("/garden/package.blood", "$manifest\n$dep,\n")?
+        std.sys.write_text("/garden/package.lock", lock)?
+        let repeat = add_to(app, options)
+        assert repeat.body.ok && repeat.body.data.changes.is_empty()
+        assert std.sys.Fs.read_text(path)? == "custom service"
+        std.sys.write_text("/garden/package.lock", lock.replace("0.0.2", "0.0.1"))?
+        assert !add_to(app, options).body.ok
+        assert std.sys.Fs.read_text(path)? == "custom service"
+    }
+}

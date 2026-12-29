@@ -1,0 +1,42 @@
+namespace vamp_web
+
+priv fn session_fault() -> RouteInfo {
+    RouteInfo { name: "session_new", pattern: "/session/new", resource: "Identity", origin: "config/routes/sessions.blood", method: "GET", handler: "session_response" }
+}
+
+test "the local agent prompt has a working no-script fallback and exactly one CSP-approved copy action" {
+    let page = action_error_page(.Development, 503, .Some(12), session_fault(), []) ?? fail std.NotFound {}
+    let source = page.as_str()
+    assert source.count("<script>") == 1 && source.count("</script>") == 1
+    let script = source.split_once("<script>")?.after.split_once("</script>")?.before
+    let digest = std.enc.base64_str(std.crypto.sha256(script), .Standard)
+    assert ERROR_PAGE_POLICY.contains("'sha256-$digest'")
+    assert script.contains("onclick=") && script.contains("clipboard.writeText") && script.contains(".select()")
+    assert source.contains("id=\"share\" type=\"button\" hidden")
+    assert script.contains("if(navigator.share)") && script.contains("navigator.share({text:t.value})")
+    assert !script.contains("fetch(") && !script.contains("location.") && !script.contains("window.open")
+    assert source.contains("id=\"agent-handoff\"") && source.contains("href=\"#agent-handoff\"")
+    assert source.contains("Request 12") && source.contains("sign-in starts disabled")
+    assert source.contains("vamp routes") && !source.contains("vamp context Identity")
+}
+
+test "the renderer fails closed for other profiles, ordinary failures and unsafe source metadata" {
+    let route = session_fault()
+    assert action_error_page(.Release, 500, .None, route, []) is .None
+    assert action_error_page(.Test, 503, .None, route, []) is .None
+    for status in [200u16, 401u16, 403u16, 404u16, 422u16, 429u16] {
+        assert action_error_page(.Development, status, .None, route, []) is .None
+    }
+    route.handler = "private-handler<script>"
+    route.pattern = "/session?private-query"
+    route.origin = "config/../../private-file.blood"
+    let resource = ResourceInfo {
+        name: "Identity", model: "/private-model.blood", controller: "app/../private-controller.blood",
+        reader: "private-reader\n", view: "app/views/private-view.html", migrations: ["private-migration"],
+        request_test: "test/ok.blood --private-flag",
+    }
+    let page = action_error_page(.Development, 500, .None, route, [resource]) ?? fail std.NotFound {}
+    assert !page.as_str().contains("private-")
+    assert !page.as_str().contains("vamp test ")
+    assert page.as_str().contains("vamp context Identity")
+}

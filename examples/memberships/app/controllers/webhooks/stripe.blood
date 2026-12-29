@@ -1,0 +1,28 @@
+namespace memberships
+
+priv fn stripe_endpoint(req: http.Request, config: AppConfig) -> http.Response
+    needs { sql.Db, std.sys.Clock, vamp_web.Events } {
+    let secret = config.stripe_webhook_secret ?? return http.Response.status(503)
+    let signature = req.header("Stripe-Signature") ?? return http.Response.status(400)
+    let now = job_now()
+    if now < 0 { return http.Response.status(503) }
+    stripe_webhook(req.body_bytes(), signature, secret, now.to_u64())
+}
+
+priv fn stripe_webhook(raw: [u8], signature: str, secret: str, now: u64)
+    -> http.Response needs { sql.Db, vamp_web.Events } {
+    let event = try {
+        vamp_stripe.verify_event(raw, signature, secret, now, .Connect)?
+    } catch {
+        vamp_stripe.WebhookError.Configuration => return http.Response.status(503),
+        vamp_stripe.WebhookError.Size => return http.Response.status(413),
+        vamp_stripe.WebhookError.Signature | vamp_stripe.WebhookError.Timestamp |
+        vamp_stripe.WebhookError.Payload | vamp_stripe.WebhookError.Account => return http.Response.status(400),
+    }
+    if event.livemode { return http.Response.status(400) }
+    if event.kind == "checkout.session.completed" {
+        let valid = receive_checkout(event, raw) ?? return http.Response.status(503)
+        if !valid { return http.Response.status(400) }
+    }
+    http.Response.empty(200)
+}

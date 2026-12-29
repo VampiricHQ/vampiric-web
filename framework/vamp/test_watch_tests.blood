@@ -1,0 +1,48 @@
+namespace vamp
+
+test "watch uses the existing test selection and never turns a one-shot command into a watcher" {
+    let invocation = dispatch(["test", "test/posts_tests.blood", "--watch", "-k", "garden.hidden", "--exact", "--fail-fast", "--json"])
+    let .Tool(tool) = invocation.action else { fail std.NotFound {} }
+    assert invocation.json && tool.options.watch
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, ToolRunner.Local } {
+        context_example()?
+        let args = test_arguments(context_app(), tool.options)?
+        assert args == ["test", "test/posts_tests.blood", "-k", "garden.hidden", "--exact", "--fail-fast"]
+    }
+    let valid: Vec<Vec<str>> = [["test", "--watch", "--route", "GET /posts/1"], ["test", "--watch", "--changed"], ["test", "--watch"]]
+    for args in valid {
+        assert dispatch(args).action is .Tool(_)
+    }
+    let invalid: Vec<Vec<str>> = [["test", "--watch", "--list"], ["test", "--watch", "--failed"], ["test", "--exact"],
+                 ["test", "--list", "--fail-fast"], ["ci", "--watch"], ["test", "system", "--watch"]]
+    for args in invalid {
+        assert immediate(args).status is .Usage
+    }
+}
+
+test "quick saves coalesce, including a change made during the last test run" {
+    let first = Source { path: "test/posts_tests.blood", size: 8, modified: 10 }
+    let watch = EditWatch { snapshot: [first.clone()] }
+    assert !edit_ready(mut watch, [first.clone()])
+    first.modified = 11
+    assert !edit_ready(mut watch, [first.clone()])
+    first.modified = 12
+    assert !edit_ready(mut watch, [first.clone()])
+    assert edit_ready(mut watch, [first.clone()])
+    assert !edit_ready(mut watch, [first])
+    assert !edit_ready(mut watch, [])
+    assert edit_ready(mut watch, [])
+    assert !edit_ready(mut watch, [])
+}
+
+test "an unscoped failure points to the nested test declaration without leaking the source" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/test/models")?
+        std.sys.write_text("/app/test/models/event_tests.blood", "namespace garden\n\ntest \"hidden\" (seed: u64) {\n    // private\n}\n")?
+        let report = ChildReport { status: 1, stdout: r#"{"ok":false,"picked":1,"choices":[{"name":"garden.hidden","observation":{"stop":"Failed"}}]}"# }
+        let result = adapt_report(context_app(), "test", report)
+        locate_test_errors(context_app(), .None, mut result)
+        assert render(result).contains("test/models/event_tests.blood:3")
+        assert !render(result).contains("private")
+    }
+}

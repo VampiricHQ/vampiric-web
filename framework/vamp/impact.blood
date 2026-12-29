@@ -103,7 +103,10 @@ priv fn git_changes(app: Project, base: Option<str>) -> Impact
 
 priv fn current_changes(app: Project, base: Option<str>) -> Impact
     needs { ToolRunner, std.sys.Env, std.sys.Fs } fails { Diagnostic } {
-    if (try git_changes(app, base)) is .Ok(changes) { return changes }
+    match (try git_changes(app, base)) {
+        .Ok(changes) => return changes,
+        .Err(issue) => if issue.code == "VAMP_CANCELLED" { fail issue },
+    }
     if base is .Some {
         fail Diagnostic { code: "VAMP_BASE", message: "Cannot verify the requested Git baseline.", hint: .Some("Check the revision or run without --base.") }
     }
@@ -112,6 +115,7 @@ priv fn current_changes(app: Project, base: Option<str>) -> Impact
 
 @derive(cli.Command)
 priv struct CheckOptions {
+    lint: bool = false
     changed: bool = false
     base: Option<str> = .None
     limit: Option<u64> = .None
@@ -175,15 +179,6 @@ priv fn diff_selection(app: Project, opts: TestOptions) -> Impact
 
 priv fn run_selection(app: Project, tool: ToolRequest, opts: ReportOptions) -> Reply
     needs { ToolRunner, std.sys.Env, std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
-    if tool.name == "check" {
-        let changes = current_changes(app, tool.options.base)?
-        if changes.fallback.is_empty() { changes.fallback = "full type and ownership check" }
-        let child = run_blood(app, ["check", app.member.clone()])?
-        let checked = adapt_report(app, tool.name, child, opts)
-        if checked.body.ok { check_app_bindings(app.root, mut checked)? }
-        checked.body.data.impact = .Some(changes)
-        return checked
-    }
     let selected = diff_selection(app, tool.options)?
     let args: Vec<str> = ["test"]
     if !selected.fallback.is_empty() {
@@ -195,16 +190,10 @@ priv fn run_selection(app: Project, tool: ToolRequest, opts: ReportOptions) -> R
             if path.starts_with("app/") { args.push(target_path(app, path)?) }
         }
     }
-    if tool.options.list { args.push("--list") }
+    test_flags(mut args, tool.options)
     let child = ToolRunner.run(test_command(app, args, tool.options.parallel ?? 0, false))?
     let result = adapt_report(app, "test", child, opts)
-    for suite in selected.suites {
-        if !result.body.ok && suite.path.ends_with(".blood") {
-            let path = std.path.join(app.root, suite.path)
-            let text: Option<str> = try manifest_text(path)
-            if text is .Some(source) { attach_test_locations(app, suite.path, source, mut result) }
-        }
-    }
+    locate_test_errors(app, .None, mut result)
     result.body.data.impact = .Some(selected)
     result
 }

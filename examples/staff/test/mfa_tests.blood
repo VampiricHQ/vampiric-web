@@ -1,0 +1,89 @@
+namespace staff
+
+// Fictional bcrypt record and RFC 6238 test seed. These are test providers only.
+priv const STAFF_DIGEST: str = r#"$2b$10$EAuihjCmg11tFlPdQrF/OeiJ4zoIkXkYmmr3nR5mrr1ek.tGY/Efa"#
+priv const STAFF_SEED: str = "12345678901234567890"
+priv const STAFF_TIME: u64 = 1_111_111_109
+
+priv fn staff_account() -> Option<vamp_auth.Account> needs { sql.Db } {
+    let row = active_identity(1) ?? return .None
+    let revision = sql"SELECT revision FROM staff_auth WHERE id = 1".scalar<i64>() ?? return .None
+    if revision <= 0 { return .None }
+    let seed: Vec<u8> = []
+    for i in 0..STAFF_SEED.len() { seed.push(STAFF_SEED.byte(i)) }
+    .Some(.{ id: 1, revision: revision.to_u64(), active: row.active, confirmed: true,
+        enrolled: true, totp_key: seed, password_digest: STAFF_DIGEST.clone() })
+}
+
+// A sql.Db connection belongs to a single worker. Share the path and open a local connection.
+priv fn load_staff(path: str) -> Option<vamp_auth.Account> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(path, .{}) } { staff_account() }
+}
+
+priv fn claim_staff(path: str, key: i64, epoch: i64, step: i64) -> bool
+    needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(path, .{}) } {
+        sql"UPDATE staff_auth SET last_step = $step
+            WHERE id = $key AND revision = $epoch AND last_step < $step
+            AND EXISTS (SELECT 1 FROM identities WHERE id = $key AND active = 1)".exec()? == 1
+    }
+}
+
+priv layer StaffDirectory(path: str): vamp_auth.Directory needs { std.sys.Fs, std.sys.Clock, vamp_web.Attempts } {
+    fn allow(_subject: str, _phase: vamp_auth.Phase) -> bool { vamp_web.Attempts.claim() }
+    fn lookup(subject: str) -> Option<vamp_auth.Account> {
+        if subject == "Lee" { load_staff(path) ?? return .None } else { .None }
+    }
+    fn dummy_digest() -> str { STAFF_DIGEST.clone() }
+    fn current(id: u64) -> Option<vamp_auth.Account> {
+        if id == 1 { load_staff(path) ?? return .None } else { .None }
+    }
+    fn claim_step(id: u64, revision: u64, counter: u64) -> bool {
+        let key = vamp_web.positive_id("$id") ?? return false
+        let epoch = vamp_web.positive_id("$revision") ?? return false
+        let step = vamp_web.positive_id("$counter") ?? return false
+        claim_staff(path, key, epoch, step) ?? false
+    }
+    // This fixture enrolls only a TOTP key.
+    fn claim_backup(_id: u64, _revision: u64, _digest: str) -> bool { false }
+}
+
+// The app retrieves the grant belonging to this session on each request.
+priv layer StaffGrant(session: ExtensionSession): vamp_web.Identities
+    needs { vamp_auth.Directory, vamp_web.Sessions } {
+    fn active(actor: u64) -> bool { extension_actor(session.visit.handle, session) == .Some(actor) }
+    fn authenticate(_subject: str, _proof: str) -> Option<u64> { .None }
+    fn request_recovery(_subject: str) {}
+    fn redeem(_ticket: str) -> Option<vamp_web.Recovery> { .None }
+}
+
+test "a fresh authenticator step opens only scoped admin records and a reset revokes the session" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, FixtureClock, FixtureTokens, vamp_auth.Botan,
+        vamp_web.Sessions.Memory(.{ secure: false }), vamp_web.Attempts.Window(30, 60_000) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let path = temp.join("staff.sqlite3")?
+        provide { sql.sqlite.Open(path, .{}), StaffDirectory(path) } {
+            staff_fixtures()?
+            let _ = sql"CREATE TABLE staff_auth (id INTEGER PRIMARY KEY, revision INTEGER, last_step INTEGER)".exec()?
+            let _ = sql"INSERT INTO staff_auth VALUES (1, 3, 0)".exec()?
+            let anon = vamp_web.Sessions.create()?
+            let password = "fictional-example-only"
+            assert extension_sign_in(anon.handle, "Lee", password, .None, STAFF_TIME) is .None
+            assert extension_sign_in(anon.handle, "Lee", password, .Totp("000000"), STAFF_TIME) is .None
+            assert vamp_web.Sessions.actor(anon.handle)? is .None
+            let session = extension_sign_in(anon.handle, "Lee", password, .Totp("081804"), STAFF_TIME) ?? fail std.NotFound {}
+            assert session.visit.handle != anon.handle
+            let other = vamp_web.Sessions.create()?
+            assert extension_sign_in(other.handle, "Lee", password, .Totp("081804"), STAFF_TIME) is .None
+            assert extension_actor(other.handle, session) is .None
+            let handle = session.visit.handle.clone()
+            provide { StaffGrant(session), DisabledAuthentication, StaffRequests } {
+                assert staff_get(handle, "/admin/events/1").status == 200
+                assert staff_get(handle, "/admin/events/2").status == 404
+                let _ = sql"UPDATE staff_auth SET revision = revision + 1 WHERE id = 1".exec()?
+                assert staff_get(handle, "/admin/events/1").status == 403
+            }
+        }
+    }
+}

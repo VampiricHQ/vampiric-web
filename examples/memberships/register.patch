@@ -1,0 +1,110 @@
+--- a/config/app.blood
++++ b/config/app.blood
+@@ -1,7 +1,8 @@
+ namespace memberships
+
+ priv struct AppConfig {
++    stripe_webhook_secret: Option<str> = .None,
+     environment: vamp_web.Environment = .Test,
+     workers: bool = false,
+     assets: vamp_server.AssetBundle = vamp_server.AssetBundle.empty(),
+     css: str = "",
+--- a/config/routes.blood
++++ b/config/routes.blood
+@@ -91,6 +91,7 @@
+ priv fn registered_resources() -> Vec<ResourceRoutes> {
+     let resources: Vec<ResourceRoutes> = []
+     // vamp:begin routes
++    resources.push(events_routes())
+     // vamp:end routes
+     resources
+ }
+@@ -102,6 +103,7 @@
+ priv layer Handlers.Local: Handlers needs { sql.Db, std.sys.Clock, vamp_web.AssetUrls, vamp_web.Events } {
+     fn dispatch(req: http.Request, resource: str, action: str, config: AppConfig) -> http.Response {
+         // vamp:begin handlers
++        if resource == "Event" { return events_handle(req, action, config) }
+         // vamp:end handlers
+         http.Response.status(404)
+     }
+@@ -132,6 +134,10 @@
+             },
+         }],
+     }
++    table.routes.push(Route { method: .Post, info: vamp_web.RouteInfo {
++        method: "POST", pattern: "/webhooks/stripe", name: "stripe_webhook",
++        handler: "stripe_endpoint", origin: "config/routes.blood",
++    } })
+     if realtime {
+         for entry in registered_streams() {
+             let topic = entry.topic
+@@ -227,6 +233,7 @@
+     let id = req.route_id.to_u64()
+     if id == 0 || id > table.routes.len() { return http.Response.status(404) }
+     let info = table.routes[id - 1].info
++    if info.name == "stripe_webhook" { return stripe_endpoint(req, config) }
+     if info.name == "up" { return http.Response.empty(200) }
+     if info.name == "ready" { return http.Response.empty(if schema_ready() ?? false { 200 } else { 503 }) }
+     if info.name == "fingerprint" { return vamp_server.asset_response(config.assets, req.param(0) ?? "") }
+--- a/db/migrations.blood
++++ b/db/migrations.blood
+@@ -6,6 +6,8 @@
+     // vamp:key migration 001
+         create_vamp_jobs_001(),
+     // vamp:done migration 001
++        create_checkouts_002(),
++        create_events_003(),
+         // vamp:end migrations
+     ]
+ }
+--- a/db/seeds.blood
++++ b/db/seeds.blood
+@@ -1,4 +1,16 @@
+ namespace memberships
+
+-/// Add idempotent sample data here. Only an explicit vamp db seed calls this function.
+-priv fn seed_app() -> Vec<sql.Query> { [] }
++/// Only an explicit vamp db seed adds these fictional hosts and events.
++priv fn seed_app() -> Vec<sql.Query> {
++    [
++        sql"INSERT INTO organizations (id, host, active) VALUES
++            ('orchard', 'orchard.test', 1), ('studio', 'studio.test', 1)
++            ON CONFLICT (id) DO NOTHING",
++        sql"INSERT INTO events (id, organization_id, slug, title, starts_at, ends_at, status, visibility, published_at) VALUES
++            ('e01', 'orchard', 'open-house', 'Orchard & garden', '2030-05-04T14:00:00Z', '2030-05-04T16:00:00Z', 'published', 'public', '2026-01-01T12:00:00Z'),
++            ('e02', 'orchard', 'grafting', 'Grafting workshop', '2030-05-05T14:00:00Z', '2030-05-05T16:00:00Z', 'published', 'public', '2026-01-01T12:00:00Z'),
++            ('e03', 'orchard', 'pruning', 'Pruning workshop', '2030-05-05T14:00:00Z', '2030-05-05T16:00:00Z', 'published', 'public', '2026-01-01T12:00:00Z'),
++            ('e04', 'studio', 'open-house', 'Studio tour', '2030-05-04T14:00:00Z', '2030-05-04T16:00:00Z', 'published', 'public', '2026-01-01T12:00:00Z')
++            ON CONFLICT (id) DO NOTHING",
++    ]
++}
+--- a/main.blood
++++ b/main.blood
+@@ -74,7 +74,7 @@
+ }
+
+ priv fn listen_app(options: BootOptions, move assets: vamp_server.AssetBundle, table: RouteTable, profile: vamp_web.Profile) -> u8
+-    needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals,
++    needs { std.sys.Env, sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals,
+             std.sys.Stdio, std.tasks.Tasks, std.sys.Random, http.SseHub, vamp_server.StreamStats }
+     fails { std.sys.IoError, http.RouteConflict } {
+     let limits = options.limits
+@@ -94,7 +94,8 @@
+             return report(1, "cannot initialize editor")?
+         },
+     }
++    config.stripe_webhook_secret = std.sys.Env.var("VAMP_SECRET_STRIPE_WEBHOOK")
+     config.assets = assets
+     config.environment = profile.environment
+     config.workers = true
+     provide { Application(config, table), http.Exchange.FromApp,
+--- a/app/jobs/reconcile_checkout.blood
++++ b/app/jobs/reconcile_checkout.blood
+@@ -12,6 +12,5 @@
+     needs { sql.Db } fails { sql.Error } {
+     let recorded = tx.scalar_opt<i64>(sql"SELECT record_id FROM vamp_job_effects WHERE job_id = $job_id")?
+     if recorded == .Some(data.record_id) { return .Complete }
+-    // Reload the record by data.record_id and guard writes by job_id before enabling this handler.
+-    .Unconfigured
++    flag_checkout(tx, job_id, data.record_id)?
+ }

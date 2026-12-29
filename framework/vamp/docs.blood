@@ -35,7 +35,10 @@ priv struct Recipe {
 
 priv fn recipes() -> Vec<Recipe> {
     let needs_browser = std.text.join(behavior_capabilities(), ", ")
-    [
+    let result: Vec<Recipe> = [
+        Recipe { name: "rails", command: "new",
+            summary: "Follow GET /posts from config/routes.blood through config/routes/posts.blood to app/controllers/posts.blood. Keep visibility in app/models/post.blood and render app/views/posts.blood. For API apps use app/api/posts.blood. Add migrations under db/migrate/ and run vamp test test/posts_tests.blood.",
+            example: "vamp context Post", related: ["vamp docs scaffold", "vamp docs generate api", "vamp docs extensions"] },
         Recipe { name: "interactivity", command: "generate behavior",
             summary: "Add a hint to a scaffold editor. Bind the rule in app/behaviors/title_feedback.blood. The host needs $needs_browser. Without it the HTML form still submits. If a target changes, restore the editor_behavior binding and matching text field in app/views/posts.blood, then run vamp check.",
             example: "vamp generate behavior TitleFeedback --resource Post --dry-run --json",
@@ -66,6 +69,17 @@ priv fn recipes() -> Vec<Recipe> {
         Recipe { name: "visibility", command: "context",
             summary: "Keep visible_posts_scope in app/models/post.blood shared. A draft must be absent from the list and return 404 by ID. If VAMP_REQUEST_STATUS persists, test both routes before editing app/controllers/posts.blood.",
             example: "vamp context Post --json", related: ["vamp test test/posts_tests.blood", "vamp docs reader"] },
+        Recipe { name: "testing", command: "test",
+            summary: "Run vamp test once or add --watch to rerun on saves. Select a file, use -k for a name, or copy a full name from --list into -k with --exact. Use --fail-fast to stop a run at the first failure. Press Ctrl-C between runs for the last result.",
+            example: "vamp test test/posts_tests.blood --watch",
+            related: ["vamp test --failed", "vamp docs test-selection", "vamp docs debugging", "vamp docs toolkit"] },
+        Recipe { name: "debugging", command: "context",
+            summary: "Start at the reported file and line. For a request mismatch, inspect the route, controller and reader together. Use vamp test --failed after editing and vamp test --list to find an exact name. Use --verbose for more diagnostics.",
+            example: "vamp context --route 'GET /posts/42'",
+            related: ["vamp test --route 'GET /posts/42'", "vamp doctor", "vamp docs testing"] },
+        Recipe { name: "toolkit", command: "check",
+            summary: "Use vamp dev for the app and vamp test --watch in another terminal. Check types, ownership, registrations and lint together. Run vamp ci for a frozen check, lint, full tests and build.",
+            example: "vamp check --lint", related: ["vamp docs testing", "vamp docs extensions", "vamp ci --json"] },
         Recipe { name: "test-selection", command: "test",
             summary: "Check that the route selects test/posts_tests.blood. If VAMP_NO_TESTS appears, inspect config/routes.blood, then run the full suite.",
             example: "vamp test --route 'GET /posts/42' --list --json", related: ["vamp routes", "vamp test"] },
@@ -79,6 +93,17 @@ priv fn recipes() -> Vec<Recipe> {
             summary: "Compare SQLite with a clean replay. Keep previous migrations and commit the verified schema dump.",
             example: "vamp db verify --json", related: ["db/schema.json", "vamp docs db schema dump", "vamp docs db schema load"] },
     ]
+    let names: Vec<str> = []
+    for item in extension_catalog() {
+        names.push(item.name.clone())
+        result.push(Recipe { name: item.name.clone(), command: "add", summary: "${item.purpose}\n  ${extension_install(item)}",
+            example: "vamp add ${item.name} --dry-run", related: ["vamp check", "vamp test", "vamp docs extensions"] })
+    }
+    let list = std.text.join(names, ", ")
+    result.push(Recipe { name: "extensions", command: "add",
+        summary: "Choose $list. Run vamp docs NAME for use cases and the blood pkg add command. Preview capabilities and starter files with vamp add NAME --dry-run, then apply and track package.blood and package.lock.",
+        example: "vamp add stripe --dry-run --json", related: ["vamp docs credentials", "vamp docs rails", "vamp generate plugin Reports --dry-run --json"] })
+    result
 }
 
 priv fn doc_index(commands: Vec<CommandInfo>, extra: Vec<Recipe>) -> Vec<DocTopic> fails { Diagnostic } {

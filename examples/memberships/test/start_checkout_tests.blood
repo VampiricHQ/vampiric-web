@@ -1,0 +1,30 @@
+namespace memberships
+
+/// Use the authenticated tenant's server-side account, catalog and order.
+priv struct Order { account: str, price: str, reference: str, attempt: str }
+
+priv fn start_checkout(secret: str, order: Order)
+    -> vamp_stripe.Session needs { http.Client } fails { vamp_stripe.ApiError } {
+    let client = vamp_stripe.Client {
+        key: secret.clone(), account: .Connected { id: order.account.clone() }
+    }
+    client.create_checkout(.{
+        mode: .Subscription,
+        items: [.{ price: order.price.clone(), quantity: 1 }],
+        reference: order.reference.clone(),
+        success_url: "https://example.org/done?id={CHECKOUT_SESSION_ID}",
+        cancel_url: "https://example.org/back",
+    }, order.attempt)?
+}
+
+test "checkout service binds one subscription order to the connected tenant" {
+    provide { http.Client.Stub(.{}) } {
+        http.ClientStubCtrl.on_post("/v1/checkout/sessions", 200,
+            r#"{"object":"checkout.session","id":"cs_test_12","status":"open","client_reference_id":"order_6","livemode":false,"url":"https://checkout.stripe.com/c/pay/test"}"#)
+        let checkout = start_checkout("sk_test_example", .{ account: "acct_abc", price: "price_demo", reference: "order_6", attempt: "orchard:6:v1" })?
+        assert checkout.id == "cs_test_12"
+        let calls = http.ClientStubCtrl.requests()
+        assert calls[0].headers.get("Stripe-Account") == .Some("acct_abc")
+        assert calls[0].headers.get("Idempotency-Key") == .Some("orchard:6:v1")
+    }
+}

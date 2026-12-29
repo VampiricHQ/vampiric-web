@@ -34,6 +34,62 @@ From `framework/journal/`, run the binary built above. These commands also work 
 
 `vamp test PATH` selects a file or directory. `vamp test --failed` intersects the last saved Blood test failures with this app. An empty selection exits 1. The compiler's suggested replay appears in `next` when available. The build publishes `tmp/bin/APP` inside the app only after compilation succeeds.
 
+### Edit, test and debug
+
+Run `vamp docs toolkit`, `vamp docs testing` or `vamp docs debugging` for the
+offline guide. The CLI uses the app's Blood workspace and test providers for
+every run. No separate test package, Node installation or watcher is required.
+
+```sh
+vamp dev
+# In another terminal, from the same project
+vamp test test/posts_tests.blood --watch
+vamp test --watch --changed
+vamp test --watch --route 'GET /posts/42'
+vamp test --list -k draft
+vamp test -k draft --fail-fast
+vamp test --failed
+vamp check --lint
+vamp ci
+```
+
+Pick one watcher. It runs immediately, then repeats the same selection after
+a quiet poll. Edits during a test run trigger another run. A failed test or
+compiler error keeps the watcher alive. It watches the same inputs as
+`vamp dev`, including application and test sources, templates and asset
+inputs. Restart after changing vendored code, a lockfile or another workspace
+member. The watcher ignores build output, local databases and hidden files.
+
+Press Ctrl-C between runs to return the last result. Interrupting a running
+tool cancels that run and returns a failure. Progress goes to stderr. With
+`--json`, stdout contains one final document. Use `--list` and `--failed`
+as one-shot commands. To select one test, copy its complete name from the
+list and pass it to `-k` with `--exact`. A failure in a named app test points
+to its declaration when the CLI can match the source. Use
+`vamp context --route 'GET /posts/42'` to follow a request back to its reader.
+
+`vamp check --lint` checks types, ownership, engine mounts and behavior
+bindings before running the linter. It stops on failure and never applies
+fixes. Plain `vamp check` retains its existing scope. `vamp ci` also runs
+the binding checks, full tests and build against frozen dependencies.
+See [the toolkit comparison](../../extensions/TOOLKIT.md) for the design.
+
+## Add an extension
+
+Run these from a generated app using Blood 0.0.24.
+
+```sh
+vamp docs extensions
+vamp add permissions --dry-run --json
+vamp add permissions
+vamp docs permissions
+vamp check --lint
+```
+
+Both `permissions` and `vamp_permissions` resolve to the same reviewed tag. Preview works offline. Installation asks Blood to resolve the dependency and type-checks a temporary copy before applying the manifest, lock and starter together. An existing starter without the corresponding package blocks setup. Once installed, rerunning preserves your edits. Conflicting pins or grants require review. The installer accepts only names in its local catalog. A site listing alone grants no access to an app.
+
+The [catalog](../../extensions/README.md) explains the setup for each package. `auth` and `sqlite` require explicit native dependencies. `daisyui` adjusts the generated CSS recipe and leaves compilation to your Tailwind workflow. No initializer loads external services automatically. See [the staff example](../../examples/staff/README.md) for sign-in, MFA and a permission-scoped admin area.
+
 ### Choose a focused test
 
 ```sh
@@ -125,6 +181,10 @@ for `post`, `data.system.pages` for cold and warm observations and
 `vamp test`, `check`, `lint` and `build` show the first distinct failure by default. Use `--verbose` for up to 20 issues and compiler stage details, or `--limit N` for 1 through 100. In JSON, `data.failed` counts failures, `distinct` counts unique ones and `truncated` counts additional unique issues when the list is shortened. Start with the focused replay in `next`.
 
 A stale field reports `VAMP_STALE_FIELD` with the field name and compiler code. For original source excerpts and full compiler messages, run `blood check PATH` locally from the app root with the reported file path. Review that output before sharing it. Even verbose CLI reports omit raw compiler messages and request bodies.
+
+Use `vamp explain type_mismatch` or the code shown in a diagnostic to read an offline explanation. For known errors, `vamp check --json` includes a repair prompt in `errors[].agent_prompt`. It contains a validated relative location when available, specific advice and a verification command. Review it before passing it to an agent.
+
+On a generated HTML app's development 500 or 503 page, follow **Prepare agent handoff** to review the registered route, handler, model, view and suggested checks. Use **Copy prompt** to paste into your coding agent or **Share prompt** to choose a destination on supported devices. APIs, health checks and release responses omit the handoff.
 
 ## Check a build target
 

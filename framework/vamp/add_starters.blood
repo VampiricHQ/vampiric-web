@@ -1,0 +1,120 @@
+namespace vamp
+
+// Code in this file becomes editable application source. No package is allowed to run setup hooks.
+priv fn extension_starter(name: str, app: str) -> Proposal {
+    let place = match name {
+        "admin" => "admin",
+        "permissions" => "policies",
+        "daisyui" | "markdown" => "views",
+        _ => "services",
+    }
+    let body = match name {
+        "auth" => AUTH_ADAPTER,
+        "permissions" => r#"// Resolve membership on the server. Start with an empty policy and explicitly add grants.
+priv fn extension_rules() -> Vec<vamp_permissions.Rule> {
+    []
+}
+"#,
+        "admin" => r#"// Change the projection to match your scoped model. Access is closed until a policy permits it.
+priv fn extension_admin_resource(visible: bool = false) -> vamp_admin.Resource {
+    vamp_admin.Resource { key: "events", label: "Events", visible, fields: [.{ key: "title", label: "Title" }] }
+}
+"#,
+        "daisyui" => r#"// Rebuild public/assets/vamp.css after updating the Tailwind recipe.
+priv fn extension_form_error(message: str) -> html.Html {
+    vamp_daisyui.alert(message, .Error)
+}
+"#,
+        "stripe" => r#"// Resolve the sandbox key from a secret provider only at the point of use.
+priv fn extension_stripe(key: str) -> vamp_stripe.Client {
+    vamp_stripe.Client { key: key.clone(), account: .Platform }
+}
+"#,
+        "resend" => r#"// Reuse the same delivery key when a job retries.
+priv fn extension_send(key: str, delivery: str, message: vamp_resend.Message) -> str
+    needs { http.Client } fails { vamp_resend.SendError } {
+    vamp_resend.send_email(key, delivery, message)?
+}
+"#,
+        "pagination" => r#"// Compute total from the same authorized query used for the page.
+priv fn extension_page(pairs: [(str, str)], total: i64) -> vamp_pagination.Offset fails { vamp_pagination.PageError } {
+    vamp_pagination.offset(pairs, total, .{ limit: 25 })?
+}
+"#,
+        "filters" => r#"// Bind the returned filter values as parameters after applying tenant scope.
+priv fn extension_filters(pairs: [(str, str)]) -> vamp_filters.Filters fails { vamp_filters.FilterError } {
+    vamp_filters.parse(pairs, [.Contains("title")])?
+}
+"#,
+        "calendar" => r#"// Pass only authorized events with stable UIDs.
+priv fn extension_feed(events: [vamp_calendar.Event]) -> str fails { vamp_calendar.CalendarError } {
+    vamp_calendar.export_calendar(events)?
+}
+"#,
+        "archive" => r#"// Project only files the current actor may download.
+priv fn extension_export(files: [vamp_archive.File]) -> Vec<u8> fails { vamp_archive.ArchiveError } {
+    vamp_archive.export_zip(files)?
+}
+"#,
+        "throttle" => r#"// Register vamp_throttle.migration with your next migration number before consuming this budget.
+priv fn extension_login_budget() -> vamp_throttle.Policy {
+    vamp_throttle.Policy { name: "login", limit: 5, seconds: 60 }
+}
+"#,
+        "markdown" => r#"priv fn extension_markdown(source: str) -> html.Html fails { vamp_markdown.RenderError } {
+    vamp_markdown.render(source)?
+}
+"#,
+        "llm" => r#"// Use an offline http.Client.Stub in tests. Omit personal and confidential data.
+priv fn extension_chat(model: str, messages: [vamp_llm.Message]) -> vamp_llm.Message
+    needs { http.Client } fails { vamp_llm.ChatError } {
+    vamp_llm.chat(model, messages)?
+}
+"#,
+        "sqlite" => SQLITE_ADAPTER,
+        _ => "",
+    }
+    Proposal { path: "app/$place/vamp_$name.blood", content: "namespace $app\n\n$body" }
+}
+
+priv const AUTH_ADAPTER: str = r#"// Call only after session and CSRF validation. Supply server Unix time, never a form timestamp.
+// Provide vamp_auth.Botan and a Directory with shared limits and atomic claims in main.
+// Store the returned grant server-side with the rotated visit. Revoke the visit if storage fails.
+priv struct ExtensionSession {
+    visit: vamp_web.SessionVisit
+    grant: vamp_auth.Grant
+}
+
+priv fn extension_sign_in(handle: str, subject: str, password: str, factor: vamp_auth.Factor, now_s: u64)
+    -> Option<ExtensionSession> needs { vamp_auth.Botan, vamp_auth.Directory, vamp_web.Sessions, vamp_web.Attempts } {
+    if !vamp_web.Attempts.claim() { return .None }
+    let current = vamp_web.Sessions.actor(handle) ?? return .None
+    if current is .Some(_) { return .None }
+    let pending = vamp_auth.start(subject, password, handle, now_s) ?? return .None
+    let grant = vamp_auth.finish(pending, handle, factor, now_s) ?? return .None
+    let actor = vamp_auth.active_actor(grant) ?? return .None
+    let visit = vamp_web.Sessions.rotate(handle, .Some(actor)) ?? return .None
+    .Some(ExtensionSession { visit, grant })
+}
+
+// Reload the grant for this exact session. Recheck local account and tenant permissions separately.
+priv fn extension_actor(handle: str, session: ExtensionSession, require_mfa: bool = true)
+    -> Option<u64> needs { vamp_auth.Directory, vamp_web.Sessions } {
+    if handle != session.visit.handle || (require_mfa && !session.grant.mfa_verified()) { return .None }
+    let actor = vamp_auth.active_actor(session.grant) ?? return .None
+    let current = vamp_web.Sessions.actor(handle) ?? return .None
+    if current == .Some(actor) { current } else { .None }
+}
+"#
+
+priv const SQLITE_ADAPTER: str = r#"// Keep the app's default SQLite connection unchanged. Use an isolated local file for evaluation.
+// Call once from main with a trusted, absolute module path before starting any database workers.
+priv fn extension_sqlite_install(module_path: str) needs { vamp_sqlite.Native } fails { sql.Error } {
+    vamp_sqlite.install(module_path)?
+}
+
+// Provide vamp_sqlite.Open(path, mode) separately for each worker. Keep all clients in the same mode.
+priv fn extension_sqlite_mode(multiwriter: bool = false) -> vamp_sqlite.Mode {
+    if multiwriter { .Multiwriter } else { .Stock }
+}
+"#

@@ -1,0 +1,33 @@
+namespace memberships
+
+@derive(sql.Row)
+priv struct Event {
+    id: str
+    slug: str
+    title: str
+    starts_at: str
+    ends_at: str
+    published_at: str
+}
+
+/// All three readers use the same active host, visibility rules and UTC clock.
+priv fn visible_events(host: str, slug: Option<str>, window: vamp_pagination.Keyset, title: Option<str> = .None)
+    -> Vec<Event> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let org = sql"SELECT id FROM organizations WHERE host = $host AND active = 1".scalar_opt<str>()?
+        ?? fail sql.Error.NotFound
+    let now = std.time.format_civil(std.time.utc(std.sys.Clock.wall()), "%Y-%m-%dT%H:%M:%SZ")
+    let scope = sql.where_all([
+        sql"organization_id = $org AND discarded_at IS NULL",
+        sql"status = 'published' AND published_at IS NOT NULL AND visibility = 'public'",
+        sql"ends_at > $now",
+        sql.opt(slug, |value| sql"slug = $value"),
+        sql.opt(title, |value| sql"instr(title, $value) > 0"),
+        sql.opt(window.after, |c| sql"(starts_at, id) > (${c.value}, ${c.id})"),
+    ])
+    sql"SELECT id, slug, title, starts_at, ends_at, published_at FROM events $scope
+        ORDER BY starts_at, id LIMIT ${window.fetch}".query_as<Event>()?
+}
+
+priv fn event_position(item: Event) -> vamp_pagination.Cursor {
+    vamp_pagination.Cursor { value: item.starts_at.clone(), id: item.id.clone() }
+}
