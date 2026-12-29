@@ -32,6 +32,17 @@ test "preview is offline, includes native access and produces a typed starter fo
     }
 }
 
+test "llm starts with a server-owned provider and a separate local chat path" {
+    let starter = extension_starter("llm", "garden")
+    assert starter.path == "app/services/vamp_llm.blood"
+    let code = starter.content
+    assert code.contains("vamp_llm.Provider") && code.contains("protocol: .OpenAI")
+    assert code.contains("https://api.example.invalid/v1/chat/completions")
+    assert code.contains("vamp_web.secret(\"VAMP_SECRET_LLM\")")
+    assert code.contains("vamp_llm.chat_with(provider, api_key, messages)?")
+    assert code.contains("vamp_llm.chat(model, messages)?")
+}
+
 test "setup never overwrites app work or changes the pin on an existing dependency" {
     provide { std.sys.MemFs, std.sys.Env.Test, OfflineAdd } {
         let app = previous_app(false)?

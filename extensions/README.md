@@ -13,7 +13,7 @@ Run `vamp docs extensions` to see the reviewed names. `vamp add stripe` and `vam
 
 For a manual install without a starter, `vamp docs stripe` shows the exact command and grants. For example, use `blood pkg add github:maplepreneur/vamp_stripe@v0.0.1 --caps Clock,Fs,Net,Process,Random,Scheduler`. Review native code separately before accepting `--allow-ffi`. Use `blood pkg remove vamp_stripe` after removing its call sites. Keep applied migrations intact.
 
-**Evaluate provider integrations offline.** The pinned compiler's `blood guide packages` describes its TLS and cryptography as unaudited pre-alpha. The Stripe client rejects live API keys. The Resend adapter can submit a real email with a real key and a live transport. Keep both on `http.Client.Stub` with fictional data during migration tests.
+**Evaluate provider integrations offline.** The pinned compiler's `blood guide packages` describes its TLS and cryptography as unaudited pre-alpha. The Stripe client rejects live API keys. With a live transport, Resend can send real email and a hosted chat provider can receive the entire conversation. Test with `http.Client.Stub` and fictional data.
 
 | Repository | Current scope | App integration |
 | --- | --- | --- |
@@ -30,7 +30,40 @@ For a manual install without a starter, `vamp docs stripe` shows the exact comma
 | [vamp_archive](https://github.com/maplepreneur/vamp_archive/tree/v0.0.1) | Small in-memory ZIP files of UTF-8 documents | Redact exports before packaging. Gate every download. |
 | [vamp_throttle](https://github.com/maplepreneur/vamp_throttle/tree/v0.0.1) | Shared SQLite request counters by policy, tenant and opaque subject | Install the counter migration, enforce before sensitive actions and schedule pruning. |
 | [vamp_markdown](https://github.com/maplepreneur/vamp_markdown/tree/v0.0.1) | Markdown guides, tables, headings, lists and restricted links | Render to typed HTML in a view. Raw markup becomes escaped text and images retain only their labels. |
-| [vamp_llm](https://github.com/maplepreneur/vamp_llm/tree/v0.0.1) | Typed, non-streaming text chat with an Ollama daemon on loopback | Test with the shared HTTP stub. A local endpoint can still route to a cloud model. Disable cloud features on the daemon and keep member data out of prompts. |
+| [vamp_llm](https://github.com/maplepreneur/vamp_llm/tree/v0.0.2) | Text chat with OpenAI Chat Completions, Anthropic Messages, compatible gateways or local Ollama | [Try the generated service offline](#try-chat-offline). Keep endpoints, models and credentials under server control. |
+
+## Try chat offline
+
+Start in a generated app. The installer adds `app/services/vamp_llm.blood` with separate helpers for hosted chat and Ollama. It leaves routes and credentials unchanged.
+
+```sh
+vamp add llm --dry-run --json
+vamp add llm
+```
+
+If your app already pins `v0.0.1`, the installer stops for review. Update the dependency to `v0.0.2` and refresh the lockfile with `blood pkg lock`. Existing Ollama calls still work. To add hosted chat, merge the [new service example](../framework/vamp/add_starters.blood) into your existing starter.
+
+To try the hosted helper without a provider account, save this test as `test/chat_tests.blood`. Replace `garden` with your app's namespace. Run `vamp test test/chat_tests.blood` to verify the reply without making a network request.
+
+```blood
+namespace garden
+
+test "draft a support reply offline" {
+    provide { vamp_web.Secrets.Memory([("VAMP_SECRET_LLM", "fictional")]), http.Client.Stub(.{}) } {
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200,
+            r#"{"choices":[{"message":{"role":"assistant","content":"Which browser are you using?"},"finish_reason":"stop"}]}"#)
+        let reply = extension_hosted_chat([.{ role: .User, content: "The page is blank." }])?
+        assert reply.content == "Which browser are you using?"
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+```
+
+Choose how the app will send messages.
+
+* **Hosted chat.** The starter calls `vamp_llm.chat_with(provider, api_key, messages)` with a fictional HTTPS endpoint and model. Edit both in the service. Use `.OpenAI` for Chat Completions or `.Anthropic` for Messages. For a compatible gateway, use its full URL for the chosen protocol. Declare only the name `VAMP_SECRET_LLM` in `config/credentials.json` and supply the value through the host's [credential manager](../framework/web/CONFIG.md#declare-names-only). Provide `vamp_web.Secrets.Process` and an HTTP client where you call the service. Keep member data out of prompts.
+* **Local Ollama.** The `extension_chat(model, messages)` helper uses an injected HTTP client without a key. For a trusted daemon at `127.0.0.1:11434`, `vamp_llm.loopback_chat` supplies a client for that address. Disable the daemon's cloud features to keep prompts local.
+* **A different API.** Implement [`vamp_llm.Adapter`](https://github.com/maplepreneur/vamp_llm/blob/v0.0.2/adapter_tests.blood) to translate credentials, requests and responses. Pass the adapter to `vamp_llm.chat_using`. The package handles transport and response limits.
 
 ## Choose the right integration point
 

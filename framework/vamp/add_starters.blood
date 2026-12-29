@@ -65,7 +65,22 @@ priv fn extension_login_budget() -> vamp_throttle.Policy {
     vamp_markdown.render(source)?
 }
 "#,
-        "llm" => r#"// Use an offline http.Client.Stub in tests. Omit personal and confidential data.
+        "llm" => r#"// Start with http.Client.Stub and vamp_web.Secrets.Memory. Keep private data out of prompts.
+// Set the model and full endpoint here, never from request data. For .Anthropic use /v1/messages.
+// Declare only the name VAMP_SECRET_LLM in config/credentials.json for a hosted deployment.
+priv fn extension_hosted_chat(messages: [vamp_llm.Message]) -> vamp_llm.Message
+    needs { http.Client, vamp_web.Secrets } fails { vamp_llm.ChatError } {
+    let provider = vamp_llm.Provider {
+        protocol: .OpenAI,
+        endpoint: "https://api.example.invalid/v1/chat/completions",
+        model: "demo",
+    }
+    let api_key = vamp_web.secret("VAMP_SECRET_LLM") ?? fail vamp_llm.ChatError.InvalidCredentials
+    defer std.text.zeroize(mut api_key)
+    vamp_llm.chat_with(provider, api_key, messages)?
+}
+
+// For Ollama, use a trusted local daemon with cloud features disabled. No API key is needed.
 priv fn extension_chat(model: str, messages: [vamp_llm.Message]) -> vamp_llm.Message
     needs { http.Client } fails { vamp_llm.ChatError } {
     vamp_llm.chat(model, messages)?
