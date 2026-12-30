@@ -24,6 +24,14 @@ vamp test
 
 The CLI release includes the Web runtime. To try local framework changes, pass the absolute path to this checkout’s `framework/web` directory with [`vamp new --local`](https://github.com/VampiricHQ/cli/blob/main/README.md#create-an-independent-app).
 
+## Run a relational example locally
+
+Each link opens the setup instructions in a separate public repository. With Git and Blood 0.0.24 you can run the app with [Hemocortex](https://github.com/VampiricHQ/hemocortex) embedded on your computer. Each guide also covers running the database as a separate local server.
+
+- [Nightwire](https://github.com/VampiricHQ/nightwire#run-locally) lets you submit stories, vote on the front page and reply in a thread.
+- [Coven](https://github.com/VampiricHQ/coven#run-locally) lets you switch between friends and see which posts each person can read.
+- [Fangmates](https://github.com/VampiricHQ/fangmates#run-locally) lets you play both sides of a match and exchange private notes.
+
 ## Work on the framework
 
 This repository contains the [framework library](framework/web/), server, browser code, example apps and tests. Use Blood 0.0.24 and Clang 16 or later. From the checkout root, check the [implementation roadmap](ROADMAP.md) or build the [Night Journal server](framework/README.md#run-night-journal-on-loopback) directly.
