@@ -1,0 +1,20 @@
+namespace vamp_browser
+
+priv fn change_log(status: u64, marker: str) -> str {
+    let data = """
+        {"method":"Network.requestWillBeSent","params":{"type":"Document","redirectResponse":{
+        "url":"http://127.0.0.1:8888/stories/7?watch=opaque","status":$status,"headers":{"X-Vamp-Event":"$marker"}}}}
+        """
+    log_message(data)
+}
+
+test "only a live document refresh from the expected route is a notice" {
+    let url = "http://127.0.0.1:8888/stories/7"
+    let good = change_log(303, "refresh")
+    let wrong = change_log(303, "other")
+    let moved = change_log(302, "refresh")
+    let entries = std.json.Value.parse("[$good,$wrong,$moved]")?
+    assert count_notices(entries, url) == .Some(1)
+    assert count_notices(entries, "$url/extra") == .Some(0)
+    assert count_notices(.Str("driver failure"), url) is .None
+}

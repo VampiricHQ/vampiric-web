@@ -1,0 +1,344 @@
+namespace vamp_test
+
+// A regular Chromium profile and a touch-emulated profile share only an
+// application URL. Their roles switch on the second, server-backed run.
+priv struct DemoPair {
+    site: str,
+    first: str,
+    second: str,
+}
+
+priv fn demo_visit(session: str, url: str) needs { http.Client, std.sys.Clock }
+    fails { vamp_browser.BrowserError } {
+    vamp_browser.navigate(session, "$session/url", "{\"url\":${std.json.encode(url)}}") ??
+        fail vamp_browser.BrowserError.Unexpected("live demo navigation failed")
+}
+
+priv fn demo_click(session: str, selector: str, disclosure: bool = false)
+    needs { http.Client, std.sys.Clock } fails { vamp_browser.BrowserError } {
+    let id = vamp_browser.element(session, selector) ??
+        fail vamp_browser.BrowserError.Unexpected("missing $selector")
+    let target = "$session/element/$id/click"
+    if disclosure {
+        let _ = vamp_browser.webdriver("POST", target) ?? fail vamp_browser.BrowserError.Unexpected("expand $selector")
+    } else {
+        vamp_browser.navigate(session, target) ?? fail vamp_browser.BrowserError.Unexpected("activate $selector")
+    }
+}
+
+priv fn demo_enter(session: str, selector: str, value: str)
+    needs { http.Client } fails { vamp_browser.BrowserError } {
+    let id = vamp_browser.element(session, selector) ??
+        fail vamp_browser.BrowserError.Unexpected("missing $selector")
+    let _ = vamp_browser.webdriver("POST", "$session/element/$id/value", "{\"text\":${std.json.encode(value)}}") ??
+        fail vamp_browser.BrowserError.Unexpected("fill $selector")
+}
+
+// Never retry a mutation. The current document can disappear between two
+// WebDriver reads while it follows a refresh. Retry only these observations.
+priv fn demo_expect(session: str, selector: str, contains: str = "")
+    needs { http.Client, std.sys.Clock } fails { vamp_browser.BrowserError } {
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < 9_000_000_000 {
+        let id: Option<str> = try vamp_browser.element(session, selector)
+        if id is .Some(node) {
+            let value: Option<std.json.Value> = try vamp_browser.webdriver("GET", "$session/element/$node/text")
+            if value is .Some(label) && (label.as_str() ?? "").contains(contains) { return }
+        }
+        std.sys.Clock.sleep(std.time.millis(80))
+    }
+    fail vamp_browser.BrowserError.Unexpected("live demo did not show $selector")
+}
+
+priv fn demo_cursor(session: str, url: str)
+    needs { http.Client, std.sys.Clock } fails { vamp_browser.BrowserError } {
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < 8_000_000_000 {
+        let page: Option<std.json.Value> = try vamp_browser.webdriver("GET", "$session/url")
+        if page is .Some(value) && (value.as_str() ?? "").starts_with("$url?watch=") {
+            demo_expect(session, "main[data-vamp-live=connected]")?
+            return
+        }
+        std.sys.Clock.sleep(std.time.millis(80))
+    }
+    fail vamp_browser.BrowserError.Unexpected("missing browser-driven watch")
+}
+
+priv fn demo_notices(session: str, url: str, expected: u64)
+    needs { http.Client } fails { vamp_browser.BrowserError } {
+    let count = vamp_browser.refresh_notices(session, url) ??
+        fail vamp_browser.BrowserError.Unexpected("unreadable browser notice log")
+    if count != expected {
+        fail vamp_browser.BrowserError.Unexpected("expected $expected refresh notices, got $count")
+    }
+}
+
+priv fn demo_revoked(session: str, page: str) needs { http.Client, std.sys.Clock }
+    fails { vamp_browser.BrowserError } {
+    // Wait through two checks. No previous private document or further
+    // event may survive a permissions change.
+    std.sys.Clock.sleep(std.time.millis(4700))
+    let data = r#"{"using":"css selector","value":"main[data-vamp-live]"}"#
+    let views = vamp_browser.webdriver("POST", "$session/elements", data) ??
+        fail vamp_browser.BrowserError.Unexpected("cannot check revoked document")
+    if !views.is_array() || views.len() != 0 { fail vamp_browser.BrowserError.Unexpected("live view survived revocation") }
+    demo_notices(session, page, 0)?
+}
+
+priv fn demo_nightwire(pair: DemoPair)
+    needs { http.Client, std.sys.Clock } fails { vamp_browser.BrowserError } {
+    let a = pair.first
+    let b = pair.second
+    let home = "${pair.site}/"
+    let story = "${pair.site}/stories/7"
+    let watch = "a[href='/stories/7?live=1']"
+    let vote = "form[action='/stories/7/vote'] button"
+    for session in [a.clone(), b.clone()] {
+        demo_visit(session, home)?
+        demo_visit(session, story)?
+    }
+    demo_click(b, watch)?
+    demo_expect(b, "[data-live-score='0']")?
+    demo_click(a, vote)?
+    demo_cursor(b, story)?
+    demo_expect(b, "[data-live-score='0']")?
+    demo_notices(b, story, 0)?
+
+    for session in [a.clone(), b.clone()] {
+        demo_visit(session, home)?
+        demo_click(session, "form[action='/playground'] button[value='join']")?
+        demo_visit(session, story)?
+    }
+    demo_click(b, watch)?
+    demo_cursor(b, story)?
+    demo_expect(b, "[data-live-score='0']")?
+    // Required by the HTML form, then trimmed to empty inside the
+    // application write transaction. The failed reply rolls back.
+    demo_enter(a, "form.write textarea[name=body]", "   ")?
+    demo_click(a, "form.write button")?
+    demo_expect(a, "body", "Check the form fields")?
+    std.sys.Clock.sleep(std.time.millis(2600))
+    demo_expect(b, "[data-live-score='0']")?
+    demo_notices(b, story, 0)?
+    demo_visit(a, story)?
+    demo_click(a, vote)?
+    demo_expect(b, "[data-live-score='1']")?
+    demo_notices(b, story, 1)?
+
+    // Close the document before another writer commits. On reconnect the
+    // old watch must lead straight to current authorized HTML.
+    demo_cursor(b, story)?
+    let current = vamp_browser.webdriver("GET", "$b/url") ?? fail vamp_browser.BrowserError.Startup
+    let cursor = current.as_str() ?? fail vamp_browser.BrowserError.Startup
+    demo_visit(b, "about:blank")?
+    demo_visit(a, story)?
+    demo_enter(a, "form.write textarea[name=body]", "The cavern opens at dusk")?
+    demo_click(a, "form.write button")?
+    demo_visit(b, cursor)?
+    demo_expect(b, "#discussion", "The cavern opens at dusk")?
+    demo_expect(b, "[data-live-score='1']")?
+    demo_notices(b, story, 1)?
+    demo_cursor(b, story)?
+    demo_notices(b, story, 0)?
+
+    // A second tab leaves the room while the original tab is still
+    // watching. A later post must never reach the old document.
+    let tab = vamp_browser.webdriver("GET", "$b/window") ?? fail vamp_browser.BrowserError.Startup
+    let active = tab.as_str() ?? fail vamp_browser.BrowserError.Startup
+    let next = vamp_browser.webdriver("POST", "$b/window/new", r#"{"type":"tab"}"#) ?? fail vamp_browser.BrowserError.Startup
+    let handle = next.get("handle") ?? fail vamp_browser.BrowserError.Startup
+    let leave = handle.as_str() ?? fail vamp_browser.BrowserError.Startup
+    let _ = vamp_browser.webdriver("POST", "$b/window", "{\"handle\":${std.json.encode(leave)}}") ??
+        fail vamp_browser.BrowserError.Unexpected("open second tab")
+    demo_visit(b, home)?
+    demo_click(b, "form[action='/playground'] button[value='leave']")?
+    demo_expect(b, "form[action='/playground'] button[value='join']")?
+    let _ = vamp_browser.webdriver("POST", "$b/window", "{\"handle\":${std.json.encode(active)}}") ??
+        fail vamp_browser.BrowserError.Unexpected("return to watched tab")
+    demo_visit(a, story)?
+    demo_enter(a, "form.write textarea[name=body]", "Only the shared room")?
+    demo_click(a, "form.write button")?
+    demo_expect(a, "#discussion", "Only the shared room")?
+    demo_revoked(b, story)?
+}
+
+priv fn demo_fangmates(pair: DemoPair)
+    needs { http.Client, std.sys.Clock } fails { vamp_browser.BrowserError } {
+    let a = pair.first
+    let b = pair.second
+    let matches = "${pair.site}/matches"
+    let chat = "$matches/22"
+    for session in [a.clone(), b.clone()] {
+        demo_visit(session, "${pair.site}/")?
+        demo_click(session, "details:has(form[action='/join']) summary", true)?
+        demo_click(session, "form[action='/join'] button")?
+    }
+    let like = ".choices form[action='/decisions'] button[value=like]"
+    demo_click(a, like)?
+    demo_visit(a, matches)?
+    demo_click(a, "a[href='/matches?live=1']")?
+    demo_cursor(a, matches)?
+    demo_expect(a, "main h1", "No matches yet")?
+    demo_notices(a, matches, 0)?
+    demo_click(b, like)?
+    demo_expect(a, "a.thread[href='/matches/22']", "Sol")?
+    demo_notices(a, matches, 1)?
+    demo_click(a, "a.thread[href='/matches/22']")?
+    demo_click(a, "a[href='/matches/22?live=1']")?
+    demo_cursor(a, chat)?
+    demo_click(b, "form[action='/matches/11/messages'] button")?
+    demo_expect(a, "main .letters .note p", "Midnight coffee?")?
+    demo_notices(a, chat, 1)?
+    demo_click(b, "details:has(form[action='/matches/11/block']) summary", true)?
+    demo_click(b, "form[action='/matches/11/block'] button")?
+    demo_revoked(a, chat)?
+}
+
+priv fn demo_coven(pair: DemoPair)
+    needs { http.Client, std.sys.Clock } fails { vamp_browser.BrowserError } {
+    let a = pair.first
+    let b = pair.second
+    let home = "${pair.site}/"
+    for reader in [a.clone(), b.clone()] {
+        demo_visit(reader, home)?
+        demo_click(reader, "form[action='/session'] button[value=join]")?
+    }
+    demo_visit(a, home)?
+    demo_click(a, "form[action='/friends/1002'] button[value=invite]")?
+    demo_visit(b, home)?
+    demo_click(b, "li.person button[value=accept]")?
+    demo_click(b, "a[href='/?live=1']")?
+    demo_cursor(b, home)?
+    demo_notices(b, home, 0)?
+    demo_visit(a, home)?
+    demo_enter(a, "textarea#body", "Dusk at the observatory")?
+    demo_click(a, "form[action='/posts'] button[type=submit]")?
+    demo_expect(b, "main[data-vamp-live=connected] article.note p", "Dusk at the observatory")?
+    demo_notices(b, home, 1)?
+    demo_click(a, "li.person button[value=remove]")?
+    demo_revoked(b, home)?
+}
+
+priv fn demo_command(root: str, binary: str, move args: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command("$root/tmp/$binary")
+    cmd.cwd = root.clone()
+    cmd.env = .Some([])
+    cmd.timeout_ns = 120_000_000_000
+    cmd.args = move args
+    move cmd
+}
+
+priv fn demo_app(dir: str, name: str, target: str, server: bool)
+    needs { std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock, http.Client, std.r#test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.json.Bad, http.ClientError, vamp_browser.BrowserError } {
+    let root = "$dir/$name"
+    let prepare = demo_command(root, "live_app", ["db", "prepare", "--database", target.clone()])
+    let prepared = std.sys.Process.run_status(prepare)?
+    std.r#test.assert_eq("prepare disposable demo", prepared.status, .Code(0))
+    let cmd = demo_command(root, "live_app", ["server", "--database", target.clone(), "--port", "0", "--workers", "2"])
+    let key = std.enc.hex_str(std.sys.Random.bytes(32)?)
+    let prefix = match name { "nightwire" => "NIGHTWIRE", "coven" => "COVEN", _ => "FANGMATES" }
+    cmd.env = .Some(["${prefix}_SHARED=1", "${prefix}_MODERATOR=$key"])
+    let app = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
+    defer app.abort()
+    let port = ready_port(mut app)?
+    let driver = std.sys.which("chromedriver", .BinaryOnly) ?? fail vamp_browser.BrowserError.Startup
+    let browser = std.sys.which("chromium", .BinaryOnly) ?? fail vamp_browser.BrowserError.Startup
+    let desktop = std.r#test.TempDir.new_in("/tmp", "vamp-desktop")?
+    defer desktop.close_quiet()
+    let mobile = std.r#test.TempDir.new_in("/tmp", "vamp-touch")?
+    defer mobile.close_quiet()
+    let (left, first) = vamp_browser.start_driver(driver, desktop.path())?
+    defer left.abort()
+    let (right, second) = vamp_browser.start_driver(driver, mobile.path())?
+    defer right.abort()
+    let a = vamp_browser.open_session(first, browser, desktop.join("profile")?, .Measure)?
+    defer { let _ = vamp_browser.webdriver("DELETE", a) ?? .Str("") }
+    let b = vamp_browser.open_session(second, browser, mobile.join("profile")?, .Measure)?
+    defer { let _ = vamp_browser.webdriver("DELETE", b) ?? .Str("") }
+    vamp_browser.mobile_touch(b)?
+    let pair = DemoPair { site: "http://127.0.0.1:$port", first: if server { b.clone() } else { a.clone() },
+        second: if server { a.clone() } else { b.clone() } }
+    match name {
+        "coven" => demo_coven(pair)?,
+        "nightwire" => demo_nightwire(pair)?,
+        "fangmates" => demo_fangmates(pair)?,
+        _ => fail vamp_browser.BrowserError.Unexpected("unknown demo"),
+    }
+    stop(mut app)?
+}
+
+priv fn demo_endpoint(mut child: std.sys.IoChild) -> str needs { std.r#test.Asserts }
+    fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 160 {
+        if child.read_stdout_within(mut bytes, 5_000_000_000)? == 0 { break }
+        if bytes.view_of()[bytes.len() - 1] == 10 { break }
+    }
+    let line = bytes.to_str() ?? ""
+    let fields = line.trim().split(" ")
+    assert fields.len() == 4 && fields[0] == "READY" && fields[3] == "${child.pid()}"
+    let number = fields[1].strip_prefix("127.0.0.1:") ?? ""
+    let port = std.num.parse_u16(number) ?? 0
+    assert port > 0 && "$port" == number
+    "hc://127.0.0.1:$port"
+}
+
+priv fn demo_pair_journey(name: str)
+    needs { std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock, http.Client, std.r#test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.json.Bad, http.ClientError, vamp_browser.BrowserError } {
+    let root = std.sys.Env.var("VAMP_LIVE_ROOT") ?? ""
+    if root.is_empty() { std.r#test.skip("set VAMP_LIVE_ROOT to the parent of the three built demos") }
+    assert root.starts_with("/")
+    let scratch = std.r#test.TempDir.new_in("/tmp", "vamp-demo")?
+    defer scratch.close_quiet()
+    try {
+        demo_app(root, name, scratch.join("embedded.hcx")?, false)?
+        let cmd = demo_command("$root/$name", "demo_db", [scratch.join("remote.hcx")?, "0"])
+        let db = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        defer db.abort()
+        let endpoint = demo_endpoint(mut db)?
+        demo_app(root, name, endpoint, true)?
+        stop(mut db)?
+    } catch {
+        vamp_browser.BrowserError.Unexpected(reason) => std.r#test.fail_msg(reason),
+        vamp_browser.BrowserError.Request(_) => std.r#test.fail_msg("WebDriver command failed"),
+        _ => ?,
+    }
+}
+
+@timeout(ms: 300_000)
+test "Coven refreshes a friends-only post and stops on removal in both Hemocortex modes" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        demo_pair_journey("coven")?
+    }
+}
+
+@timeout(ms: 300_000)
+test "Nightwire isolates private votes and replays missed changes once in both Hemocortex modes" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        demo_pair_journey("nightwire")?
+    }
+}
+
+@timeout(ms: 300_000)
+test "Fangmates refreshes mutual matches and notes until a block in both Hemocortex modes" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        demo_pair_journey("fangmates")?
+    }
+}

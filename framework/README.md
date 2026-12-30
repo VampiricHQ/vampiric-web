@@ -14,6 +14,7 @@ Use `vamp docs toolkit` for the development loop and
 
 - `web/` provides the framework library `vamp_web`.
 - `server/` provides the server runtime. [Night Journal](journal/) uses both packages.
+- [`live/`](live/README.md) provides authorized, read-only live pages for ordinary browsers.
 - `test/` provides `vamp_test`, an independent harness with fictional Night Journal fixtures. It never imports the application.
 
 Run `blood check`, `blood lint`, `blood test --list` and `blood test`. Use `blood test --engine native` for native coverage.

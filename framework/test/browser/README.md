@@ -1,5 +1,7 @@
 # Night Journal browser tests
 
+For Nightwire, Coven and Fangmates see the separate [two-reader live demo tests](../../live/README.md#run-the-two-reader-tests).
+
 Run this opt-in test from `framework/` with matching `chromium` and `chromedriver` executables on `PATH`.
 
 ```sh

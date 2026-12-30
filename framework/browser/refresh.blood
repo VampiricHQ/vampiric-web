@@ -1,0 +1,42 @@
+namespace vamp_browser
+
+/// Use a mobile viewport, touch input and browser-managed mobile layout.
+/// This exercises Chromium emulation. It cannot attest to a device OS.
+pub fn mobile_touch(session: str) needs { http.Client } fails { http.ClientError, BrowserError } {
+    let metrics = r#"{"cmd":"Emulation.setDeviceMetricsOverride","params":{"width":390,"height":844,"deviceScaleFactor":2,"mobile":true}}"#
+    let touch = r#"{"cmd":"Emulation.setTouchEmulationEnabled","params":{"enabled":true,"maxTouchPoints":1}}"#
+    let _ = webdriver("POST", "$session/goog/cdp/execute", metrics)?
+    let _ = webdriver("POST", "$session/goog/cdp/execute", touch)?
+}
+
+// Redirect responses appear on the *next* request in Chromium's trace.
+// Only counts leave this helper. Never persist logs, headers or reader URLs.
+priv fn count_notices(events: std.json.Value, page: str) -> Option<u64> {
+    if !events.is_array() || events.len() > 2048 { return .None }
+    let count = 0u64
+    for index in 0..events.len() {
+        let entry = events.at(index) ?? return .None
+        let encoded = entry.get("message") ?? return .None
+        let envelope = std.json.Value.parse(encoded.as_str() ?? "") ?? return .None
+        let message = envelope.get("message") ?? return .None
+        let method = message.get("method") ?? continue
+        if method != .Str("Network.requestWillBeSent") { continue }
+        let params = message.get("params") ?? continue
+        let category = params.get("type") ?? continue
+        if category != .Str("Document") { continue }
+        let response = params.get("redirectResponse") ?? continue
+        let status = response.get("status") ?? continue
+        let url = response.get("url") ?? continue
+        if status.as_u64() != .Some(303) || !(url.as_str() ?? "").starts_with("$page?watch=") { continue }
+        let headers = response.get("headers") ?? return .None
+        let marker = headers.get("X-Vamp-Event") ?? headers.get("x-vamp-event") ?? continue
+        if marker == .Str("refresh") { count += 1 }
+    }
+    .Some(count)
+}
+
+/// Drain a Measure session's performance log. Pass the page URL without a query.
+pub fn refresh_notices(session: str, page: str) -> u64 needs { http.Client } fails { http.ClientError, BrowserError } {
+    let events = webdriver("POST", "$session/se/log", r#"{"type":"performance"}"#)?
+    count_notices(events, page) ?? fail BrowserError.Unexpected("incomplete performance log")
+}
