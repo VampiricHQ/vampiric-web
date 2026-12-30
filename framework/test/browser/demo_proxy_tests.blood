@@ -1,0 +1,155 @@
+namespace vamp_test
+
+test "the local demo proxy only translates a validated HTTPS form origin" {
+    let config = demo_proxy_config(4143, 4126)
+    assert config.contains("bind 127.0.0.1:4143 ssl") && config.contains("server app 127.0.0.1:4126")
+    let before = config.split_once("http-request set-header Origin http://127.0.0.1:4126")?
+    assert before.before.contains("req.hdr(Origin) -m str https://127.0.0.1:4143")
+    assert before.before.contains("req.hdr_cnt(Origin) eq 1") && before.before.contains("req.hdr_cnt(Host) eq 1")
+    assert config.contains("Secure") && config.contains("/moderator")
+}
+
+// Only the local test daemon can see the short-lived certificate directory.
+// Refuse a foreign Host or form Origin *before* setting the loopback values
+// the application expects. There is no public listener or operator route.
+priv fn demo_proxy_config(front: u16, back: u16) -> str {
+    """
+    global
+        maxconn 64
+        nbthread 1
+    defaults
+        mode http
+        timeout connect 2s
+        timeout client 15s
+        timeout server 15s
+    listen demo
+        bind 127.0.0.1:$front ssl crt /fixture/site.pem
+        http-request deny unless { req.hdr_cnt(Host) eq 1 } { req.hdr(Host) -m str 127.0.0.1:$front }
+        http-request deny unless { method GET HEAD POST }
+        http-request deny if { path_beg /moderator /editor }
+        http-request deny if { method POST } !{ req.hdr_cnt(Origin) eq 1 }
+        http-request deny if { method POST } !{ req.hdr(Origin) -m str https://127.0.0.1:$front }
+        http-request set-header Host 127.0.0.1:$back
+        http-request set-header Origin http://127.0.0.1:$back if { method POST }
+        http-response replace-header Set-Cookie (.*) \\1;\\ Secure
+        server app 127.0.0.1:$back
+    """
+}
+
+priv fn fixture_run(binary: str, move args: Vec<str>) -> str
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(binary)
+    cmd.args = move args
+    cmd.timeout_ns = 20_000_000_000
+    let result = std.sys.Process.run_status(cmd)?
+    if result.status != .Code(0) { fail std.sys.io(.Invalid, "$binary fixture command failed") }
+    result.stdout.trim().clone()
+}
+
+priv fn loopback_proxy_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let ip = std.sys.Ipv4Addr.parse("127.0.0.1") ?? fail std.sys.io(.Invalid, "loopback")
+    let fd = std.sys.Net.listen(.V4 { ip, port: 0 }, .{}) ?? fail std.sys.io(.Invalid, "proxy bind")
+    defer { let _ = try std.sys.Net.close(move fd) }
+    std.sys.Net.local_port(fd) ?? fail std.sys.io(.Invalid, "proxy port")
+}
+
+priv fn test_identity(dir: str, desktop: str, mobile: str)
+    needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let _ = fixture_run("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+        "-keyout", "$dir/ca.key", "-out", "$dir/ca.crt", "-subj", "/CN=Vamp Demo Test Root",
+        "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign"])?
+    let _ = fixture_run("openssl", ["req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=127.0.0.1",
+        "-keyout", "$dir/site.key", "-out", "$dir/request"])?
+    std.sys.write_text("$dir/ext", "subjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n")?
+    let _ = fixture_run("openssl", ["x509", "-req", "-days", "1", "-in", "$dir/request", "-extfile", "$dir/ext",
+        "-CA", "$dir/ca.crt", "-CAkey", "$dir/ca.key", "-CAcreateserial", "-out", "$dir/site.crt"])?
+    let cert = std.sys.Fs.read_text("$dir/site.crt") ?? fail std.sys.io(.Invalid, "test certificate")
+    let key = std.sys.Fs.read_text("$dir/site.key") ?? fail std.sys.io(.Invalid, "test key")
+    std.sys.Fs.create_dir("$dir/proxy")?
+    std.sys.write_text("$dir/proxy/site.pem", "$cert\n$key\n")?
+    // Neither the workstation trust store nor the user's profile is touched.
+    for home in [desktop.clone(), mobile.clone()] {
+        let nss = "$home/.pki/nssdb"
+        let _ = fixture_run("mkdir", ["-p", nss.clone()])?
+        let _ = fixture_run("certutil", ["-N", "--empty-password", "-d", "sql:$nss"])?
+        let _ = fixture_run("certutil", ["-A", "-d", "sql:$nss", "-n", "vamp-demo", "-t", "C,,", "-i", "$dir/ca.crt"])?
+    }
+}
+
+priv fn stop_proxy(id: str) needs { std.sys.Process } {
+    if id.len() != 64 || !std.enc.is_lower_hex(id) { return }
+    let _ = try fixture_run("docker", ["--host", "unix:///var/run/docker.sock", "rm", "-f", id.clone()])
+}
+
+priv fn launch_proxy(dir: str, front: u16, back: u16) -> str
+    needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("$dir/proxy/demo.cfg", "${demo_proxy_config(front, back)}\n")?
+    let uid = fixture_run("id", ["-u"])?
+    let gid = fixture_run("id", ["-g"])?
+    let image = "haproxy@sha256:eafff59d618230cbbfac285637a1d4e8320b44f36d5fafde41926e86b2bb126e"
+    let id = fixture_run("docker", ["--host", "unix:///var/run/docker.sock", "run", "--pull=never", "--rm", "-d",
+        "--network", "host", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        "--user", "$uid:$gid", "-v", "$dir/proxy:/fixture:ro", image, "haproxy", "-db", "-f", "/fixture/demo.cfg"])?
+    if id.len() != 64 || !std.enc.is_lower_hex(id) { fail std.sys.io(.Invalid, "local proxy ID") }
+    id
+}
+
+priv fn demo_tls_ready(dir: str, site: str)
+    needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let start = std.sys.Clock.now()
+    for route in ["/up", "/ready", "/moderator", "/editor"] {
+        loop {
+            let status: Option<str> = try fixture_run("curl", ["-q", "--max-time", "2", "--noproxy", "*",
+                "--silent", "--cacert", "$dir/ca.crt", "-o", "/dev/null", "-w", "%{http_code}", "$site$route"])
+            if status is .Some(code) {
+                let expected = if route == "/up" || route == "/ready" { "200" } else { "403" }
+                if code != expected { fail std.sys.io(.Invalid, "HTTPS response for $route") }
+                break
+            }
+            if std.sys.Clock.now() - start > 5_000_000_000 { fail std.sys.io(.TimedOut, "loopback HTTPS readiness") }
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+    }
+}
+
+// Observe cookie attributes only. Never print or persist the cookie value.
+priv fn proxy_session_check(session: str)
+    needs { http.Client } fails { vamp_browser.BrowserError } {
+    let rows = vamp_browser.webdriver("GET", "$session/cookie") ?? fail vamp_browser.BrowserError.Startup
+    if !rows.is_array() || rows.len() != 1 { fail vamp_browser.BrowserError.Unexpected("expected one session cookie") }
+    let cookie = rows.at(0) ?? fail vamp_browser.BrowserError.Startup
+    let secure = cookie.get("secure") ?? fail vamp_browser.BrowserError.Startup
+    let hidden = cookie.get("httpOnly") ?? fail vamp_browser.BrowserError.Startup
+    if secure.as_bool() != .Some(true) || hidden.as_bool() != .Some(true) {
+        fail vamp_browser.BrowserError.Unexpected("expected HttpOnly and Secure session")
+    }
+}
+
+priv fn demo_return_and_reset(pair: DemoPair, name: str)
+    needs { http.Client, std.sys.Clock } fails { vamp_browser.BrowserError } {
+    let a = pair.first
+    demo_visit(a, "${pair.site}/")?
+    proxy_session_check(a)?
+    if name == "nightwire" {
+        demo_click(a, "form[action='/playground'] button[value=leave]")?
+        demo_expect(a, "body", "Upvoted · 1")?
+    } else if name == "coven" {
+        demo_click(a, "form[action='/session'] button[value=leave]")?
+        demo_click(a, "button[name=who][value='22']")?
+        demo_expect(a, ".character.active", "Sol")?
+        demo_click(a, "button[value=reset]")?
+        demo_expect(a, ".character.active", "Mira")?
+        return
+    } else {
+        demo_click(a, "form[action='/leave'] button")?
+        demo_click(a, ".choices button[value=pass]")?
+        demo_expect(a, ".about", "Sol")?
+    }
+    demo_click(a, "details:has(form[action='/reset']) summary", true)?
+    demo_click(a, "form[action='/reset'] button")?
+    if name == "nightwire" {
+        demo_expect(a, "form[action='/stories/7/vote'] button", "Upvote · 0")?
+    } else {
+        demo_expect(a, ".about", "Ren")?
+    }
+}

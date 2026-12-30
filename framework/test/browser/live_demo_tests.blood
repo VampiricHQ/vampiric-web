@@ -229,7 +229,7 @@ priv fn demo_command(root: str, binary: str, move args: Vec<str>) -> std.sys.Com
 }
 
 priv fn demo_app(dir: str, name: str, target: str, server: bool)
-    needs { std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock, http.Client, std.r#test.Asserts }
+    needs { std.sys.Net, std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock, http.Client, std.r#test.Asserts }
     fails { std.sys.IoError, std.os.Errno, std.json.Bad, http.ClientError, vamp_browser.BrowserError } {
     let root = "$dir/$name"
     let prepare = demo_command(root, "live_app", ["db", "prepare", "--database", target.clone()])
@@ -248,6 +248,17 @@ priv fn demo_app(dir: str, name: str, target: str, server: bool)
     defer desktop.close_quiet()
     let mobile = std.r#test.TempDir.new_in("/tmp", "vamp-touch")?
     defer mobile.close_quiet()
+    let proxy = std.r#test.TempDir.new_in("/tmp", "vamp-tls")?
+    defer proxy.close_quiet()
+    let encrypted = std.sys.Env.var("VAMP_LIVE_HTTPS") == .Some("1")
+    let front = if encrypted { loopback_proxy_port()? } else { 0u16 }
+    let container = if encrypted {
+        test_identity(proxy.path(), desktop.path(), mobile.path())?
+        launch_proxy(proxy.path(), front, port)?
+    } else { "" }
+    defer stop_proxy(container)
+    let site = if encrypted { "https://127.0.0.1:$front" } else { "http://127.0.0.1:$port" }
+    if encrypted { demo_tls_ready(proxy.path(), site)? }
     let (left, first) = vamp_browser.start_driver(driver, desktop.path())?
     defer left.abort()
     let (right, second) = vamp_browser.start_driver(driver, mobile.path())?
@@ -257,7 +268,7 @@ priv fn demo_app(dir: str, name: str, target: str, server: bool)
     let b = vamp_browser.open_session(second, browser, mobile.join("profile")?, .Measure)?
     defer { let _ = vamp_browser.webdriver("DELETE", b) ?? .Str("") }
     vamp_browser.mobile_touch(b)?
-    let pair = DemoPair { site: "http://127.0.0.1:$port", first: if server { b.clone() } else { a.clone() },
+    let pair = DemoPair { site, first: if server { b.clone() } else { a.clone() },
         second: if server { a.clone() } else { b.clone() } }
     match name {
         "coven" => demo_coven(pair)?,
@@ -265,6 +276,7 @@ priv fn demo_app(dir: str, name: str, target: str, server: bool)
         "fangmates" => demo_fangmates(pair)?,
         _ => fail vamp_browser.BrowserError.Unexpected("unknown demo"),
     }
+    if encrypted { demo_return_and_reset(pair, name)? }
     stop(mut app)?
 }
 
@@ -285,7 +297,7 @@ priv fn demo_endpoint(mut child: std.sys.IoChild) -> str needs { std.r#test.Asse
 }
 
 priv fn demo_pair_journey(name: str)
-    needs { std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock, http.Client, std.r#test.Asserts }
+    needs { std.sys.Net, std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock, http.Client, std.r#test.Asserts }
     fails { std.sys.IoError, std.os.Errno, std.json.Bad, http.ClientError, vamp_browser.BrowserError } {
     let root = std.sys.Env.var("VAMP_LIVE_ROOT") ?? ""
     if root.is_empty() { std.r#test.skip("set VAMP_LIVE_ROOT to the parent of the three built demos") }

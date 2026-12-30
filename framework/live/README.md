@@ -40,3 +40,34 @@ The [journeys](../test/browser/live_demo_tests.blood) use fresh loopback listene
 | Fangmates | The reciprocal like reveals a match. A greeting reaches the other reader. Blocking closes the conversation. |
 
 These checks cover desktop Chromium and its mobile emulation. A physical handset and Safari remain separate checks.
+
+## Replay packaged releases behind local HTTPS
+
+Use separate, disposable copies of the three Linux x64 release bundles. Run
+`vamp build --release --json` in the matching source checkout. Copy each
+unpacked bundle into a directory named after the app under a temporary parent.
+Keep its `bin/`, `public/` and `release.json`. Inside that copy, make `tmp/`,
+link `tmp/live_app` to `../bin/APP` (substitute the lowercase app name), and
+copy in the matching `tmp/demo_db` built above. Do not put a database or any
+secrets in the bundle.
+
+The extra check uses OpenSSL, curl, NSS certutil, a local Docker daemon and
+the HAProxy 3.2 Alpine image pinned below. Run on Linux with port access to
+loopback. From `framework/` run
+
+```sh
+docker pull haproxy@sha256:eafff59d618230cbbfac285637a1d4e8320b44f36d5fafde41926e86b2bb126e
+VAMP_LIVE_ROOT=/absolute/parent/of/bundles VAMP_LIVE_HTTPS=1 BLOOD_NO_VERDICT_CACHE=1 blood test --frozen --engine native test/browser/live_demo_tests.blood
+```
+
+The [fixture](../test/browser/demo_proxy_tests.blood) creates a one-day test
+CA, trusts it only in two temporary Chromium homes and mounts only the proxy
+configuration and server certificate with its key into the container. A local
+HAProxy listener on an ephemeral loopback port checks the incoming host
+and the exact browser form origin before translating them to the app's HTTP
+loopback address. The operator and editor paths are closed. Both health
+probes must succeed. The first profile also verifies Secure and HttpOnly on
+the session cookie, returns to its private view and checks the reset result.
+
+This exercises a local TLS boundary. Public hosting, domain certificates,
+off-machine recovery and ongoing moderation require separate verification.
