@@ -2,7 +2,7 @@
 
 This N04 tool packages an existing Blood UI NativeActivity library for local
 inspection. It cannot compile the generated views into a complete activity.
-The [mobile reader](../../framework/vamp/MOBILE.md) still needs an Android
+The [mobile reader](https://github.com/VampiricHQ/cli/blob/main/MOBILE.md) still needs an Android
 host, lifecycle callbacks, renderer and device checks. Keep using the browser
 while the mobile adapter is experimental.
 

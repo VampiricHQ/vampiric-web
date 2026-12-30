@@ -2,7 +2,7 @@
 
 Configure an optional local stdio client with the absolute path to your compiled
 `vamp` and the two arguments `docs`, `serve`. No project directory, authentication,
-network connection, skill installation or model is needed. The [server](../../framework/vamp/docs/mcp.blood)
+network connection, skill installation or model is needed. The [server](https://github.com/VampiricHQ/cli/blob/main/docs/mcp.blood)
 lives in the CLI so its generator list, version and recipes cannot drift from
 `vamp docs`. This separate package is a Blood protocol client for verification.
 
@@ -20,16 +20,14 @@ service the server loop needs. Each request has an 8 KiB frame limit, a
 of JSON before transport framing. Unknown topics, unknown fields, incompatible
 versions and partial matches on exact lookups fail.
 
-From the checkout root build the CLI. Run the probe from this directory.
+Put [Vamp CLI](https://github.com/VampiricHQ/cli/releases/latest) on your `PATH`. Run the probe from this directory.
 
 ```sh
-cd framework
-blood build vamp.main -o tmp/bin/vamp
-cd ../integrations/docs-mcp
+vamp version
 blood check
 blood lint
 blood test
-blood run -- ../../framework/tmp/bin/vamp
+blood run -- "$(command -v vamp)"
 ```
 
 The probe opens a local child process, sends a real initialization and tool

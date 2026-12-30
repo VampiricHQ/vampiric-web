@@ -373,7 +373,7 @@ The stack through PR 196 includes fixes for generator ownership, schema readines
 
 ## December 26, 2026 · distribution and local checks
 
-- **P04 verified.** The [archive walkthrough](../tools/package_cli/README.md) exercises a moved installation, an app release, damaged bytes and a mismatched library. The original cold test timed out. [PR 204](https://github.com/VampiricHQ/web/pull/204) increased the bounded native compilation allowance. The full installation test then passed.
+- **P04 verified.** The [archive walkthrough](https://github.com/VampiricHQ/cli/blob/main/dev/tools/package_cli/README.md) exercises a moved installation, an app release, damaged bytes and a mismatched library. The original cold test timed out. [PR 204](https://github.com/VampiricHQ/web/pull/204) increased the bounded native compilation allowance. The full installation test then passed.
 - Both [example packages](../examples) ran locally and passed all four tests. The visibility example returned 404, 200 and 404 as the same post changed state. Roadmap, template packing, scoring, report and documentation protocol packages passed 25 more native checks in a clean snapshot. The protocol probe matched the installed documentation, refused execution and handled disconnects.
 - [PR 200](https://github.com/VampiricHQ/web/pull/200) closed a gap between preview and apply. A late file creation survives publication, and a registration larger than the snapshot limit is rejected before writing.
 

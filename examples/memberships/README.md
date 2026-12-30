@@ -6,13 +6,14 @@ This is a sandbox exercise. All fixtures are fictional and the tests use in-memo
 
 ## Build the exercise
 
+Install [Vamp CLI](https://github.com/VampiricHQ/cli/releases/latest) separately and put its `bin/` directory on your `PATH`.
+
 Run from the Vampiric Web checkout root on Linux with Blood 0.0.24, Clang, Git and `patch`. This creates a new application under a fresh temporary directory. The first package fetch needs GitHub access. The exercise uses the exact app name `memberships` and starts with the queue as migration 001.
 
 ```sh
 repo="$PWD"
 sample="$repo/examples/memberships"
-(cd framework && mkdir -p tmp/bin && blood build vamp.main -o tmp/bin/vamp)
-export PATH="$repo/framework/tmp/bin:$PATH"
+vamp version
 trial=$(mktemp -d)
 cd "$trial"
 vamp new memberships --local "$repo/framework/web"

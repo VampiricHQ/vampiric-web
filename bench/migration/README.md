@@ -78,6 +78,8 @@ deployment's chosen limit and overload behavior before sizing a server.
 
 ## Reproduce
 
+Use [Vamp CLI](https://github.com/VampiricHQ/cli/releases/latest) on `PATH`. Record the CLI version alongside the framework revision, since each CLI release carries its own generator templates.
+
 Use a disposable Linux directory. The commands assume the checkout root
 as the starting directory, `blood`, `rails`, Bundler 4.0.20, local gems,
 `patch`, the SQLite CLI, `curl`, `taskset`, `oha` 1.17.0 and available loopback
@@ -89,8 +91,7 @@ set -e
 repo=$PWD
 bench="$repo/bench/migration"
 trial=$(mktemp -d /tmp/vamp-migration-XXXXXXXX)
-cd "$repo/framework"
-blood build --release vamp.main -o "$trial/vamp"
+vamp version
 cd "$bench"
 blood check
 blood lint
@@ -108,11 +109,11 @@ RAILS_ENV=production RAILS_LOG_LEVEL=fatal DATABASE_URL=sqlite3:storage/bench.sq
 ../compare --fixture | sqlite3 storage/bench.sqlite3
 
 cd "$trial"
-./vamp new vamp_api --api --local "$repo/framework/web"
+vamp new vamp_api --api --local "$repo/framework/web"
 cd vamp_api
-../vamp generate migration CreatePosts title:str body:str
-../vamp generate model Post
-../vamp generate api Post
+vamp generate migration CreatePosts title:str body:str
+vamp generate model Post
+vamp generate api Post
 patch -p1 < "$bench/public_posts.patch"
 blood check
 blood lint

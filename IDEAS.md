@@ -42,7 +42,7 @@ even though native client delivery is no longer a roadmap commitment:
   and Vulkan followed publication and withdrawal.
 - **Experimental mobile surfaces** — `vamp generate mobile MODEL` generates
   headless-testable iOS and Android Blood views, cancellable loopback HTTP
-  reads and shared display validation (`framework/vamp/MOBILE.md`), plus an
+  reads and shared display validation ([CLI mobile guide](https://github.com/VampiricHQ/cli/blob/main/MOBILE.md)), plus an
   unsigned NativeActivity APK packager for ELF inspection
   (`tools/android_package/`). Its Linux runs used simulated input and loopback
   transport, not installed mobile apps.

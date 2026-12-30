@@ -1,14 +1,15 @@
 # One development workflow
 
-Keep `vamp` as the project's entry point. [Vite+](https://viteplus.dev/guide/)
-groups development, checks, tests and builds under one command family.
-Its [test command](https://viteplus.dev/guide/test) uses Vitest. Apply that
-division here by letting Blood own execution, assertions, providers and
-compiler caching. Vampiric owns app discovery, route selection, request
-diagnostics and environment isolation. An extension can supply fixtures or
-adapters without registering another runner.
+[Vamp CLI](https://github.com/VampiricHQ/cli) aims to be the [Vite+](https://viteplus.dev/guide/)
+of the Blood ecosystem. Its [roadmap](https://github.com/VampiricHQ/cli/blob/main/ROADMAP.md)
+includes managing Blood versions and deploying to Vampiric Cloud. This guide
+covers the Web workflows available in the separate CLI today.
 
-## What works in this checkout
+Blood handles execution, assertions, providers and compiler caching. Vamp CLI
+discovers Web apps, selects routes and tests, and helps isolate test environments.
+An extension can supply fixtures or adapters without registering another runner.
+
+## What works in a Web app
 
 | Task | Vampiric command | Behavior |
 | --- | --- | --- |

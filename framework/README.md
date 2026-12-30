@@ -1,6 +1,8 @@
 # Vampiric Web for Blood
 
-Use Blood 0.0.24 and Clang 16 or later. Work from this directory. The workspace pin and package lock travel with the checkout.
+Use Blood 0.0.24 and Clang 16 or later. Work from this directory. You can [build Night Journal](#build-night-journal) directly with Blood. The workspace pin and package lock travel with the checkout.
+
+[Vamp CLI](https://github.com/VampiricHQ/cli) is a separate toolkit for the Blood and Vampiric ecosystems. To work with generated apps, [install the release](https://github.com/VampiricHQ/cli/releases/latest) or [build it from source](https://github.com/VampiricHQ/cli#build-from-source) and put `vamp` on your `PATH`.
 
 Coming from Rails? Start with `vamp docs rails` and the generated app's README.
 Use `vamp add permissions --dry-run` to preview an extension. See the
@@ -10,7 +12,8 @@ and [SQLite contention benchmark](../bench/sqlite/README.md).
 Use `vamp docs toolkit` for the development loop and
 [popular Rails gems](../extensions/ECOSYSTEM.md) to find existing equivalents.
 
-- `web/` provides the framework library `vamp_web`. Its version is shared by the executables.
+- `web/` provides the framework library `vamp_web`.
+- `server/` provides the server runtime. [Night Journal](journal/) uses both packages.
 - `test/` provides `vamp_test`, an independent harness with fictional Night Journal fixtures. It never imports the application.
 
 Run `blood check`, `blood lint`, `blood test --list` and `blood test`. Use `blood test --engine native` for native coverage.
@@ -24,8 +27,9 @@ The browser, Wasm and PostgreSQL checks need extra tools. The [keyboard test](te
 
 ## Check generated applications
 
-Run these native suites from the framework root. Each compiles its own CLI
-and removes the app it creates.
+Run these native suites from the framework root. They use the installed
+`vamp` on `PATH`. To test a particular build, set
+`VAMP_CLI=/absolute/path/to/vamp`. Each suite removes the app it creates.
 
 ```sh
 blood test --engine native test/acceptance_tests.blood
@@ -45,21 +49,14 @@ and two test workers report the same injected failure. The [Git fixture](test/im
 checks that the focused and full test runs both detect a broken detail lookup.
 See [the CLI guide](https://github.com/VampiricHQ/cli/blob/main/README.md) for focused test selection and CI output.
 
-## Package the CLI
-
-[Build and verify a Linux x64 archive](../tools/package_cli/README.md). Run `blood test --engine native test/distribution_smoke_tests.blood` here to exercise the moved installation. The archive bundles the web and server packages. Keep Blood 0.0.24 available for app creation. See [automatic upgrades](https://github.com/VampiricHQ/cli/blob/main/README.md#upgrade-a-generated-application) for `vamp update`.
-
-## Run the executables
+## Build Night Journal
 
 ```sh
-mkdir -p tmp/bin
-blood build vamp.main -o tmp/bin/vamp
 blood build journal.main -o ./journal-app
-./tmp/bin/vamp
 ./journal-app
 ```
 
-The [CLI](https://github.com/VampiricHQ/cli/blob/main/README.md) shows help. With no arguments the journal prints its name and framework version. Both binary paths are ignored.
+With no arguments the journal prints its name and framework version. Git ignores the local binary.
 
 ## Run Night Journal on loopback
 

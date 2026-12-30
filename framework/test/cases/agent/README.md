@@ -39,7 +39,7 @@ The trial exposed two gaps.
   plus the next command.
 - The original context pointed to the route registry. The CLI now checks
   the declarations in `config/routes/posts.blood` and reports that file.
-  [Context tests](../../../vamp/context_tests.blood) cover a renamed
+  [Context tests](https://github.com/VampiricHQ/cli/blob/main/context_tests.blood) cover a renamed
   handler and a deleted view. The trial predates that change.
 
 Do not extend these observations to a smaller model, a different task or a

@@ -4,13 +4,14 @@ A fictional events team can see its own organization. Editors can rename only th
 
 ## Build the exercise
 
+Install [Vamp CLI](https://github.com/VampiricHQ/cli/releases/latest) separately and put its `bin/` directory on your `PATH`.
+
 Start at the Vampiric Web checkout root with Blood 0.0.24, Clang, Botan 3 with its development files, Git and `patch`. The package installs require GitHub access. Use the exact app name `staff` and generate authentication first so identities are migration 001.
 
 ```sh
 repo="$PWD"
 sample="$repo/examples/staff"
-(cd framework && mkdir -p tmp/bin && blood build vamp.main -o tmp/bin/vamp)
-export PATH="$repo/framework/tmp/bin:$PATH"
+vamp version
 trial=$(mktemp -d)
 cd "$trial"
 vamp new staff --local "$repo/framework/web"

@@ -4,33 +4,37 @@
 
 **The agentic-first web framework.**
 
-We’re building Vampiric in [Blood](https://blood-lang.org/) to be great for coding agents, fast for clients and easy for builders to maintain.
+Vampiric Web is an open-source web framework written in [Blood](https://blood-lang.org/). It gives developers and coding agents a shared layout for routes, models, views and tests. Start with [Night Journal](framework/journal/) to see how a single publishing rule can protect both a post list and a detail page.
 
 [Website](https://vampiric-web.voxel-north-technologies-inc.workers.dev/) · [Documentation](https://vampiric-web.voxel-north-technologies-inc.workers.dev/docs/) · [Try Night Journal](https://vampiric-web.voxel-north-technologies-inc.workers.dev/demo/) · [Website source](https://github.com/VampiricHQ/vampiric.dev/tree/main/site)
 
-**Status · Open-source design experiment.** The [Blood example](examples/visibility/), [interactive mockup](https://github.com/VampiricHQ/vampiric.dev/tree/main/demo), native **`vamp`** CLI and Night Journal server (with its local editor, migrations, streams and generators) run in the [development workspace](framework/). The first 94 [roadmap](ROADMAP.md) tasks are verified on Linux x86-64 with Blood 0.0.24. [Subscriptions, SQLite sync and mobile delivery](roadmap/12-connected-apps.md) remain experimental. Blood itself is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.24). Use fictional data locally and keep the [recorded support boundaries](roadmap/PROGRESS.md) in mind.
+**Status · Experimental.** The first 94 [roadmap](ROADMAP.md) tasks are verified on Linux x86-64 with Blood 0.0.24. [Subscriptions, SQLite sync and mobile delivery](roadmap/12-connected-apps.md) remain experimental. Blood itself is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.24). Use fictional data locally and keep the [recorded support boundaries](roadmap/PROGRESS.md) in mind.
 
-## Build the framework
+## Create a Web app
 
-<img src="https://raw.githubusercontent.com/VampiricHQ/cli/main/vampiric-cli.svg" width="64" alt="">
+[Vamp CLI](https://github.com/VampiricHQ/cli) is a separate toolkit for Blood and Vampiric projects. Its goal is to be the [Vite+](https://viteplus.dev/guide/) of the Blood ecosystem. Today it can create, test and build Web apps. Managing Blood versions and deploying to Vampiric Cloud are [on the CLI roadmap](https://github.com/VampiricHQ/cli/blob/main/ROADMAP.md).
 
-[Vamp CLI](https://github.com/VampiricHQ/cli) is the toolkit for the Vampiric ecosystem. [Download the Linux x64 distribution](https://github.com/VampiricHQ/cli/releases/latest) or initialize the pinned CLI submodule before building from source.
+Install [Vamp CLI for Linux x64](https://github.com/VampiricHQ/cli/releases/latest) and [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) separately. With both on your `PATH`, run these commands in a directory where you want to create an app.
 
 ```sh
-git submodule update --init --recursive
+vamp new garden --full-stack --no-wasm
+cd garden
+vamp test
 ```
 
-The [implementation roadmap](ROADMAP.md) maps Rails workflows to Blood. Its [verified checklist](ROADMAP.md#verified-work) contains the first 94 tasks across foundation, CLI, generation, server, data, web, interactivity, services, delivery, agents and proof. The CLI is **`vamp`**. Explore the [app conventions](roadmap/CONVENTIONS.md), [command catalog](roadmap/CLI.md) and [CLI guide](https://github.com/VampiricHQ/cli/blob/main/README.md).
+The CLI release includes the Web runtime. To try local framework changes, pass the absolute path to this checkout’s `framework/web` directory with [`vamp new --local`](https://github.com/VampiricHQ/cli/blob/main/README.md#create-an-independent-app).
 
-The framework, CLI, generated apps and development tools are written in Blood. Check roadmap status or verify the workspace with Blood 0.0.24 from the checkout root.
+## Work on the framework
+
+This repository contains the [framework library](framework/web/), server, browser code, example apps and tests. Use Blood 0.0.24 and Clang 16 or later. From the checkout root, check the [implementation roadmap](ROADMAP.md) or build the [Night Journal server](framework/README.md#run-night-journal-on-loopback) directly.
 
 ```sh
 blood run tools/roadmap/main.blood -- --next
 blood run tools/roadmap/main.blood -- --check
-(cd framework && blood check && blood lint && blood test)
+(cd framework && blood check && blood lint && blood build journal.main -o ./journal-app)
 ```
 
-To create an independent app before a published library release exists, build `vamp.main` from `framework/` and pass `--local` with the absolute path to `framework/web` (see [creating an independent app](https://github.com/VampiricHQ/cli/blob/main/README.md#create-an-independent-app)).
+See the [workspace guide](framework/README.md) for tests and [app conventions](roadmap/CONVENTIONS.md) for the project layout. Command implementations, generators and releases live in [VampiricHQ/cli](https://github.com/VampiricHQ/cli).
 
 ## What does agentic-first mean?
 

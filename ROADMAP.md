@@ -1,8 +1,10 @@
 # Vampiric Web roadmap
 
-**Goal** — Bring the everyday [Rails 8.1 workflows](https://guides.rubyonrails.org/) to Blood. A maintainer should be able to predict where a rule lives. A coding agent should be able to locate it, change it and prove the result without reading the entire app. The framework is Vampiric Web. Its one executable is **`vamp`**.
+**Goal** — Bring the everyday [Rails 8.1 workflows](https://guides.rubyonrails.org/) to Blood. A maintainer should be able to predict where a rule lives. A coding agent should be able to locate it, change it and prove the result without reading the entire app.
 
-**Today** — The pre-release [development workspace](framework/README.md) builds the native CLI and Night Journal. The [CLI guide](https://github.com/VampiricHQ/cli/blob/main/README.md) covers installed commands. The first 94 tasks are verified. Four [connected app experiments](roadmap/12-connected-apps.md) remain open.
+**Today** — The [development workspace](framework/README.md) builds Vampiric Web and Night Journal. [Vamp CLI](https://github.com/VampiricHQ/cli) is a separate toolkit for Blood and Vampiric projects with its own [roadmap](https://github.com/VampiricHQ/cli/blob/main/ROADMAP.md). The first 94 tasks are verified. Four [connected app experiments](roadmap/12-connected-apps.md) remain open.
+
+Completed briefs preserve the original build steps and file paths. For a path like `framework/vamp/commands.blood`, look for [`commands.blood`](https://github.com/VampiricHQ/cli/blob/main/commands.blood) at the CLI repository root. Follow the [current CLI build instructions](https://github.com/VampiricHQ/cli#build-from-source) to work on those commands.
 
 [App conventions and sample transcript](roadmap/CONVENTIONS.md) · [Command and generator catalog](roadmap/CLI.md) · [Agent showcase](roadmap/10-proof.md#t04-give-visitors-a-reproducible-agent-walkthrough) · [Ideas outside the roadmap](IDEAS.md)
 

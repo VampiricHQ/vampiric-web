@@ -8,7 +8,7 @@ Use the same test case for all three. Give a coding agent the draft bug. Inspect
 
 ## Proposed workflow
 
-The [planned CLI](roadmap/CLI.md) is `vamp`. This workflow is a design sketch. To run the current example, use the [Blood instructions](README.md#run-it-in-blood).
+This sketch uses [Vamp CLI](https://github.com/VampiricHQ/cli) to illustrate the [Web workflow](roadmap/CLI.md). To run the current example, use the [Blood instructions](README.md#run-it-in-blood).
 
 ```text
 vamp new journal

@@ -48,5 +48,5 @@ credential manager. Do not put them in the repository or on the command line.
 - For an existing Password Store installation, an operator may set `VAMP_CREDENTIALS_EDITOR=pass` outside the project and run `vamp credentials edit`. This invokes `pass edit vamp/APP_NAME` directly. The provider owns the editor, storage and recovery. The application still receives runtime values through the environment. The CLI never parses a password-store entry, exports values, or executes an editor command from a project file. Interactive editing is unavailable in JSON mode and with unsupported providers.
 
 The web package validates settings and declarations in [config tests](config_tests.blood).
-The [CLI tests](../vamp/credentials_tests.blood) exercise redaction, release staging
+The [CLI tests](https://github.com/VampiricHQ/cli/blob/main/credentials_tests.blood) exercise redaction, release staging
 and scoped runtime delivery with a sentinel value.

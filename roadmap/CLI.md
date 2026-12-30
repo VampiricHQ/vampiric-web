@@ -1,10 +1,10 @@
-# The vamp command line
+# Web workflows in Vamp CLI
 
-**Target interface.** See the [working commands](https://github.com/VampiricHQ/cli/blob/main/README.md). The command name is fixed. The catalog assigns every command and generator to a task. Only advertise a command once it works. The CLI, application templates, documentation and examples should agree on spelling and behavior.
+**Target interface.** This catalog maps Web commands and generators to framework roadmap tasks. The standalone [Vamp CLI](https://github.com/VampiricHQ/cli) project owns the executable, templates and [ecosystem roadmap](https://github.com/VampiricHQ/cli/blob/main/ROADMAP.md). See its [guide](https://github.com/VampiricHQ/cli/blob/main/README.md) for working commands.
 
 ## First ten minutes
 
-Once the CLI and a pinned library release exist, this is the target workflow. Before a release, G04 supplies a tested local dependency option. Run the server after the checks.
+Install [Vamp CLI](https://github.com/VampiricHQ/cli/releases/latest) and Blood separately. The CLI release bundles the Web runtime. To work on the framework locally, add `--local /absolute/path/to/web/framework/web` to the first command. Run the server after the checks.
 
 ```text
 vamp new journal

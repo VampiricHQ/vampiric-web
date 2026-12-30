@@ -1,6 +1,6 @@
 # One command line for builders and agents
 
-The executable is `vamp`. Start command parsing as soon as F01 passes. Add commands to help only when their implementation and failure tests exist. Keep app logic in the compiled app so a global tool never has to interpret a model.
+These completed tasks record how the Web commands began. [Vamp CLI](https://github.com/VampiricHQ/cli) now owns the executable and generators. The historical `framework/vamp/` paths below are relative to the CLI repository root. Keep app logic in the compiled app so a global tool never has to interpret a model.
 
 ## C01 Build the command registry and response contract
 

@@ -2,6 +2,8 @@
 
 Build the smallest useful framework around Night Journal. The independent examples and offline demo remain usable throughout. Each ID is one handoff.
 
+These completed briefs describe the initial workspace. For current builds, use the [framework guide](../framework/README.md) and the separate [Vamp CLI guide](https://github.com/VampiricHQ/cli#build-from-source).
+
 ## F01 Bootstrap a pinned Blood workspace
 
 - [x] Implemented and verified in Blood 0.0.24. Both entry points report the shared version. See [build instructions](../framework/README.md).

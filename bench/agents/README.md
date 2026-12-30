@@ -76,8 +76,9 @@ sample sizes. These synthetic totals do not measure agent productivity.
 
 ## How much context does a growing application return?
 
-The [native scale test](../../framework/test/generated_guide_tests.blood) builds a CLI,
-creates garden, boots it without the guide, skill or receipts, restores them,
+The [native scale test](../../framework/test/generated_guide_tests.blood) uses
+[Vamp CLI](https://github.com/VampiricHQ/cli/releases/latest) to create garden,
+boots it without the guide, skill or receipts, restores them,
 then scaffolds Post and 99 more resources. It also breaks an HTML registration,
 checks the two repair paths, restores it and confirms a maintainer's local guide
 addition survives the next generation.

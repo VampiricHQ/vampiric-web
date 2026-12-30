@@ -82,5 +82,5 @@ From `framework/` run `blood test web/variants_tests.blood` and
 Linux child too, place the built worker in
 `framework/tmp/variant-smoke/tmp/bin/vamp-variants` and create an empty private
 `framework/tmp/variant-smoke/storage/` before the server test. Remove this
-disposable tree afterwards. The generated application smoke test lives in
-`vamp/variants_smoke_tests.blood`.
+disposable tree afterwards. The [generated application smoke test](https://github.com/VampiricHQ/cli/blob/main/variants_smoke_tests.blood)
+lives in the Vamp CLI repository.

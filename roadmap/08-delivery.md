@@ -55,7 +55,7 @@ Use a disposable app built by the local `vamp`. Paths start at the repo root unl
 
 ## P04 Assemble a versioned vamp distribution
 
-- [x] [Local distribution](../tools/package_cli/README.md) verified on Linux x64. Two packer tests and the [relocated CLI test](../framework/test/distribution_smoke_tests.blood) passed. It checked the archive, rejected a corrupted copy, read offline help, created and tested Garden, built a release and diagnosed a mismatched library.
+- [x] [Local distribution](https://github.com/VampiricHQ/cli/blob/main/dev/tools/package_cli/README.md) verified on Linux x64. Two packer tests and the [relocated CLI test](https://github.com/VampiricHQ/cli/blob/main/dev/framework/test/distribution_smoke_tests.blood) passed. It checked the archive, rejected a corrupted copy, read offline help, created and tested Garden, built a release and diagnosed a mismatched library.
 
 **Requires** P02 P03
 

@@ -151,7 +151,7 @@ From `framework/`, run `blood test web/instrumentation_tests.blood` and `blood t
 ## Local assets and complete navigation
 
 List browser-ready names in [the declaration](app/assets/manifest.json).
-Run [vamp assets build](../vamp/README.md#publish-a-local-asset-bundle)
+Run [vamp assets build](https://github.com/VampiricHQ/cli/blob/main/README.md#publish-a-local-asset-bundle)
 from the journal directory, then restart the server. It checks the manifest
 and file digests and loads at most 16 MiB at startup. Individual files may
 be up to 4 MiB. Only an exact fingerprint returns immutable bytes. A missing
@@ -168,7 +168,7 @@ Automatic partial updates remain disabled. Native forms, links, browser
 history and accessible error anchors work without scripts.
 
 To exercise optional packaging, run
-[`vamp assets build --wasm`](../vamp/README.md#package-the-blood-client)
+[`vamp assets build --wasm`](https://github.com/VampiricHQ/cli/blob/main/README.md#package-the-blood-client)
 from this directory. Journal's workspace already contains the client and
 shared rule. Only Post forms declare `data-vamp-behavior="title_feedback"`
 and a fingerprinted `data-vamp-client` URL, including on a rejected edit.

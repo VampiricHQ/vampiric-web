@@ -1,7 +1,9 @@
 # Native framework suite
 
 Use this optional Blood 0.0.24 launcher for a broad integration run in
-a stable checkout. Run the following command from this directory.
+a stable checkout. For cases that create apps, put the separately installed
+[Vamp CLI](https://github.com/VampiricHQ/cli/releases/latest) on `PATH` or
+export `VAMP_CLI=/absolute/path/to/vamp`. Run the following command from this directory.
 
     blood run -- --slowest 20
 
@@ -21,24 +23,22 @@ the run. A failing runner returns its exit status.
 
 ## Scope
 
-The launcher builds `vamp.main` and `journal.main` from the framework
-workspace with the frozen lockfile. Both fresh executables live in a
-private temporary directory owned by this invocation. After both builds
-succeed, the launcher records the canonical workspace and sets
+The launcher builds `journal.main` from the framework workspace with the
+frozen lockfile. The binary lives in a private temporary directory owned
+by this invocation. The launcher records the canonical workspace and sets
 `VAMP_TEST_EXAMPLES` only for its test process. Leave this internal variable
-unset when invoking Blood yourself. Each requesting test copies a fixed
-executable into its own temporary directory and keeps separate working
+unset when invoking Blood yourself. Each requesting test copies the
+journal or external CLI into its own temporary directory and keeps separate working
 files, databases, listeners and shutdown checks. The launcher cleans
 its directory after the runner exits. Re-run after changing framework
-sources. An active run keeps its initial two executables.
+sources.
 
 Generated apps still compile from their own source. Source changes,
 broken-fixture tests, lockfile gates, package installation, independent
 probes, release targets and browser checks keep their normal paths.
-Direct `blood test` from `framework/` still builds each requested example
-individually. Prefer that path for a single test or when investigating
-the build itself. The launcher always pays for two builds, including
-when a filter matches no integration tests.
+Prefer direct `blood test` from `framework/` for a single test or when
+investigating the build itself. The launcher always builds the journal,
+even when a filter matches no integration tests.
 
 ## Recheck a browser failure in a generated app
 
@@ -53,7 +53,7 @@ cd tools/native_suite
 VAMP_TEST_BROWSER=1 VAMP_TEST_REPORT=1 VAMP_TEST_WASM_BROWSER=1 \
 BLOOD_NO_VERDICT_CACHE=1 blood run -- \
   test/browser/keyboard_tests.blood test/browser/report_tests.blood \
-  test/browser/wasm_host_tests.blood test/distribution_smoke_tests.blood \
+  test/browser/wasm_host_tests.blood \
   test/cli_smoke_tests.blood --slowest 8
 ```
 
