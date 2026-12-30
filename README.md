@@ -14,15 +14,25 @@ Vampiric Web is an open-source web framework written in [Blood](https://blood-la
 
 [Vamp CLI](https://github.com/VampiricHQ/cli) is a separate toolkit for Blood and Vampiric projects. Its goal is to be the [Vite+](https://viteplus.dev/guide/) of the Blood ecosystem. Today it can create, test and build Web apps. Managing Blood versions and deploying to Vampiric Cloud are [on the CLI roadmap](https://github.com/VampiricHQ/cli/blob/main/ROADMAP.md).
 
-Install [Vamp CLI for Linux x64](https://github.com/VampiricHQ/cli/releases/latest) and [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) separately. With both on your `PATH`, run these commands in a directory where you want to create an app.
+Install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) and download [Vamp CLI 0.0.3](https://github.com/VampiricHQ/cli/releases/tag/v0.0.3). Follow the [CLI installation guide](https://github.com/VampiricHQ/cli#install-for-your-user) to verify and extract `vamp-0.0.3-linux-x64.tar`. Run `./bin/vamp install` from the extracted directory, including when upgrading from 0.0.2. The older updater cannot read the new bundle manifest with Studio.
+
+With both programs on your `PATH`, check that `vamp version` prints `vamp 0.0.3`, then start the wizard.
 
 ```sh
-vamp new garden --full-stack --no-wasm
-cd garden
-vamp test
+vamp new journal
 ```
 
-The CLI release includes the Web runtime. To try local framework changes, pass the absolute path to this checkout’s `framework/web` directory with [`vamp new --local`](https://github.com/VampiricHQ/cli/blob/main/README.md#create-an-independent-app).
+Press Enter four times to create a static blog with Hemocortex, Studio, Blood WebAssembly and daisyUI. The same command with `--yes` accepts those defaults in a script. Inside `journal/`, run `vamp doctor --browser` to check the Wasm tools, `vamp build --release` to generate `dist/` and `vamp db studio` to edit posts, covers and ordered galleries.
+
+Choose **Server** for a full-stack application or **JSON API** for a standalone service. Both let you choose Hemocortex or SQLite. HTML projects can use Blood WebAssembly, Preact or plain HTML and CSS, with daisyUI or Tailwind alone. For a server without browser build tools, use `vamp new garden --full-stack --no-wasm`.
+
+The CLI includes the Web runtime. To try local framework changes, pass the absolute path to this checkout’s `framework/web` directory with [`vamp new --local`](https://github.com/VampiricHQ/cli/blob/main/README.md#create-an-independent-app).
+
+Choose a [static site, full-stack server or JSON API](framework/APPLICATIONS.md).
+The guide follows a Post from its model to both JSON routes and tests publication
+and withdrawal. To edit posts and images locally and serve files from a CDN,
+[publish from Studio](framework/JAMSTACK.md) or write a
+[custom static exporter](framework/web/STATIC.md).
 
 ## Run a relational example locally
 

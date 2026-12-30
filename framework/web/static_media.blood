@@ -1,0 +1,43 @@
+namespace vamp_web
+
+/// A Studio image is addressed by the SHA-256 of its bytes. No supplied
+/// filename or content from a table is interpreted as a filesystem path.
+@derive(Copy, Eq)
+pub enum ImageIssue { Type, Digest, Size, Signature }
+
+pub fn static_image_path(id: str, mime: str) -> str fails { ImageIssue } {
+    if id.len() != 64 { fail .Digest }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !std.text.is_ascii_digit(c) && !(c >= 'a' && c <= 'f') { fail .Digest }
+    }
+    let ext = match mime {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        _ => fail .Type
+    }
+    "media/$id.$ext"
+}
+
+/// Check the same container boundaries as Studio before exporting a public
+/// reference. A full image decoder is outside this helper's contract.
+pub fn static_image(id: str, mime: str, bytes: [u8]) -> str fails { ImageIssue } {
+    let path = static_image_path(id, mime)?
+    let n = bytes.len()
+    if n == 0 || n > 524_288 { fail .Size }
+    if id != std.enc.hex_str(std.crypto.sha256(bytes)) { fail .Digest }
+    let valid = match mime {
+        "image/png" => n >= 45 && std.bytes.load_u32_be(bytes, 0) == 0x89504e47 &&
+            std.bytes.load_u32_be(bytes, 4) == 0x0d0a1a0a && std.bytes.load_u32_be(bytes, 8) == 13 &&
+            std.bytes.cmp(bytes[12..16], b"IHDR") == .Equal && std.bytes.cmp(bytes[n-8..n-4], b"IEND") == .Equal,
+        "image/jpeg" => n >= 12 && bytes[0] == 255 && bytes[1] == 216 && bytes[2] == 255 &&
+            bytes[n-2] == 255 && bytes[n-1] == 217,
+        "image/webp" => n >= 20 && std.bytes.cmp(bytes[0..4], b"RIFF") == .Equal && std.bytes.load_u32_le(bytes, 4).to_u64() == n - 8 &&
+            std.bytes.cmp(bytes[8..15], b"WEBPVP8") == .Equal &&
+            (bytes[15] == 32 || bytes[15] == 76 || bytes[15] == 88),
+        _ => false
+    }
+    if !valid { fail .Signature }
+    path
+}

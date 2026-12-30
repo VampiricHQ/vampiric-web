@@ -1,0 +1,12 @@
+namespace vamp_web
+
+test "Studio media names depend only on verified image bytes and media type" {
+    let bytes = b"RIFF\x0c\x00\x00\x00WEBPVP8L1234"
+    let id = std.enc.hex_str(std.crypto.sha256(bytes))
+    assert static_image(id, "image/webp", bytes)? == "media/$id.webp"
+    assert (try static_image("../escape", "image/webp", bytes)) is .Err(.Digest)
+    assert (try static_image(id, "image/svg+xml", bytes)) is .Err(.Type)
+    assert (try static_image(id, "image/png", bytes)) is .Err(.Signature)
+    assert (try static_image(id, "image/webp", b"different")) is .Err(.Digest)
+    assert (try static_image(id, "image/webp", b"")) is .Err(.Size)
+}

@@ -1,8 +1,10 @@
 # Vampiric Web for Blood
 
+[Build a Jamstack site with Hemocortex and Studio](JAMSTACK.md) · [Choose a static site, a Web server or an API](APPLICATIONS.md)
+
 Use Blood 0.0.24 and Clang 16 or later. Work from this directory. You can [build Night Journal](#build-night-journal) directly with Blood. The workspace pin and package lock travel with the checkout.
 
-[Vamp CLI](https://github.com/VampiricHQ/cli) is a separate toolkit for the Blood and Vampiric ecosystems. To work with generated apps, [install the release](https://github.com/VampiricHQ/cli/releases/latest) or [build it from source](https://github.com/VampiricHQ/cli#build-from-source) and put `vamp` on your `PATH`.
+[Vamp CLI 0.0.3](https://github.com/VampiricHQ/cli/releases/tag/v0.0.3) bundles the matching Web and Server packages. [Install the CLI](https://github.com/VampiricHQ/cli#install-for-your-user) or [build it from source](https://github.com/VampiricHQ/cli#build-from-source) and put `vamp` on your `PATH`. Verify the installed version with `vamp version`.
 
 Coming from Rails? Start with `vamp docs rails` and the generated app's README.
 Use `vamp add permissions --dry-run` to preview an extension. See the
@@ -13,6 +15,7 @@ Use `vamp docs toolkit` for the development loop and
 [popular Rails gems](../extensions/ECOSYSTEM.md) to find existing equivalents.
 
 - `web/` provides the framework library `vamp_web`.
+- [Static site generation](web/STATIC.md) plans canonical pages from named GET routes and renders a deployable `dist/` with Vamp CLI.
 - `server/` provides the server runtime. [Night Journal](journal/) uses both packages.
 - [`live/`](live/README.md) provides authorized, read-only live pages for ordinary browsers.
 - `test/` provides `vamp_test`, an independent harness with fictional Night Journal fixtures. It never imports the application.
@@ -34,9 +37,14 @@ Run these native suites from the framework root. They use the installed
 
 ```sh
 blood test --engine native test/acceptance_tests.blood
+blood test --engine native test/api_smoke_tests.blood
 blood test --engine native test/ci_smoke_tests.blood
 blood test --engine native test/impact_smoke_tests.blood
 ```
+
+The [API test](test/api_smoke_tests.blood) generates an API-only app, checks
+its public schema and starts a two-worker server. It verifies the exact
+JSON for list, detail, hidden draft and invalid pagination requests.
 
 The [journal acceptance test](test/acceptance_tests.blood) previews the scaffold,
 applies it, prepares a test database, tests the private defaults and opts into

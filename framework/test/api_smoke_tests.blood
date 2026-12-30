@@ -2,7 +2,12 @@ namespace vamp_test
 
 @timeout(ms: 900000)
 test "an API app exports only public model fields through the compiled contract" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let bin = temp.join("vamp")?
@@ -34,5 +39,30 @@ test "an API app exports only public model fields through the compiled contract"
         let info = app_invoke(bin, root, ["context", "--route", "GET /api/v1/posts/9", "--json"])?
         std.r#test.assert_eq(info.stdout, info.status, .Code(0))
         assert info.stdout.contains("test/posts_api_tests.blood") && info.stdout.contains("\"valid\":true")
+
+        // Exercise the generated dispatcher and its actual JSON projection over TCP.
+        let model = "$root/app/models/post.blood"
+        let source = std.sys.Fs.read_text(model)?
+        assert source.count("sql\"1 = 0\"") == 1
+        std.sys.write_text(model, source.replace("sql\"1 = 0\"", "sql\"published = TRUE\""))?
+        let _ = scaffold_ok(bin, root, ["build"])?
+        let binary = "$root/tmp/bin/catalog"
+        let db = "$root/tmp/test.sqlite3"
+        let _ = scaffold_ok(binary, root, ["db", "prepare", "--database", db.clone()])?
+        provide { sql.sqlite.Open(db, .{}) } {
+            let _ = sql"INSERT INTO posts(title, body, staff_note, published) VALUES ('Snow', 'At dawn', 'Private', 1), ('Draft', 'Hidden', 'Private', 0)".exec()?
+        }
+        let command = std.sys.command(binary)
+        command.cwd = root.clone()
+        command.args = ["server", "--database", db, "--port", "0", "--workers", "2"]
+        let server = std.sys.spawn_io(command, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+        defer server.abort()
+        let port = ready_port(mut server)?
+        let item = r#"{"id":1,"title":"Snow","body":"At dawn"}"#
+        assert fetch(port, "/api/v1/posts", 200)? == "[$item]"
+        assert fetch(port, "/api/v1/posts/1", 200)? == item
+        assert fetch(port, "/api/v1/posts/2", 404)? == r#"{"error":"not_found"}"#
+        assert fetch(port, "/api/v1/posts?limit=0", 400)? == r#"{"error":"invalid_input"}"#
+        stop(mut server)?
     }
 }

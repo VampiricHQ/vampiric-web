@@ -1,0 +1,115 @@
+namespace vamp_web
+
+priv fn public_page(id: u32, pattern: str) -> NamedRoute {
+    named_route(id, .{ method: "GET", pattern: pattern.clone(), name: "page_$id",
+        handler: "render_page", origin: "page_$id.blood" })
+}
+
+test "static pages plan directory indexes and explicit HTML documents in declaration order" {
+    let routes = [public_page(1, "/"), public_page(3, "/docs"), public_page(2, "/docs/first-steps/"),
+                  public_page(4, "/404.html"), public_page(5, "/legacy/about_us.html")]
+    let pages = static_pages(routes)?
+    assert pages == [
+        StaticPage { id: 1, url: "/", file: "index.html" },
+        StaticPage { id: 3, url: "/docs/", file: "docs/index.html" },
+        StaticPage { id: 2, url: "/docs/first-steps/", file: "docs/first-steps/index.html" },
+        StaticPage { id: 4, url: "/404.html", file: "404.html" },
+        StaticPage { id: 5, url: "/legacy/about_us.html", file: "legacy/about_us.html" },
+    ]
+}
+
+test "static pages reject unsafe segments, reserved paths and ambiguous URLs" {
+    for path in ["", "relative", "//", "//other", "///news", "/a//b", "/a//", "/.", "/..", "/a/../b",
+                 "/.private", "/a\\b", "/Hello", "/a b", "/a\nnews", "/a?b", "/a#b", "/a%2fb", "/%2e%2e",
+                 "/x/{id}", "/posts/{slug}", "/a/{invalid", "/café", "/assets", "/assets/logo", "/up/", "/ready",
+                 "/.html", "/x.html/", "/a.html/x", "/a/b.htm", "/a.json", "/a..html"] {
+        let result = try static_pages([public_page(1, path)])
+        std.r#test.assert_eq(path, result is .Err, true)
+    }
+    let long = ""
+    for _ in 0..255 { long.push("a") }
+    assert static_pages([public_page(1, "/$long")])?.len() == 1
+    assert (try static_pages([public_page(1, "/${long}a")])) is .Err
+    assert (try static_pages([public_page(1, "/$long.html")])) is .Err
+    assert (try static_pages([public_page(1, "/$long/$long/a")])) is .Err
+}
+
+test "only named public GET routes with positive unique IDs can be exported" {
+    let home = public_page(1, "/")
+    let next = public_page(2, "/more")
+    assert (try static_pages([public_page(0, "/")])) is .Err
+    assert (try static_pages([home.clone(), public_page(1, "/more")])) is .Err
+    next.info.name = home.info.name.clone()
+    assert (try static_pages([home.clone(), next.clone()])) is .Err
+    next.info.name = "  "
+    assert (try static_pages([next.clone()])) is .Err
+    next.info.name = "more"
+    for method in ["POST", "PUT", "HEAD", "GET ", "get"] {
+        next.info.method = method.clone()
+        assert (try static_pages([next.clone()])) is .Err
+    }
+    next.info.method = "GET"
+    next.info.editor = true
+    assert (try static_pages([next.clone()])) is .Err
+    next.info.editor = false
+    next.info.handler = ""
+    assert (try static_pages([next])) is .Err
+}
+
+test "static aliases report both declarations before any file can be written" {
+    for (a, b) in [("/", "/index.html"), ("/docs", "/docs/"), ("/docs/index.html", "/docs"), ("/docs", "/docs")] {
+        let conflict = try static_pages([public_page(2, a), public_page(5, b)])
+        let .Err(issue) = conflict else { fail std.NotFound {} }
+        assert issue.first == "page_2.blood" && issue.second == "page_5.blood" && issue.index == 1
+    }
+}
+
+test "static plans report the first conflicting declaration and prefer ID then name on ties" {
+    let one = public_page(41, "/one")
+    let two = public_page(9, "/two")
+    let three = public_page(77, "/three")
+    let bad = public_page(77, "/one")
+    bad.info.name = two.info.name.clone()
+    bad.info.origin = "bad.blood"
+    assert (try static_pages([one.clone(), two.clone(), three.clone(), bad.clone()])) is .Err(RouteIssue {
+        first: "page_41.blood", second: "bad.blood", index: 3, reason: "overlapping routes" })
+    bad.info.pattern = "/two"
+    assert (try static_pages([one.clone(), two.clone(), three.clone(), bad.clone()])) is .Err(RouteIssue {
+        first: "page_9.blood", second: "bad.blood", index: 3, reason: "duplicate route name" })
+    bad.id = 9
+    assert (try static_pages([one, two, three, bad])) is .Err(RouteIssue {
+        first: "page_9.blood", second: "bad.blood", index: 3, reason: "duplicate route ID" })
+}
+
+test "static plans check route metadata before output aliases and preserve parameter diagnostics" {
+    let home = public_page(8, "/")
+    let alias = public_page(2, "/index.html")
+    let bad = public_page(8, "/")
+    bad.info.origin = "broken.blood"
+    bad.info.handler = "  "
+    assert (try static_pages([home.clone(), alias.clone(), bad])) is .Err(RouteIssue {
+        first: "broken.blood", second: "broken.blood", index: 2, reason: "missing handler" })
+    assert (try static_pages([home.clone(), alias])) is .Err(RouteIssue {
+        first: "page_8.blood", second: "page_2.blood", index: 1, reason: "duplicate static output index.html" })
+    let untyped = public_page(3, "/blog/{id}")
+    untyped.kinds.clear()
+    assert (try static_pages([home, untyped])) is .Err(RouteIssue {
+        first: "page_3.blood", second: "page_3.blood", index: 1, reason: "missing parameter type" })
+    assert (try static_pages([public_page(4, "/blog/{id}"), public_page(5, "/blog/about")])) is .Err(RouteIssue {
+        first: "page_4.blood", second: "page_5.blood", index: 1, reason: "fixed path must precede parameter" })
+    let post = public_page(7, "/publish")
+    post.info.method = "POST"
+    assert (try static_pages([public_page(6, "/publish"), post])) is .Err(RouteIssue {
+        first: "page_7.blood", second: "page_7.blood", index: 1, reason: "static pages require public GET routes" })
+}
+
+test "a late static alias points back to its original article after a large plan" {
+    let routes = Vec.with_capacity<NamedRoute>(1_025)
+    for i in 1..1_025u64 { routes.push(public_page(i.to_u32(), "/blog/post-$i")) }
+    let pages = static_pages(routes)?
+    assert pages.len() == 1_024 && pages[1_023].file == "blog/post-1024/index.html"
+    routes.push(public_page(2_000, "/blog/post-765/index.html"))
+    assert (try static_pages(routes)) is .Err(RouteIssue {
+        first: "page_765.blood", second: "page_2000.blood", index: 1_024,
+        reason: "duplicate static output blog/post-765/index.html" })
+}
