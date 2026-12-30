@@ -1,9 +1,9 @@
 namespace native_suite
 
-priv fn compile_command(root: str, run: str, name: str, id: u64) -> std.sys.Command {
+priv fn compile_command(root: str, run: str, id: u64) -> std.sys.Command {
     let cmd = std.sys.command("blood")
     cmd.cwd = root.clone()
-    cmd.args = ["build", "$name.main", "--frozen", "--slot", "native-$id-$name", "-o", "$run/$name"]
+    cmd.args = ["build", "journal.main", "--frozen", "--slot", "native-$id-journal", "-o", "$run/journal"]
     cmd.timeout_ns = 600_000_000_000
     cmd
 }
@@ -43,17 +43,15 @@ pub fn main() -> u8
     defer temp.close_quiet()
     let run = std.sys.Fs.resolve(temp.path())?
     let id = std.perf.now_ns()
-    for name in ["vamp", "journal"] {
-        let start = std.perf.now_ns()
-        let result = std.sys.Process.run_status(compile_command(root, run, name, id))?
-        if result.status != .Code(0) {
-            std.sys.Stdio.write_err_bytes_no_sigpipe("Could not build $name.main\n${result.stdout}${result.stderr}")?
-            return exit_code(result.status)
-        }
-        let elapsed = (std.perf.now_ns() - start) / 1_000_000
-        std.sys.Stdio.write_err_bytes_no_sigpipe("Built $name.main in ${elapsed}ms\n")?
+    let start = std.perf.now_ns()
+    let result = std.sys.Process.run_status(compile_command(root, run, id))?
+    if result.status != .Code(0) {
+        std.sys.Stdio.write_err_bytes_no_sigpipe("Could not build journal.main\n${result.stdout}${result.stderr}")?
+        return exit_code(result.status)
     }
-    // Publish only after both builds succeed. The parent retains the directory
+    let elapsed = (std.perf.now_ns() - start) / 1_000_000
+    std.sys.Stdio.write_err_bytes_no_sigpipe("Built journal.main in ${elapsed}ms\n")?
+    // Publish only after Journal builds. The parent retains the directory
     // until all child tests have exited. No artifact survives into another run.
     std.sys.write_text("$run/workspace", root)?
     let result = std.sys.Process.run_status(test_command(root, run, args, id))?

@@ -18,7 +18,7 @@ test "vamp discovers commands outside apps and checks, tests and builds a dispos
         defer bin.close_quiet()
         let work = std.r#test.TempDir.new()?
         defer work.close_quiet()
-        build_example("vamp.main", bin.join("vamp")?, "cli-smoke")?
+        stage_cli(bin.join("vamp")?)?
 
         // Pick the test binary even on hosts that resolve programs on the parent's PATH.
         let cmd = std.sys.command(bin.join("vamp")?)
@@ -169,7 +169,7 @@ test "vamp serves the journal through its app command and rebuilds only after a 
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let cli = temp.join("vamp")?
-        build_example("vamp.main", cli, "cli-server")?
+        stage_cli(cli)?
         exercise_dev(cli)?
         let path = temp.join("cli journal.db")?
         exercise_inspection(cli)?
@@ -350,7 +350,7 @@ test "a clean generated app verifies, dumps and loads a data-free SQLite schema 
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let bin = temp.join("vamp")?
-        build_example("vamp.main", bin, "schema-smoke")?
+        stage_cli(bin)?
         let root = temp.join("catalog")?
         let web = std.sys.Fs.resolve("web")?
         let _ = scaffold_ok(bin, temp.path(), ["new", "catalog", "--local", web.clone()])?
@@ -412,12 +412,16 @@ test "Journal CLI resolves named writers and replays a separate archive snapshot
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let bin = temp.join("vamp")?
-        build_example("vamp.main", bin, "named-databases", 600_000_000_000)?
+        stage_cli(bin)?
         let repo = temp.join("workspace")?
         // Blood resolves every member of workspace.blood even when building
         // only Journal. Keep this source allowlist in sync with that manifest.
-        for member in ["web", "server", "journal", "journal_rules", "client", "vamp", "distribution", "browser", "test", "probes"] {
+        for member in ["web", "server", "journal", "journal_rules", "client", "browser", "test", "probes"] {
             copy_workspace_sources(member, "$repo/$member")?
+        }
+        // CLI maintainers can run this test in their combined build workspace too.
+        for member in ["vamp", "distribution"] {
+            if std.sys.Fs.exists("$member/package.blood")? { copy_workspace_sources(member, "$repo/$member")? }
         }
         for file in ["workspace.blood", "package.lock"] {
             let _ = std.sys.Fs.copy_file_with(file, "$repo/$file", .{})?
@@ -457,7 +461,7 @@ test "generated fixtures repeat in isolation and fail atomically on broken or cy
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let bin = temp.join("vamp")?
-        build_example("vamp.main", bin, "fixtures-smoke")?
+        stage_cli(bin)?
         let root = temp.join("catalog")?
         let web = std.sys.Fs.resolve("web")?
         let _ = scaffold_ok(bin, temp.path(), ["new", "catalog", "--local", web.clone()])?
