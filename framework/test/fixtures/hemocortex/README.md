@@ -6,8 +6,8 @@ with `vamp new trial --full-stack --no-wasm --hemocortex`. Only that
 temporary app needs access to the pinned Git packages.
 
 Build `demo_db.main` from the adapter checkout matching the CLI catalog.
-The initial fixture uses [adapter 80f44d0](https://github.com/maplepreneur/vamp_hemocortex/tree/80f44d0c6e953e8eaf6f032cc5328f6141d9adb7)
-and [engine 860d7cd](https://github.com/maplepreneur/hemocortex/tree/860d7cdb43cec4db24e9a4a384fb1182da647bab).
+The initial fixture uses [adapter 80f44d0](https://github.com/VampiricHQ/vamp_hemocortex/tree/80f44d0c6e953e8eaf6f032cc5328f6141d9adb7)
+and [engine 860d7cd](https://github.com/VampiricHQ/hemocortex/tree/860d7cdb43cec4db24e9a4a384fb1182da647bab).
 
 ```sh
 blood test --engine native --frozen web/database_tests.blood journal/test/query_tests.blood journal/test/transaction_tests.blood

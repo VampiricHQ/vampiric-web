@@ -18,14 +18,14 @@ cd "$trial"
 vamp new memberships --local "$repo/framework/web"
 cd memberships
 vamp generate job ReconcileCheckout
-blood pkg add github:maplepreneur/vamp_stripe@v0.0.1 --caps Clock,Fs,Net,Process,Random,Scheduler
-blood pkg add github:maplepreneur/vamp_resend@v0.0.1 --caps Clock,Fs,Net,Process,Random,Scheduler
-blood pkg add github:maplepreneur/vamp_pagination@v0.0.1
-blood pkg add github:maplepreneur/vamp_filters@v0.0.1
-blood pkg add github:maplepreneur/vamp_calendar@v0.0.1
-blood pkg add github:maplepreneur/vamp_archive@v0.0.1
-blood pkg add github:maplepreneur/vamp_throttle@v0.0.1 --caps Clock,Fs,Stdio
-blood pkg add github:maplepreneur/vamp_markdown@v0.0.1
+blood pkg add github:VampiricHQ/vamp_stripe@v0.0.1 --caps Clock,Fs,Net,Process,Random,Scheduler
+blood pkg add github:VampiricHQ/vamp_resend@v0.0.1 --caps Clock,Fs,Net,Process,Random,Scheduler
+blood pkg add github:VampiricHQ/vamp_pagination@v0.0.1
+blood pkg add github:VampiricHQ/vamp_filters@v0.0.1
+blood pkg add github:VampiricHQ/vamp_calendar@v0.0.1
+blood pkg add github:VampiricHQ/vamp_archive@v0.0.1
+blood pkg add github:VampiricHQ/vamp_throttle@v0.0.1 --caps Clock,Fs,Stdio
+blood pkg add github:VampiricHQ/vamp_markdown@v0.0.1
 patch --dry-run -p1 < "$sample/register.patch"
 cp -R "$sample/app" "$sample/config" "$sample/db" "$sample/test" .
 patch -p1 < "$sample/register.patch"

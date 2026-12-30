@@ -209,7 +209,7 @@ remaining browser and platform acceptance criteria pass.
 On Linux with Blood 0.0.24, `blood test --list` in `framework/` reported
 **633 tests**. Across six native selections, **632 passed, one skipped
 and none failed**. The selected paths covered all 210 framework test files
-once. This includes the [isolated database fixture correction](https://github.com/maplepreneur/vampiric-web/pull/273).
+once. This includes the [isolated database fixture correction](https://github.com/VampiricHQ/web/pull/273).
 The only skip was H03. Chromium rejected direct Wasm startup after fetching
 the module. The ordinary form worked with the module request allowed and
 blocked. The roadmap stays at **89 of 98**.
@@ -235,7 +235,7 @@ T05 raises the verified count to **89 of 98**. The [system
 suite](../framework/test/browser/README.md#generated-app-system-checks)
 ran `vamp test system` and `vamp ci --system` against a generated Post app.
 The default routes passed. The first custom plural run exposed a hardcoded
-editor URL. [The fix](https://github.com/maplepreneur/vampiric-web/pull/266)
+editor URL. [The fix](https://github.com/VampiricHQ/web/pull/266)
 checks the generator receipt against the route registration before using
 the plural for navigation, SSE and measurement. Both profiles passed with
 `--plural articles`. A separate keyboard test caught an early URL read
@@ -249,7 +249,7 @@ packaging and device checks.
 
 The [browser samples](../BENCHMARKS.md#browser-page-observations) cover
 one cold and warm visit per app. The separate [HTTP
-verification](https://github.com/maplepreneur/vampiric.dev/blob/main/benchmarks/http/README.md#verify-saved-results) checked
+verification](https://github.com/VampiricHQ/vampiric.dev/blob/main/benchmarks/http/README.md#verify-saved-results) checked
 210 timed samples and 154,145,744 successful responses with zero errors.
 The 49 CLI and browser checks above overlap the final framework run.
 
@@ -264,14 +264,14 @@ The native client discards old replies and fetches current state after
 reconnecting. Public sockets and browser bindings remain disabled.
 
 The first combined run found that stream instructions exceeded the
-2 KiB agent guide budget. The [guide fix](https://github.com/maplepreneur/vampiric-web/pull/268)
+2 KiB agent guide budget. The [guide fix](https://github.com/VampiricHQ/web/pull/268)
 kept the skill references. The rerun passed all 76 checks including
 the [fresh two-channel app](../framework/test/channel_smoke_tests.blood).
 
 ## December 27, 2026 · Shared readers
 
 N03 raises the verified count to **87 of 98**. The [shared display
-rule](https://github.com/maplepreneur/vampiric-web/pull/265) was checked
+rule](https://github.com/VampiricHQ/web/pull/265) was checked
 with 45 native tests. In the live exercise, a change to one app file,
 `shared/public.blood`, made a selected title invalid in all readers.
 The app still returned an empty second page and a 404 for withdrawn content.
@@ -288,7 +288,7 @@ native subscribers until a Blood-only browser binding passes H03.
 ## December 27, 2026 · Generated applications
 
 W05, A03 and P07 raise the verified count to **86 of 98**.
-The [integration checks](https://github.com/maplepreneur/vampiric-web/pull/240)
+The [integration checks](https://github.com/VampiricHQ/web/pull/240)
 passed in a combined run of 28 native tests. A Note exercised owner-scoped
 HTML and JSON writes in one app. A separate host moved its Reports engine,
 kept its host resource and rejected a mount over the health route. The
@@ -312,7 +312,7 @@ The supported upgrade moves from template 1 to 2 on the same Blood pin.
 
 ## December 27, 2026 · HTTP performance
 
-[PR 252](https://github.com/maplepreneur/vampiric-web/pull/252) separates
+[PR 252](https://github.com/VampiricHQ/web/pull/252) separates
 eligible Journal reads from the SQLite writer. All 112 Journal checks,
 including PostgreSQL and restart, passed in the release exercise workspace.
 The [write contention experiment](../bench/http/README.md#sqlite-read-isolation-on-2026-12-27)
@@ -323,8 +323,8 @@ test](../framework/test/target_release_tests.blood) ran against an x64 host
 and an emulated arm64 runtime with the same release sources. Physical
 arm64, mobile packages and remote deployment remain unverified.
 
-[PR 234](https://github.com/maplepreneur/vampiric-web/pull/234) added a bounded
-parallel listener group. [PR 235](https://github.com/maplepreneur/vampiric-web/pull/235)
+[PR 234](https://github.com/VampiricHQ/web/pull/234) added a bounded
+parallel listener group. [PR 235](https://github.com/VampiricHQ/web/pull/235)
 preserved the worker mode and connected the group's inline dispatch to the
 HTTP harness. S02–S04 still cover worker isolation, overload and drain.
 Use the [server guide](../framework/server/README.md#parallel-listeners-for-short-requests)
@@ -333,7 +333,7 @@ latency and the one p99 result where Express led. This experiment covers
 stateless handlers. It leaves generated database applications on the worker path.
 
 The [same-binary comparison](../BENCHMARKS.md#what-improved-inside-vampiric)
-isolates offload, one listener and six listeners. [PR 241](https://github.com/maplepreneur/vampiric-web/pull/241)
+isolates offload, one listener and six listeners. [PR 241](https://github.com/VampiricHQ/web/pull/241)
 separately moves the buffered request to the database owner, avoiding a
 second full body copy. Its regression test checks the sender releases the
 allocation on both success and a closed queue.
@@ -342,22 +342,22 @@ S10 brings the verified count to **77 of 98**. The
 [two-client socket exercise](../framework/journal/test/channel_tests.blood)
 passed alongside the protocol and SSE tests. The public server still uses
 SSE. The opt-in loopback channel does not enable automatic browser updates.
-The CLI also [resumes source pagination](https://github.com/maplepreneur/vampiric-web/pull/244)
+The CLI also [resumes source pagination](https://github.com/VampiricHQ/web/pull/244)
 at the first undisplayed hit after shortening an answer to its byte budget.
 
 ## December 26, 2026 · merged baseline
 
-At [the merge of PR 196](https://github.com/maplepreneur/vampiric-web/pull/196), **65 of 98** tasks had verified entries. The count includes the eleven interactivity tasks in the denominator. A merged implementation can still have an open acceptance test.
+At [the merge of PR 196](https://github.com/VampiricHQ/web/pull/196), **65 of 98** tasks had verified entries. The count includes the eleven interactivity tasks in the denominator. A merged implementation can still have an open acceptance test.
 
 | Area | What landed | Where to check or resume |
 | --- | --- | --- |
 | Concurrent HTTP | The native worker pool keeps a second lane available, limits admission and drains on shutdown. | [Run the held-worker and multicore probes](../framework/probes/server/README.md). |
 | Live updates | S12 brings publish, withdrawal and missed-event recovery to a generated app with two Blood clients. | [Generated stream test](../framework/test/generated_stream_tests.blood). Automatic updates in ordinary browser tabs still depend on H03. |
-| Agent workflow | Compact guidance, focused test selection, offline docs and a paired exercise are available. Scoring now counts retries in both groups. | [Replay instructions](../bench/agents/README.md) and [Blood search measurements](https://github.com/maplepreneur/vampiric.dev/blob/main/benchmarks/search/README.md). The replay is synthetic. No JetBrains session was used. |
-| Background jobs | [B01](https://github.com/maplepreneur/vampiric-web/pull/194) verifies two typed jobs sharing a queue migration. | [Fresh app checks](../framework/test/jobs_smoke_tests.blood). B02 owns claims, retries and worker shutdown. |
-| Authentication | [A02 policy types](https://github.com/maplepreneur/vampiric-web/pull/191) are available. | [Policy tests](../framework/web/policy_tests.blood). Verify generation and all entry points before counting A02. |
-| Fixtures | [Graph loading](https://github.com/maplepreneur/vampiric-web/pull/195) and typed scaffold registration landed. | Finish [D09](05-data.md#d09-load-isolated-test-fixtures) with a generated app and check isolation. |
-| CLI distribution | [Compatibility diagnostics](https://github.com/maplepreneur/vampiric-web/pull/192) and the [local archive](https://github.com/maplepreneur/vampiric-web/pull/193) landed. | Exercise the extracted executable from another directory before closing P04. |
+| Agent workflow | Compact guidance, focused test selection, offline docs and a paired exercise are available. Scoring now counts retries in both groups. | [Replay instructions](../bench/agents/README.md) and [Blood search measurements](https://github.com/VampiricHQ/vampiric.dev/blob/main/benchmarks/search/README.md). The replay is synthetic. No JetBrains session was used. |
+| Background jobs | [B01](https://github.com/VampiricHQ/web/pull/194) verifies two typed jobs sharing a queue migration. | [Fresh app checks](../framework/test/jobs_smoke_tests.blood). B02 owns claims, retries and worker shutdown. |
+| Authentication | [A02 policy types](https://github.com/VampiricHQ/web/pull/191) are available. | [Policy tests](../framework/web/policy_tests.blood). Verify generation and all entry points before counting A02. |
+| Fixtures | [Graph loading](https://github.com/VampiricHQ/web/pull/195) and typed scaffold registration landed. | Finish [D09](05-data.md#d09-load-isolated-test-fixtures) with a generated app and check isolation. |
+| CLI distribution | [Compatibility diagnostics](https://github.com/VampiricHQ/web/pull/192) and the [local archive](https://github.com/VampiricHQ/web/pull/193) landed. | Exercise the extracted executable from another directory before closing P04. |
 
 ### Review follow-up
 
@@ -373,13 +373,13 @@ The stack through PR 196 includes fixes for generator ownership, schema readines
 
 ## December 26, 2026 · distribution and local checks
 
-- **P04 verified.** The [archive walkthrough](../tools/package_cli/README.md) exercises a moved installation, an app release, damaged bytes and a mismatched library. The original cold test timed out. [PR 204](https://github.com/maplepreneur/vampiric-web/pull/204) increased the bounded native compilation allowance. The full installation test then passed.
+- **P04 verified.** The [archive walkthrough](../tools/package_cli/README.md) exercises a moved installation, an app release, damaged bytes and a mismatched library. The original cold test timed out. [PR 204](https://github.com/VampiricHQ/web/pull/204) increased the bounded native compilation allowance. The full installation test then passed.
 - Both [example packages](../examples) ran locally and passed all four tests. The visibility example returned 404, 200 and 404 as the same post changed state. Roadmap, template packing, scoring, report and documentation protocol packages passed 25 more native checks in a clean snapshot. The protocol probe matched the installed documentation, refused execution and handled disconnects.
-- [PR 200](https://github.com/maplepreneur/vampiric-web/pull/200) closed a gap between preview and apply. A late file creation survives publication, and a registration larger than the snapshot limit is rejected before writing.
+- [PR 200](https://github.com/VampiricHQ/web/pull/200) closed a gap between preview and apply. A late file creation survives publication, and a registration larger than the snapshot limit is rejected before writing.
 
 ## December 27, 2026 · 70 of 98 verified
 
-The count at [the merge of PR 219](https://github.com/maplepreneur/vampiric-web/pull/219) includes five additional completed tasks since PR 196. P04 has its own distribution entry above.
+The count at [the merge of PR 219](https://github.com/VampiricHQ/web/pull/219) includes five additional completed tasks since PR 196. P04 has its own distribution entry above.
 
 | Task | Acceptance evidence |
 | --- | --- |

@@ -5,7 +5,7 @@ priv const SAMPLE_RELEASE: str = r#"{
   "assets": [
     { "name": "notes.txt", "size": 1, "state": "uploaded", "browser_download_url": "https://example.org", "digest": null },
     { "name": "vamp-0.3.2-linux-x64.tar", "size": 3, "state": "uploaded",
-      "browser_download_url": "https://github.com/maplepreneur/vampiric-web/releases/download/v0.3.2/vamp-0.3.2-linux-x64.tar",
+      "browser_download_url": "https://github.com/VampiricHQ/web/releases/download/v0.3.2/vamp-0.3.2-linux-x64.tar",
       "digest": "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" }
   ]
 }"#
@@ -18,7 +18,7 @@ test "only the stable published archive with a bounded size and SHA-256 digest i
         assert (try published_release(fixture.replace("0.3.2", version))) is .Err(_)
     }
     for change in [["false", "true"], ["v0.3.2", "0.3.2"], ["linux-x64", "linux-arm64"], ["uploaded", "new"],
-                   ["vampiric-web/", "unknown/"], ["sha256:", "sha1:"], ["ba7816bf", "ZZZZZZZZ"],
+                   ["VampiricHQ/web/", "unknown/"], ["sha256:", "sha1:"], ["ba7816bf", "ZZZZZZZZ"],
                    ["ba7816bf", ""], ["size\": 3", "size\": 0"], ["size\": 3", "size\": 136314881"]] {
         assert (try published_release(fixture.replace(change[0], change[1]))) is .Err(_)
     }
@@ -36,12 +36,12 @@ priv layer ToolRunner.ReleaseDownload(mode: str): ToolRunner needs { std.sys.Fs 
            !args.contains("--proto") || !args.contains("=https") || !args.contains("--max-filesize") ||
            !args.contains("--max-time") || args.contains("--insecure") { fail unexpected }
         let url = args[args.len() - 1]
-        if url == "https://api.github.com/repos/maplepreneur/vampiric-web/releases/latest" {
+        if url == "https://api.github.com/repos/VampiricHQ/web/releases/latest" {
             if !args.contains("1048576") || args.contains("--location") { fail unexpected }
             if mode == "offline" { return ChildReport { status: 22, stdout: "private-marker" } }
             return ChildReport { status: 0, stdout: SAMPLE_RELEASE }
         }
-        if url != "https://github.com/maplepreneur/vampiric-web/releases/download/v0.3.2/vamp-0.3.2-linux-x64.tar" ||
+        if url != "https://github.com/VampiricHQ/web/releases/download/v0.3.2/vamp-0.3.2-linux-x64.tar" ||
            !args.contains("--location") || !args.contains("--proto-redir") || !args.contains("--max-redirs") ||
            !args.contains("3") || !args.contains("--output") || !args.contains("release.tar") ||
            !cmd.cwd.starts_with("/stage/") { fail unexpected }

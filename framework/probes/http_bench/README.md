@@ -1,6 +1,6 @@
 # HTTP benchmark probe
 
-Minimal Vampiric app used by the [HTTP framework benchmark](https://github.com/maplepreneur/vampiric.dev/blob/main/benchmarks/http/README.md).
+Minimal Vampiric app used by the [HTTP framework benchmark](https://github.com/VampiricHQ/vampiric.dev/blob/main/benchmarks/http/README.md).
 Both modes use the same route IDs and response functions.
 
 - Default of six [parallel listeners](../../server/README.md#parallel-listeners-for-short-requests) with 256 connections each

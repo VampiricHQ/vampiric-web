@@ -128,7 +128,7 @@ The same driver ran `blood run -- --held-writer` against release builds of
 reader change](held-writer-after.txt). The identifiers in these exports came
 from `VAMP_BENCH_REVISION`. To reproduce the comparison, use this directory
 unchanged with the corresponding version of `../../framework`. To reconstruct
-the candidate, apply the [Journal changes in 0b60f5f](https://github.com/maplepreneur/vampiric-web/commit/0b60f5f)
+the candidate, apply the [Journal changes in 0b60f5f](https://github.com/VampiricHQ/web/commit/0b60f5f)
 under `framework/journal/` to the baseline. The trial used only those changed
 files on top of the baseline. Both used
 Blood 0.0.24 on the shared Linux host above. At 06:09:22 UTC the load

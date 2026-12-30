@@ -51,7 +51,7 @@ The Rails survey reports preferences. The following directories document capabil
 | [Next.js Markdown and MDX](https://nextjs.org/docs/app/guides/mdx) and [Eleventy plugins](https://www.11ty.dev/docs/plugins/) | Use `vamp_markdown` for document text and Blood Highlight for Blood examples. Keep executable views in Blood. | Add one feed exporter for RSS and Atom with stable IDs, and a static search index when real content needs it. |
 | [Vite’s development loop](https://vite.dev/guide/why) and [the Rails Doctrine](https://rubyonrails.org/doctrine) | Keep one CLI for generation, diagnosis and CI. Give humans and agents the same preview and test commands. | Benchmark the time from saving a field change to the first useful diagnostic. |
 
-For a proposed connector, search `vamp docs extensions` and Blood’s standard packages first. For example, `sql.pg` already supplies PostgreSQL. MySQL needs its own wire driver and MongoDB has a different document model. Neither needs another test runner. The [extension guide](https://github.com/maplepreneur/vampiric.dev/blob/main/skills/vampiric-extension/SKILL.md) covers publication and review.
+For a proposed connector, search `vamp docs extensions` and Blood’s standard packages first. For example, `sql.pg` already supplies PostgreSQL. MySQL needs its own wire driver and MongoDB has a different document model. Neither needs another test runner. The [extension guide](https://github.com/VampiricHQ/vampiric.dev/blob/main/skills/vampiric-extension/SKILL.md) covers publication and review.
 
 ## Proposed priorities
 

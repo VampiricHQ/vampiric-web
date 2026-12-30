@@ -125,7 +125,7 @@ The generator accepts `.hcx`, a canonical loopback URL and SQLite paths
 ending in `.sqlite3`, `.sqlite` or `.db`. Use new files for each provider.
 Schema dumps, rollback, cache clearing and `dbconsole` still require SQLite.
 Check the generated migration SQL against the
-[Hemocortex subset](https://github.com/maplepreneur/hemocortex/blob/main/spec/sql.md)
+[Hemocortex subset](https://github.com/VampiricHQ/hemocortex/blob/main/spec/sql.md)
 before relying on additional generators.
 
 To run the native two-worker acceptance test, build `demo_db.main` at the
@@ -179,7 +179,7 @@ and run `blood test --engine native vamp/generate/examples_live_tests.blood`.
 
 #### Install a starter into an existing app
 
-The experimental [Hemocortex adapter](https://github.com/maplepreneur/vamp_hemocortex/tree/80f44d0c6e953e8eaf6f032cc5328f6141d9adb7)
+The experimental [Hemocortex adapter](https://github.com/VampiricHQ/vamp_hemocortex/tree/80f44d0c6e953e8eaf6f032cc5328f6141d9adb7)
 uses Blood’s `sql.Db` interface. Install it from an app root with the development CLI.
 
 ```sh
@@ -667,7 +667,7 @@ from the journal so generated applications work without an asset build.
 ## Upgrade a generated application
 
 On Linux x64, run `vamp update` to install the
-[latest published release](https://github.com/maplepreneur/vampiric-web/releases/latest).
+[latest published release](https://github.com/VampiricHQ/web/releases/latest).
 Inside a generated app this also updates its runtime and template. Commit
 or back up your app first, including `vendor/`, `package.lock` and
 `.vamp/generators/new.json`.

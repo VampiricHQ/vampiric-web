@@ -1,10 +1,10 @@
 # SQLite writes through Vampiric
 
-The [native Blood runner](main.blood) exercises [vamp_sqlite v0.0.1](https://github.com/maplepreneur/vamp_sqlite/tree/v0.0.1) with two configurations. Stock uses system SQLite with WAL. Multiwriter uses the same SQLite library and [sqlite-multiwriter 0.7.0](https://github.com/sqliteai/sqlite-multiwriter/tree/2386edd1ed5133d727dc033c0b7fb9f2092b834b) in its threaded mode with `mw_rebase=1`. They share the same transaction code and retry policy. Each trial uses a new local database containing synthetic counters.
+The [native Blood runner](main.blood) exercises [vamp_sqlite v0.0.1](https://github.com/VampiricHQ/vamp_sqlite/tree/v0.0.1) with two configurations. Stock uses system SQLite with WAL. Multiwriter uses the same SQLite library and [sqlite-multiwriter 0.7.0](https://github.com/sqliteai/sqlite-multiwriter/tree/2386edd1ed5133d727dc033c0b7fb9f2092b834b) in its threaded mode with `mw_rebase=1`. They share the same transaction code and retry policy. Each trial uses a new local database containing synthetic counters.
 
 ## Reproduce
 
-Use Blood 0.0.24 on a machine with thread-safe SQLite and extension loading enabled. Follow the [adapter build instructions](https://github.com/maplepreneur/vamp_sqlite/tree/v0.0.1#install) to build the pinned upstream module and set `VAMP_SQLITE_EXTENSION` to its trusted absolute path. Loading it runs native code. Use a local disk for the scratch directory. A RAM-backed directory will measure different behavior.
+Use Blood 0.0.24 on a machine with thread-safe SQLite and extension loading enabled. Follow the [adapter build instructions](https://github.com/VampiricHQ/vamp_sqlite/tree/v0.0.1#install) to build the pinned upstream module and set `VAMP_SQLITE_EXTENSION` to its trusted absolute path. Loading it runs native code. Use a local disk for the scratch directory. A RAM-backed directory will measure different behavior.
 
 From this directory, run these commands. Choose unused output filenames to keep earlier measurements.
 

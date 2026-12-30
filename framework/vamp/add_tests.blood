@@ -22,7 +22,7 @@ test "preview is offline, includes native access and produces a typed starter fo
             let starter = extension_starter(item.name, app.name)
             let text = render(reply)
             let pin = if item.name == "hemocortex" { "80f44d0c6e953e8eaf6f032cc5328f6141d9adb7" } else { "v${item.version}" }
-            assert text.contains("github:maplepreneur/vamp_${item.name}@$pin")
+            assert text.contains("github:VampiricHQ/vamp_${item.name}@$pin")
             assert text.contains("package.lock") && text.contains(starter.path)
             let native: Vec<str> = ["auth", "sqlite", "mysql", "mongodb"]
             assert text.contains("--allow-ffi") == native.contains(item.name)
@@ -59,7 +59,7 @@ test "postgres previews the built-in driver and a single workspace grant without
         let reply = add_to(app, AddOptions { name: "postgres", dry_run: true })
         let text = render(reply)
         assert reply.body.ok && text.contains("blood pkg add sql.pg") && text.contains("workspace.blood")
-        assert !text.contains("github:maplepreneur/vamp_postgres")
+        assert !text.contains("github:VampiricHQ/vamp_postgres")
         let starter = extension_starter("postgres", app.name)
         assert starter.content.contains(".VerifyFull") && !std.sys.Fs.exists("/garden/${starter.path}")?
         assert std.sys.Fs.read_text("/garden/workspace.blood")? == before
@@ -76,7 +76,7 @@ test "hemocortex previews an exact revision and just the engine and client grant
         let before = std.sys.Fs.read_text("/garden/workspace.blood")?
         let reply = add_to(app, options)
         assert reply.body.ok && options.name == "hemocortex" && options.dry_run
-        assert reply.body.data.summary.contains("github:maplepreneur/vamp_hemocortex@80f44d0c6e953e8eaf6f032cc5328f6141d9adb7 --caps Clock,Fs,Net")
+        assert reply.body.data.summary.contains("github:VampiricHQ/vamp_hemocortex@80f44d0c6e953e8eaf6f032cc5328f6141d9adb7 --caps Clock,Fs,Net")
         assert !reply.body.data.summary.contains("--allow-ffi")
         assert reply.body.data.changes.len() == 4
         let starter = extension_starter(options.name, app.name)
@@ -104,8 +104,8 @@ test "hemocortex accepts the verified tag or commit and rejects other revisions 
         let app = previous_app(true)?
         let options = AddOptions { name: "hemocortex" }
         let rev = "80f44d0c6e953e8eaf6f032cc5328f6141d9adb7"
-        let dep = "Dep { name: \"vamp_hemocortex\", source: .Git { url: \"https://github.com/maplepreneur/vamp_hemocortex.git\", rev: \"$rev\" }, caps: [.Clock, .Fs, .Net] }"
-        let lock = "name: \"vamp_hemocortex\"\n      url: \"https://github.com/maplepreneur/vamp_hemocortex.git\"\n      version: \"0.0.1\"\n      commit: \"$rev\""
+        let dep = "Dep { name: \"vamp_hemocortex\", source: .Git { url: \"https://github.com/VampiricHQ/vamp_hemocortex.git\", rev: \"$rev\" }, caps: [.Clock, .Fs, .Net] }"
+        let lock = "name: \"vamp_hemocortex\"\n      url: \"https://github.com/VampiricHQ/vamp_hemocortex.git\"\n      version: \"0.0.1\"\n      commit: \"$rev\""
         let path = "/garden/app/services/vamp_hemocortex.blood"
         let workspace = hemocortex_workspace(std.sys.Fs.read_text("/garden/workspace.blood")?)?
         std.sys.write_text("/garden/workspace.blood", workspace)?
@@ -116,6 +116,12 @@ test "hemocortex accepts the verified tag or commit and rejects other revisions 
         std.sys.write_text("/garden/package.lock", lock)?
         let repeat = add_to(app, options)
         assert repeat.body.ok && repeat.body.data.changes.is_empty()
+        let old_dep = dep.replace("VampiricHQ/", "maplepreneur/")
+        let old_lock = lock.replace("VampiricHQ/", "maplepreneur/")
+        std.sys.write_text("/garden/package.blood", "$manifest\n$old_dep,\n")?
+        assert !add_to(app, options).body.ok
+        std.sys.write_text("/garden/package.lock", old_lock)?
+        assert add_to(app, options).body.ok
         let released = dep.replace("rev: \"$rev\"", "tag: \"v0.0.1\"")
         let locked = lock.replace("commit:", "ref: \"refs/tags/v0.0.1\"\n      commit:")
         std.sys.write_text("/garden/package.blood", "$manifest\n$released,\n")?
@@ -190,9 +196,9 @@ test "a versioned native dependency preserves a customized starter on repeat and
         let path = "/garden/app/services/vamp_auth.blood"
         std.sys.Fs.make_dir_all("/garden/app/services")?
         std.sys.write_text(path, "custom service")?
-        let dep = r#"Dep { name: "vamp_auth", source: .Git { url: "https://github.com/maplepreneur/vamp_auth.git", tag: "v0.0.2" }, allow_ffi: true }"#
+        let dep = r#"Dep { name: "vamp_auth", source: .Git { url: "https://github.com/VampiricHQ/vamp_auth.git", tag: "v0.0.2" }, allow_ffi: true }"#
         let lock = r#"name: "vamp_auth"
-      url: "https://github.com/maplepreneur/vamp_auth.git"
+      url: "https://github.com/VampiricHQ/vamp_auth.git"
       version: "0.0.2"
       ref: "refs/tags/v0.0.2""#
         let manifest = std.sys.Fs.read_text("/garden/package.blood")?
