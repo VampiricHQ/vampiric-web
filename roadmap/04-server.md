@@ -104,7 +104,7 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 
 ## S07 Refresh reader HTML and recover missed events
 
-- [x] Verified [two native readers](../framework/journal/test/posts_live_tests.blood) and [manual refresh in Chromium](../framework/test/browser/keyboard_tests.blood). The [H03 WebKitGTK host](../tools/webkit/README.md#observed-browser-operations) received a fixed SSE signal and read fresh HTML. H08 still needs two live tabs, reconciliation and reconnect tests.
+- [x] Verified [two native readers](../framework/journal/test/posts_live_tests.blood) and [manual refresh in Chromium](../framework/test/browser/keyboard_tests.blood). The [H03 WebKitGTK host](../tools/webkit/README.md#observed-browser-operations) received a fixed SSE signal and read fresh HTML. Two live browser sessions, reconciliation and reconnect were subsequently verified under [H08](../framework/test/browser/live_posts_tests.blood).
 
 **Requires** S06
 
@@ -170,7 +170,7 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 
 ## S11 Generate a channel and a small browser client
 
-- [x] The [fresh app](../framework/test/channel_smoke_tests.blood) denied access until the owner grant changed. The [socket test](../framework/journal/test/multiplex_tests.blood) exercised two topics, revocation, disconnect and shutdown. The [native client](../framework/journal/app/channels/README.md#two-subscriptions-on-one-socket) requires a new GET after reconnect. The [browser probe](../framework/probes/wasm/README.md#chromium-host-probe) still blocks browser startup, so WebSocket messages and close events in a browser remain unverified. The listener is experimental and loopback-only.
+- [x] The [fresh app](../framework/test/channel_smoke_tests.blood) denied access until the owner grant changed. The [socket test](../framework/journal/test/multiplex_tests.blood) exercised two topics, revocation, disconnect and shutdown. The [native client](../framework/journal/app/channels/README.md#two-subscriptions-on-one-socket) requires a new GET after reconnect. Per S11's fallback rule, only native client support is enabled: the browser WebSocket binding stays disabled because the [Chromium probe](../framework/probes/wasm/README.md#chromium-host-probe) rejects direct Wasm module startup. The listener is experimental and loopback-only.
 
 **Requires** S10 G09
 

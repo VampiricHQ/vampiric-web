@@ -105,14 +105,18 @@ priv fn usage_error(command: str, move input: UsageError) -> Reply {
 }
 
 priv fn render(reply: Reply) -> str {
+    render_terminal(reply, false)
+}
+
+priv fn render_terminal(reply: Reply, color: bool) -> str {
     let body = reply.body
     if reply.json { return "${std.json.encode(body)}\n" }
     let text = ""
     for error in body.errors {
         if error.compiler_code.is_empty() {
-            text.push("${error.code}  ${error.message}\n")
+            text.push("${tint(color, PINK, error.code)}  ${error.message}\n")
         } else {
-            text.push("error[${error.compiler_code}]  ${error.message}  (${error.code})\n")
+            text.push("error[${error.compiler_code}]  ${error.message}  (${tint(color, PINK, error.code)})\n")
         }
         if error.path is .Some(path) && error.code != "VAMP_LINT" && error.line is .Some(line) {
             if !error.compiler_code.is_empty() { text.push("  --> ") }
@@ -131,7 +135,7 @@ priv fn render(reply: Reply) -> str {
             text.push("$hint\n")
         }
     }
-    if !body.data.version.is_empty() { text.push("vamp ${body.data.version}\n") }
+    if !body.data.version.is_empty() { text.push("${tint(color, LILAC, "vamp")} ${tint(color, PINK, body.data.version)}\n") }
     if !body.data.summary.is_empty() { text.push("${body.data.summary}\n") }
     if body.data.api is .Some(contract) { text.push("${std.json.encode(contract)}\n") }
     if body.data.database is .Some(report) {
@@ -196,7 +200,7 @@ priv fn render(reply: Reply) -> str {
         for source in info.sources { text.push("$source\n") }
     }
     for change in body.data.changes {
-        text.push("${change.operation}  ${change.path}  ${change.reason}\n")
+        text.push("${tint(color, MINT, change.operation)}  ${change.path}  ${change.reason}\n")
     }
     for edit in body.data.app_edits {
         text.push("review  ${edit.path}  ${edit.symbol}  ${edit.reason}\n")
@@ -221,10 +225,10 @@ priv fn render(reply: Reply) -> str {
     }
     let help = body.command == "help"
     if help && !body.data.commands.is_empty() {
-        text.push("Usage  vamp COMMAND [--json]\n")
+        text.push("${tint(color, LILAC, "Usage")}  ${tint(color, PINK, "vamp")} COMMAND [--json]\n")
     }
     for info in body.data.commands {
-        text.push("  ${info.usage}  ${info.description}\n")
+        text.push("  ${tint(color, CYAN, info.usage)}  ${info.description}\n")
         if help && body.data.commands.len() == 1 {
             for example in info.examples { text.push("  $example\n") }
         }

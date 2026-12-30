@@ -16,6 +16,41 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
     if args[0] == "plugin" { return dispatch_plugin(args)? }
     if args[0] == "mail" { return dispatch_mail(args)? }
     if args == ["api", "schema"] { return dispatch_api()? }
+    // vamp:hemocortex
+    if args[0] == "tasks" {
+        if args.len() != 1 { return task_error(2, "usage")? }
+        std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(app_tasks())}\n")?
+        return 0
+    }
+    if args[0] == "jobs" || args[0] == "runner" {
+        let jobs = args[0] == "jobs"
+        if args.len() != (if jobs { 5 } else { 6 }) { return task_error(2, "usage")? }
+        let path = if jobs { args[2] } else { args[3] }
+        provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+            std.sys.SystemProcess, std.sys.Random.Live,
+            // vamp:begin job_providers
+            // vamp:end job_providers
+            std.sys.Signals.Live } {
+            try {
+                if !database_present(path)? { return task_error(1, "prepare")? }
+                if database_provider(path)? == .Sqlite {
+                    provide { sql.sqlite.Open(path, busy_ms: 5000) } {
+                        if jobs { return dispatch_jobs(args)? }
+                        return dispatch_task(args)?
+                    }
+                } else {
+                    provide { vamp_hemocortex.Open(path), ApplicationDatabase } {
+                        if jobs { return dispatch_jobs(args)? }
+                        return dispatch_task(args)?
+                    }
+                }
+            } catch {
+                sql.Error.Usage => return task_error(2, "usage")?,
+                _ => return task_error(1, "database")?,
+            }
+        }
+    }
+    // vamp:otherwise
     if args[0] == "jobs" {
         provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live,
             // vamp:begin job_providers
@@ -27,6 +62,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
     if args[0] == "tasks" || args[0] == "runner" {
         provide { std.sys.SystemFs, std.sys.Clock.Live } { return dispatch_task(args)? }
     }
+    // vamp:end-provider
     let options = try {
         boot_options(args)?
     } catch {
@@ -34,6 +70,36 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
     }
     if RELEASE_BUILD && options.editor { return report(2, "local editing is disabled in releases")? }
     if options.editor && !local_editor_allowed() { return report(2, "this application disables the demo editor")? }
+    // vamp:hemocortex
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+        if options.action != .Serve { return dispatch_database(options)? }
+        let profile = app_profile(options.editor) ?? return report(2, "invalid profile or missing credentials. Run vamp credentials check")?
+        let path = options.database
+        try {
+            if !database_present(path)? { return report(1, DATABASE_PENDING)? }
+            provide { std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Random.Live, std.tasks.PoolTasks } {
+                if database_provider(path)? == .Sqlite {
+                    provide { sql.sqlite.Open(path, .{}) } { serve_database(options, profile)? }
+                } else {
+                    provide { vamp_hemocortex.Open(path), ApplicationDatabase } { serve_database(options, profile)? }
+                }
+            }
+        } catch {
+            _ => report(1, "__APP__ operation failed")?,
+        }
+    }
+}
+
+priv const DATABASE_PENDING: str = "database missing or stale, run vamp db prepare with the same database path"
+
+priv fn serve_database(options: BootOptions, profile: vamp_web.Profile) -> u8
+    needs { sql.Db, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll,
+            std.sys.Signals, std.sys.Random, std.tasks.Tasks }
+    fails { sql.Error, std.sys.IoError, http.RouteConflict } {
+    if !schema_ready()? { return report(1, DATABASE_PENDING)? }
+    let assets = vamp_server.load_assets(".", !RELEASE_BUILD && std.sys.Env.var("VAMP_ASSET_SOURCE") == .Some("1"))
+        ?? return report(1, "invalid static assets. Check public/assets or run vamp assets build")?
+    // vamp:otherwise
     provide { std.sys.SystemFs, std.sys.Clock.Live } {
         if options.action != .Serve { return dispatch_database(options)? }
         let profile = app_profile(options.editor) ?? return report(2, "invalid profile or missing credentials. Run vamp credentials check")?
@@ -48,6 +114,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
                     ?? return report(1, "invalid static assets. Check public/assets or run vamp assets build")?
                 provide { std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.Random.Live,
                           std.tasks.PoolTasks } {
+                    // vamp:end-provider -16
                     let limits = options.limits
                     if limits.sse && registered_streams().is_empty() {
                         return report(2, "Run vamp generate stream MODEL for a scaffold or use --realtime off")?
@@ -65,12 +132,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
                             provide { http.SseHub.None } { listen_app(options, move assets, table, profile)? }
                         }
                     }
+                // vamp:sqlite
                 }
             }
         } catch {
             _ => report(1, "__APP__ operation failed")?,
         }
     }
+    // vamp:end-provider
 }
 
 priv fn listen_app(options: BootOptions, move assets: vamp_server.AssetBundle, table: RouteTable, profile: vamp_web.Profile) -> u8

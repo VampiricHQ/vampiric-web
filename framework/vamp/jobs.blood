@@ -52,7 +52,7 @@ priv fn jobs_action(name: str, args: Vec<str>) -> Action {
     let invalid = usage_error(name, code: "VAMP_JOB_ARGUMENTS", message: "Check the job ID, queue and local database options.", next: "vamp help $name")
     let options = cli.parse<WorkerOptions>(args) ?? return .Print(invalid)
     if options.environment != "development" && options.environment != "test" { return .Print(invalid) }
-    if options.database is .Some(path) && path.contains("://") { return .Print(invalid) }
+    if options.database is .Some(path) && path.contains("://") && (try vamp_web.local_database(path)) is .Err(_) { return .Print(invalid) }
     let queue = options.queue.clone() ?? "default"
     if name == "jobs tick" && options.queue is .Some { return .Print(invalid) }
     if !vamp_web.job_name(queue) || (options.once && name != "jobs work") { return .Print(invalid) }
@@ -98,7 +98,7 @@ priv fn execute_jobs(request: JobRequest) -> Reply needs { std.sys.Env, std.sys.
     try {
         let app = locate_project(std.sys.Fs.resolve(".")?)?
         let path = database_target(app, request.db)?
-        if std.sys.Fs.resolve(path)? != path {
+        if !standalone_database(app, path)? && std.sys.Fs.resolve(path)? != path {
             fail Diagnostic { code: "VAMP_DATABASE_PATH", message: "Use a direct database path without symbolic links." }
         }
         let build = build_app(app)?

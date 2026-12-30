@@ -1,0 +1,54 @@
+namespace vamp
+
+// Run against a locally built CLI when the pinned Git packages are available.
+// The app and its journal live in the test directory.
+@timeout(ms: 1_500_000)
+test "the local CLI installs Hemocortex in a fresh SQLite app and preserves the app on repeat" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let location = std.sys.Env.var("VAMP_TEST_HEMOCORTEX_CLI")
+        if location is .None {
+            std.r#test.skip("Set VAMP_TEST_HEMOCORTEX_CLI to a local vamp binary to test Git package installation")
+        }
+        let bin = std.sys.Fs.resolve(location ?? fail std.NotFound {})?
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let web = std.sys.Fs.resolve("web")?
+        let _ = run_acceptance(bin, temp.path(), ["new", "garden", "--local", web.clone(), "--full-stack", "--no-wasm"])?
+        let root = temp.join("garden")?
+        let starter = "$root/app/services/vamp_hemocortex.blood"
+        let main = std.sys.Fs.read_text("$root/main.blood")?
+        let workspace = std.sys.Fs.read_text("$root/workspace.blood")?
+        let preview = run_acceptance(bin, root, ["add", "hemocortex", "--dry-run"])?
+        assert !std.sys.Fs.exists(starter)? && std.sys.Fs.read_text("$root/workspace.blood")? == workspace
+        let installed = run_acceptance(bin, root, ["add", "hemocortex"])?
+        let changes = std.json.decode<Envelope>(installed)?.data.changes
+        assert changes.len() == 4 && changes == std.json.decode<Envelope>(preview)?.data.changes
+        assert std.sys.Fs.read_text("$root/workspace.blood")? == hemocortex_workspace(workspace)?
+        assert main.contains("sql.sqlite.Open") && std.sys.Fs.read_text("$root/main.blood")? == main
+        let custom = std.sys.Fs.read_text(starter)?
+        custom.push("\n// App-owned starter\n")
+        std.sys.write_text(starter, custom)?
+        let again = run_acceptance(bin, root, ["add", "vamp_hemocortex"])?
+        assert std.json.decode<Envelope>(again)?.data.changes.is_empty()
+        assert std.sys.Fs.read_text(starter)? == custom
+        std.sys.write_text("$root/test/adapter_tests.blood", HC_PROBE_TEST)?
+        let _ = run_acceptance(bin, root, ["test", "test/adapter_tests.blood"])?
+    }
+}
+
+priv const HC_PROBE_TEST: str = r#"namespace garden
+
+test "a separate Hemocortex file reports its own migration version" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("trial.hcx")?
+        assert extension_hemocortex(path)? == 0
+        provide { vamp_hemocortex.Open(path) } {
+            let schema = [sql.Migration { version: 7, name: "notes", up: "CREATE TABLE notes (id INTEGER PRIMARY KEY)" }]
+            assert sql.migrate(schema)? == 1
+        }
+        assert extension_hemocortex(path)? == 7
+    }
+}
+"#

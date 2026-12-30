@@ -131,6 +131,7 @@ priv fn extension_chat(model: str, messages: [vamp_llm.Message]) -> vamp_llm.Mes
         "s3" => S3_ADAPTER,
         "mcp" => MCP_ADAPTER,
         "sqlite" => SQLITE_ADAPTER,
+        "hemocortex" => HEMOCORTEX_ADAPTER,
         _ => "",
     }
     Proposal { path: "app/$place/vamp_$name.blood", content: "namespace $app\n\n$body" }
@@ -212,6 +213,25 @@ priv fn extension_actor(handle: str, session: ExtensionSession, require_mfa: boo
     let actor = vamp_auth.active_actor(session.grant) ?? return .None
     let current = vamp_web.Sessions.actor(handle) ?? return .None
     if current == .Some(actor) { current } else { .None }
+}
+"#
+
+priv const HEMOCORTEX_ADAPTER: str = r#"// Pass a trusted server setting such as tmp/trial.hcx or hc://127.0.0.1:22122.
+// This startup probe opens a separate database. SQLite still serves the application.
+priv fn extension_hemocortex(path: str) -> i64
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { sql.Error } {
+    provide { vamp_hemocortex.Open(path) } { extension_hemocortex_version()? }
+}
+
+// For live queries share a single embedded owner or give each worker its own server session.
+// An empty database has no migration ledger. The latest version alone cannot verify a schema.
+priv fn extension_hemocortex_version() -> i64 needs { sql.Db } fails { sql.Error } {
+    try {
+        sql"SELECT COALESCE(MAX(version),0) FROM schema_migrations".scalar<i64>()?
+    } catch {
+        sql.Error.NotFound => 0,
+        _ => ?,
+    }
 }
 "#
 

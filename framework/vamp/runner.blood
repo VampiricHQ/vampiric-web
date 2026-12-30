@@ -51,7 +51,8 @@ priv fn runner_action(name: str, args: Vec<str>) -> Action {
         message: "Check the task name, JSON object and local database options.", next: "vamp help $name")
     let options = cli.parse<RunnerOptions>(args) ?? return .Print(invalid)
     if options.environment != "development" && options.environment != "test" { return .Print(invalid) }
-    if options.database is .Some(path) && path.contains("://") { return .Print(invalid) }
+    if options.database is .Some(path) && path.contains("://") &&
+        (name == "dbconsole" || (try vamp_web.local_database(path)) is .Err(_)) { return .Print(invalid) }
     if (name == "tasks" && !args.is_empty()) || (name == "dbconsole" && options.environment != "development") {
         return .Print(invalid)
     }
@@ -120,7 +121,7 @@ priv fn execute_runner(req: RunnerRequest, json: bool) -> Reply
     try {
         let app = locate_project(std.sys.Fs.resolve(".")?)?
         let path = database_target(app, req.options)?
-        if name != "tasks" && std.sys.Fs.resolve(path)? != path {
+        if name != "tasks" && !standalone_database(app, path, name == "dbconsole")? && std.sys.Fs.resolve(path)? != path {
             fail Diagnostic { code: "VAMP_DATABASE_PATH", message: "Use a direct database path without symbolic links." }
         }
         if name == "dbconsole" {

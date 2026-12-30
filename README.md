@@ -8,19 +8,21 @@ We’re building Vampiric in [Blood](https://blood-lang.org/) to be great for co
 
 [Website](https://vampiric-web.voxel-north-technologies-inc.workers.dev/) · [Documentation](https://vampiric-web.voxel-north-technologies-inc.workers.dev/docs/) · [Try Night Journal](https://vampiric-web.voxel-north-technologies-inc.workers.dev/demo/) · [Website source](https://github.com/maplepreneur/vampiric.dev/tree/main/site)
 
-**Status · Open-source design experiment.** The [Blood example](examples/visibility/) and [interactive mockup](https://github.com/maplepreneur/vampiric.dev/tree/main/demo) work today. The [development workspace](framework/) includes the `vamp` CLI, a tested SQLite model and a loopback server probe. The full journal server and generator are in development. Blood itself is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.24). Use fictional data locally.
+**Status · Open-source design experiment.** The [Blood example](examples/visibility/), [interactive mockup](https://github.com/maplepreneur/vampiric.dev/tree/main/demo), native **`vamp`** CLI and Night Journal server (with its local editor, migrations, streams and generators) run in the [development workspace](framework/). The first 94 [roadmap](ROADMAP.md) tasks are verified on Linux x86-64 with Blood 0.0.24. [Subscriptions, SQLite sync and mobile delivery](roadmap/12-connected-apps.md) remain experimental. Blood itself is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.24). Use fictional data locally and keep the [recorded support boundaries](roadmap/PROGRESS.md) in mind.
 
 ## Build the framework
 
-The first 94 [roadmap](ROADMAP.md) tasks are verified on Linux x86-64 with Blood 0.0.24. [Subscriptions, SQLite sync and mobile delivery](roadmap/12-connected-apps.md) remain experimental.
+The [implementation roadmap](ROADMAP.md) maps Rails workflows to Blood. Its [verified checklist](ROADMAP.md#verified-work) contains the first 94 tasks across foundation, CLI, generation, server, data, web, interactivity, services, delivery, agents and proof. The CLI is **`vamp`**. Explore the [app conventions](roadmap/CONVENTIONS.md), [command catalog](roadmap/CLI.md) and [CLI guide](framework/vamp/README.md).
 
-The [implementation roadmap](ROADMAP.md) maps Rails workflows to Blood, from a working journal to a parallel server and live reader updates. The CLI is **`vamp`**. Explore the [app conventions](roadmap/CONVENTIONS.md) and [command catalog](roadmap/CLI.md).
-
-Give a coding agent [task F01](roadmap/01-foundation.md#f01-bootstrap-a-pinned-blood-workspace) directly. The framework, CLI, generated apps and development tools use Blood. To print a self-contained brief with Blood 0.0.24, run this from the checkout root.
+The framework, CLI, generated apps and development tools are written in Blood. Check roadmap status or verify the workspace with Blood 0.0.24 from the checkout root.
 
 ```sh
-blood run tools/roadmap/main.blood -- F01
+blood run tools/roadmap/main.blood -- --next
+blood run tools/roadmap/main.blood -- --check
+(cd framework && blood check && blood lint && blood test)
 ```
+
+To create an independent app before a published library release exists, build `vamp.main` from `framework/` and pass `--local` with the absolute path to `framework/web` (see [creating an independent app](framework/vamp/README.md#create-an-independent-app)).
 
 ## What does agentic-first mean?
 

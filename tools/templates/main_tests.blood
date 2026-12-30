@@ -1,5 +1,18 @@
 namespace templates
 
+test "database variants strip their markers and reject incomplete sections" {
+    let input = Input { path: "app.blood", text: "before\n// vamp:hemocortex\nopt-in\n// vamp:otherwise\ndefault\n// vamp:end-provider\nafter\n" }
+    assert database_variant(input, true)?.text == "before\nopt-in\nafter\n"
+    assert database_variant(input, false)?.text == "before\ndefault\nafter\n"
+    input.text = "// vamp:hemocortex\n"
+    assert (try database_variant(input, true)) is .Err(_)
+    input.text = "// vamp:otherwise\n"
+    assert (try database_variant(input, false)) is .Err(_)
+    input.text = "// vamp:sqlite\nouter\n// vamp:end-provider -4\n    common\n// vamp:sqlite\nend\n// vamp:end-provider\n"
+    assert database_variant(input, true)?.text == "common\n"
+    assert database_variant(input, false)?.text == "outer\n    common\nend\n"
+}
+
 test "bundle stable template paths, skip unrelated files and preserve interpolation" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/templates/config")?

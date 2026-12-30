@@ -15,13 +15,14 @@ test "preview is offline, includes native access and produces a typed starter fo
     provide { std.sys.MemFs, std.sys.Env.Test, OfflineAdd } {
         let app = previous_app(false)?
         let manifest = std.sys.Fs.read_text("/garden/package.blood")?
-        assert extension_catalog().len() == 19
+        assert extension_catalog().len() == 20
         for item in extension_catalog() {
             let reply = add_to(app, AddOptions { name: item.name.clone(), dry_run: true })
             std.r#test.assert_eq(render(reply), reply.body.ok, true)
             let starter = extension_starter(item.name, app.name)
             let text = render(reply)
-            assert text.contains("github:maplepreneur/vamp_${item.name}@v${item.version}")
+            let pin = if item.name == "hemocortex" { "80f44d0c6e953e8eaf6f032cc5328f6141d9adb7" } else { "v${item.version}" }
+            assert text.contains("github:maplepreneur/vamp_${item.name}@$pin")
             assert text.contains("package.lock") && text.contains(starter.path)
             let native: Vec<str> = ["auth", "sqlite", "mysql", "mongodb"]
             assert text.contains("--allow-ffi") == native.contains(item.name)
@@ -65,6 +66,76 @@ test "postgres previews the built-in driver and a single workspace grant without
         let granted = postgres_workspace(before)?
         assert granted.count(POSTGRES_GRANT) == 1 && postgres_workspace(granted)? == granted
         assert (try postgres_workspace(granted.replace(POSTGRES_GRANT, "Grant { via: [\"sql.pg\"] }"))) is .Err(_)
+    }
+}
+
+test "hemocortex previews an exact revision and just the engine and client grants" {
+    provide { std.sys.MemFs, std.sys.Env.Test, OfflineAdd } {
+        let app = previous_app(false)?
+        let .Add(options) = dispatch(["add", "vamp_hemocortex", "--dry-run", "--json"]).action else { fail std.NotFound {} }
+        let before = std.sys.Fs.read_text("/garden/workspace.blood")?
+        let reply = add_to(app, options)
+        assert reply.body.ok && options.name == "hemocortex" && options.dry_run
+        assert reply.body.data.summary.contains("github:maplepreneur/vamp_hemocortex@80f44d0c6e953e8eaf6f032cc5328f6141d9adb7 --caps Clock,Fs,Net")
+        assert !reply.body.data.summary.contains("--allow-ffi")
+        assert reply.body.data.changes.len() == 4
+        let starter = extension_starter(options.name, app.name)
+        assert starter.path == "app/services/vamp_hemocortex.blood"
+        assert starter.content.contains("vamp_hemocortex.Open(path)") && starter.content.contains("sql.Db")
+        assert !std.sys.Fs.exists("/garden/${starter.path}")?
+        assert std.sys.Fs.read_text("/garden/workspace.blood")? == before
+        let granted = hemocortex_workspace(before)?
+        assert granted.count(HC_ENGINE_GRANT) == 1 && granted.count(HC_CLIENT_GRANT) == 1
+        assert granted.count("\"vamp_hemocortex\"") == 2
+        assert hemocortex_workspace(granted)? == granted
+        let partial = granted.replace("        $HC_CLIENT_GRANT,\n", "")
+        assert hemocortex_workspace(partial)? == granted
+        let conflict = granted.replace(HC_CLIENT_GRANT, HC_CLIENT_GRANT.replace(".Net", ".Process"))
+        assert (try hemocortex_workspace(conflict)) is .Err(_)
+        assert (try hemocortex_workspace(granted.replace(HC_ENGINE_GRANT, HC_CLIENT_GRANT))) is .Err(_)
+        std.sys.write_text("/garden/workspace.blood", conflict)?
+        assert !add_to(app, options).body.ok
+        assert std.sys.Fs.read_text("/garden/workspace.blood")? == conflict
+    }
+}
+
+test "hemocortex accepts the verified tag or commit and rejects other revisions and stale locks" {
+    provide { std.sys.MemFs, std.sys.Env.Test, OfflineAdd } {
+        let app = previous_app(true)?
+        let options = AddOptions { name: "hemocortex" }
+        let rev = "80f44d0c6e953e8eaf6f032cc5328f6141d9adb7"
+        let dep = "Dep { name: \"vamp_hemocortex\", source: .Git { url: \"https://github.com/maplepreneur/vamp_hemocortex.git\", rev: \"$rev\" }, caps: [.Clock, .Fs, .Net] }"
+        let lock = "name: \"vamp_hemocortex\"\n      url: \"https://github.com/maplepreneur/vamp_hemocortex.git\"\n      version: \"0.0.1\"\n      commit: \"$rev\""
+        let path = "/garden/app/services/vamp_hemocortex.blood"
+        let workspace = hemocortex_workspace(std.sys.Fs.read_text("/garden/workspace.blood")?)?
+        std.sys.write_text("/garden/workspace.blood", workspace)?
+        std.sys.Fs.make_dir_all("/garden/app/services")?
+        std.sys.write_text(path, "custom service")?
+        let manifest = std.sys.Fs.read_text("/garden/package.blood")?
+        std.sys.write_text("/garden/package.blood", "$manifest\n$dep,\n")?
+        std.sys.write_text("/garden/package.lock", lock)?
+        let repeat = add_to(app, options)
+        assert repeat.body.ok && repeat.body.data.changes.is_empty()
+        let released = dep.replace("rev: \"$rev\"", "tag: \"v0.0.1\"")
+        let locked = lock.replace("commit:", "ref: \"refs/tags/v0.0.1\"\n      commit:")
+        std.sys.write_text("/garden/package.blood", "$manifest\n$released,\n")?
+        std.sys.write_text("/garden/package.lock", locked)?
+        let from_tag = add_to(app, options)
+        assert from_tag.body.ok && from_tag.body.data.changes.is_empty()
+        for stale in [locked.replace(rev, "other"), locked.replace("v0.0.1", "v0.0.2"), lock.clone()] {
+            std.sys.write_text("/garden/package.lock", stale)?
+            assert !add_to(app, options).body.ok
+        }
+        std.sys.write_text("/garden/package.blood", "$manifest\n$dep,\n")?
+        std.sys.write_text("/garden/package.lock", lock.replace(rev, "other"))?
+        assert !add_to(app, options).body.ok
+        std.sys.write_text("/garden/package.lock", lock)?
+        for bad in [dep.replace("rev:", "tag:"), dep.replace(rev, "other"), dep.replace(".Net", ".Process")] {
+            std.sys.write_text("/garden/package.blood", "$manifest\n$bad,\n")?
+            assert !add_to(app, options).body.ok
+        }
+        assert std.sys.Fs.read_text(path)? == "custom service"
+        assert std.sys.Fs.read_text("/garden/workspace.blood")? == workspace
     }
 }
 

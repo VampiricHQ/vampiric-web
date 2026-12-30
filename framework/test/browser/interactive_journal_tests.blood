@@ -36,11 +36,11 @@ priv struct DemoReport {
 // Drain only through the checkpoint. Neither request bodies nor URLs are
 // included in the result. A second POST before the next step fails the test.
 priv fn demo_action(mut report: DemoReport, mut server: std.sys.IoChild, port: u16,
-                    action: str, start: u64, write: Option<(str, u16)> = .None)
+                    mut carry: std.bytes.Bytes, action: str, start: u64, write: Option<(str, u16)> = .None)
     needs { http.Client, std.r#test.Asserts, std.sys.Clock }
     fails { http.ClientError, std.sys.IoError, std.json.Bad } {
     let elapsed = std.sys.Clock.now() - start
-    let rows = interactive_requests(mut server, port)?
+    let rows = interactive_requests(mut server, port, mut carry)?
     let writes: Vec<(str, u16)> = []
     for row in rows {
         if row.method == "POST" { writes.push((row.route.clone(), row.status)) }
@@ -132,7 +132,8 @@ priv fn demo_journey(tabs: DemoTabs, mut server: std.sys.IoChild, mut report: De
     fails { http.ClientError, vamp_browser.BrowserError, std.sys.IoError, std.json.Bad } {
     let port = tabs.port
     let author = tabs.author
-    let _ = interactive_requests(mut server, port)?
+    let carry = std.bytes.Bytes.new()
+    let _ = interactive_requests(mut server, port, mut carry)?
     let cpu = interactive_cpu(server)?
     for label in ["cold", "warm"] {
         phase = label.clone()
@@ -142,7 +143,7 @@ priv fn demo_journey(tabs: DemoTabs, mut server: std.sys.IoChild, mut report: De
         let ns = std.sys.Clock.now() - start
         if label == "cold" { report.cold_ns = ns } else { report.warm_ns = ns }
         if tabs.live { let _ = vamp_browser.element(author, "main[data-vamp-live=connected]")? }
-        demo_action(mut report, mut server, port, label, start)?
+        demo_action(mut report, mut server, port, mut carry, label, start)?
     }
     let header = vamp_browser.element(author, "header")?
     let start = std.sys.Clock.now()
@@ -162,15 +163,15 @@ priv fn demo_journey(tabs: DemoTabs, mut server: std.sys.IoChild, mut report: De
     }
     live_text(tabs.list, STORY_LINK, "Winter")?
     live_text(tabs.detail, "#post_1 article h1", "Winter")?
-    demo_action(mut report, mut server, port, phase, start)?
+    demo_action(mut report, mut server, port, mut carry, phase, start)?
     start = std.sys.Clock.now()
     phase = "edit"
     demo_editor(tabs, header)?
-    demo_action(mut report, mut server, port, phase, start)?
+    demo_action(mut report, mut server, port, mut carry, phase, start)?
     start = std.sys.Clock.now()
     phase = "type"
     demo_blank(tabs, mut report)?
-    demo_action(mut report, mut server, port, phase, start)?
+    demo_action(mut report, mut server, port, mut carry, phase, start)?
     assert report.actions[report.actions.len() - 1].requests == 0
 
     phase = "reject"
@@ -184,7 +185,7 @@ priv fn demo_journey(tabs: DemoTabs, mut server: std.sys.IoChild, mut report: De
     let body = vamp_browser.element(author, "$DEMO_SAVE textarea#body")?
     assert vamp_browser.webdriver("GET", "$author/element/$body/property/value")? == .Str("Café & snow")
     frame_shell(author, header, port, tabs.enhanced)?
-    demo_action(mut report, mut server, port, phase, start, .Some(("/editor/posts/{id}", 422)))?
+    demo_action(mut report, mut server, port, mut carry, phase, start, .Some(("/editor/posts/{id}", 422)))?
 
     phase = "correct"
     start = std.sys.Clock.now()
@@ -193,7 +194,7 @@ priv fn demo_journey(tabs: DemoTabs, mut server: std.sys.IoChild, mut report: De
     let _ = vamp_browser.element(author, "$DEMO_SAVE input#title[value=Aurora]:not([aria-invalid=true])")?
     let publish = vamp_browser.element(author, DEMO_PUBLISH)?
     demo_reader_pair(tabs, false)?
-    demo_action(mut report, mut server, port, phase, start, .Some(("/editor/posts/{id}", 303)))?
+    demo_action(mut report, mut server, port, mut carry, phase, start, .Some(("/editor/posts/{id}", 303)))?
 
     phase = "publish"
     start = std.sys.Clock.now()
@@ -201,9 +202,9 @@ priv fn demo_journey(tabs: DemoTabs, mut server: std.sys.IoChild, mut report: De
     let _ = vamp_browser.element(author, DEMO_WITHDRAW)?
     demo_reader_pair(tabs, true)?
     report.publish_to_readers_ns = std.sys.Clock.now() - start
-    demo_action(mut report, mut server, port, phase, start, .Some(("/editor/posts/{id}/publish", 303)))?
+    demo_action(mut report, mut server, port, mut carry, phase, start, .Some(("/editor/posts/{id}/publish", 303)))?
     demo_fresh(port, true)?
-    demo_terminal(mut server, port)?
+    demo_terminal(mut server, port, mut carry)?
 
     phase = "back"
     start = std.sys.Clock.now()
@@ -213,12 +214,12 @@ priv fn demo_journey(tabs: DemoTabs, mut server: std.sys.IoChild, mut report: De
         frame_send(author, vamp_browser.element(author, "$DEMO_SAVE a[href='/posts']")?, false)?
     }
     live_text(author, STORY_LINK, "Aurora")?
-    demo_action(mut report, mut server, port, phase, start)?
+    demo_action(mut report, mut server, port, mut carry, phase, start)?
     phase = "reopen"
     start = std.sys.Clock.now()
     demo_editor(tabs, header)?
     let withdraw = vamp_browser.element(author, DEMO_WITHDRAW)?
-    demo_action(mut report, mut server, port, phase, start)?
+    demo_action(mut report, mut server, port, mut carry, phase, start)?
 
     phase = "withdraw"
     start = std.sys.Clock.now()
@@ -226,16 +227,16 @@ priv fn demo_journey(tabs: DemoTabs, mut server: std.sys.IoChild, mut report: De
     let _ = vamp_browser.element(author, DEMO_PUBLISH)?
     demo_reader_pair(tabs, false)?
     report.withdraw_to_readers_ns = std.sys.Clock.now() - start
-    demo_action(mut report, mut server, port, phase, start, .Some(("/editor/posts/{id}/withdraw", 303)))?
+    demo_action(mut report, mut server, port, mut carry, phase, start, .Some(("/editor/posts/{id}/withdraw", 303)))?
     report.server_cpu_ns = interactive_cpu(server)? - cpu
     demo_fresh(port, false)?
-    demo_terminal(mut server, port)?
+    demo_terminal(mut server, port, mut carry)?
 }
 
-priv fn demo_terminal(mut server: std.sys.IoChild, port: u16)
+priv fn demo_terminal(mut server: std.sys.IoChild, port: u16, mut carry: std.bytes.Bytes)
     needs { http.Client, std.r#test.Asserts }
     fails { http.ClientError, std.sys.IoError, std.json.Bad } {
-    for row in interactive_requests(mut server, port)? { assert row.method != "POST" }
+    for row in interactive_requests(mut server, port, mut carry)? { assert row.method != "POST" }
 }
 
 priv struct DemoHost { driver: str, host: str, directory: str }

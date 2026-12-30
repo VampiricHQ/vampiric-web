@@ -8,6 +8,7 @@ priv struct Project {
     name: str
     entry: str
     pin: str
+    example_targets: Option<ExampleTargets> = .None
 }
 
 priv fn find_root(start: str, manifest: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -81,7 +82,8 @@ priv fn locate_project(start: str) -> Project needs { std.sys.Fs } fails { Diagn
         } else {
             string_field(text, file, "toolchain")?
         }
-        Project { root, workspace, member, name, entry, pin }
+        let example_targets = load_example_targets(root)?
+        Project { root, workspace, member, name, entry, pin, example_targets }
     } catch {
         std.sys.IoError { path, .. } => fail Diagnostic { code: "VAMP_PROJECT_IO", message: "Could not read project.", path: .Some(path) },
         _ => ?,

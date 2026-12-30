@@ -1,5 +1,16 @@
 namespace vamp_web
 
+test "local database selection never turns a malformed Hemocortex target into a SQLite file" {
+    assert local_database("tmp/development.sqlite3")? == .Sqlite
+    assert local_database("tmp/team journal.hcx")? == .Embedded
+    assert local_database("hc://127.0.0.1:4949")? == .Standalone
+    for bad in [" ", " tmp/data.hcx", "tmp/.hcx", "file.hc", "hc:broken.db", "hc:/tmp/database.hcx",
+                "hc://localhost:4949", "hc://127.0.0.1:0", "hc://127.0.0.1:04949", "hc://127.0.0.1:4949/",
+                "hc://127.0.0.1:65536", "https://127.0.0.1/app.hcx", "hc://example.org/file.sqlite3"] {
+        assert (try local_database(bad)) is .Err(_)
+    }
+}
+
 test "PostgreSQL settings require a local fixture and reserve independent connection budgets" {
     let source = r#"{"port":5432,"user":"vamp","password":"private","database":"vamp_test"}"#
     let config = local_postgres(source)?

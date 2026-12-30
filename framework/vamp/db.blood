@@ -84,7 +84,8 @@ priv fn run_database(request: DatabaseRequest) -> Reply needs { std.sys.Env, std
         let app = locate_project(std.sys.Fs.resolve(".")?)?
         if name == "db fixtures load" { return execute_fixtures(app)? }
         let path = database_target(app, request.options)?
-        if std.sys.Fs.resolve(path)? != path {
+        let sqlite_only = name == "cache clear" || request.rollback is .Some || name == "db verify" || name.starts_with("db schema ")
+        if !standalone_database(app, path, sqlite_only)? && std.sys.Fs.resolve(path)? != path {
             fail Diagnostic { code: "VAMP_DATABASE_PATH", message: "Use a direct database path without symbolic links." }
         }
         if name == "cache clear" { return cache_clear(app.name, request.options.environment, path)? }

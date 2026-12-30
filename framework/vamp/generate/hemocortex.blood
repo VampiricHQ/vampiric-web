@@ -1,0 +1,24 @@
+namespace vamp
+
+/// Overlay only fresh template proposals. Never rewrite an installed application.
+priv fn install_database_provider(app: str, mut files: Vec<Proposal>) fails { Diagnostic } {
+    let item = find_extension("hemocortex") ?? fail plan_problem("package.blood", "Missing Hemocortex extension")
+    let dep = "Dep { name: \"vamp_hemocortex\", source: .Git { url: \"https://github.com/maplepreneur/vamp_hemocortex.git\", rev: \"${extension_pin(item)}\" }, caps: [.Clock, .Fs, .Net] }"
+    for i in 0..files.len() {
+        if files[i].path == "workspace.blood" {
+            files[i].content = hemocortex_workspace(files[i].content)?
+        } else if files[i].path == "package.blood" {
+            let start = "    deps: [\n"
+            if files[i].content.count(start) != 1 { fail plan_problem("package.blood", "Expected a generated dependency list") }
+            files[i].content = files[i].content.replace(start, "${start}        $dep,\n")
+        }
+    }
+    for file in move bundled_hemocortex(app) {
+        let replaced = for i in 0..files.len() {
+            if files[i].path != file.path { continue }
+            files[i].content = file.content.clone()
+            break true
+        } else { false }
+        if !replaced { files.push(file) }
+    }
+}

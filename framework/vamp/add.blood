@@ -11,7 +11,7 @@ priv fn add_command() -> Command {
     Command { handler: .Add, info: CommandInfo {
         path: "add", usage: "vamp add NAME [--dry-run]", arguments: ["NAME", "[--dry-run]"],
         description: "Install a reviewed extension and editable starter. Preview the pinned source and access offline.",
-        mutating: true, requires_app: true, examples: ["vamp add stripe --dry-run --json", "vamp add permissions"],
+        mutating: true, requires_app: true, examples: ["vamp add stripe --dry-run --json", "vamp add permissions", "vamp add hemocortex --dry-run"],
     } }
 }
 
@@ -25,10 +25,34 @@ priv fn parse_add(options: AddOptions) -> Action {
 }
 
 priv fn install_label(item: Extension) -> str {
-    if item.name == "postgres" { "sql.pg (Blood $VAMP_BLOOD)" } else { "vamp_${item.name} v${item.version}" }
+    if item.name == "postgres" { "sql.pg (Blood $VAMP_BLOOD)" } else { "vamp_${item.name} ${extension_pin(item)}" }
 }
 
 priv const POSTGRES_GRANT: str = r#"Grant { via: ["sql.pg", "pg"], caps: [.Clock, .Fs, .Net, .Random] }"#
+priv const HC_CLIENT_GRANT: str = r#"Grant { via: ["vamp_hemocortex", "hc_client"], caps: [.Clock, .Net] }"#
+priv const HC_ENGINE_GRANT: str = r#"Grant { via: ["vamp_hemocortex", "hemocortex"], caps: [.Clock, .Fs] }"#
+
+// Accept either or both reviewed grants. Never broaden or replace an app-owned grant.
+priv fn hemocortex_workspace(before: str) -> str fails { Diagnostic } {
+    let marker = "    grants: [\n"
+    let conflict = plan_problem("workspace.blood", "Review the vamp_hemocortex grants for hemocortex and hc_client. Keep one generated grants list.")
+    if before.count(marker) != 1 { fail conflict }
+    let missing = ""
+    let found = 0u64
+    for grant in [HC_CLIENT_GRANT, HC_ENGINE_GRANT] {
+        let seen = false
+        for line in before.lines() {
+            let row = line.trim()
+            if (row.strip_suffix(",") ?? row) != grant { continue }
+            if seen { fail conflict }
+            seen = true
+            found += 1
+        }
+        if !seen { missing.push("        $grant,\n") }
+    }
+    if before.count("\"vamp_hemocortex\"") != found { fail conflict }
+    before.replace(marker, "$marker$missing")
+}
 
 priv fn postgres_workspace(before: str) -> str fails { Diagnostic } {
     let marker = "    grants: [\n"
@@ -70,11 +94,21 @@ priv fn installed_extension(item: Extension, manifest: str, lock: str) -> bool f
         extra.push(", caps: [.$grants]")
     }
     if item.ffi { extra.push(", allow_ffi: true") }
-    let expected = "Dep { name: $quoted, source: .Git { url: \"$url\", tag: \"v${item.version}\" }$extra }"
+    let kind = if item.revision.is_empty() { "tag" } else { "rev" }
+    let pin = extension_pin(item)
+    let expected = "Dep { name: $quoted, source: .Git { url: \"$url\", $kind: \"$pin\" }$extra }"
+    // A website installation uses the public tag. Require both the tag
+    // and the CLI's exact reviewed commit in the same lock entry.
+    let tag = "v${item.version}"
+    let released = expected.replace("rev: \"$pin\"", "tag: \"$tag\"")
     for row in manifest.lines() {
         let stripped = row.trim()
-        if (stripped.strip_suffix(",") ?? stripped) == expected && manifest.count(quoted) == 1 {
-            let entry = "name: $quoted\n      url: \"$url\"\n      version: \"${item.version}\"\n      ref: \"refs/tags/v${item.version}\""
+        let dep = stripped.strip_suffix(",") ?? stripped
+        let tagged = item.name == "hemocortex" && !item.revision.is_empty() && dep == released
+        if (dep == expected || tagged) && manifest.count(quoted) == 1 {
+            let resolution = if tagged { "ref: \"refs/tags/$tag\"\n      commit: \"$pin\"" }
+                else if item.revision.is_empty() { "ref: \"refs/tags/$pin\"" } else { "commit: \"$pin\"" }
+            let entry = "name: $quoted\n      url: \"$url\"\n      version: \"${item.version}\"\n      $resolution"
             if !lock.contains(entry) { fail plan_problem("package.lock", "Check the pinned $name resolution with blood pkg why $name") }
             return true
         }
@@ -109,11 +143,13 @@ priv fn plan_add(app: Project, item: Extension) -> Prepared needs { std.sys.Fs }
     } else if !installed {
         fail plan_problem(starter.path, "Move the existing app file before installing the starter")
     }
-    if item.name == "postgres" {
+    if item.name == "postgres" || item.name == "hemocortex" {
         let before = original(state, "workspace.blood")? ?? fail plan_problem("workspace.blood", "Restore the app workspace")
-        let after = postgres_workspace(before)?
+        let after = if item.name == "postgres" { postgres_workspace(before)? } else { hemocortex_workspace(before)? }
         if before != after {
-            plan.edits.push(Edit { change: .{ path: "workspace.blood", operation: "update", reason: "grant sql.pg access to the Blood pg driver" },
+            let reason = if item.name == "postgres" { "grant sql.pg access to the Blood pg driver" }
+                         else { "grant hemocortex Clock and Fs, and hc_client Clock and Net" }
+            plan.edits.push(Edit { change: .{ path: "workspace.blood", operation: "update", reason },
                 before: .Some(before), after: .Some(after) })
         }
     }

@@ -18,6 +18,28 @@ pub struct LocalPostgres {
 @derive(Copy)
 pub struct InvalidDatabase {}
 
+@derive(Copy, Eq)
+pub enum LocalDatabase { Sqlite, Embedded, Standalone }
+
+/// Classify an explicit CLI setting before any filesystem normalization.
+/// The development server has no authentication and accepts loopback only.
+pub fn local_database(value: str) -> LocalDatabase fails { InvalidDatabase } {
+    if value.trim() != value || value.is_empty() || value.starts_with("-") ||
+       value.contains("\0") || value.contains("\n") || value.contains("\r") ||
+       value.contains("?") || value.contains("#") { fail InvalidDatabase {} }
+    if value.starts_with("hc:") {
+        let prefix = "hc://127.0.0.1:"
+        let number = value.strip_prefix(prefix) ?? fail InvalidDatabase {}
+        let port = std.num.parse_u16(number) ?? fail InvalidDatabase {}
+        if port == 0 || "$port" != number { fail InvalidDatabase {} }
+        return .Standalone
+    }
+    if value.contains(":") { fail InvalidDatabase {} }
+    if value.ends_with(".hcx") && value != ".hcx" && !value.ends_with("/.hcx") { return .Embedded }
+    if value.ends_with(".sqlite3") || value.ends_with(".sqlite") || value.ends_with(".db") { return .Sqlite }
+    fail InvalidDatabase {}
+}
+
 pub fn local_postgres(source: str) -> LocalPostgres fails { InvalidDatabase } {
     let config = std.json.decode<LocalPostgres>(source) ?? fail InvalidDatabase {}
     if config.port == 0 || config.user.trim().is_empty() || config.password.is_empty() || config.database.trim().is_empty() ||

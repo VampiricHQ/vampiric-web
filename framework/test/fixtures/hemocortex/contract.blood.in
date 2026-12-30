@@ -1,0 +1,79 @@
+priv fn check_adapter(path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.r#test.Asserts }
+    fails { sql.Error } {
+    provide { vamp_hemocortex.Open(path) } { adapter_contract()? }
+    provide { vamp_hemocortex.Open(path) } {
+        assert sql"SELECT amount FROM records WHERE id=1".scalar<i64>()? == 4_294_967_299
+        assert sql"SELECT COUNT(*) FROM replies".scalar<i64>()? == 0
+    }
+}
+
+priv fn withdraw_nested() needs { sql.Db } fails { sql.Error } {
+    sql.savepoint(|| -> () {
+        let _ = sql"UPDATE posts SET published=FALSE WHERE id=42".exec()?
+    })?
+}
+
+priv fn withdraw_inside(abort: bool) needs { sql.Db, vamp_web.Events } fails { sql.Error } {
+    let pending = sql.tx_write(|mut tx: sql.Tx| -> vamp_web.PendingChanges {
+        provide { sql.InTx(tx.id()) } {
+            let changes = vamp_web.PendingChanges {}
+            withdraw_nested()?
+            changes.record("posts")
+            if abort { fail sql.Error.Transaction }
+            changes
+        }
+    })?
+    pending.dispatch()
+}
+
+priv fn check_journal(path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.r#test.Asserts }
+    fails { sql.Error, PostError } {
+    assert database_action(.Prepare, path)?.applied == 1
+    provide { vamp_hemocortex.Open(path), ApplicationDatabase, Recorder(true) } {
+        let _ = sql"INSERT INTO posts(id,title,body,published) VALUES (42,'Tied','Second',TRUE),(7,'Tied','First',TRUE)".exec()?
+        let first = page_visible_posts(.None, .{ order: .Label, limit: 1 })?
+        let second = page_visible_posts(.None, .{ order: .Label, limit: 1, offset: 1 })?
+        assert first.len() == 1 && first[0].id == 7 && second.len() == 1 && second[0].id == 42
+        assert count_visible_posts()? == 2 && visible_posts(.Some(7))? == first
+        let _ = sql"UPDATE posts SET published=FALSE WHERE id=7".exec()?
+        assert count_visible_posts()? == 1 && visible_posts(.Some(7))?.is_empty()
+        assert (try withdraw_inside(true)) is .Err(.Transaction)
+        assert Observed.sent() == 0 && visible_posts(.Some(42))? == second
+        withdraw_inside(false)?
+        assert Observed.sent() == 1 && !Observed.visible() && Observed.valid()
+        let _ = save_post_with_events(.Some(42), .{ title: "Tied", body: "Committed", published: true })?
+        assert Observed.sent() == 2 && Observed.visible() && Observed.valid()
+    }
+    provide { vamp_hemocortex.Open(path), ApplicationDatabase } {
+        assert count_visible_posts()? == 1 && visible_posts(.Some(42))?[0].body == "Committed"
+        assert visible_posts(.Some(7))?.is_empty()
+    }
+}
+
+test "embedded adapter contract and recovery" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        check_adapter(temp.join("records.hcx")?)?
+    }
+}
+
+test "standalone adapter contract and recovery" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        check_adapter("__ADAPTER__")?
+    }
+}
+
+test "embedded paging visibility rollback and notification" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        check_journal(temp.join("records.hcx")?)?
+    }
+}
+
+test "standalone paging visibility rollback and notification" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        check_journal("__POSTS__")?
+    }
+}

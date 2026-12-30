@@ -55,11 +55,13 @@ priv fn interactive_recovery(app: InteractiveApp, browser: DemoHost)
     let start = std.sys.Clock.now()
     assert submit(other, "/editor/posts/1/withdraw", "token=$editor_key")? == edit
     demo_fresh(other, false)?
-    demo_action(mut report, mut plain, other, "withdraw offline", start, .Some(("/editor/posts/{id}/withdraw", 303)))?
+    let plain_carry = std.bytes.Bytes.new()
+    demo_action(mut report, mut plain, other, mut plain_carry, "withdraw offline", start, .Some(("/editor/posts/{id}/withdraw", 303)))?
     stop(mut plain)?
 
     let resumed = interactive_server(test_app, "live", port)?
     defer resumed.abort()
+    let resumed_carry = std.bytes.Bytes.new()
     assert ready_port(mut resumed)? == port
     demo_reader_pair(tabs, false)?
     live_text(list, "main[data-vamp-live=connected] #posts h1", "Posts")?
@@ -68,7 +70,7 @@ priv fn interactive_recovery(app: InteractiveApp, browser: DemoHost)
     let streams = 0u64
     let refreshed = false
     let missing = false
-    for row in interactive_requests(mut resumed, port)? {
+    for row in interactive_requests(mut resumed, port, mut resumed_carry)? {
         assert row.method == "GET"
         if row.route == "/posts/events" && row.status == 200 { streams += 1 }
         if row.route == "/posts" && row.status == 200 { refreshed = true }
@@ -87,7 +89,7 @@ priv fn interactive_recovery(app: InteractiveApp, browser: DemoHost)
     assert vamp_browser.element(list, "header")? == list_header
     assert vamp_browser.element(story, "header")? == story_header
     demo_fresh(port, true)?
-    demo_action(mut report, mut resumed, port, "republish", again, .Some(("/editor/posts/{id}/publish", 303)))?
+    demo_action(mut report, mut resumed, port, mut resumed_carry, "republish", again, .Some(("/editor/posts/{id}/publish", 303)))?
     for session in [list.clone(), story.clone()] {
         vamp_browser.navigate(session, "$session/url", "{\"url\":\"about:blank\"}")?
     }

@@ -52,9 +52,26 @@ priv fn interactive_rows(log: str) -> Vec<FrameTrace>
     rows
 }
 
+// Byte offset just past the newline of a complete checkpoint line. Partial
+// trailing lines never satisfy the checkpoint before the rest arrives.
+priv fn checkpoint_offset(bytes: std.bytes.Bytes) -> Option<u64> {
+    let raw: [u8] = bytes.view_of()
+    let text = std.bytes.to_str(raw) ?? return .None
+    let needle = "\"trace_id\":\"$INTERACTIVE_MARK\""
+    let n = text.len()
+    let at = 0u64
+    while at < n {
+        let nl = std.bytes.find_byte(raw, at, n, 10u8)
+        if nl >= n { return .None }
+        if text[at..nl].contains(needle) { return .Some(nl + 1) }
+        at = nl + 1
+    }
+    .None
+}
+
 // Call after the action settles. Count responses when headers are sent,
 // including an SSE connection once, never individual stream events.
-priv fn interactive_requests(mut server: std.sys.IoChild, port: u16) -> Vec<FrameTrace>
+priv fn interactive_requests(mut server: std.sys.IoChild, port: u16, mut carry: std.bytes.Bytes) -> Vec<FrameTrace>
     needs { http.Client, std.r#test.Asserts } fails { http.ClientError, std.sys.IoError, std.json.Bad } {
     let probe = http.ClientRequest.get("http://127.0.0.1:$port/up")
         .with_timeout(.{ total_ms: 3_000 })
@@ -63,14 +80,21 @@ priv fn interactive_requests(mut server: std.sys.IoChild, port: u16) -> Vec<Fram
             return []
         }
     assert http.Client.execute(probe)?.status == 200
-    let bytes = std.bytes.Bytes.new()
-    while bytes.len() < 65_536 {
-        if server.read_stderr_within(mut bytes, 3_000_000_000)? == 0 { break }
-        let log = bytes.to_str() ?? ""
-        if log.ends_with("\n") && log.contains(INTERACTIVE_MARK) { break }
+    // Pipe reads return arbitrary chunks that can include records after the
+    // checkpoint. Leave those unread action bytes in `carry` for the next
+    // action so requests are neither double-counted nor lost.
+    loop {
+        if checkpoint_offset(carry) is .Some(_) { break }
+        assert carry.len() < 65_536
+        if server.read_stderr_within(mut carry, 3_000_000_000)? == 0 { break }
     }
-    let log = bytes.to_str() ?? ""
-    assert bytes.len() < 65_536 && log.ends_with("\n")
+    let end = checkpoint_offset(carry) ?? {
+        std.r#test.fail_msg("checkpoint trace line not observed")
+        return []
+    }
+    let log = std.bytes.to_str(carry.view_range(0, end)) ?? ""
+    assert log.ends_with("\n")
+    carry.consume(end)
     interactive_rows(log)?
 }
 
@@ -94,4 +118,26 @@ test "interactive metrics exclude the traced checkpoint and retain only route, m
     assert rows.len() == 2 && rows[0].route == "/up"
     assert rows[1].route == "/editor/posts/{id}" && rows[1].method == "POST" && rows[1].status == 422
     assert !std.json.encode(rows).contains("discard")
+}
+
+test "checkpoint drain splits complete lines and retains trailing records for the next action" {
+    let head = "{\"route\":\"/posts\",\"method\":\"GET\",\"status\":200}\n"
+    let mark = "{\"route\":\"/up\",\"method\":\"GET\",\"status\":200,\"trace_id\":\"98fe2938e63541ccaf82444e5e090c03\"}\n"
+    let tail_line = "{\"route\":\"/posts/{id}\",\"method\":\"GET\",\"status\":200}\n"
+    // One pipe chunk contains the checkpoint followed by another record.
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(head)
+    bytes.push_str(mark)
+    bytes.push_str(tail_line)
+    let end = checkpoint_offset(bytes) ?? 0
+    assert end == head.len() + mark.len()
+    let batch = std.bytes.to_str(bytes.view_range(0, end)) ?? ""
+    assert interactive_rows(batch)?.len() == 1
+    bytes.consume(end)
+    let rest = std.bytes.to_str(bytes.view_of()) ?? ""
+    assert rest == tail_line && checkpoint_offset(bytes) is .None
+    // A checkpoint line without its newline is never accepted as complete.
+    bytes.clear()
+    bytes.push_str("{\"trace_id\":\"$INTERACTIVE_MARK\"")
+    assert checkpoint_offset(bytes) is .None
 }

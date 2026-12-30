@@ -12,6 +12,8 @@ tmp/bin/vamp commands --json
 
 The executable is named `vamp`. This checkout builds it under `tmp/bin/`. Run it without arguments for help. Use `vamp COMMAND --help` for one command.
 
+In an interactive terminal, a lilac bat with a pink drop flaps while longer steps run. For example, `vamp add permissions` shows when it resolves the extension and checks the staged app. Fast steps finish without a flash. Set `NO_COLOR=1` to disable color and motion. JSON, CI, dumb terminals and redirected output stay plain.
+
 For tooling, add `--json` before or after the command. Read one versioned document on stdout, including on usage errors. `next` contains suggested commands for review. An exit status of 0 means success, 1 means runtime failure, 2 means incorrect usage and 3 means a conflict. Human-readable errors go to stderr.
 
 ```sh
@@ -89,6 +91,125 @@ vamp check --lint
 Both `permissions` and `vamp_permissions` resolve to the same reviewed tag. Preview works offline. Installation asks Blood to resolve the dependency and type-checks a temporary copy before applying the manifest, lock and starter together. An existing starter without the corresponding package blocks setup. Once installed, rerunning preserves your edits. Conflicting pins or grants require review. The installer accepts only names in its local catalog. A site listing alone grants no access to an app.
 
 The [catalog](../../extensions/README.md) explains the setup for each package. `auth` and `sqlite` require explicit native dependencies. `daisyui` adjusts the generated CSS recipe and leaves compilation to your Tailwind workflow. No initializer loads external services automatically. See [the staff example](../../examples/staff/README.md) for sign-in, MFA and a permission-scoped admin area.
+
+### Try Hemocortex
+
+For a new full-stack application, opt in when generating it. The pinned
+adapter needs access to its Git packages. Use the same target for prepare,
+status, seed, jobs, named tasks and the server. Omitting `--database` keeps
+the environment's SQLite database.
+
+```sh
+vamp new garden --full-stack --hemocortex --no-wasm --local "$WEB"
+cd garden
+vamp generate scaffold Post title:str body:str published:bool
+vamp db prepare --database tmp/trial.hcx
+vamp db status --database tmp/trial.hcx
+vamp db seed --database tmp/trial.hcx
+vamp server --database tmp/trial.hcx --workers 2 --port 0
+```
+
+Edit `config/database.blood` to review the selected provider. Add sample
+rows to `db/seeds.blood` before running `db seed`. An embedded process
+owns its `.hcx` file until shutdown. Stop the app before running another
+command on that file. For standalone mode, start a compatible server on
+trusted loopback with a separate data file. Use its exact address, for
+example `--database hc://127.0.0.1:4949`, on each command. The app reuses
+one connection per worker. Only CLI migration commands apply schema
+changes. Generated Hemocortex HTTP, job and task sessions accept individual
+`SELECT`, `INSERT`, `UPDATE` and `DELETE` statements. Scripts and exclusive
+transactions are reserved for the CLI. This application rule cannot restrict
+other clients of the unauthenticated development server.
+
+The generator accepts `.hcx`, a canonical loopback URL and SQLite paths
+ending in `.sqlite3`, `.sqlite` or `.db`. Use new files for each provider.
+Schema dumps, rollback, cache clearing and `dbconsole` still require SQLite.
+Check the generated migration SQL against the
+[Hemocortex subset](https://github.com/maplepreneur/hemocortex/blob/main/spec/sql.md)
+before relying on additional generators.
+
+To run the native two-worker acceptance test, build `demo_db.main` at the
+adapter revision below with `blood build demo_db.main --frozen -o demo_db`.
+From `framework/`, run the following with your own executable path.
+
+```sh
+VAMP_TEST_HEMOCORTEX_SERVER=/path/to/demo_db blood test --engine native test/provider_smoke_tests.blood
+```
+
+#### Generate one of the three database examples
+
+Use a development CLI built from this checkout with Blood 0.0.24, GitHub access,
+`curl` and `tar`. Previewing the files works offline. Installing downloads
+the specified app’s pinned source archive and checks its digest before extracting
+it. The first argument is the destination. The application keeps its original
+package name and vendored framework.
+
+```sh
+vamp new paper --example nightwire --database hemocortex --dry-run --json
+vamp new paper --example nightwire --database hemocortex
+vamp new circle --example coven --database hemocortex
+vamp new dates --example fangmates --database hemocortex
+cd paper
+vamp db prepare
+vamp server --port 3000 --workers 2
+```
+
+The example uses `tmp/development.hcx` with a separate `tmp/test.hcx`.
+Each installation has a source receipt in `.vamp/example.json`. Repeating
+the same install with unchanged files is safe. If files have changed, choose
+a fresh destination and review your edits.
+
+To run the same application against a standalone server, stop the app first.
+Start the server in the generated directory and keep the terminal open.
+
+```sh
+blood build demo_db.main --release --frozen -o tmp/demo_db
+tmp/demo_db tmp/server.hcx 4949
+```
+
+Set `development` in `config/example_database.json` to `hc://127.0.0.1:4949`.
+Keep the testing target separate. From a second terminal in the same directory,
+run `vamp db prepare` and `vamp server --port 3000 --workers 2` again.
+This starts with a new database. Keep each unauthenticated endpoint on
+trusted loopback. The independent app guides cover other comparison providers.
+
+To run the installation and conflict tests from `framework/`, set
+`VAMP_TEST_EXAMPLES_CLI` to the absolute path of your development binary
+and run `blood test --engine native vamp/generate/examples_live_tests.blood`.
+
+#### Install a starter into an existing app
+
+The experimental [Hemocortex adapter](https://github.com/maplepreneur/vamp_hemocortex/tree/80f44d0c6e953e8eaf6f032cc5328f6141d9adb7)
+uses Blood’s `sql.Db` interface. Install it from an app root with the development CLI.
+
+```sh
+vamp docs hemocortex
+vamp add hemocortex --dry-run --json
+vamp add hemocortex
+vamp check --lint
+```
+
+Review the exact Git revision in `package.blood` and `package.lock`. The two
+grants in `workspace.blood` give the embedded engine Clock and Fs access and
+the client Clock and Net access. The editable starter in
+`app/services/vamp_hemocortex.blood` reads the latest migration version or
+returns zero for an empty database. Calling it with a new `.hcx` path
+creates a file. Installation leaves SQLite, existing data, and migrations
+unchanged.
+
+Use a trusted setting such as `tmp/trial.hcx` for the embedded engine or
+`hc://127.0.0.1:22122` for a running server. Keep the unauthenticated
+server on trusted loopback. When wiring `vamp_hemocortex.Open(path)` into
+your own boot code, share one embedded owner across workers. For standalone
+mode, open one session per database worker.
+
+To verify installation with a locally built CLI, run this from `framework/`
+with access to the pinned Git packages.
+
+```sh
+blood build vamp.main -o tmp/bin/vamp
+VAMP_TEST_HEMOCORTEX_CLI=tmp/bin/vamp blood test --engine native vamp/add_hemocortex_tests.blood
+```
 
 ### Choose a focused test
 
@@ -502,6 +623,7 @@ the current directory.
 | Choice | Command for CI and agents | Output |
 | --- | --- | --- |
 | Full stack (default) | `vamp new garden --full-stack` | Server, SQLite and a Blood WebAssembly package |
+| Full stack with Hemocortex | `vamp new garden --full-stack --hemocortex` | The same application with explicit SQLite, embedded and standalone provider selection |
 | [Static site](STATIC.md) | `vamp new coast --static` | Typed views, routes and a static exporter for `dist/` |
 | JSON API | `vamp new catalog --api` | A service for independently managed clients |
 

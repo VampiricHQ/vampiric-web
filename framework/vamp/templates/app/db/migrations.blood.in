@@ -39,7 +39,11 @@ priv fn migration_status(expected: [sql.Migration], applied: [AppliedMigration])
 
 /// Validate the full applied prefix, including registrations missing from this build.
 priv fn migration_history(expected: [sql.Migration]) -> Vec<vamp_web.MigrationInfo> needs { sql.Db } fails { sql.Error } {
+    // vamp:hemocortex
+    if !table_exists("schema_migrations")? {
+    // vamp:otherwise
     if sql"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'".scalar<i64>()? == 0 {
+    // vamp:end-provider
         return migration_status(expected, [])?
     }
     let applied = sql"SELECT version, name, checksum FROM schema_migrations ORDER BY version".query_as<AppliedMigration>()?
@@ -101,7 +105,11 @@ priv fn schema_ready() -> bool needs { sql.Db } fails { sql.Error } {
     for migration in migrations() {
         if !applied.contains(migration.version) { continue }
         for table in migration_tables(migration.up) {
+            // vamp:hemocortex
+            if !table_exists(table)? {
+            // vamp:otherwise
             if sql"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = $table".scalar<i64>()? != 1 {
+            // vamp:end-provider
                 return false
             }
         }
@@ -109,6 +117,35 @@ priv fn schema_ready() -> bool needs { sql.Db } fails { sql.Error } {
     true
 }
 
+// vamp:hemocortex
+// The CLI owns migration and seeding. HTTP handlers only check readiness.
+priv fn apply_hemocortex(action: Action, entries: [sql.Migration]) -> vamp_web.DatabaseReport
+    needs { sql.Db } fails { sql.Error } {
+    let applied = 0u64
+    if action == .Migrate || action == .Prepare { applied = vamp_hemocortex.migrate(entries)? }
+    if action == .Seed {
+        sql.tx_write(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } {
+                if !schema_ready()? { fail sql.Error.Usage }
+                for query in seed_app() { let _ = query.exec()? }
+            }
+        })?
+    }
+    vamp_web.DatabaseReport { applied, migrations: migration_history(entries)? }
+}
+
+priv fn database_action(action: Action, path: str) -> vamp_web.DatabaseReport
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { sql.Error } {
+    let present = database_present(path)?
+    let entries = migrations()
+    let pending = migration_status(entries, [])?
+    if !present && action == .Status { return vamp_web.DatabaseReport { exists: false, migrations: pending } }
+    if database_provider(path)? != .Sqlite {
+        if !present && action == .Seed { fail .Usage }
+        provide { vamp_hemocortex.Open(path) } { return apply_hemocortex(action, entries)? }
+    }
+    if action == .Status {
+// vamp:otherwise
 priv fn database_action(action: Action, path: str) -> vamp_web.DatabaseReport
     needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
     let present = std.sys.Fs.exists(path) ?? fail sql.Error.Connection
@@ -116,6 +153,7 @@ priv fn database_action(action: Action, path: str) -> vamp_web.DatabaseReport
     let pending = migration_status(entries, [])?
     if action == .Status {
         if !present { return vamp_web.DatabaseReport { exists: false, migrations: pending } }
+        // vamp:end-provider
         provide { sql.sqlite.Open(path, .{}) } {
             return vamp_web.DatabaseReport { migrations: migration_history(entries)? }
         }
@@ -140,7 +178,11 @@ priv fn database_action(action: Action, path: str) -> vamp_web.DatabaseReport
 }
 
 priv fn dispatch_database(options: BootOptions) -> u8
+    // vamp:hemocortex
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    // vamp:otherwise
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    // vamp:end-provider
     let report = try {
         database_action(options.action, options.database)?
     } catch {

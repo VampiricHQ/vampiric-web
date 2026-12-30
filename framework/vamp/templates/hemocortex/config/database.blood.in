@@ -1,0 +1,63 @@
+namespace __APP__
+// vamp:database hemocortex
+
+/// One selection for the entire command. Reject unknown paths before opening
+/// anything. Keep SQLite on .sqlite3 and HC on a separate file or local server.
+priv fn database_provider(path: str) -> vamp_web.LocalDatabase fails { sql.Error } {
+    let provider = vamp_web.local_database(path) ?? fail sql.Error.Usage
+    if provider != .Sqlite { let _ = vamp_hemocortex.target(path)? }
+    provider
+}
+
+priv fn database_present(path: str) -> bool needs { std.sys.Fs } fails { sql.Error } {
+    database_provider(path)? == .Standalone || (std.sys.Fs.exists(path) ?? fail sql.Error.Connection)
+}
+
+/// Hemocortex accepts one statement per run. Limit application sessions to
+/// the generated model verbs and reserve scripts and exclusive transactions
+/// for db commands. This app boundary cannot authorize other server clients.
+priv fn model_statement(source: str) -> bool {
+    let text = source.trim()
+    let end = 0u64
+    while end < text.len() && std.text.is_ascii_alpha(text.byte(end)) { end += 1 }
+    let verb = text[0..end]
+    verb.eq_ignore_ascii_case("SELECT") || verb.eq_ignore_ascii_case("INSERT") ||
+        verb.eq_ignore_ascii_case("UPDATE") || verb.eq_ignore_ascii_case("DELETE")
+}
+
+priv layer ApplicationDatabase: sql.Db needs { sql.Db } {
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, statement: str, params: [sql.Val], id: u64)
+        -> sql.BatchOut fails { sql.Error } {
+        if !model_statement(statement) { fail .Usage }
+        sql.Db.run(tx, kind, statement, params, id)?
+    }
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
+        for op in ops { if !model_statement(op.sql) { fail .Usage } }
+        sql.Db.run_batch(tx, ops)?
+    }
+    fn exec_script(source: str) fails { sql.Error } {
+        // The adapter uses an empty script to check for an outer transaction.
+        if !source.is_empty() { fail .Usage }
+        sql.Db.exec_script(source)?
+    }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
+        if mode == .Exclusive { fail .Usage }
+        sql.Db.begin(mode)?
+    }
+    ..
+}
+
+/// Avoid SQLite catalog queries on Hemocortex. Query actual table metadata
+/// through a zero-row read and surface connection or decoding failures.
+priv fn table_exists(table: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if sql.Db.dialect() == .Sqlite {
+        return sql"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = $table".scalar<i64>()? == 1
+    }
+    try {
+        let _ = sql"SELECT COUNT(*) FROM ${sql.ident(table)} WHERE 1=0".scalar<i64>()?
+        true
+    } catch {
+        sql.Error.NotFound => false,
+        _ => ?,
+    }
+}

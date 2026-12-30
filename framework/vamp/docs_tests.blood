@@ -122,11 +122,24 @@ test "every runtime extension has an offline, versioned install command with exp
     }
 }
 
+test "offline Hemocortex docs show the reviewed commit and both database modes" {
+    assert render(doc_result(["docs", "extensions"])).contains("hemocortex")
+    let reply = doc_result(["docs", "hemocortex", "--json"])
+    let body = std.json.decode<Envelope>(render(reply))?
+    assert body.ok && body.data.topics.len() == 1
+    let summary = body.data.topics[0].summary
+    assert summary.contains("github:maplepreneur/vamp_hemocortex@80f44d0c6e953e8eaf6f032cc5328f6141d9adb7 --caps Clock,Fs,Net")
+    assert !summary.contains("--allow-ffi")
+    assert summary.contains(".hcx") && summary.contains("hc://127.0.0.1:")
+    assert summary.contains("hc_client") && summary.contains("SQLite remains the default")
+}
+
 test "offline guidance describes static promotion and built-in PostgreSQL" {
     let site = render(doc_result(["docs", "static"]))
     assert site.contains("app/views/pages.blood") && site.contains("config/static.blood") && site.contains("dist/")
     let databases = render(doc_result(["docs", "databases"]))
     assert databases.contains("sql.pg") && databases.contains("vamp_mysql") && databases.contains("vamp_mongodb")
+    assert databases.contains("vamp_hemocortex")
 }
 
 test "testing and debugging share one command and the toolkit points to CI" {

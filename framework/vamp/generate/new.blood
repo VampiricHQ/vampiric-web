@@ -3,9 +3,12 @@ namespace vamp
 @derive(cli.Command)
 priv struct NewOptions {
     local: Option<str>
+    example: Option<str>
+    database: Option<str>
     api: bool = false
     static: bool = false
     full_stack: bool = false
+    hemocortex: bool = false
     wasm: bool = false
     no_wasm: bool = false
     dry_run: bool = false
@@ -17,27 +20,43 @@ priv struct NewRequest {
     app: str
     local: str
     dry_run: bool
+    example: Option<ExampleSource> = .None
     api: bool = false
     static: bool = false
     wasm: bool = false
+    hemocortex: bool = false
 }
 
 priv fn new_command() -> Command {
-    let info = CommandInfo { path: "new", usage: "vamp new NAME [--full-stack | --static | --api] [--wasm | --no-wasm] [--local WEB] [--dry-run]",
-        description: "Choose a project in a terminal or pass a mode to generate a verified Blood app.",
-        arguments: ["NAME", "[--full-stack | --static | --api]", "[--wasm | --no-wasm]", "[--local WEB]", "[--dry-run]"],
-        examples: ["vamp new journal", "vamp new guide --static --local /path/to/framework/web --dry-run --json", "vamp new catalog --api"], mutating: true }
+    let info = CommandInfo { path: "new", usage: "vamp new NAME [--full-stack | --static | --api] [--hemocortex] [--wasm | --no-wasm] [--local WEB] [--dry-run] | vamp new NAME --example APP --database hemocortex [--dry-run]",
+        description: "Generate a verified Blood app. A pinned example keeps its own package name in the chosen directory.",
+        arguments: ["NAME", "[--full-stack | --static | --api]", "[--hemocortex]", "[--wasm | --no-wasm]", "[--local WEB]", "[--example nightwire|coven|fangmates --database hemocortex]", "[--dry-run]"],
+        examples: ["vamp new journal", "vamp new guide --static --local /path/to/framework/web --dry-run --json", "vamp new catalog --api",
+            "vamp new garden --full-stack --hemocortex --no-wasm", "vamp new circle --example coven --database hemocortex --dry-run"], mutating: true }
     Command { info, handler: .New }
 }
 
 priv fn parse_new(options: NewOptions) -> Action {
+    if options.example is .Some || options.database is .Some {
+        if options.database != .Some("hemocortex") || options.example is .None ||
+           options.local is .Some || options.full_stack || options.static || options.api ||
+           options.hemocortex || options.wasm || options.no_wasm {
+            return .Print(spec_error("new", "--example", "Use --example nightwire, coven or fangmates with --database hemocortex and no template flags"))
+        }
+        if example_source(options.example ?? "") is .None {
+            return .Print(spec_error("new", "--example", "Choose nightwire, coven or fangmates"))
+        }
+    }
+    if options.hemocortex && !options.full_stack {
+        return .Print(spec_error("new", "--hemocortex", "Use --full-stack --hemocortex for a new full-stack application"))
+    }
     if options.wasm && options.no_wasm {
         return .Print(spec_error("new", "--wasm", "Choose either --wasm or --no-wasm"))
     }
     if (options.api && (options.static || options.full_stack || options.wasm)) || (options.static && options.full_stack) {
         return .Print(spec_error("new", "mode", "Choose one of --static, --full-stack or --api. Only a site can use --wasm"))
     }
-    if options.local is .None && !options.api && !options.static && !options.full_stack && !options.wasm && !options.no_wasm {
+    if options.example is .None && options.local is .None && !options.api && !options.static && !options.full_stack && !options.wasm && !options.no_wasm {
         return .Print(spec_error("new", "--local", "Supply the path to framework/web until a release is pinned"))
     }
     try {
@@ -50,7 +69,8 @@ priv fn parse_new(options: NewOptions) -> Action {
         }
         // Legacy unattended --local calls have no browser toolchain dependency.
         .New(NewRequest { app, local: local.clone(), dry_run: options.dry_run, api: options.api,
-            static: options.static, wasm: options.wasm || (options.full_stack && !options.no_wasm) })
+            example: example_source(options.example ?? ""),
+            static: options.static, wasm: options.wasm || (options.full_stack && !options.no_wasm), hemocortex: options.hemocortex })
     } catch {
         SpecError { argument, hint } => .Print(spec_error("new", argument, hint)),
     }
@@ -85,6 +105,7 @@ priv fn app_sources(parent: str, request: NewRequest) -> Vec<Proposal>
     let files = if request.api { bundled_api(request.app) } else if request.static {
         bundled_static(request.app)
     } else { bundled_app(request.app) }
+    if request.hemocortex { install_database_provider(request.app, mut files)? }
     if request.wasm { add_browser_starter(mut files) }
     let web = std.sys.Fs.resolve(request.local)?
     let framework = std.path.parent(web) ?? fail plan_problem("--local", "Expected the framework/web package directory")
@@ -132,6 +153,7 @@ priv fn stage_boot(root: str, app: str, files: Vec<Proposal>)
 
 priv fn create_app(parent: str, request: NewRequest) -> Reply needs { std.sys.Fs, std.sys.Env, ToolRunner } {
     let app = request.app
+    if request.example is .Some(source) { return create_example(parent, app, source, request.dry_run) }
     try {
         let files = app_sources(parent, request)?
         let paths = proposal_paths(files)

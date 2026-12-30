@@ -31,27 +31,39 @@ priv fn task_error(status: u8, code: str) -> u8 needs { std.sys.Stdio } fails { 
 }
 
 priv fn dispatch_task(args: [str]) -> u8
+    // vamp:hemocortex
+    needs { sql.Db, std.sys.Stdio } fails { std.sys.IoError } {
+    // vamp:otherwise
     needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if args[0] == "tasks" && args.len() == 1 {
         std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(app_tasks())}\n")?
         return 0
     }
+    // vamp:end-provider
     if args[0] != "runner" || args.len() != 6 { return task_error(2, "usage")? }
     let task = find_task(args[1]) ?? return task_error(2, "unknown_task")?
     let environment = args[2]
+    // vamp:sqlite
     let path = args[3]
+    // vamp:end-provider
     if environment != "development" && environment != "test" { return task_error(2, "environment")? }
     if args[4] != "read" && args[4] != "write" { return task_error(2, "usage")? }
     if task.writes && args[4] != "write" { return task_error(2, "write_required")? }
+    // vamp:hemocortex
+    let result = try {
+    // vamp:otherwise
     if !std.sys.Fs.exists(path)? { return task_error(1, "prepare")? }
     let result = try {
         provide { sql.sqlite.Open(path, .{}) } {
+            // vamp:end-provider -4
             if task.writes {
                 run_task(task.name, args[5], environment)?
             } else {
                 provide { sql.ReadOnly } { run_task(task.name, args[5], environment)? }
             }
+            // vamp:sqlite
         }
+        // vamp:end-provider
     } catch {
         Usage {} => return task_error(2, "arguments")?,
         TaskPending {} => return task_error(1, "prepare")?,

@@ -1,0 +1,122 @@
+namespace vamp_test
+
+// The disposable app alone reports the worker ID. No production route, header
+// or error response exposes task identifiers.
+priv fn provider_fixture(cli: str, root: str)
+    needs { std.sys.Process, std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let spec: Vec<str> = ["generate", "scaffold", "Post", "title:str", "body:str", "published:bool", "--json"]
+    let _ = scaffold_ok(cli, root, spec)?
+    assert scaffold_ok(cli, root, spec)?.contains("unchanged")
+    let _ = scaffold_ok(cli, root, ["generate", "task", "CountPosts"])?
+    let model = "$root/app/models/post.blood"
+    let old = std.sys.Fs.read_text(model)?
+    assert old.count("sql\"1 = 0\"") == 1
+    std.sys.write_text(model, old.replace("sql\"1 = 0\"", "sql\"published = TRUE\""))?
+    let workers = "$root/config/workers.blood"
+    let before = std.sys.Fs.read_text(workers)?
+    let call = "app_action(req, config, table)"
+    assert before.count(call) == 1
+    std.sys.write_text(workers, before.replace(call, "$call.with_header(\"X-Probe-Worker\", \"$${std.tasks.job_id()}\")"))?
+    std.sys.write_text("$root/db/seeds.blood", r#"namespace trial
+
+priv fn seed_app() -> Vec<sql.Query> {
+    [sql"INSERT INTO posts(title, body, published) VALUES ('Seeded', 'From CLI', TRUE)"]
+}
+"#)?
+}
+
+priv fn provider_endpoint(mut server: std.sys.IoChild) -> str
+    needs { std.r#test.Asserts } fails { std.sys.IoError, std.Malformed, std.NotFound } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 512 {
+        if server.read_stdout_within(mut bytes, 5_000_000_000)? == 0 { break }
+        if bytes.byte(bytes.len() - 1) == 10 { break }
+    }
+    let fields = bytes.to_str()?.trim().split(" ")
+    assert fields.len() == 4 && fields[0] == "READY" && fields[3] == "${server.pid()}"
+    let number = fields[1].strip_prefix("127.0.0.1:")?
+    let port = std.num.parse_u16(number) ?? fail std.NotFound {}
+    assert port > 0 && "$port" == number
+    "hc://127.0.0.1:$port"
+}
+
+priv fn provider_http(port: u16)
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, http.InvalidHeader, std.NotFound } {
+    let origin = "http://127.0.0.1:$port"
+    let key = token(fetch(port, "/editor/posts/new", 200)?)?
+    let request = http.ClientRequest.post("$origin/editor/posts").with_timeout(.{ total_ms: 3_000 })
+        .with_text_body("token=$key&title=First+snow&body=By+morning&published=true")
+        .with_header("Origin", origin)?.with_header("Content-Type", "application/x-www-form-urlencoded")?
+    let saved = http.Client.execute(request)?
+    std.r#test.assert_eq("write through one worker", saved.status, 303)
+    let writer = saved.headers.get("X-Probe-Worker") ?? fail std.NotFound {}
+    for _ in 0..16 {
+        let result = http.Client.execute(http.ClientRequest.get("$origin/posts/2").with_timeout(.{ total_ms: 3_000 }))?
+        assert result.status == 200 && result.text()?.contains("First snow")
+        let reader = result.headers.get("X-Probe-Worker") ?? fail std.NotFound {}
+        if reader != writer { return }
+    }
+    fail std.NotFound {}
+}
+
+priv fn provider_trial(cli: str, root: str, path: str)
+    needs { std.sys.Process, http.Client, std.r#test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.json.Bad, http.ClientError, http.InvalidHeader, std.NotFound } {
+    for expected in [1u64, 0] {
+        let report = scaffold_ok(cli, root, ["db", "prepare", "--database", path.clone(), "--json"])?
+        assert report.contains("\"applied\":$expected")
+    }
+    let _ = scaffold_ok(cli, root, ["db", "seed", "--database", path.clone()])?
+    let jobs = scaffold_ok(cli, root, ["jobs", "list", "--database", path.clone(), "--json"])?
+    assert jobs.contains("\"ok\":true")
+    for restart in [false, true] {
+        let command = std.sys.command(cli)
+        command.cwd = root.clone()
+        command.args = ["server", "--database", path.clone(), "--port", "0", "--workers", "2", "--editor"]
+        let app = std.sys.spawn_io(command, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+        defer app.abort()
+        let ready = ready_settings(mut app, 300_000_000_000)?
+        assert ready.workers == .Some(2)
+        let _ = fetch(ready.port, "/ready", 200)?
+        assert fetch(ready.port, "/posts/1", 200)?.contains("From CLI")
+        if !restart { provider_http(ready.port)? }
+        readers(ready.port, "2", true)?
+        let check = app_invoke("$root/tmp/bin/trial", root, ["db", "status", "--database", path.clone()])?
+        if path.starts_with("hc:") {
+            assert check.status == .Code(0) && check.stdout.contains("\"state\":\"applied\"")
+        } else {
+            assert check.status != .Code(0) && check.stdout.contains("busy")
+        }
+        stop(mut app)?
+    }
+    let count = scaffold_ok(cli, root, ["runner", "CountPosts", "--database", path.clone(), "--json"])?
+    assert count.contains("\"count\":2")
+}
+
+@timeout(ms: 1_800_000)
+test "generated Hemocortex app prepares twice, seeds, shares data between HTTP workers and survives restart" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+        let binary = std.sys.Env.var("VAMP_TEST_HEMOCORTEX_SERVER")
+        if binary is .None { std.r#test.skip("Set VAMP_TEST_HEMOCORTEX_SERVER to a locally built demo_db") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        build_example("vamp.main", cli, "provider-smoke")?
+        let root = temp.join("trial")?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(cli, temp.path(), ["new", "trial", "--full-stack", "--no-wasm", "--hemocortex", "--local", web])?
+        provider_fixture(cli, root)?
+        let invalid = app_invoke(cli, root, ["db", "prepare", "--database", "hc://localhost:0", "--json"])?
+        assert invalid.status != .Code(0) && invalid.stdout.contains("VAMP_DATABASE_PATH")
+        assert !std.sys.Fs.exists("$root/hc:")? && !std.sys.Fs.exists("$root/tmp/development.sqlite3")?
+        provider_trial(cli, root, temp.join("embedded.hcx")?)?
+        let command = std.sys.command(std.sys.Fs.resolve(binary ?? fail std.NotFound {})?)
+        command.args = [temp.join("standalone.hcx")?, "0"]
+        let server = std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?
+        defer server.abort()
+        provider_trial(cli, root, provider_endpoint(mut server)?)?
+        assert !std.sys.Fs.exists("$root/tmp/development.sqlite3")?
+    }
+}

@@ -5,6 +5,7 @@ priv struct Extension {
     name: str
     purpose: str
     version: str = "0.0.1"
+    revision: str = ""
     caps: str = ""
     ffi: bool = false
 }
@@ -18,6 +19,8 @@ priv fn extension_catalog() -> Vec<Extension> {
         Extension { name: "admin", purpose: "Register explicit resources and render scoped index, detail and mutation forms. Recheck the session, CSRF token, permission and version before writing. No routes open automatically." },
         Extension { name: "daisyui", purpose: "Render typed daisyUI fields, feedback and tables. Recompile app/assets/vamp.css with Tailwind and daisyUI before fingerprinting with vamp assets build." },
         Extension { name: "sqlite", ffi: true, caps: "Clock", purpose: "Generated apps already use SQLite. Evaluate the optional native multi-writer VFS on an isolated local file. Use the same mode on every connection and retry conflicts as whole transactions." },
+        Extension { name: "hemocortex", revision: "80f44d0c6e953e8eaf6f032cc5328f6141d9adb7", caps: "Clock,Fs,Net",
+            purpose: "Experimental sql.Db adapter. Preview the hemocortex (Clock, Fs) and hc_client (Clock, Net) grants in workspace.blood. Try extension_hemocortex with a separate .hcx file or hc://127.0.0.1:22122. Share one embedded owner or open one session per worker. Keep the unauthenticated server on trusted loopback. SQLite remains the default." },
         Extension { name: "mysql", ffi: true, caps: "Clock", purpose: "Install MariaDB Connector/C 3.x. Use extension_mysql with a trusted CA file or a private socket. Provide vamp_mysql.Native and vamp_mysql.Open(config) for sql.Db queries. SQLite migrations still need a dialect review." },
         Extension { name: "mongodb", ffi: true, purpose: "Install libmongoc2 and libbson2. Under vamp_mongodb.Native call initialize once at startup and shutdown after the workers stop. Use extension_mongodb for keyed documents in a dedicated collection. Keep the URI private." },
         Extension { name: "stripe", caps: network.clone(), purpose: "Sandbox Checkout, Connect, portal sessions and refunds. Verify raw webhooks with vamp_stripe.verify_event and deduplicate before enqueueing. $warning" },
@@ -35,8 +38,12 @@ priv fn extension_catalog() -> Vec<Extension> {
     ]
 }
 
+priv fn extension_pin(item: Extension) -> str {
+    if item.revision.is_empty() { "v${item.version}" } else { item.revision.clone() }
+}
+
 priv fn extension_arguments(item: Extension) -> Vec<str> {
-    let source = if item.name == "postgres" { "sql.pg" } else { "github:maplepreneur/vamp_${item.name}@v${item.version}" }
+    let source = if item.name == "postgres" { "sql.pg" } else { "github:maplepreneur/vamp_${item.name}@${extension_pin(item)}" }
     let args: Vec<str> = ["pkg", "add", source]
     if !item.caps.is_empty() { args.push("--caps"); args.push(item.caps.clone()) }
     if item.ffi { args.push("--allow-ffi") }

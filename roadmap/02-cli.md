@@ -113,7 +113,7 @@ The executable is `vamp`. Start command parsing as soon as F01 passes. Add comma
 
 ## C07 Make local documentation and agent guidance searchable
 
-- [x] Verified [the fresh maintainer trial](../framework/test/cases/agent/README.md) and [structured HTTP regression output](../framework/test/scaffold_smoke_tests.blood). Measured briefing bytes only. Matched model comparisons remain open under T03.
+- [x] Verified [the fresh maintainer trial](../framework/test/cases/agent/README.md) and [structured HTTP regression output](../framework/test/scaffold_smoke_tests.blood). Measured briefing bytes only. T03 verified the offline synthetic harness; matched live-model rankings and token savings stay outside the verified claims.
 
 **Requires** G09 C05
 

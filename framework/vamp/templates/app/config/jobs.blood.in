@@ -86,14 +86,24 @@ priv fn dispatch_jobs(args: [str]) -> u8
     needs {
         // vamp:begin dispatch_needs
         // vamp:end dispatch_needs
+        // vamp:hemocortex
+        sql.Db, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Signals } fails { std.sys.IoError } {
+        // vamp:otherwise
         std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Signals } fails { std.sys.IoError } {
+        // vamp:end-provider
     if args.len() != 5 || !vamp_web.job_name(args[3]) { return task_error(2, "usage")? }
     let operation = args[1]
+    // vamp:sqlite
     let path = args[2]
+    // vamp:end-provider
     let queue = args[3]
+    // vamp:hemocortex
+    let report = try {
+    // vamp:otherwise
     if !std.sys.Fs.exists(path)? { return task_error(1, "prepare")? }
     let report = try {
         provide { sql.sqlite.Open(path, busy_ms: 5000) } {
+            // vamp:end-provider -4
             if !schema_ready()? { return task_error(1, "prepare")? }
             let result = vamp_web.JobReport {}
             if operation == "tick" {
@@ -113,7 +123,9 @@ priv fn dispatch_jobs(args: [str]) -> u8
                 result = run_jobs(queue)?
             } else { return task_error(2, "usage")? }
             result
+            // vamp:sqlite
         }
+        // vamp:end-provider
     } catch {
         LostJob {} => return task_error(1, "lost")?,
         std.sys.IoError { .. } => return task_error(1, "worker")?,

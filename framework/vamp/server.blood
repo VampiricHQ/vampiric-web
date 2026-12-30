@@ -15,11 +15,33 @@ priv struct ServerOptions {
 }
 
 priv fn database_path(app: Project, overrides: Option<str>, environment: str) -> str fails { Diagnostic } {
-    let path = overrides.clone() ?? "tmp/$environment.sqlite3"
+    let fallback = if app.example_targets is .Some(targets) {
+        if environment == "test" { targets.testing.clone() } else { targets.development.clone() }
+    } else { "tmp/$environment.sqlite3" }
+    let path = overrides.clone() ?? fallback
     if path.trim().is_empty() || path.starts_with("-") {
         fail Diagnostic { code: "VAMP_DATABASE_PATH", message: "Pass a database file path." }
     }
+    if app.example_targets is .Some || path.starts_with("hc:") || path.contains("://") || path.ends_with(".hcx") {
+        let provider = vamp_web.local_database(path) ?? fail Diagnostic {
+            code: "VAMP_DATABASE_PATH", message: "Use a .hcx file or hc://127.0.0.1:PORT for Hemocortex.",
+        }
+        if provider == .Standalone { return path }
+    }
     std.path.normalize(std.path.join(app.root, path))
+}
+
+// A starter install leaves the SQLite application untouched. Only a generated
+// provider configuration opts the executable in to receiving a Hemocortex path.
+priv fn standalone_database(app: Project, path: str, sqlite_only: bool = false) -> bool
+    needs { std.sys.Fs } fails { Diagnostic } {
+    if !path.starts_with("hc:") && !path.ends_with(".hcx") { return false }
+    if sqlite_only { fail Diagnostic { code: "VAMP_DATABASE_PROVIDER", message: "This command requires a SQLite database." } }
+    let invalid = Diagnostic { code: "VAMP_DATABASE_PROVIDER", message: "This app needs a Hemocortex provider in config/database.blood.",
+        hint: .Some("Use vamp new NAME --full-stack --hemocortex for a separate app.") }
+    let config = std.sys.Fs.read_regular_bounded_nofollow("${app.root}/config/database.blood", 65_536) ?? fail invalid
+    if !(config.to_str() ?? fail invalid).lines().contains("// vamp:database hemocortex") { fail invalid }
+    path.starts_with("hc://")
 }
 
 priv fn server_command(app: Project, options: ServerOptions) -> std.sys.Command
@@ -31,7 +53,7 @@ priv fn server_command(app: Project, options: ServerOptions) -> std.sys.Command
         code: "VAMP_PROFILE", message: "Unknown profile or editor outside development.",
     }
     let database = database_path(app, options.database, environment)?
-    let found = try { std.sys.Fs.stat(database)?.kind is .File } catch { std.sys.IoError { .. } => false }
+    let found = standalone_database(app, database)? || (try { std.sys.Fs.stat(database)?.kind is .File } catch { std.sys.IoError { .. } => false })
     if !found {
         fail Diagnostic { code: "VAMP_DATABASE_MISSING", message: "Missing database $database.", hint: .Some("Run vamp db prepare with the same database path.") }
     }

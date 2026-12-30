@@ -90,3 +90,13 @@ test "the next queue reads only verified root rows, including a linked first tas
     assert (try next_queue(tasks, log.replace("S01 · Server", "S02 · Blocked"))) is .Err(_)
     assert (try next_queue(tasks, "# Empty")) is .Err(_)
 }
+
+test "a fully verified checklist reports completion with no ready tasks" {
+    let tasks = fixture()?
+    let log = "## Verified work\n\n- [x] F01 · Base\n- [x] S01 · Pool\n- [x] J01 · Model\n- [x] S02 · Target\n\n## Later\n- [x] S02\n"
+    assert next_queue(tasks, log)? == "4/4 verified"
+    // Two independent middle tasks are listed in chapter build order.
+    let partial = "## Verified work\n- [x] F01\n\n## Later\n"
+    let queue = next_queue(tasks, partial)?
+    assert queue == "1/4 verified\nS01 Sample  [F01]\nJ01 Sample  [F01]"
+}

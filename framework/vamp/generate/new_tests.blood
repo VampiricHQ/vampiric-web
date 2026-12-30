@@ -137,3 +137,46 @@ test "new static preview shares one vendoring plan and includes only the selecte
         assert std.sys.Fs.list("/work")?.is_empty()
     }
 }
+
+test "an explicit full stack opt-in adds provider configuration without editing an existing app" {
+    let args: Vec<str> = ["new", "garden", "--full-stack", "--no-wasm", "--hemocortex", "--local", "/source/web", "--dry-run", "--json"]
+    let invocation = dispatch(args)
+    assert invocation.json
+    let .New(request) = invocation.action else { fail std.NotFound {} }
+    for flag in ["--static", "--api"] {
+        assert dispatch(["new", "garden", flag.clone(), "--hemocortex"]).action is .Print(_)
+    }
+    provide { std.sys.MemFs, std.sys.Env.Test, ToolRunner.NoCompiler } {
+        local_fixture()?
+        let response = create_app("/work", request)
+        assert response.body.ok && response.body == create_app("/work", request).body
+        let changes = std.json.encode(response.body.data.changes)
+        assert changes.contains("garden/config/database.blood")
+        assert !changes.contains("app/services/vamp_hemocortex.blood")
+        let normal = NewRequest { app: "garden", local: "/source/web", dry_run: true }
+        for file in app_sources("/work", normal)? {
+            assert file.path != "config/database.blood"
+            if !file.path.starts_with("vendor/") { assert !file.content.contains("vamp_hemocortex") }
+        }
+        std.sys.Fs.create_dir("/work/garden")?
+        std.sys.write_text("/work/garden/main.blood", "app-owned")?
+        assert !create_app("/work", request).body.ok
+        assert std.sys.Fs.read_text("/work/garden/main.blood")? == "app-owned"
+    }
+}
+
+test "an endpoint reaches the selected server verbatim only for opted in apps" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        component_root()?
+        let app = locate_project("/project")?
+        let url = "hc://127.0.0.1:4949"
+        let options = cli.parse<ServerOptions>(["--database", url.clone()])?
+        assert (try server_command(app, options)) is .Err(_)
+        std.sys.write_text("/project/config/database.blood", "namespace garden\n// vamp:database hemocortex\n")?
+        assert server_command(app, options)?.args.contains(url)
+        for bad in ["hc://localhost:4949", "hc://127.0.0.1:0", "hc:/local", "hc://127.0.0.1:70000", "http://host"] {
+            let invalid = cli.parse<ServerOptions>(["--database", bad.clone()])?
+            assert (try server_command(app, invalid)) is .Err(_)
+        }
+    }
+}

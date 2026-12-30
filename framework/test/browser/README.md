@@ -38,6 +38,10 @@ app, compares its author and readers with and without enhancement, and
 exercises recovery. Use the [setup and measured run](../../../bench/http/interactive-journal.md)
 for the environment flags. An ordinary Chromium system run covers the
 HTML path. The optional live checks require the Linux WebKitGTK host.
+Request counts between actions drain server stderr only through a traced
+`/up` checkpoint record: a per-server carry buffer retains complete records
+read after the checkpoint for the next action, so multi-line pipe chunks
+neither trip line assertions nor drop or double-count requests.
 
 ## Generated app system checks
 

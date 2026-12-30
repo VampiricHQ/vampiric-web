@@ -2,6 +2,10 @@ namespace vamp
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
     let plan = startup(std.os.args())
+    let color = terminal_enabled(plan.json)
+    let width: Option<u64> = if color {
+        provide { std.sys.Tty.Live } { .Some(terminal_columns()) }
+    } else { .None }
     let reply = match plan.action {
         .Plugin(request) => provide { ToolRunner.Local } { execute_plugin(request) },
         .DocsServer => return serve_docs(),
@@ -13,7 +17,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
             } else if tool.system {
                 provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
                           std.sys.Dns.Live, std.sys.TlsRoots.Live } { execute_system(tool) }
-            } else { execute_tool(tool) }
+            } else { provide { std.tasks.PoolTasks, Progress(width, tool.name) } { execute_tool(tool) } }
         },
         .Server(request) => provide { std.sys.Signals.Live } { run_server(request, plan.json) },
         .Database(request) => provide { ToolRunner.Local, std.sys.Clock.Live } { execute_database(request) },
@@ -24,13 +28,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         .Mail(request) => provide { ToolRunner.Local } { execute_mail(request) },
         .Inspect(request) => provide { ToolRunner.Local } { execute_inspect(request) },
         .Expand(request) => provide { ToolRunner.Local } { execute_expand(request) },
-        .Add(options) => provide { ToolRunner.Local } { execute_add(options) },
+        .Add(options) => provide { std.tasks.PoolTasks, Progress(width, "add") } { execute_add(options) },
         .Update(request) => provide { ToolRunner.Local } { execute_update(request) },
-        .New(request) => provide { ToolRunner.Local } { execute_new(request) },
+        .New(request) => provide { std.tasks.PoolTasks, Progress(width, "new") } { execute_new(request) },
         .Destroy(request) => provide { ToolRunner.Local, std.sys.Clock.Live } { execute_destroy(request) },
     }
     reply.json = plan.json
-    let text = render(reply)
+    let text = render_terminal(reply, color)
     try {
         if reply.json || reply.body.ok {
             std.sys.Stdio.write_out_no_sigpipe(text)?

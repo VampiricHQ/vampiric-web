@@ -1,5 +1,28 @@
 namespace __APP__
 
+// vamp:hemocortex
+priv fn serve_queue(config: AppConfig, table: RouteTable,
+    queue: std.sync.Channel<vamp_server.ActionJob>, ready: std.sync.Channel<bool>)
+    needs { sql.Db, std.sys.Clock, http.SseHub, vamp_server.StreamStats } {
+    provide { vamp_server.PublicEvents(table.streams), WorkerApplication(config, table) } {
+        let _ = ready.try_send(true)
+        vamp_server.handle_actions(queue)
+    }
+}
+
+// Embedded workers inherit the process owner. Standalone and SQLite workers
+// each open a single connection and keep it until the bounded queue closes.
+priv fn action_loop(config: AppConfig, table: RouteTable, path: str,
+    queue: std.sync.Channel<vamp_server.ActionJob>, ready: std.sync.Channel<bool>)
+    needs { sql.Db, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, http.SseHub, vamp_server.StreamStats } {
+    let served: Option<()> = try {
+        match database_provider(path)? {
+            .Embedded => serve_queue(config, table, queue, ready),
+            .Standalone => provide { vamp_hemocortex.Open(path), ApplicationDatabase } { serve_queue(config, table, queue, ready) },
+            .Sqlite => provide { sql.sqlite.Open(path, .{ busy_ms: 500 }) } { serve_queue(config, table, queue, ready) },
+        }
+    }
+// vamp:otherwise
 // Share the immutable catalog and bounded queue. Each task opens and closes its own SQLite layer.
 priv fn action_loop(config: AppConfig, table: RouteTable, path: str,
     queue: std.sync.Channel<vamp_server.ActionJob>, ready: std.sync.Channel<bool>)
@@ -10,12 +33,17 @@ priv fn action_loop(config: AppConfig, table: RouteTable, path: str,
             vamp_server.handle_actions(queue)
         }
     }
+    // vamp:end-provider
     if served is .None { let _ = ready.try_send(false) }
 }
 
 priv fn run_actions(config: AppConfig, table: RouteTable, path: str, count: u64,
     queue: std.sync.Channel<vamp_server.ActionJob>, ready: std.sync.Channel<bool>)
+    // vamp:hemocortex
+    needs { sql.Db, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, http.SseHub, vamp_server.StreamStats, std.tasks.Tasks } {
+    // vamp:otherwise
     needs { std.sys.Fs, std.sys.Clock, http.SseHub, vamp_server.StreamStats, std.tasks.Tasks } {
+    // vamp:end-provider
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0u64..count {
@@ -29,6 +57,9 @@ priv fn run_actions(config: AppConfig, table: RouteTable, path: str, count: u64,
 priv fn serve_actions(move server: http.BoundServer, signals: std.sys.SignalWatcher, pool: http.WorkerPool,
     options: BootOptions, config: AppConfig, table: RouteTable) -> u8
     needs { http.Exchange, http.Ticker, http.PipeLane, http.SseHub, vamp_server.StreamStats,
+            // vamp:hemocortex
+            sql.Db,
+            // vamp:end-provider
             std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
     fails { http.RouteConflict, std.sys.IoError } {
     let limits = options.limits

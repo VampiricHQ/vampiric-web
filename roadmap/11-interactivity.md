@@ -88,7 +88,7 @@ The [Chromium host probe](../framework/probes/wasm/README.md#chromium-host-probe
 
 ## H05 Package optional Wasm through vamp
 
-- [x] Verified [packaging and startup](../tools/webkit/README.md#test-the-packaged-client) with the dedicated WebKitGTK host on Linux x86-64. [Browser toolchain diagnostics](../framework/vamp/README.md#check-the-browser-toolchain) report linker and probe status separately from the two dated browser results. Local browser capabilities remain unknown.
+- [x] Verified [packaging and startup](../tools/webkit/README.md#test-the-packaged-client) with the dedicated WebKitGTK host on Linux x86-64. [Browser toolchain diagnostics](../framework/vamp/README.md#check-the-browser-toolchain) report linker and probe status separately from the two dated browser results. `vamp doctor --browser --json` keeps `local_browser` at `"unknown"` and enhancements disabled for ordinary local browsers until their loader is supported.
 
 On December 27 the [portable client](../framework/client/README.md) shared Journal's title rules with no imports. Wasmtime executed both versioned exports. Blood 0.0.24 can resolve sibling namespaces in a larger workspace, so the [boundary test](../framework/test/client_boundary_tests.blood) builds with just the two permitted members. It then verifies that server, storage, CLI, filesystem and environment references fail.
 
