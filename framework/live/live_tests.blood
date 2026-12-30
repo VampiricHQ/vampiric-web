@@ -1,0 +1,72 @@
+namespace vamp_live
+
+priv fn sample() -> Reader {
+    Reader { path: "/stories/42", secret: "0123456789abcdef0123456789abcdef", audience: "guest:3/board:6/generation:4" }
+}
+
+priv fn render(query: str, reader: Reader, text: str) -> http.Response {
+    respond(query, reader, http.Response.text(200, text.clone()))
+}
+
+priv fn watch_for(page: http.Response) -> str fails { std.NotFound } {
+    let field = page.header("Refresh") ?? fail std.NotFound {}
+    field.split_once("?")?.after.clone()
+}
+
+test "visible change redirects once without leaking data and a reconnect gets current HTML" {
+    let r = sample()
+    let initial = render("live=1", r, "story one")
+    assert initial.status == 200
+    let watch = watch_for(initial)?
+    assert watch.starts_with("watch=") && !watch.contains(r.secret) && !watch.contains("guest")
+    let idle = render(watch, r, "story one")
+    assert idle.header("X-Vamp-Event") is .None && watch_for(idle)? == watch
+    let changed = render(watch, r, "new story")
+    assert changed.status == 303 && changed.header("X-Vamp-Event") == .Some("refresh")
+    assert changed.body.as_bytes().is_empty() && !changed.headers.contains("story one")
+    let next = (changed.header("Location") ?? "").split_once("?")?
+    assert next.before == r.path && next.after.starts_with("live=")
+    let current = render(next.after, r, "another commit")
+    assert current.status == 200 && watch_for(current)? != watch
+    assert current.body.as_bytes() == b"another commit"
+}
+
+test "revoke on a changed audience, rotated secret, new path, or forged cursor" {
+    let r = sample()
+    let watch = watch_for(render("live=1", r, "before"))?
+    let redirect = render(watch, r, "after").header("Location") ?? ""
+    let refetch = redirect.split_once("?")?.after.clone()
+    for id in [0u64, 1, 2] {
+        let other = sample()
+        if id == 0 { other.audience = "guest:3/board:6/generation:5" }
+        if id == 1 { other.secret = "acbdacbdacbdacbdacbdacbdacbdacbd" }
+        if id == 2 { other.path = "/stories/7" }
+        for value in [watch.clone(), refetch.clone()] {
+            let page = render(value, other, "private content")
+            assert page.status == 404 && page.header("Refresh") is .None && page.header("X-Vamp-Event") is .None
+            assert !page.headers.contains("private content") && page.body.as_bytes().is_empty()
+        }
+    }
+    for q in ["live=", "live=1&watch=x", "watch=broken", "live=1&live=1", "$watch&x=1", "$watch.", ""] {
+        assert render(q, r, "private content").status == 404
+    }
+}
+
+test "no subscription for untrusted destinations or responses that lost authorization" {
+    assert requested(b"live=1") && requested(b"watch=broken") && !requested(b"target=11")
+    for path in ["https://example.org", "//example.org", "/\\x", "/../page", "/%0a", "/x\r\n", "/x?live=1", "/a//b"] {
+        let r = sample()
+        r.path = path.clone()
+        assert render("live=1", r, "hidden").status == 404
+    }
+    let denied = respond(b"live=1", sample(), http.Response.text(403, "hidden"))
+    assert denied.status == 404 && denied.body.as_bytes().is_empty()
+}
+
+test "busy readers retry the same URL without repeating a private page" {
+    let page = retry()
+    assert page.status == 503 && page.header("Refresh") == .Some("3")
+    assert page.header("Cache-Control") == .Some("private, no-store")
+    assert page.header("Referrer-Policy") == .Some("no-referrer")
+    assert page.header("X-Vamp-Event") is .None && page.header("Location") is .None
+}
