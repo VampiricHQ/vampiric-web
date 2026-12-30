@@ -43,11 +43,11 @@ The [independent Page app](test/ci_smoke_tests.blood) has its own active flag
 and no Post model. It runs `vamp ci --parallel 2 --json` and checks that one
 and two test workers report the same injected failure. The [Git fixture](test/impact_smoke_tests.blood)
 checks that the focused and full test runs both detect a broken detail lookup.
-See [the CLI guide](vamp/README.md) for focused test selection and CI output.
+See [the CLI guide](https://github.com/VampiricHQ/cli/blob/main/README.md) for focused test selection and CI output.
 
 ## Package the CLI
 
-[Build and verify a Linux x64 archive](../tools/package_cli/README.md). Run `blood test --engine native test/distribution_smoke_tests.blood` here to exercise the moved installation. The archive bundles the web and server packages. Keep Blood 0.0.24 available for app creation. See [automatic upgrades](vamp/README.md#upgrade-a-generated-application) for `vamp update`.
+[Build and verify a Linux x64 archive](../tools/package_cli/README.md). Run `blood test --engine native test/distribution_smoke_tests.blood` here to exercise the moved installation. The archive bundles the web and server packages. Keep Blood 0.0.24 available for app creation. See [automatic upgrades](https://github.com/VampiricHQ/cli/blob/main/README.md#upgrade-a-generated-application) for `vamp update`.
 
 ## Run the executables
 
@@ -59,7 +59,7 @@ blood build journal.main -o ./journal-app
 ./journal-app
 ```
 
-The [CLI](vamp/README.md) shows help. With no arguments the journal prints its name and framework version. Both binary paths are ignored.
+The [CLI](https://github.com/VampiricHQ/cli/blob/main/README.md) shows help. With no arguments the journal prints its name and framework version. Both binary paths are ignored.
 
 ## Run Night Journal on loopback
 
