@@ -4,7 +4,7 @@ The executable is `vamp`. Start command parsing as soon as F01 passes. Add comma
 
 ## C01 Build the command registry and response contract
 
-- [x] Verified help, discovery, version, exit codes and machine output outside an app. See [CLI usage](../framework/vamp/README.md).
+- [x] Verified help, discovery, version, exit codes and machine output outside an app. See [CLI usage](https://github.com/VampiricHQ/cli/blob/main/README.md).
 
 **Requires** F01
 
@@ -45,7 +45,7 @@ The executable is `vamp`. Start command parsing as soon as F01 passes. Add comma
 
 ## C03 Start the compiled app and restart on edits
 
-- [x] Verified [server commands](../framework/vamp/README.md), cancellation and rebuilding through real child processes. A failed rebuild keeps the serving child alive.
+- [x] Verified [server commands](https://github.com/VampiricHQ/cli/blob/main/README.md), cancellation and rebuilding through real child processes. A failed rebuild keeps the serving child alive.
 
 **Requires** C02 J04
 
@@ -62,7 +62,7 @@ The executable is `vamp`. Start command parsing as soon as F01 passes. Add comma
 
 ## C04 Give schema operations one entry point
 
-- [x] Verified [database commands](../framework/vamp/README.md) through a compiled app, including idempotent seed and history mismatch detection.
+- [x] Verified [database commands](https://github.com/VampiricHQ/cli/blob/main/README.md) through a compiled app, including idempotent seed and history mismatch detection.
 
 **Requires** C02 J04
 
@@ -79,7 +79,7 @@ The executable is `vamp`. Start command parsing as soon as F01 passes. Add comma
 
 ## C05 Answer a focused question about the app
 
-- [x] Verified [context and inspection](../framework/vamp/README.md#find-the-code-behind-a-request) against the app router. Post context stays within 2 KiB and suggests its focused test.
+- [x] Verified [context and inspection](https://github.com/VampiricHQ/cli/blob/main/README.md#find-the-code-behind-a-request) against the app router. Post context stays within 2 KiB and suggests its focused test.
 
 **Requires** C02 J05
 

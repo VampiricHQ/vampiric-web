@@ -22,7 +22,7 @@ Keep the editable rules in `app/models/`. Build on Blood's [SQL layers](https://
 
 ## D02 Generate associations and bound query counts
 
-- [x] Verified [grouped loading](../framework/web/associations_tests.blood) for 0, 20 and 66 parents, [generator contracts](../framework/vamp/generate/association_tests.blood) and real Post, Comment, Profile, Tag and Tagging fixtures.
+- [x] Verified [grouped loading](../framework/web/associations_tests.blood) for 0, 20 and 66 parents, [generator contracts](https://github.com/VampiricHQ/cli/blob/main/generate/association_tests.blood) and real Post, Comment, Profile, Tag and Tagging fixtures.
 
 **Requires** D01
 
@@ -90,7 +90,7 @@ Keep the editable rules in `app/models/`. Build on Blood's [SQL layers](https://
 
 ## D06 Keep composite identity intact
 
-- [x] [Composite resources](../framework/vamp/README.md) passed the two-tenant, foreign-key and editor checks. Three migrations and ten generated app tests passed. The schema dump retained tuple order.
+- [x] [Composite resources](https://github.com/VampiricHQ/cli/blob/main/README.md) passed the two-tenant, foreign-key and editor checks. Three migrations and ten generated app tests passed. The schema dump retained tuple order.
 
 **Requires** D02 D04
 
@@ -122,7 +122,7 @@ Keep the editable rules in `app/models/`. Build on Blood's [SQL layers](https://
 
 ## D08 Plan an explicit compensating migration
 
-- [x] [Index compensation](../framework/vamp/README.md) verified in a populated app. Version 3 stayed pending until explicit migrate. Replay passed and membership (4,7) survived.
+- [x] [Index compensation](https://github.com/VampiricHQ/cli/blob/main/README.md) verified in a populated app. Version 3 stayed pending until explicit migrate. Replay passed and membership (4,7) survived.
 
 **Requires** D04
 
@@ -138,7 +138,7 @@ Keep the editable rules in `app/models/`. Build on Blood's [SQL layers](https://
 
 ## D09 Load isolated test fixtures
 
-- [x] The [generated app exercise](../framework/test/cli_smoke_tests.blood) verifies repeatable parent and child loads, path alias refusal, zero rows after a failed validation and cycle detection. See the [fixture commands](../framework/vamp/README.md#validate-fixtures-in-a-generated-app).
+- [x] The [generated app exercise](../framework/test/cli_smoke_tests.blood) verifies repeatable parent and child loads, path alias refusal, zero rows after a failed validation and cycle detection. See the [fixture commands](https://github.com/VampiricHQ/cli/blob/main/README.md#validate-fixtures-in-a-generated-app).
 
 - D09 (1/3) and (2/3) landed: the fixture graph is validated in isolation and generators register typed builders in `test/fixtures/registry_tests.blood`, reusing seeded parents. The generated Post+Comment end-to-end load (3/3) is still pending, so D09 stays open.
 

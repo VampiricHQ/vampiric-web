@@ -50,6 +50,6 @@ adapters without registering another runner.
   with its own fixtures. Apps can test HTTP and SQLite without depending on
   this repository's internal fixtures.
 
-See the [CLI guide](../framework/vamp/README.md#edit-test-and-debug) for
+See the [CLI guide](https://github.com/VampiricHQ/cli/blob/main/README.md#edit-test-and-debug) for
 exact commands and the [membership example](../examples/memberships/README.md)
 for a working project.

@@ -51,7 +51,7 @@ The model comes from [Meteor publications and subscriptions](https://guide.meteo
 
 **Requires** R02
 
-**Files** The existing [mobile adapters](../framework/vamp/MOBILE.md), generated `shared/` and `clients/`, [Android packaging](../tools/android_package/) and platform smoke tests. See the [host limitations](../IDEAS.md#native-desktop-and-mobile-clients-and-cross-target-server-bundles).
+**Files** The existing [mobile adapters](https://github.com/VampiricHQ/cli/blob/main/MOBILE.md), generated `shared/` and `clients/`, [Android packaging](../tools/android_package/) and platform smoke tests. See the [host limitations](../IDEAS.md#native-desktop-and-mobile-clients-and-cross-target-server-bundles).
 
 1. From one app checkout, use one shared Blood record, display rule and subscription contract for web, iOS and Android. Keep platform rendering and lifecycle code in separate client targets. Keep database credentials and access decisions on the server.
 2. Build and launch an iOS Simulator bundle on macOS with Xcode. Build and install an Android development APK on an emulator or device with the target SDK and NDK. Record toolchain versions, required host adapters and reproducible steps for each platform.

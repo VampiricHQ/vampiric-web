@@ -4,7 +4,7 @@ Use [Night Journal](../DESIGN.md) and the [benchmark rules](../BENCHMARKS.md). R
 
 ## T01 Make the generated app pass independent acceptance tests
 
-- [x] Verified [HTTP mutations and restart](../framework/test/acceptance_tests.blood), [one and two test workers in a second app](../framework/test/ci_smoke_tests.blood) and [CI failure handling](../framework/vamp/ci_tests.blood). Both worker counts returned the same deliberately injected failure.
+- [x] Verified [HTTP mutations and restart](../framework/test/acceptance_tests.blood), [one and two test workers in a second app](../framework/test/ci_smoke_tests.blood) and [CI failure handling](https://github.com/VampiricHQ/cli/blob/main/ci_tests.blood). Both worker counts returned the same deliberately injected failure.
 
 **Requires** G09 L03
 

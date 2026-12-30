@@ -12,7 +12,15 @@ We’re building Vampiric in [Blood](https://blood-lang.org/) to be great for co
 
 ## Build the framework
 
-The [implementation roadmap](ROADMAP.md) maps Rails workflows to Blood. Its [verified checklist](ROADMAP.md#verified-work) contains the first 94 tasks across foundation, CLI, generation, server, data, web, interactivity, services, delivery, agents and proof. The CLI is **`vamp`**. Explore the [app conventions](roadmap/CONVENTIONS.md), [command catalog](roadmap/CLI.md) and [CLI guide](framework/vamp/README.md).
+<img src="https://raw.githubusercontent.com/VampiricHQ/cli/main/vampiric-cli.svg" width="64" alt="">
+
+[Vamp CLI](https://github.com/VampiricHQ/cli) is the toolkit for the Vampiric ecosystem. [Download the Linux x64 distribution](https://github.com/VampiricHQ/cli/releases/latest) or initialize the pinned CLI submodule before building from source.
+
+```sh
+git submodule update --init --recursive
+```
+
+The [implementation roadmap](ROADMAP.md) maps Rails workflows to Blood. Its [verified checklist](ROADMAP.md#verified-work) contains the first 94 tasks across foundation, CLI, generation, server, data, web, interactivity, services, delivery, agents and proof. The CLI is **`vamp`**. Explore the [app conventions](roadmap/CONVENTIONS.md), [command catalog](roadmap/CLI.md) and [CLI guide](https://github.com/VampiricHQ/cli/blob/main/README.md).
 
 The framework, CLI, generated apps and development tools are written in Blood. Check roadmap status or verify the workspace with Blood 0.0.24 from the checkout root.
 
@@ -22,7 +30,7 @@ blood run tools/roadmap/main.blood -- --check
 (cd framework && blood check && blood lint && blood test)
 ```
 
-To create an independent app before a published library release exists, build `vamp.main` from `framework/` and pass `--local` with the absolute path to `framework/web` (see [creating an independent app](framework/vamp/README.md#create-an-independent-app)).
+To create an independent app before a published library release exists, build `vamp.main` from `framework/` and pass `--local` with the absolute path to `framework/web` (see [creating an independent app](https://github.com/VampiricHQ/cli/blob/main/README.md#create-an-independent-app)).
 
 ## What does agentic-first mean?
 

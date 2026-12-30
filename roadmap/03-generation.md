@@ -6,7 +6,7 @@ These are future checks. Run framework tests from `framework/`. Build the CLI th
 
 ## G01 Define generator names and field syntax
 
-- [x] Verified app and resource names, typed defaults, quoting, diagnostics and test-only registration. See [generator contracts](../framework/vamp/generate/README.md).
+- [x] Verified app and resource names, typed defaults, quoting, diagnostics and test-only registration. See [generator contracts](https://github.com/VampiricHQ/cli/blob/main/generate/README.md).
 
 **Requires** C01 L01
 
@@ -23,7 +23,7 @@ These are future checks. Run framework tests from `framework/`. Build the CLI th
 
 ## G02 Plan every change before writing
 
-- [x] Verified repeatable [previews](../framework/vamp/generate/README.md#preview) through the test generator. Covered registration conflicts, unsafe paths and zero writes.
+- [x] Verified repeatable [previews](https://github.com/VampiricHQ/cli/blob/main/generate/README.md#preview) through the test generator. Covered registration conflicts, unsafe paths and zero writes.
 
 **Requires** G01
 
@@ -40,7 +40,7 @@ These are future checks. Run framework tests from `framework/`. Build the CLI th
 
 ## G03 Apply a plan safely and recognize reruns
 
-- [x] Verified [apply and recovery](../framework/vamp/generate/README.md#applying-changes) under competing native writers, interrupted work, injected failures, hand edits and repeated requests. A follow-up passed 35 focused tests covering late writers, failure to publish and the 4 MiB preview limit.
+- [x] Verified [apply and recovery](https://github.com/VampiricHQ/cli/blob/main/generate/README.md#applying-changes) under competing native writers, interrupted work, injected failures, hand edits and repeated requests. A follow-up passed 35 focused tests covering late writers, failure to publish and the 4 MiB preview limit.
 
 **Requires** G02
 
@@ -57,7 +57,7 @@ These are future checks. Run framework tests from `framework/`. Build the CLI th
 
 ## G04 Bootstrap an independent application
 
-- [x] Verified [local app generation](../framework/vamp/README.md#create-an-independent-app) outside the checkout. The root member and vendored web and server members work. Release fetching remains gated on publication.
+- [x] Verified [local app generation](https://github.com/VampiricHQ/cli/blob/main/README.md#create-an-independent-app) outside the checkout. The root member and vendored web and server members work. Release fetching remains gated on publication.
 
 **Requires** G03 C02 C03 C04 C05 J05
 
@@ -75,7 +75,7 @@ These are future checks. Run framework tests from `framework/`. Build the CLI th
 
 ## G05 Generate individual components and registrations
 
-- [x] Verified all nine [component generators](../framework/vamp/generate/README.md) with [a disposable app](../framework/test/component_smoke_tests.blood), pending migration, independent check, lint, tests, scoped context, repeat runs and an edited view.
+- [x] Verified all nine [component generators](https://github.com/VampiricHQ/cli/blob/main/generate/README.md) with [a disposable app](../framework/test/component_smoke_tests.blood), pending migration, independent check, lint, tests, scoped context, repeat runs and an edited view.
 
 **Requires** G04
 
@@ -155,7 +155,7 @@ These are future checks. Run framework tests from `framework/`. Build the CLI th
 
 ## G09 Prove a generated app can be changed
 
-- [x] Verified [two generated projects](../framework/vamp/generate/acceptance_tests.blood) with matching plans and route discovery. Both rejected the stale title field, migrated forward, passed their repaired tests and preserved edited sources on rerun.
+- [x] Verified [two generated projects](https://github.com/VampiricHQ/cli/blob/main/generate/acceptance_tests.blood) with matching plans and route discovery. Both rejected the stale title field, migrated forward, passed their repaired tests and preserved edited sources on rerun.
 
 **Requires** G06 G07 G08 C05
 

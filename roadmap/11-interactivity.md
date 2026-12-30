@@ -88,11 +88,11 @@ The [Chromium host probe](../framework/probes/wasm/README.md#chromium-host-probe
 
 ## H05 Package optional Wasm through vamp
 
-- [x] Verified [packaging and startup](../tools/webkit/README.md#test-the-packaged-client) with the dedicated WebKitGTK host on Linux x86-64. [Browser toolchain diagnostics](../framework/vamp/README.md#check-the-browser-toolchain) report linker and probe status separately from the two dated browser results. `vamp doctor --browser --json` keeps `local_browser` at `"unknown"` and enhancements disabled for ordinary local browsers until their loader is supported.
+- [x] Verified [packaging and startup](../tools/webkit/README.md#test-the-packaged-client) with the dedicated WebKitGTK host on Linux x86-64. [Browser toolchain diagnostics](https://github.com/VampiricHQ/cli/blob/main/README.md#check-the-browser-toolchain) report linker and probe status separately from the two dated browser results. `vamp doctor --browser --json` keeps `local_browser` at `"unknown"` and enhancements disabled for ordinary local browsers until their loader is supported.
 
 On December 27 the [portable client](../framework/client/README.md) shared Journal's title rules with no imports. Wasmtime executed both versioned exports. Blood 0.0.24 can resolve sibling namespaces in a larger workspace, so the [boundary test](../framework/test/client_boundary_tests.blood) builds with just the two permitted members. It then verifies that server, storage, CLI, filesystem and environment references fail.
 
-[`vamp assets build --wasm`](../framework/vamp/README.md#package-the-blood-client) stages the two packages privately, validates the module and publishes it with CSS. The [CLI exercise](../framework/test/wasm_assets_tests.blood) verifies a missing linker, repeatability, a changed rule, an invalid function signature, an interrupted build and cleanup. In the [real browser exercise](../framework/test/browser/packaged_client_tests.blood), the reader requested only CSS. The post editor loaded its declared client. A missing file removed the binding and an incompatible ABI disabled it. All three cases preserved the same submitted text and followed the native redirect.
+[`vamp assets build --wasm`](https://github.com/VampiricHQ/cli/blob/main/README.md#package-the-blood-client) stages the two packages privately, validates the module and publishes it with CSS. The [CLI exercise](../framework/test/wasm_assets_tests.blood) verifies a missing linker, repeatability, a changed rule, an invalid function signature, an interrupted build and cleanup. In the [real browser exercise](../framework/test/browser/packaged_client_tests.blood), the reader requested only CSS. The post editor loaded its declared client. A missing file removed the binding and an incompatible ABI disabled it. All three cases preserved the same submitted text and followed the native redirect.
 
 **Requires** H03 W02 C02
 
@@ -180,7 +180,7 @@ Journal's [reader tests](../framework/journal/test/visit_tests.blood) verify a s
 
 ## H10 Generate a behavior and expose its wiring to agents
 
-**Verified with Blood 0.0.24 and Wasmtime on Linux** · The [generator](../framework/vamp/README.md#find-and-check-an-editor-behavior) and `vamp check` share the view binding rules. [Generated app tests](../framework/test/generated_behavior_tests.blood) check repeatability, manual edits and scoped context. The [asset integration test](../framework/test/behavior_wasm_tests.blood) compares the neutral hint with the explicit H01 rule, registers a second behavior and rejects broken registrations without replacing published assets. The v1 host can invoke only `title_feedback`.
+**Verified with Blood 0.0.24 and Wasmtime on Linux** · The [generator](https://github.com/VampiricHQ/cli/blob/main/README.md#find-and-check-an-editor-behavior) and `vamp check` share the view binding rules. [Generated app tests](../framework/test/generated_behavior_tests.blood) check repeatability, manual edits and scoped context. The [asset integration test](../framework/test/behavior_wasm_tests.blood) compares the neutral hint with the explicit H01 rule, registers a second behavior and rejects broken registrations without replacing published assets. The v1 host can invoke only `title_feedback`.
 
 **Requires** H09 G09 L02 C07
 
@@ -193,7 +193,7 @@ Journal's [reader tests](../framework/journal/test/visit_tests.blood) verify a s
 
 **Verify** Run `blood test vamp/generate/behavior_tests.blood`. In a fresh app run `vamp generate behavior TitleFeedback --resource Post --dry-run --json`, apply without preview, then run `vamp check`, `vamp test test/title_feedback_tests.blood` and `vamp context Post --explain`. Confirm one registration and no unrelated app source in the response.
 
-From `framework/`, run `VAMP_TEST_WASM=1 blood test --engine native vamp/behavior_bindings_tests.blood vamp/wasm_behavior_tests.blood test/generated_behavior_tests.blood test/behavior_wasm_tests.blood` with the [asset tools](../framework/vamp/README.md#package-the-blood-client) installed.
+From `framework/`, run `VAMP_TEST_WASM=1 blood test --engine native vamp/behavior_bindings_tests.blood vamp/wasm_behavior_tests.blood test/generated_behavior_tests.blood test/behavior_wasm_tests.blood` with the [asset tools](https://github.com/VampiricHQ/cli/blob/main/README.md#package-the-blood-client) installed.
 
 **Stop** Reuse existing asset, stream and scaffold commands. No second CLI, separate client project or manually synchronized behavior index.
 

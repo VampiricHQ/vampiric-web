@@ -116,7 +116,7 @@ Build one card at a time. Paths start at the repository root. Run `vamp` example
 
 ## B08 Derive bounded file variants
 
-- [x] [Variant generation](../framework/web/VARIANTS.md) passed the [generated app exercise](../framework/vamp/variants_smoke_tests.blood) and the [native processor checks](../framework/server/variants_tests.blood). Without a supported processor, original files remain available through the private policy.
+- [x] [Variant generation](../framework/web/VARIANTS.md) passed the [generated app exercise](https://github.com/VampiricHQ/cli/blob/main/variants_smoke_tests.blood) and the [native processor checks](../framework/server/variants_tests.blood). Without a supported processor, original files remain available through the private policy.
 
 **Requires** B06
 
@@ -147,7 +147,7 @@ Build one card at a time. Paths start at the repository root. Run `vamp` example
 
 ## B10 Cache public fragments across workers
 
-- [x] [Journal’s cache](../framework/vamp/README.md#cache-public-html-fragments) passed shared-worker, late-fill, expiry, withdrawal, rollback and PostgreSQL revision tests. [CLI coverage](../framework/test/cli_smoke_tests.blood) confirms successive generation bumps and refusal to create an absent database.
+- [x] [Journal’s cache](https://github.com/VampiricHQ/cli/blob/main/README.md#cache-public-html-fragments) passed shared-worker, late-fill, expiry, withdrawal, rollback and PostgreSQL revision tests. [CLI coverage](../framework/test/cli_smoke_tests.blood) confirms successive generation bumps and refusal to create an absent database.
 
 **Requires** D01 W01 S05
 

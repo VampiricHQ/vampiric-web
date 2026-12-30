@@ -83,7 +83,7 @@ device checks on each platform.
 
 ## December 27, 2026 · A single display rule
 
-N04 now tests the [same display edit](../framework/vamp/MOBILE.md#one-display-rule-across-readers)
+N04 now tests the [same display edit](https://github.com/VampiricHQ/cli/blob/main/MOBILE.md#one-display-rule-across-readers)
 as the desktop reader. A fresh response exposed the muted row before the
 edit. One change to `shared/public.blood` made both generated mobile views
 discard the content, and the public HTML and JSON checks passed. The
@@ -93,7 +93,7 @@ does not cover installation or launch on either phone platform.
 ## December 27, 2026 · Cancelling mobile reads
 
 N04 mobile template 4 gives the worker a per-load cancellation token.
-Two [socket tests](../framework/vamp/templates/mobile/clients/mobile_http/client_tests.blood.in)
+Two [socket tests](https://github.com/VampiricHQ/cli/blob/main/templates/mobile/clients/mobile_http/client_tests.blood.in)
 failed with the old blocking read and passed with the new transport. Turning
 off cancellation for just the headers or just the body failed the matching
 test. The generated reader also passed publication, withdrawal and delayed
@@ -185,7 +185,7 @@ Browser interception stays off until a packaged client passes real visits.
   [optional Wasm delivery](../framework/server/README.md#optional-client-assets).
   The two new cases initially failed. Missing or modified client files now
   leave the stylesheet and subsequent image entries usable.
-- **H05** · [Optional packaging](../framework/vamp/README.md#package-the-blood-client)
+- **H05** · [Optional packaging](https://github.com/VampiricHQ/cli/blob/main/README.md#package-the-blood-client)
   passed 30 focused CLI tests and a separate end-to-end build. Journal
   and a fresh full-stack app produced identical 11,862-byte modules on
   this Linux host. Wasmtime returned version 1. All seven app boot tests
@@ -196,7 +196,7 @@ Browser interception stays off until a packaged client passes real visits.
 - **N04** · Both generated views handle Back during refresh. Check, lint and
   27 native tests passed including the generated reader. The headless tests
   exercise simulated inputs. Real device walkthroughs remain open.
-- **N04** · All 32 cases in the [loopback reader](../framework/vamp/MOBILE.md#local-public-reader)
+- **N04** · All 32 cases in the [loopback reader](https://github.com/VampiricHQ/cli/blob/main/MOBILE.md#local-public-reader)
   selection passed, including a generated app with 11 internal tests.
   The host probe read a published post and discarded a delayed reply
   after withdrawal. Network cancellation on a device is still unverified.
@@ -258,7 +258,7 @@ The 49 CLI and browser checks above overlap the final framework run.
 S11 raises the verified count to **88 of 98**. The [socket
 exercise](../framework/journal/test/multiplex_tests.blood) closed all five
 sessions, including the revoked owner and the shutdown path. The
-[channel generator](../framework/vamp/README.md#generate-a-private-channel-for-a-local-native-fixture)
+[channel generator](https://github.com/VampiricHQ/cli/blob/main/README.md#generate-a-private-channel-for-a-local-native-fixture)
 requires authentication, starts with access denied and opens no listener.
 The native client discards old replies and fetches current state after
 reconnecting. Public sockets and browser bindings remain disabled.
@@ -278,7 +278,7 @@ The app still returned an empty second page and a 404 for withdrawn content.
 The 6,089,512-byte Linux development executable reached its three visible
 states in 431, 478 and 483 ms on a busy host. These are individual launches.
 
-The [mobile surfaces](../framework/vamp/MOBILE.md) passed host-side tests.
+The [mobile surfaces](https://github.com/VampiricHQ/cli/blob/main/MOBILE.md) passed host-side tests.
 Their combined run with CLI and generation checks passed 57 of 57.
 Packaging, installation and launch on iOS and Android remain open.
 The [browser probe](../framework/probes/wasm/README.md#chromium-host-probe)
@@ -361,7 +361,7 @@ At [the merge of PR 196](https://github.com/VampiricHQ/web/pull/196), **65 of 98
 
 ### Review follow-up
 
-The stack through PR 196 includes fixes for generator ownership, schema readiness, worker shutdown, reader pagination, compatibility diagnostics and generated test fixtures. Relevant regressions include [generator apply](../framework/vamp/generate/apply_tests.blood), [target prerequisites](../framework/vamp/targets_tests.blood), [parallel admission](../framework/probes/server/parallel_tests.blood) and [generated-app checks](../framework/test/cli_smoke_tests.blood). Run the full workspace suite after integration, including the optional providers available on the host.
+The stack through PR 196 includes fixes for generator ownership, schema readiness, worker shutdown, reader pagination, compatibility diagnostics and generated test fixtures. Relevant regressions include [generator apply](https://github.com/VampiricHQ/cli/blob/main/generate/apply_tests.blood), [target prerequisites](https://github.com/VampiricHQ/cli/blob/main/targets_tests.blood), [parallel admission](../framework/probes/server/parallel_tests.blood) and [generated-app checks](../framework/test/cli_smoke_tests.blood). Run the full workspace suite after integration, including the optional providers available on the host.
 
 ### Known coverage limits at PR 196 (historical snapshot)
 

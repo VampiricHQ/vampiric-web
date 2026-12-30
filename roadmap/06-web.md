@@ -21,7 +21,7 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 ## W02 Fingerprint assets and enhance HTML navigation
 
-- [x] Verified [manifest handling](../framework/vamp/assets_tests.blood), [browser navigation](../framework/test/browser/keyboard_tests.blood) and 11 generated app tests. Live manifests resolved for both resource readers and editors. The [H03 WebKitGTK host](../tools/webkit/README.md#observed-browser-operations) exercised history, focus, scrolling, cancellation and HTML parsing. [H06 reader visits](../tools/webkit/README.md#test-reader-visits) use those operations for marked Journal links in that host.
+- [x] Verified [manifest handling](https://github.com/VampiricHQ/cli/blob/main/assets_tests.blood), [browser navigation](../framework/test/browser/keyboard_tests.blood) and 11 generated app tests. Live manifests resolved for both resource readers and editors. The [H03 WebKitGTK host](../tools/webkit/README.md#observed-browser-operations) exercised history, focus, scrolling, cancellation and HTML parsing. [H06 reader visits](../tools/webkit/README.md#test-reader-visits) use those operations for marked Journal links in that host.
 
 **Requires** W01 S07
 
@@ -56,7 +56,7 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 ## W04 Add named resources and ordered middleware
 
-- [x] Verified [route expansion](../framework/web/routing_tests.blood), [middleware order and cleanup](../framework/web/middleware_tests.blood), real listener and worker dispatch, and a fresh app with four passing boot tests. Inspect both ordered lists with the [CLI](../framework/vamp/README.md).
+- [x] Verified [route expansion](../framework/web/routing_tests.blood), [middleware order and cleanup](../framework/web/middleware_tests.blood), real listener and worker dispatch, and a fresh app with four passing boot tests. Inspect both ordered lists with the [CLI](https://github.com/VampiricHQ/cli/blob/main/README.md).
 
 **Requires** G09
 
@@ -73,7 +73,7 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 ## W05 Finish authorized CRUD in generated apps
 
-- [x] The [generated Note exercise](../framework/test/crud_smoke_tests.blood) ran both [sets of request tests](../framework/vamp/generate/owned_cases.blood). They cover missing tokens, forged owners, stale writes and repeated deletion. Both readers returned 404 after deletion. Live writes remain denied until the application supplies a policy.
+- [x] The [generated Note exercise](../framework/test/crud_smoke_tests.blood) ran both [sets of request tests](https://github.com/VampiricHQ/cli/blob/main/generate/owned_cases.blood). They cover missing tokens, forged owners, stale writes and repeated deletion. Both readers returned 404 after deletion. Live writes remain denied until the application supplies a policy.
 
 **Requires** W04 W01 A02 W03
 
@@ -140,7 +140,7 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 ## A03 Configure environments and credentials without leaking values
 
-- [x] [Configuration](../framework/web/config_tests.blood), [request budgets](../framework/server/profiles_tests.blood) and [credential filtering](../framework/vamp/credentials_tests.blood) passed. The [relocated release](../framework/test/release_smoke_tests.blood) rejected missing credentials and a development override without disclosing the fixture value, then served with a runtime secret.
+- [x] [Configuration](../framework/web/config_tests.blood), [request budgets](../framework/server/profiles_tests.blood) and [credential filtering](https://github.com/VampiricHQ/cli/blob/main/credentials_tests.blood) passed. The [relocated release](../framework/test/release_smoke_tests.blood) rejected missing credentials and a development override without disclosing the fixture value, then served with a runtime secret.
 
 **Requires** C05 A01
 

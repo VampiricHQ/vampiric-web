@@ -21,7 +21,7 @@ These work items make [the conventions](CONVENTIONS.md) executable. Treat the tw
 
 ## L02 Return the minimum useful context for a change
 
-- [x] Verified [source locations and expiring cursors](../framework/vamp/context_tests.blood), [100 unrelated routes](../framework/vamp/inspect_tests.blood) and [a split route file](../framework/test/cases/agent/README.md). Route lookup resolves the current handler after a rename.
+- [x] Verified [source locations and expiring cursors](https://github.com/VampiricHQ/cli/blob/main/context_tests.blood), [100 unrelated routes](https://github.com/VampiricHQ/cli/blob/main/inspect_tests.blood) and [a split route file](../framework/test/cases/agent/README.md). Route lookup resolves the current handler after a rename.
 
 **Requires** C05 G09 L01
 
@@ -39,7 +39,7 @@ These work items make [the conventions](CONVENTIONS.md) executable. Treat the tw
 
 ## L03 Explain one failure with one reproducible command
 
-- [x] Verified [diagnostic tests](../framework/vamp/diagnostics_tests.blood) and a real broken then repaired detail request. The CLI reports expected 404 and observed 200, preserves stale-field names and suggests a validated local command.
+- [x] Verified [diagnostic tests](https://github.com/VampiricHQ/cli/blob/main/diagnostics_tests.blood) and a real broken then repaired detail request. The CLI reports expected 404 and observed 200, preserves stale-field names and suggests a validated local command.
 
 **Requires** C02 J03 L01
 
@@ -56,7 +56,7 @@ These work items make [the conventions](CONVENTIONS.md) executable. Treat the tw
 
 ## L04 Select tests from the actual diff and explain coverage
 
-- [x] Verified [selection rules](../framework/vamp/impact_tests.blood) and a [disposable Git application](../framework/test/impact_smoke_tests.blood). Both focused and full tests rejected the same reader regression. Type checking stays app-wide.
+- [x] Verified [selection rules](https://github.com/VampiricHQ/cli/blob/main/impact_tests.blood) and a [disposable Git application](../framework/test/impact_smoke_tests.blood). Both focused and full tests rejected the same reader regression. Type checking stays app-wide.
 
 **Requires** L02 L03
 
@@ -74,7 +74,7 @@ These work items make [the conventions](CONVENTIONS.md) executable. Treat the tw
 
 ## L05 Plan a field change without rewriting the app
 
-- [x] [Repeat the editable summary trial](../framework/vamp/generate/README.md#repeat-the-handoff). The [populated fixture](../framework/test/field_change_tests.blood) passed. A fresh agent changed five app files from the edit list, preserved the reader predicate and passed all 12 tests on independent rerun.
+- [x] [Repeat the editable summary trial](https://github.com/VampiricHQ/cli/blob/main/generate/README.md#repeat-the-handoff). The [populated fixture](../framework/test/field_change_tests.blood) passed. A fresh agent changed five app files from the edit list, preserved the reader predicate and passed all 12 tests on independent rerun.
 
 **Requires** L02 G07 D04
 

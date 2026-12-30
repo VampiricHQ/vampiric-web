@@ -46,7 +46,7 @@ vamp add llm --dry-run --json
 vamp add llm
 ```
 
-If your app already pins `v0.0.1`, the installer stops for review. Update the dependency to `v0.0.2` and refresh the lockfile with `blood pkg lock`. Existing Ollama calls still work. To add hosted chat, merge the [new service example](../framework/vamp/add_starters.blood) into your existing starter.
+If your app already pins `v0.0.1`, the installer stops for review. Update the dependency to `v0.0.2` and refresh the lockfile with `blood pkg lock`. Existing Ollama calls still work. To add hosted chat, merge the [new service example](https://github.com/VampiricHQ/cli/blob/main/add_starters.blood) into your existing starter.
 
 To try the hosted helper without a provider account, save this test as `test/chat_tests.blood`. Replace `garden` with your app's namespace. Run `vamp test test/chat_tests.blood` to verify the reply without making a network request.
 
@@ -85,7 +85,7 @@ For [Amazon RDS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Com
 * Put provider code in the library and bind the provider in `config/app.blood` or `main.blood`. Keep secrets out of source and request logs. See [credentials](../framework/web/CONFIG.md).
 * The [SQLite experiment](../bench/sqlite/README.md) compares stock WAL with the optional [sqlite-multiwriter VFS](https://github.com/sqliteai/sqlite-multiwriter). The default adapter stays unchanged. Native disk operations are synchronous. Use independent connections, keep transactions short, retry conflicts within a deadline and keep external effects outside retries.
 * Use `app/services/` for a workflow that coordinates models or providers. Single-record access rules belong in the model or an explicit policy. For an asynchronous effect, pass a stable record ID to an [app job](../framework/web/JOBS.md).
-* Use [local plugins](../framework/vamp/generate/README.md#register-a-local-plugin) for an app-owned CLI command and generator. `vamp generate plugin Reports` scaffolds a local example. Runtime packages install through Blood's package manager and register no commands automatically.
+* Use [local plugins](https://github.com/VampiricHQ/cli/blob/main/generate/README.md#register-a-local-plugin) for an app-owned CLI command and generator. `vamp generate plugin Reports` scaffolds a local example. Runtime packages install through Blood's package manager and register no commands automatically.
 * Use [the membership example](../examples/memberships/README.md) to exercise eight packages together. The chat adapter is independent of the membership app. See [the Rails comparison](../bench/migration/README.md) for measurements.
 * Run the [staff events exercise](../examples/staff/README.md) for MFA, record visibility, authorization and versioned admin forms. Use the [extension authoring skill](https://github.com/VampiricHQ/vampiric.dev/blob/main/skills/vampiric-extension/SKILL.md) and the [ecosystem contribution guide](https://github.com/VampiricHQ/vampiric.dev/tree/main/site/ecosystem) to propose another package.
 * Check [popular Rails gems](ECOSYSTEM.md) for existing equivalents. The [developer toolkit](TOOLKIT.md) keeps local testing, diagnostics and CI in the framework.

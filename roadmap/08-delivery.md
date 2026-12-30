@@ -21,7 +21,7 @@ Use a disposable app built by the local `vamp`. Paths start at the repo root unl
 
 ## P02 Package the compiled application
 
-- [x] [Run a release](../framework/vamp/README.md#package-a-native-release). Five unit tests and the [moved-app check](../framework/test/release_smoke_tests.blood) passed without a compiler on the execution path. The previous version kept serving through a missing-asset failure. Container rehearsal remains P06.
+- [x] [Run a release](https://github.com/VampiricHQ/cli/blob/main/README.md#package-a-native-release). Five unit tests and the [moved-app check](../framework/test/release_smoke_tests.blood) passed without a compiler on the execution path. The previous version kept serving through a missing-asset failure. Container rehearsal remains P06.
 
 **Requires** P01 G09 W02
 
@@ -38,7 +38,7 @@ Use a disposable app built by the local `vamp`. Paths start at the repo root unl
 
 ## P03 Register a plugin with a command and generator
 
-- [x] [Plugin lifecycle](../framework/vamp/generate/README.md#register-a-local-plugin) verified in a new ledger app. Preview worked with a broken handler, apply repeated without changes and removal preserved ownership.
+- [x] [Plugin lifecycle](https://github.com/VampiricHQ/cli/blob/main/generate/README.md#register-a-local-plugin) verified in a new ledger app. Preview worked with a broken handler, apply repeated without changes and removal preserved ownership.
 
 **Requires** G09 C07
 
@@ -71,7 +71,7 @@ Use a disposable app built by the local `vamp`. Paths start at the repo root unl
 
 ## P05 Preview and apply an app upgrade
 
-- [x] [App update](../framework/vamp/update.blood) and the [prior-release exercise](../framework/test/update_smoke_tests.blood) passed. Two previews matched apply. A second apply made no changes. Local edits, a missing dependency and a failed release left the source app intact.
+- [x] [App update](https://github.com/VampiricHQ/cli/blob/main/update.blood) and the [prior-release exercise](../framework/test/update_smoke_tests.blood) passed. Two previews matched apply. A second apply made no changes. Local edits, a missing dependency and a failed release left the source app intact.
 
 **Requires** P04
 
@@ -121,7 +121,7 @@ Use a disposable app built by the local `vamp`. Paths start at the repo root unl
 
 ## P08 Override one generator template
 
-- [x] The [heading recipe](../framework/vamp/generate/README.md#override-the-reader-list-heading) passed a [two-app comparison](../framework/test/template_smoke_tests.blood). Only the view and receipt differed. Both apps checked and passed tests. Edited input stopped a repeat. Thirteen focused checks also passed for template ownership and staged removal.
+- [x] The [heading recipe](https://github.com/VampiricHQ/cli/blob/main/generate/README.md#override-the-reader-list-heading) passed a [two-app comparison](../framework/test/template_smoke_tests.blood). Only the view and receipt differed. Both apps checked and passed tests. Edited input stopped a repeat. Thirteen focused checks also passed for template ownership and staged removal.
 
 **Requires** P04
 

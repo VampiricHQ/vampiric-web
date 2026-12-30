@@ -1,6 +1,6 @@
 # The vamp command line
 
-**Target interface.** See the [working commands](../framework/vamp/README.md). The command name is fixed. The catalog assigns every command and generator to a task. Only advertise a command once it works. The CLI, application templates, documentation and examples should agree on spelling and behavior.
+**Target interface.** See the [working commands](https://github.com/VampiricHQ/cli/blob/main/README.md). The command name is fixed. The catalog assigns every command and generator to a task. Only advertise a command once it works. The CLI, application templates, documentation and examples should agree on spelling and behavior.
 
 ## First ten minutes
 
@@ -38,9 +38,9 @@ Every item below starts with `vamp`. Commands are grouped here for lookup. The i
 | `new NAME [--local PATH]`, `generate [GENERATOR]`, `destroy GENERATOR NAME`, `expand SYMBOL` | G01–G08 |
 | `context NAME --field FIELD`, `context --command 'generate scaffold'`, `context NAME --explain`, `check --changed`, `test --changed`, `test --route 'GET /posts/42'` | L02–L04 |
 | `assets build`, `assets clean`, `new NAME --api`, `api schema`, `middleware`, `initializers`, `locales check` | W02–W04, W06 |
-| [`doctor --browser --json`](../framework/vamp/README.md#check-the-browser-toolchain) | H05 toolchain check |
-| [`assets build --wasm`](../framework/vamp/README.md#package-the-blood-client) | H05 optional client packaging |
-| [`docs interactivity`](../framework/vamp/README.md#find-and-check-an-editor-behavior) | H10 behavior generation, focused checks and HTML fallback |
+| [`doctor --browser --json`](https://github.com/VampiricHQ/cli/blob/main/README.md#check-the-browser-toolchain) | H05 toolchain check |
+| [`assets build --wasm`](https://github.com/VampiricHQ/cli/blob/main/README.md#package-the-blood-client) | H05 optional client packaging |
+| [`docs interactivity`](https://github.com/VampiricHQ/cli/blob/main/README.md#find-and-check-an-editor-behavior) | H10 behavior generation, focused checks and HTML fallback |
 | `credentials check`, `credentials edit` | A03 |
 | `jobs work [--once]`, `jobs list`, `jobs retry ID`, `jobs tick`, `mail preview NAME ACTION`, `cache clear` | B02–B05, B10 |
 | `build --release`, `plugin SLUG COMMAND`, `app update` | P02–P05 |

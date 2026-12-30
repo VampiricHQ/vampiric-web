@@ -8,7 +8,7 @@ blood check
 blood lint
 blood test
 blood run
-blood run -- --verify tmp/vamp-0.0.1-linux-x64.tar
+blood run -- --verify tmp/vamp-0.0.2-linux-x64.tar
 ```
 
 To choose another output directory, use `blood run -- --out DIRECTORY`.
@@ -28,13 +28,13 @@ Verify a local build before extraction. Verification requires the precise
 set of regular files, file order, modes, byte counts, SHA-256 digests and
 manifest for this format. The manifest detects corruption. For a downloaded
 archive, also compare its full SHA-256 digest to the matching asset on the
-[official GitHub release](https://github.com/VampiricHQ/web/releases).
+[official GitHub release](https://github.com/VampiricHQ/cli/releases).
 Each release tagged `vX.Y.Z` supplies `vamp-X.Y.Z-linux-x64.tar`. The online
 updater performs both checks before installation.
 
 ```sh
 installation=$(mktemp -d)
-tar -xf tmp/vamp-0.0.1-linux-x64.tar -C "$installation"
+tar -xf tmp/vamp-0.0.2-linux-x64.tar -C "$installation"
 "$installation/bin/vamp" version --json
 "$installation/bin/vamp" docs scaffold
 "$installation/bin/vamp" docs compatibility
