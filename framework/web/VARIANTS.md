@@ -9,7 +9,7 @@ files unchanged. Remove an untouched, pending installation with
 
 ## Attach form uploads to a record
 
-Web 0.0.14 and `vamp add image` provide a
+Web 0.0.15 and `vamp add image` provide a
 [working form and action](https://github.com/VampiricHQ/vamp_image/blob/main/examples/record_images.blood.in).
 Declare the file control with `vamp_image.Field { slot: "cover" }`. Use
 `many: true` to append a gallery. Set the HTML POST endpoint's
@@ -49,7 +49,7 @@ Accept the [local setup](../../extensions/README.md#local-setup) prompt after
 `app/images/`, `tmp/bin/` and `storage/`. If you skip setup, create these
 directories yourself and keep private storage accessible only to the app owner.
 
-With Vamp CLI 0.0.14 and `vamp add image`, build the generated worker with
+With Vamp CLI 0.0.15 and `vamp add image`, build the generated worker with
 `blood build APP.worker.main -o tmp/bin/vamp-variants` from the application
 root. Replace APP with your application namespace. For an existing install,
 drain queued jobs before changing processor versions and follow the
