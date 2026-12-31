@@ -60,7 +60,7 @@ as the SSE stream. A missed interval requests a fresh snapshot. The
 ordinary HTML reader renders server data before enhancement. It retains
 its navigation link, refresh form and sign-out form if Wasm fails.
 
-The [reader](browser/reader.blood) tracks up to four distinct sources,
+The [reader](shared/reader.blood) tracks up to four distinct sources,
 retains at most three buffered updates per source, reconciles by ID and
 revision and forgets retired subscriptions. Native tests cover overlapping
 sources and late deliveries. The [browser test](../../test/browser/connected_tests.blood)
@@ -77,10 +77,10 @@ dedicated full-stack fixture. The generated application defaults are unchanged.
 
 ## Mobile lifecycle checks
 
-The [headless comparison](MOBILE.md) runs separate iOS scene and Android
-activity models alongside the browser view, rendered HTML and an API
-reader. It covers cancellation, recovery and sign-out in memory. Installed
-platform behavior still needs independent verification.
+The [headless comparison](MOBILE.md) builds separate iOS and Android
+Blood UI readers. It exercises their layout, controls, cancellation,
+recovery and sign-out alongside the browser view, rendered HTML and API.
+Installed platform behavior still needs independent verification.
 
 ## Visits, validation and read-only refresh
 

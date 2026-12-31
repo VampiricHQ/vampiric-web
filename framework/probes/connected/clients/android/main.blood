@@ -1,0 +1,56 @@
+namespace story_android
+
+// Exercise the Blood surface and NativeActivity's synchronous event reply
+// on the build host, without an Android window or renderer.
+pub fn Screen.viewport(mut screen: Screen, at: u64) {
+    screen.surface.inner.window.prefer(.Instant)
+    let _ = screen.input(.{ kind: ui.engine.EV_RESIZE, mods: 0, a: 390 * 16, b: 800 * 16, t_ns: at })
+}
+
+pub fn Screen.has(mut screen: Screen, key: str) -> bool {
+    if screen.feed.phase() != .Stopped {
+        let _ = screen.surface.inner.window.step_with(screen.feed, mut screen.surface.inner.shell, ui.OutlineText {}, draw)
+    }
+    screen.surface.inner.window.rect_of(ui.key("field").child(key)) is .Some
+}
+
+pub fn Screen.tap_story(mut screen: Screen, id: i64, at: u64) -> bool {
+    if !screen.has("story_$id") { return false }
+    let box = screen.surface.inner.window.rect_of(ui.key("field").child("story_$id")) ?? return false
+    let a = ((box.x + box.w * 0.5) * 16.0).to_i32()
+    let b = ((box.y + box.h * 0.5) * 16.0).to_i32()
+    let _ = screen.input(.{ kind: ui.engine.EV_DOWN, mods: 0, a, b, t_ns: at })
+    let _ = screen.input(.{ kind: ui.engine.EV_UP, mods: 0, a, b, t_ns: at + 1 })
+    screen.has("detail") && screen.feed.detail() == .Some(id)
+}
+
+pub fn Screen.back(mut screen: Screen, at: u64) -> bool {
+    let _ = screen.has("detail")
+    let _ = screen.input(.{ kind: ui.engine.EV_KEY, mods: 0, a: ui.engine.HOST_KEY_ESCAPE, b: 0, t_ns: at })
+    (screen.requests() & ui.android.REQ_HANDLED) != 0
+}
+
+pub fn main() -> u8 {
+    let screen = Screen.new()
+    let _ = screen.event(.SurfaceCreated)
+    if screen.feed.poll() is .Some { return 1 }
+    let _ = screen.event(.Resume)
+    screen.viewport(10)
+    let first = screen.feed.poll() ?? return 2
+    let row = story_wire.Story { id: 7, revision: 1, title: "  Coast  " }
+    let snapshot = std.json.encode(story_wire.Batch { snapshot: .Some(.{ cursor: 1, rows: [row] }) })
+    if !screen.accept(first, 200, snapshot) || !screen.tap_story(7, 20) || screen.feed.titles() != "Coast" { return 3 }
+    if !screen.back(30) || screen.back(40) || !screen.tap_story(7, 50) { return 4 }
+    let pending = screen.feed.poll() ?? return 5
+    if screen.event(.Pause) != .Some(pending) || screen.has("detail") || screen.requests() != 0 { return 6 }
+    let _ = screen.event(.Resume)
+    screen.viewport(60)
+    let fresh = screen.feed.poll() ?? return 7
+    if fresh.cursor != -1 || screen.accept(pending, 200, snapshot) || !screen.accept(fresh, 200, snapshot) { return 8 }
+    let next = screen.feed.poll() ?? return 9
+    let removed = std.json.encode(story_wire.Batch { deltas: [.{ cursor: 2, removed: [7] }] })
+    if !screen.accept(next, 200, removed) || !screen.has("empty") || screen.has("story_7") { return 10 }
+    let _ = screen.sign_out()
+    if screen.has("empty") || screen.feed.count() != 0 || screen.requests() != 0 { return 11 }
+    0
+}

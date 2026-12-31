@@ -1,0 +1,47 @@
+namespace story_ios
+
+// Host-side rehearsal. Use Blood's layout engine and real button bounds
+// without calling UIKit or requiring a WindowHost.
+pub fn Screen.viewport(mut screen: Screen, at: u64) {
+    screen.surface.window.prefer(.Instant)
+    let _ = screen.input(.{ kind: ui.engine.EV_RESIZE, mods: 0, a: 390 * 16, b: 800 * 16, t_ns: at })
+}
+
+pub fn Screen.has(mut screen: Screen, key: str) -> bool {
+    if screen.feed.phase() != .Stopped {
+        let _ = screen.surface.window.step_with(screen.feed, mut screen.surface.shell, ui.OutlineText {}, draw)
+    }
+    screen.surface.window.rect_of(ui.key("field").child(key)) is .Some
+}
+
+pub fn Screen.tap_refresh(mut screen: Screen, at: u64) -> Option<story_wire.PollTicket> {
+    if !screen.has("refresh") { return .None }
+    let box = screen.surface.window.rect_of(ui.key("field").child("refresh")) ?? return .None
+    let a = ((box.x + box.w * 0.5) * 16.0).to_i32()
+    let b = ((box.y + box.h * 0.5) * 16.0).to_i32()
+    let _ = screen.input(.{ kind: ui.engine.EV_DOWN, mods: 0, a, b, t_ns: at })
+    screen.input(.{ kind: ui.engine.EV_UP, mods: 0, a, b, t_ns: at + 1 })
+}
+
+pub fn main() -> u8 {
+    let screen = Screen.new()
+    screen.became_active()
+    screen.viewport(10)
+    if !screen.has("pending") { return 1 }
+    let first = screen.feed.poll() ?? return 2
+    let row = story_wire.Story { id: 7, revision: 1, title: "  Coast  " }
+    let snapshot = std.json.encode(story_wire.Batch { snapshot: .Some(.{ cursor: 1, rows: [row] }) })
+    if !screen.accept(first, 200, snapshot) || !screen.has("titles") || screen.feed.titles() != "Coast" { return 3 }
+    let pending = screen.tap_refresh(20) ?? return 4
+    if screen.resigned_active() != .Some(pending) || screen.has("titles") || screen.requests() != 0 { return 5 }
+    screen.became_active()
+    screen.viewport(30)
+    let fresh = screen.feed.poll() ?? return 6
+    if fresh.cursor != -1 || screen.accept(pending, 200, snapshot) || screen.has("titles") { return 7 }
+    if screen.disconnected() != .Some(fresh) || !screen.has("offline") { return 8 }
+    let retry = screen.tap_refresh(40) ?? return 9
+    if !screen.accept(retry, 200, snapshot) || !screen.has("titles") { return 10 }
+    let _ = screen.sign_out()
+    if screen.has("titles") || screen.feed.count() != 0 || screen.requests() != 0 { return 11 }
+    0
+}

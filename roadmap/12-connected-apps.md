@@ -55,7 +55,7 @@ The model comes from [Meteor publications and subscriptions](https://guide.meteo
 
 ## R04 Deliver the same reader on iOS and Android
 
-- [ ] The [headless lifecycle comparison](../framework/probes/connected/MOBILE.md) exercised one typed feed through the browser, API, iOS scene and Android activity models. The [generated clients](https://github.com/VampiricHQ/cli/blob/main/MOBILE.md) still need installed trials. The available Linux host has no Xcode or Android SDK.
+- [ ] The [iOS and Android targets](../framework/probes/connected/MOBILE.md) now render Blood UI surfaces and share the browser reader. Both rebuilt byte for byte on Linux. A shared rule change affected all readers. The [installed trials](https://github.com/VampiricHQ/cli/blob/main/MOBILE.md) still require macOS with Xcode and an Android SDK, NDK and device or emulator.
 
 **Requires** R02
 

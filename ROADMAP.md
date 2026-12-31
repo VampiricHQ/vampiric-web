@@ -11,7 +11,7 @@
 | Task | Implemented | Next check or blocker |
 | --- | --- | --- |
 | [R03](framework/probes/replica/README.md) | Two native SQLite replicas, conflict choices, replay recovery and cross-tab clearing | Browser host lacks worker and filesystem access for persistent SQLite |
-| [R04](framework/probes/connected/MOBILE.md) | One story feed, display rule and reconnect tests across browser, API and two headless mobile models | Installed lifecycle checks require Xcode on macOS and an Android SDK, NDK and device |
+| [R04](framework/probes/connected/MOBILE.md) | Separate iOS and Android Blood UI targets, a shared reader and repeatable Linux builds | Verify installed launches, live updates, reconnects and clearing on both platforms |
 
 Completed briefs preserve the original build steps and file paths. For a path like `framework/vamp/commands.blood`, look for [`commands.blood`](https://github.com/VampiricHQ/cli/blob/main/commands.blood) at the CLI repository root. Follow the [current CLI build instructions](https://github.com/VampiricHQ/cli#build-from-source) to work on those commands.
 

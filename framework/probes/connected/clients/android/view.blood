@@ -1,0 +1,99 @@
+namespace story_android
+
+@derive(Copy, Eq)
+priv enum Tap { Open(i64), Back, Retry }
+
+@derive(Copy)
+pub enum Event { Resume, Pause, SurfaceCreated, SurfaceDestroyed }
+
+/// Activity and rendering surface can arrive or leave in either order.
+pub struct Screen {
+    pub feed: story_wire.MobileFeed = story_wire.MobileFeed.new()
+    priv resumed: bool = false
+    priv available: bool = false
+    priv surface: ui.android.Surface<Tap>
+}
+
+pub fn Screen.new() -> Screen { Screen { surface: ui.android.Surface.new<Tap>(512, .Dark) } }
+
+pub fn Screen.event(mut screen: Screen, event: Event) -> Option<story_wire.PollTicket> {
+    match event {
+        .Resume => screen.resumed = true,
+        .Pause => screen.resumed = false,
+        .SurfaceCreated => screen.available = true,
+        .SurfaceDestroyed => screen.available = false,
+    }
+    if screen.resumed && screen.available {
+        screen.feed.resume()
+        screen.surface.inner.window.invalidate()
+        return .None
+    }
+    screen.surface = ui.android.Surface.new<Tap>(512, .Dark)
+    screen.feed.background()
+}
+
+pub fn Screen.sign_out(mut screen: Screen) -> Option<story_wire.PollTicket> {
+    screen.surface = ui.android.Surface.new<Tap>(512, .Dark)
+    screen.feed.sign_out()
+}
+
+pub fn Screen.accept(mut screen: Screen, ticket: story_wire.PollTicket, status: u16, body: str) -> bool {
+    if !screen.feed.accept(ticket, status, body) { return false }
+    if screen.feed.phase() == .Stopped { screen.surface = ui.android.Surface.new<Tap>(512, .Dark) }
+    else { screen.surface.inner.window.invalidate() }
+    true
+}
+
+priv fn draw(feed: story_wire.MobileFeed, mut view: ui.View<Tap>) {
+    if feed.phase() == .Stopped { return }
+    if feed.detail() is .Some { view.key(.Escape, ui.Mods {}, .Back) }
+    let text = view.style(ui.Style { color: .Some(ui.Theme.dark().text) })
+    view.col("field", ui.Box { h: .Fill, gap: 12.0 }) { mut view =>
+        match feed.phase() {
+            .Subscribing => view.text("pending", "Connecting…", text),
+            .Retry => view.button("retry", "Retry", .Retry),
+            .Ready => {
+                if feed.detail() is .Some {
+                    view.text("detail", feed.titles(), text)
+                    view.button("back", "All stories", .Back)
+                } else if feed.visible().is_empty() {
+                    view.text("empty", "No stories yet.", text)
+                } else {
+                    for row in feed.visible() {
+                        view.button_box("story_${row.id}", story_wire.story_titles([row.clone()]),
+                            .Fill, .Fixed(48.0), text, .Open(row.id))
+                    }
+                }
+            },
+            .Stopped => (),
+        }
+    }
+}
+
+priv fn on(mut feed: story_wire.MobileFeed, move tap: Tap, move commands: ui.Cmds<Tap>) -> ui.Cmds<Tap> {
+    match tap {
+        .Open(id) => feed.open(id),
+        .Back => feed.back(),
+        .Retry => { let _ = feed.poll() },
+    }
+    move commands
+}
+
+pub fn Screen.input(mut screen: Screen, event: ui.engine.HostEvent) -> Option<story_wire.PollTicket> {
+    if screen.feed.phase() == .Stopped { return .None }
+    let prior = screen.feed.pending()
+    ui.android.route_with(mut screen.surface.inner.window, mut screen.feed, event, draw, on)
+    if prior is .None { screen.feed.pending() } else { .None }
+}
+
+/// NativeActivity needs the Back reply synchronously after a key event.
+pub fn Screen.requests(screen: Screen) -> u32 {
+    if screen.feed.phase() == .Stopped { return 0 }
+    screen.surface.requests(0, false)
+}
+
+pub fn Screen.frame(mut screen: Screen, handle: u64) -> u32 needs { ui.WindowHost } {
+    if screen.feed.phase() == .Stopped || handle == 0 { return 0 }
+    screen.surface.frame_with(screen.feed, handle, draw)
+    screen.requests()
+}

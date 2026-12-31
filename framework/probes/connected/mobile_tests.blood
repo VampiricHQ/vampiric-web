@@ -11,20 +11,20 @@ priv fn story_exchange(method: http.Method, actor: str, path: str, body: str = "
     http.call_exchange(request)
 }
 
-priv fn mobile_sync(actor: str, ticket: PollTicket) -> http.TestRes needs { http.Exchange } {
+priv fn mobile_sync(actor: str, ticket: story_wire.PollTicket) -> http.TestRes needs { http.Exchange } {
     story_exchange(.Post, actor, "/sync/stories/field", "${ticket.cursor}")
 }
 
-priv fn next_read(mut feed: MobileFeed) -> PollTicket needs { std.r#test.Asserts } {
+priv fn next_read(mut feed: story_wire.MobileFeed) -> story_wire.PollTicket needs { std.r#test.Asserts } {
     let ticket = feed.poll() ?? {
         std.r#test.fail_msg("expected a pending field read")
-        return PollTicket { source: 0, serial: 0, cursor: -1 }
+        return story_wire.PollTicket { source: 0, serial: 0, cursor: -1 }
     }
     assert feed.poll() is .None
     ticket
 }
 
-priv fn refresh_both(mut ios: IOSScene, mut android: AndroidActivity, expected: i64)
+priv fn refresh_both(mut ios: story_ios.Screen, mut android: story_android.Screen, expected: i64)
     needs { http.Exchange, std.r#test.Asserts } fails { std.Malformed } {
     let first = next_read(mut ios.feed)
     let second = next_read(mut android.feed)
@@ -32,12 +32,12 @@ priv fn refresh_both(mut ios: IOSScene, mut android: AndroidActivity, expected: 
     let a = mobile_sync("b", first)
     let b = mobile_sync("b", second)
     assert a.status == 200 && a.body == b.body
-    assert ios.feed.accept(first, a.status, a.body_text()?)
+    assert ios.accept(first, a.status, a.body_text()?)
     assert android.accept(second, b.status, b.body_text()?)
     assert !android.accept(second, 403, "")
 }
 
-priv fn compare_readers(ios: IOSScene, mut android: AndroidActivity, mut web: WebField, previous: i64, expected: str)
+priv fn compare_readers(mut ios: story_ios.Screen, mut android: story_android.Screen, mut web: WebField, previous: i64, expected: str)
     needs { http.Exchange, std.r#test.Asserts } fails { std.Malformed, std.json.Bad } {
     let api = story_exchange(.Get, "b", "/read/stories/field")
     let html = story_exchange(.Get, "b", "/reader")
@@ -46,10 +46,12 @@ priv fn compare_readers(ios: IOSScene, mut android: AndroidActivity, mut web: We
     assert story_wire.story_titles(fresh.rows) == expected
     assert html.body_text()?.contains("<p id=\"titles\" data-b=\"1\">$expected</p>")
     assert web.poll("b", previous)? == expected
-    assert ios.feed.reader.cursor(ios.feed.source) == fresh.cursor && ios.feed.visible() == fresh.rows
-    assert android.feed.reader.cursor(android.feed.source) == fresh.cursor && android.feed.visible() == fresh.rows
-    assert ios.feed.reader.count() == 1 && android.feed.reader.count() == 1
-    assert ios.list() == expected && android.draw() == expected
+    assert ios.feed.cursor() == fresh.cursor && ios.feed.visible() == fresh.rows
+    assert android.feed.cursor() == fresh.cursor && android.feed.visible() == fresh.rows
+    assert ios.feed.count() == 1 && android.feed.count() == 1
+    assert ios.feed.titles() == expected && android.feed.titles() == expected
+    assert ios.has("titles") && !android.has("detail")
+    for row in fresh.rows { assert android.has("story_${row.id}") }
 }
 
 test "scene suspension and activity loss retire requests before a shared reader reconnects" {
@@ -57,20 +59,22 @@ test "scene suspension and activity loss retire requests before a shared reader 
               Stories(READER_HOST, .{ host: [1] }) } {
         seed()?
         let web = WebField {}
-        let ios = IOSScene {}
-        let android = AndroidActivity {}
+        let ios = story_ios.Screen.new()
+        let android = story_android.Screen.new()
         ios.became_active()
         ios.became_active()
         let _ = android.event(.Resume)
         assert android.feed.poll() is .None
         let _ = android.event(.SurfaceCreated)
+        ios.viewport(10)
+        android.viewport(10)
         refresh_both(mut ios, mut android, -1)?
-        compare_readers(ios, mut android, mut web, -1, "Lake · Ridge")?
+        compare_readers(mut ios, mut android, mut web, -1, "Lake · Ridge")?
         assert story_exchange(.Post, "a", "/control/publish").status == 204
         refresh_both(mut ios, mut android, 0)?
-        compare_readers(ios, mut android, mut web, 0, "Snow · Lake")?
-        android.open(3)
-        assert android.draw() == "Snow" && android.back() && !android.back()
+        compare_readers(mut ios, mut android, mut web, 0, "Snow · Lake")?
+        assert android.tap_story(3, 100)
+        assert android.feed.titles() == "Snow" && android.back(110) && !android.back(120)
 
         // Delay a completed HTTP reply past cancellation and withdrawal.
         assert story_exchange(.Post, "a", "/control/edit").status == 204
@@ -81,47 +85,51 @@ test "scene suspension and activity loss retire requests before a shared reader 
         assert ios.resigned_active() == .Some(prior)
         assert android.event(.SurfaceDestroyed) == .Some(delayed)
         let _ = android.event(.Pause)
-        assert ios.feed.reader.count() == 0 && android.feed.reader.count() == 0
+        assert ios.feed.count() == 0 && android.feed.count() == 0
+        assert !ios.has("titles") && !android.has("story_3") && !android.has("story_2")
         assert ios.feed.poll() is .None && android.feed.poll() is .None
-        assert !ios.feed.accept(prior, 200, body) && !android.accept(delayed, 200, body)
-        assert ios.list().is_empty() && android.draw().is_empty()
+        assert !ios.accept(prior, 200, body) && !android.accept(delayed, 200, body)
+        assert ios.feed.titles().is_empty() && android.feed.titles().is_empty()
         assert story_exchange(.Post, "a", "/control/withdraw").status == 204
         let _ = android.event(.SurfaceCreated)
         assert android.feed.poll() is .None
         let _ = android.event(.Resume)
         ios.became_active()
+        ios.viewport(10)
+        android.viewport(10)
         refresh_both(mut ios, mut android, -1)?
-        assert !ios.feed.accept(prior, 200, body) && !android.accept(delayed, 403, "")
-        compare_readers(ios, mut android, mut web, 1, "Lake · Ridge")?
+        assert !ios.accept(prior, 200, body) && !android.accept(delayed, 403, "")
+        compare_readers(mut ios, mut android, mut web, 1, "Lake · Ridge")?
 
         // A retry has its own ticket even when the source is still active.
         let lost = next_read(mut ios.feed)
         let offline = next_read(mut android.feed)
-        assert ios.feed.disconnected() == .Some(lost)
+        assert ios.disconnected() == .Some(lost)
         assert android.accept(offline, 0, "")
-        assert ios.feed.reader.phase(lost.source) == .Retry && android.feed.reader.phase(offline.source) == .Retry
-        assert ios.list().is_empty() && android.draw().is_empty()
+        assert ios.feed.phase() == .Retry && android.feed.phase() == .Retry
+        assert ios.feed.titles().is_empty() && android.feed.titles().is_empty()
         assert story_exchange(.Post, "a", "/control/publish").status == 204
-        let retry = next_read(mut ios.feed)
+        assert ios.has("offline") && android.has("retry")
+        let retry = ios.tap_refresh(60) ?? fail std.NotFound {}
         assert retry.source == lost.source && retry.serial != lost.serial && retry.cursor == -1
-        assert !ios.feed.accept(lost, 403, "")
+        assert !ios.accept(lost, 403, "")
         let fresh = mobile_sync("b", retry)
-        assert ios.feed.accept(retry, fresh.status, fresh.body_text()?)
+        assert ios.accept(retry, fresh.status, fresh.body_text()?)
         let other = next_read(mut android.feed)
         assert other.cursor == -1 && android.accept(other, fresh.status, fresh.body_text()?)
-        compare_readers(ios, mut android, mut web, 3, "Snow · Lake")?
-        android.open(3)
+        compare_readers(mut ios, mut android, mut web, 3, "Snow · Lake")?
+        assert android.tap_story(3, 100)
         assert story_exchange(.Post, "a", "/control/withdraw").status == 204
         refresh_both(mut ios, mut android, 4)?
-        assert android.detail is .None && !android.back()
-        compare_readers(ios, mut android, mut web, 4, "Lake · Ridge")?
+        assert android.feed.detail() is .None && !android.back(130)
+        compare_readers(mut ios, mut android, mut web, 4, "Lake · Ridge")?
 
         let pending = next_read(mut ios.feed)
         let revoked = next_read(mut android.feed)
         let old = mobile_sync("b", pending)
         assert story_exchange(.Post, "b", "/logout").status == 200
-        assert ios.feed.sign_out() == .Some(pending)
-        assert !ios.feed.accept(pending, old.status, old.body_text()?)
+        assert ios.sign_out() == .Some(pending)
+        assert !ios.accept(pending, old.status, old.body_text()?)
         let denial = mobile_sync("b", revoked)
         assert denial.status == 403 && android.accept(revoked, denial.status, denial.body_text()?)
         assert web.poll("b", 5)?.is_empty()
@@ -129,8 +137,9 @@ test "scene suspension and activity loss retire requests before a shared reader 
         ios.became_active()
         let _ = android.event(.Resume)
         assert ios.feed.poll() is .None && android.feed.poll() is .None
-        assert ios.feed.reader.count() == 0 && android.feed.reader.count() == 0
-        assert ios.feed.reader.stories().is_empty() && android.feed.reader.stories().is_empty()
+        assert ios.feed.count() == 0 && android.feed.count() == 0
+        assert ios.feed.visible().is_empty() && android.feed.visible().is_empty()
+        assert !ios.has("titles") && !android.has("story_2") && !android.has("story_1")
     }
 }
 
@@ -139,14 +148,16 @@ test "one title rule governs the API projection, HTML, browser callbacks and bot
               Stories(READER_HOST, .{ host: [1] }) } {
         seed()?
         let _ = sql"UPDATE stories SET title='  Côte  ' WHERE tenant=10 AND id=2".exec()?
-        let ios = IOSScene {}
-        let android = AndroidActivity {}
+        let ios = story_ios.Screen.new()
+        let android = story_android.Screen.new()
         let web = WebField {}
         ios.became_active()
         let _ = android.event(.SurfaceCreated)
         let _ = android.event(.Resume)
+        ios.viewport(10)
+        android.viewport(10)
         refresh_both(mut ios, mut android, -1)?
-        compare_readers(ios, mut android, mut web, -1, "Côte · Ridge")?
+        compare_readers(mut ios, mut android, mut web, -1, "Côte · Ridge")?
         let _ = sql"UPDATE stories SET title='  ' WHERE tenant=10 AND id=2".exec()?
         assert story_exchange(.Get, "b", "/read/stories/field").status == 500
         assert story_exchange(.Get, "b", "/reader").status == 500
@@ -154,9 +165,9 @@ test "one title rule governs the API projection, HTML, browser callbacks and bot
         let invalid = story_wire.Batch { snapshot: .Some(.{ cursor: 1, rows: [.{ id: 3, revision: 2, title: "  " }] }) }
         let a = next_read(mut ios.feed)
         let b = next_read(mut android.feed)
-        assert ios.feed.accept(a, 200, std.json.encode(invalid))
+        assert ios.accept(a, 200, std.json.encode(invalid))
         assert android.accept(b, 200, std.json.encode(invalid))
-        assert ios.feed.reader.phase(a.source) == .Retry && android.feed.reader.phase(b.source) == .Retry
-        assert ios.list().is_empty() && android.draw().is_empty()
+        assert ios.feed.phase() == .Retry && android.feed.phase() == .Retry
+        assert ios.feed.titles().is_empty() && android.feed.titles().is_empty()
     }
 }

@@ -38,7 +38,7 @@ Run these native suites from the framework root. They use the installed
 `vamp` on `PATH`. To test a particular build, set
 `VAMP_CLI=/absolute/path/to/vamp`. Each suite removes the app it creates.
 
-The generated desktop and headless mobile tests compile Blood UI. If Blood
+The generated desktop tests and [connected mobile readers](probes/connected/MOBILE.md) compile Blood UI. If Blood
 refuses a Clang header outside the external package root, check
 `clang -print-resource-dir`. On Linux with a user-installed Clang ahead of
 the distribution compiler, run the tests with the pinned Blood directory

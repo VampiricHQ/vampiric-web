@@ -1,4 +1,4 @@
-namespace story_browser
+namespace story_wire
 
 @derive(Eq, Copy)
 pub enum Phase { Subscribing, Ready, Retry, Stopped }
@@ -7,8 +7,8 @@ priv struct Source {
     id: u32
     phase: Phase = .Subscribing
     cursor: i64 = -1
-    rows: Vec<story_wire.Story> = []
-    pending: Vec<story_wire.Delta> = []
+    rows: Vec<Story> = []
+    pending: Vec<Delta> = []
 }
 
 /// IDs are scoped to one client and never reused across a stop, navigation
@@ -49,11 +49,11 @@ pub fn Reader.cursor(reader: Reader, id: u32) -> i64 {
     -1
 }
 
-pub fn Reader.stories(reader: Reader) -> Vec<story_wire.Story> {
-    let result: Vec<story_wire.Story> = []
+pub fn Reader.stories(reader: Reader) -> Vec<Story> {
+    let result: Vec<Story> = []
     for source in reader.active {
         for row in source.rows {
-            if story_wire.find_story(result, row.id) is .Some(i) {
+            if find_story(result, row.id) is .Some(i) {
                 if row.revision > result[i].revision { result[i] = row.clone() }
             } else { result.push(row.clone()) }
         }
@@ -77,22 +77,22 @@ pub fn Reader.reply(mut reader: Reader, id: u32, status: u16, body: str) {
     if reader.phase(id) == .Stopped { return }
     if status == 401 || status == 403 { reader.sign_out(); return }
     if status != 200 || body.len() > 8192 { reader.retry(id); return }
-    let batch = std.json.decode<story_wire.Batch>(body) ?? { reader.retry(id); return }
+    let batch = std.json.decode<Batch>(body) ?? { reader.retry(id); return }
     reader.receive(id, batch)
 }
 
-priv fn valid(rows: [story_wire.Story]) -> bool {
+priv fn valid(rows: [Story]) -> bool {
     if rows.len() > 2 { return false }
     for i in 0..rows.len() {
         let row = rows[i]
-        if !story_wire.displayable(row) || story_wire.find_story(rows, row.id) != .Some(i) {
+        if !displayable(row) || find_story(rows, row.id) != .Some(i) {
             return false
         }
     }
     true
 }
 
-priv fn apply_delta(mut source: Source, delta: story_wire.Delta) {
+priv fn apply_delta(mut source: Source, delta: Delta) {
     if source.phase != .Ready {
         if source.pending.len() >= 3 { retry(mut source); return }
         source.pending.push(delta.clone())
@@ -102,11 +102,11 @@ priv fn apply_delta(mut source: Source, delta: story_wire.Delta) {
     if delta.cursor != source.cursor + 1 { retry(mut source); return }
     let rows = source.rows.clone()
     for id in delta.removed {
-        if story_wire.find_story(rows, id) is .None { retry(mut source); return }
+        if find_story(rows, id) is .None { retry(mut source); return }
         rows.retain(|row| row.id != id)
     }
     for row in delta.changed {
-        let i = story_wire.find_story(rows, row.id) ?? { retry(mut source); return }
+        let i = find_story(rows, row.id) ?? { retry(mut source); return }
         if row.revision > rows[i].revision { rows[i] = row.clone() }
     }
     for row in delta.added { rows.push(row.clone()) }
@@ -115,7 +115,7 @@ priv fn apply_delta(mut source: Source, delta: story_wire.Delta) {
     source.cursor = delta.cursor
 }
 
-pub fn Reader.receive(mut reader: Reader, id: u32, batch: story_wire.Batch) {
+pub fn Reader.receive(mut reader: Reader, id: u32, batch: Batch) {
     for source in mut reader.active {
         if source.id != id { continue }
         if batch.snapshot is .Some(fresh) {

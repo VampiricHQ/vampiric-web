@@ -21,7 +21,7 @@ Asset packaging now checks the combined 16 MiB server limit, including compresse
 
 R03 remains open. The [replica probe](../framework/probes/replica/README.md) exercised stale withdrawals, both conflict choices, duplicate confirmation, rollback on a missing change and recovery after the history expired. Two Chromium tabs shared a disposable marker, cleared it and recovered the same public view. The host still provides no worker-backed SQLite filesystem.
 
-R04 remains open. [Two headless journeys](../framework/probes/connected/MOBILE.md) checked the same public projection across browser callbacks, HTTP, iOS scene and Android activity models. Installed device behavior needs separate evidence for each platform.
+R04 remains open. The [two Blood UI targets](../framework/probes/connected/MOBILE.md) now exercise layout, taps, cancellation, withdrawal, reconnect and sign-out with the browser's shared reader. Six focused cases and two live service and Chromium checks passed. On Linux both executables matched a clean rebuild byte for byte. A temporary display-rule edit affected the API and all three clients. The 91,631-byte browser module matched a build with no UI dependencies. The available device host has no Xcode or Android SDK. Installed launches and lifecycle checks remain unverified on both platforms.
 
 ## December 31, 2026 · Publishing walkthroughs and local development
 
