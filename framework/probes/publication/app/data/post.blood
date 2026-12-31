@@ -10,5 +10,7 @@ priv fn visible_posts(at: i64, id: Option<i64>) -> Vec<Post> needs { sql.Db } fa
         sql"(publish_at IS NULL OR publish_at <= $at)",
         sql.opt(id, |key| sql.eq(sql.ident("id"), key)),
     ])
-    sql"SELECT id, title, body FROM posts $scope ORDER BY id".query_as<Post>()?
+    // The optional identifier marks this query as dynamic, but it has only
+    // two shapes. Reuse each statement and bind the clock and ID on every read.
+    sql"SELECT id, title, body FROM posts $scope ORDER BY id".with_prepare(.Always).query_as<Post>()?
 }

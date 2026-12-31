@@ -4,3 +4,33 @@ test "only positive record IDs reach the public detail query" {
     assert positive("1") == .Some(1)
     for path in ["", "0", "-1", "+1", "abc"] { assert positive(path) is .None }
 }
+
+test "the prepared control changes only the statement policy" {
+    let ids: Vec<Option<i64>> = [.None, .Some(1), .Some(2)]
+    for id in ids {
+        let baseline = visible_query(43200, id, .Auto)
+        let prepared = visible_query(43200, id, .Always)
+        assert baseline.prepare_mode() == .Auto && prepared.prepare_mode() == .Always
+        let (text, params) = baseline.build(.Sqlite)?
+        let (other, values) = prepared.build(.Sqlite)?
+        assert text == other && params == values
+    }
+}
+
+test "both policies rebind the clock and ID and see withdrawals" {
+    for mode in [sql.PrepareMode.Auto, sql.PrepareMode.Always] {
+        provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
+            let _ = sql"CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, body TEXT, published BOOLEAN, publish_at INTEGER)".exec()?
+            let _ = sql"INSERT INTO posts VALUES (1,'Frost','Ice',TRUE,NULL),(2,'Noon','Sun',TRUE,43200),(3,'Draft','Private',FALSE,NULL)".exec()?
+            assert visible_query(43199, .Some(2), mode).query_as<Post>()?.is_empty()
+            assert visible_query(43200, .Some(2), mode).query_as<Post>()?[0].title == "Noon"
+            assert visible_query(43200, .Some(1), mode).query_as<Post>()?[0].title == "Frost"
+            assert visible_query(43200, .Some(3), mode).query_as<Post>()?.is_empty()
+            let posts = visible_query(43200, .None, mode).query_as<Post>()?
+            assert posts.len() == 2 && posts[0].id == 1 && posts[1].id == 2
+            let _ = sql"UPDATE posts SET published = FALSE WHERE id = 1".exec()?
+            assert visible_query(43200, .Some(1), mode).query_as<Post>()?.is_empty()
+            assert visible_query(43200, .None, mode).query_as<Post>()?.len() == 1
+        }
+    }
+}
