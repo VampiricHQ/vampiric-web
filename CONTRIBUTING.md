@@ -15,6 +15,25 @@ For roadmap edits, keep each ID stable and declare direct prerequisites. Give ea
 
 Use fictional posts. Keep [proposed Web workflows](roadmap/CLI.md) separate from [commands people can run today](https://github.com/VampiricHQ/cli#readme).
 
+## Extension setup
+
+Every extension repository declares its local development needs in a root `setup.blood`. For a package with no local work, use this layout with the package’s namespace. Leave the summary empty and omit `run()`. Vamp finishes installation without asking a question.
+
+```blood
+namespace vamp_events.setup
+
+pub const SUMMARY: str = ""
+```
+
+For an extension that needs local work, give `SUMMARY` a single line describing the changes. Implement `pub fn run() needs { std.sys.Fs } fails { std.sys.IoError }` below it. Keep the file self-contained. The CLI supplies the entry point and runs the reviewed copy from the generated app’s root. See [Image setup](https://github.com/VampiricHQ/vamp_image/blob/main/setup.blood) and [its tests](https://github.com/VampiricHQ/vamp_image/blob/main/setup_tests.blood).
+
+- Use app-relative paths. Check parents, symlinks and conflicting files before the first write. Preserve existing contents and use owner-only permissions for private data.
+- For generated code or configuration, recognize the exact input you support, write atomically and preserve unrelated edits. A second run should leave a configured app alone. Fail with the affected path when a safe edit is impossible.
+- Keep dependency grants and required starter files in the CLI’s staged install. Explain how to handle credentials, migrations, system packages and optional services separately. Document the manual steps for users who skip setup or use `blood pkg add`.
+- Test a fresh app, a second run after a user edit, a conflicting path and interrupted setup. Run `blood check`, `blood lint` and `blood test` in the extension with Blood 0.0.24.
+
+Submit setup changes for [CLI review](https://github.com/VampiricHQ/cli#maintain-extension-setup) alongside the extension change. Include the reviewed source revision. Maintainers regenerate the bundled scripts and check the diff. Test the [prompt, explicit flags and saved setting](extensions/README.md#local-setup) with that build. Publishing a package alone never authorizes code to run. Update the extension’s README and [Vampiric.dev listing](https://github.com/VampiricHQ/vampiric.dev/blob/main/site/ecosystem/README.md#extension-setup) with what runs and how to verify it.
+
 ## Document an extension
 
 Add a tested package to the [extension directory](https://vampiric.dev/ecosystem/#contribute) with a catalog entry in [vampiric.dev](https://github.com/VampiricHQ/vampiric.dev/tree/main/site/ecosystem). To include a usage guide, write `GUIDE.md` in the root of your public `vamp_NAME` repository. Show what the extension adds, a working example and how to verify it. The site supplies the title and install commands.

@@ -38,7 +38,7 @@ On Linux x86-64, install [Blood 0.0.24](https://github.com/anomalyco/blood/relea
 curl -fsSL https://vampiric.dev/cli/install.sh | bash
 ```
 
-If the installer updates your PATH, open a new terminal. These examples use Vamp CLI 0.0.13. Check `vamp version` and start the wizard.
+If the installer updates your PATH, open a new terminal. These examples use Vamp CLI 0.0.14. Check `vamp version` and start the wizard.
 
 ```sh
 vamp new journal

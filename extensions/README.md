@@ -13,6 +13,26 @@ Run `vamp docs extensions` to see the reviewed names. `vamp add stripe` and `vam
 
 For a manual install without a starter, `vamp docs stripe` shows the exact command and grants. For example, use `blood pkg add github:VampiricHQ/vamp_stripe@v0.0.1 --caps Clock,Fs,Net,Process,Random,Scheduler`. Review native code separately before accepting `--allow-ffi`. Use `blood pkg remove vamp_stripe` after removing its call sites. Keep applied migrations intact.
 
+## Local setup
+
+With Vamp CLI 0.0.14 or later, try `vamp add image --dry-run` in an HTML app to see what will change. Run `vamp add image` to download, check and install the package and starter. At the setup prompt, press **Enter** or type `y` to create `app/images/` for public originals, `tmp/bin/` for the worker and `storage/` for private files. Type `n` to skip. ImageMagick and worker builds remain separate steps.
+
+| Task | Command |
+| --- | --- |
+| Run setup now or retry after resolving a conflict | `vamp add image --setup` |
+| Skip setup even when automatic setup is on | `vamp add image --no-setup` |
+| Show the current user’s settings | `vamp settings` |
+| Run reviewed setup automatically across projects | `vamp settings auto-run-setup true` |
+| Go back to asking in a terminal | `vamp settings auto-run-setup false` |
+
+Setup runs from the app root using the CLI’s reviewed copy of the extension’s [setup.blood](https://github.com/VampiricHQ/vamp_image/blob/main/setup.blood). A declined or failed setup leaves the extension installed. An unchanged installation skips the prompt. JSON, CI and redirected input or output never prompt and skip setup unless explicitly requested or enabled in settings. A dry run never executes setup.
+
+Only Image currently needs these local steps. Other extensions finish without a setup prompt. Their integration steps are listed below. To add local work to an extension, follow the [contribution guide](../CONTRIBUTING.md#extension-setup).
+
+## Extension catalog
+
+Use `vamp docs NAME` to check the exact package version your CLI installs. The same local setup applies across the versions below.
+
 **Evaluate provider integrations offline.** The pinned compiler's `blood guide packages` describes its TLS and cryptography as unaudited pre-alpha. The Stripe client rejects live API keys. With a live transport, Resend can send real email and a hosted chat provider can receive the entire conversation. Test with `http.Client.Stub` and fictional data.
 
 | Repository | Current scope | App integration |
@@ -26,6 +46,7 @@ For a manual install without a starter, `vamp docs stripe` shows the exact comma
 | [vamp_admin](https://github.com/VampiricHQ/vamp_admin/tree/v0.0.1) | Resource registration and HTML lists, detail, create, edit and delete forms | Register only the routes you need. Check scope and writable fields in the controller. |
 | [vamp_daisyui](https://github.com/VampiricHQ/vamp_daisyui/tree/v0.0.1) | Typed form controls, validation, alerts, badges and tables | Recompile the updated Tailwind recipe into `public/assets/vamp.css` before `vamp assets build`. |
 | [vamp_sqlite](https://github.com/VampiricHQ/vamp_sqlite/tree/v0.0.1) | Optional native SQLite and experimental multi-writer VFS | Keep generated apps on their built-in SQLite default. Evaluate concurrency on an isolated local file with identical connection settings. |
+| [vamp_hemocortex](https://github.com/VampiricHQ/vamp_hemocortex/tree/v0.0.1) | Experimental embedded database or loopback client | Preview the workspace grants with `vamp add hemocortex --dry-run`. Choose a separate local file or a trusted loopback service. Existing SQLite data stays in place. |
 | [vamp_stripe](https://github.com/VampiricHQ/vamp_stripe/tree/v0.0.1) | Test-mode Checkout for payments and subscriptions, Connect account headers, portal sessions, refunds and signed snapshot events | Bind credentials in configuration. Keep order checks, event deduplication and job enqueue in app code. |
 | [vamp_resend](https://github.com/VampiricHQ/vamp_resend/tree/v0.0.1) | Idempotent single-recipient email and Svix webhook verification | Recheck consent in the worker. Retain the delivery key on retry. |
 | [vamp_s3](https://github.com/VampiricHQ/vamp_s3/tree/v0.0.1) | Signed binary uploads, reads and deletes on an S3-compatible HTTPS endpoint | Review the `S3Storage` adapter in `app/services/vamp_s3.blood`. Keep the bucket private, verify conditional creates and test with `http.Client.Stub`. |
