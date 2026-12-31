@@ -9,7 +9,22 @@ predicates, ordering, public routes and publication time.
 
 ## 31 December 2026
 
-[Raw paired trials](checkout.csv) · [Static export experiment](../README.md)
+[Confirmation trials](confirmation.csv) · [Static export experiment](../README.md)
+
+The [Web 630ccf3](https://github.com/VampiricHQ/web/commit/630ccf324b35be7085d0e6c90dfcfe94bbfb032c) run used the same driver and Blood Web server as the previous checkout. We rebuilt Field Notes from the committed framework sources. All 7,200 responses passed. Blood Web had higher throughput in eight pairs. The p95 ranking reversed on the shared machine, so these runs do not establish a consistent latency advantage.
+
+| Median across 12 confirmation trials | Vampiric | Blood Web |
+| --- | ---: | ---: |
+| Requests per second | 8,442 | 8,833 |
+| First article text p50 | 112.12 µs | 107.56 µs |
+| First article text p95 | 140.28 µs | 142.77 µs |
+| Full response p50 | 112.15 µs | 107.60 µs |
+| Full response p95 | 140.33 µs | 142.82 µs |
+| HTML body | 386 B | 450 B |
+| Process RSS after requests | 8,732 KiB | 8,786 KiB |
+| Failed measured responses | 0 of 3,600 | 0 of 3,600 |
+
+### [Earlier development checkout](checkout.csv)
 
 | Median across 12 trials | Vampiric | Blood Web |
 | --- | ---: | ---: |
@@ -92,11 +107,13 @@ blood test --frozen
 BLOOD_JOBS=2 blood build --release --frozen paired_reader.main -o "$case_dir/paired-reader"
 taskset -c 0-3 "$case_dir/paired-reader" "$case_dir" 12 > "$case_dir/observed.csv"
 "$case_dir/paired-reader" --summary "$case_dir/observed.csv"
+"$case_dir/paired-reader" --summary confirmation.csv
 "$case_dir/paired-reader" --summary checkout.csv
 ```
 
 | Native artifact used here | SHA-256 |
 | --- | --- |
+| Confirmation Field Notes | `8d5315b8d127389fdf682f568c24620047032e3aa1aa9cf1afb401ed5e3b70a2` |
 | Field Notes | `08b71c075b41ac0368160efec9e7adddc21b8fa77c487aa1aba97dba1ba773fc` |
 | Blood Web | `84890e39f395ebd5026be48ad681267cce8ea69bf3fd5e27744cfa819b516d50` |
 | Driver | `0fda225ab97edc16c7c6ebae66d2cb2b56f3e0f4886d202246ad13a06735ec29` |

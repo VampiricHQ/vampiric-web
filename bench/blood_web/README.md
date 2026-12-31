@@ -8,8 +8,15 @@ asset, visibility check, process exit or expected change count fails.
 ## Results on 31 December 2026
 
 Each cell gives median elapsed milliseconds and the observed range over
-12 alternating pairs. The two blocks are separate runs. Compare columns
+12 alternating pairs. The blocks are separate runs. Compare columns
 within each block. The Blood Web adapter and its inputs stayed fixed.
+
+| [Web 630ccf3 and CLI 5ebe9fa](confirmation.csv) | Vampiric | Blood Web | Files changed |
+| --- | ---: | ---: | ---: |
+| First export | 8.74 (8.50–10.39) | 7.49 (6.77–8.69) | 255 |
+| Unchanged | 11.90 (9.99–12.67) | 9.72 (7.87–10.91) | 0 |
+| One body edit | 11.50 (10.10–12.49) | 9.59 (9.03–10.85) | 1 |
+| Withdraw newest | 11.76 (10.92–12.84) | 9.53 (8.88–10.79) | 3 |
 
 | [Working checkout](checkout.csv) | Vampiric | Blood Web | Files changed |
 | --- | ---: | ---: | ---: |
@@ -106,7 +113,7 @@ vamp new field_notes --static --hemocortex --no-wasm --no-seo
 
 Run from the prepared directory. Pick four allowed CPUs if IDs 0–3 are
 unavailable. The CSV has one row per pair per step with nanosecond
-timings. The summary command also reads the two checked-in CSVs.
+timings. The summary command also reads the checked-in CSVs.
 
 ```sh
 cd field_notes
@@ -114,6 +121,7 @@ BLOOD_JOBS=2 blood build --release --frozen field_notes.site.feed.main -o "$case
 cd "$case_dir"
 taskset -c 0-3 ./paired-export "$case_dir" 12 > observed.csv
 ./paired-export --summary observed.csv
+./paired-export --summary "$root/bench/blood_web/confirmation.csv"
 ./paired-export --summary "$root/bench/blood_web/checkout.csv"
 ./paired-export --summary "$root/bench/blood_web/release.csv"
 ```
@@ -126,7 +134,11 @@ work in progress. All measured programs were native release builds.
 The two Blood versions also bring different standard libraries. Treat
 these as application measurements on one machine.
 
-The working tree reported 0.0.18 with changes over Web
+The confirmation run used [Web 630ccf3](https://github.com/VampiricHQ/web/commit/630ccf324b35be7085d0e6c90dfcfe94bbfb032c)
+and [CLI 5ebe9fa](https://github.com/VampiricHQ/cli/commit/5ebe9fa0a43c1c8a4408496569c2f552fd2704a4).
+Both generated publication source files matched the working checkout.
+
+The earlier working tree reported 0.0.18 with changes over Web
 `d0750ac014166b5cd6a5129a4dcc908009b4de0f` and CLI
 `fb03b072b95d4732bbdfafbe82cec823f18efece`. The CLI build predates the
 mixed release hooks and template refresh. Neither participates in the
@@ -148,4 +160,7 @@ hashes.
 | Earlier local exporter 0.0.8 | `c861ea52e98f0c9d918e407436b5c0e0d290a5fd8f93948b70908a00b24728d4` |
 | Released CLI | `a2479e44fc1c7ee8ec769479c5d2217b08809a8d963ebdf6a4b09d29b5b91920` |
 | Released exporter | `e581e4702deaf7c24aadb8a8cdb5766d3e7e08a8d262fb821472d9498f184683` |
-| Blood Web exporter in both runs | `1b4da06f8ebe2d0ff76fbcfeb06d7387cfe04de339a7b7fcb6430a4cb51175e4` |
+| Confirmation CLI | `e689ed11f632390386a36e1064fc9d9f34c57c6170973e0bc9871a0382bb7d2e` |
+| Confirmation exporter | `999861f24e54e0d96795ca20716684758d45087c1f161b4803d39faee975aa1d` |
+| Confirmation driver | `57d2ea664ac48592daa5683354968232e5fad468690e9f744fe357ebb41b6370` |
+| Blood Web exporter | `1b4da06f8ebe2d0ff76fbcfeb06d7387cfe04de339a7b7fcb6430a4cb51175e4` |

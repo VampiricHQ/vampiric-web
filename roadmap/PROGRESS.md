@@ -4,6 +4,17 @@ The [verified checklist](../ROADMAP.md#verified-work) covers **110 of 112 tasks*
 
 ## December 31, 2026 · Release and client verification
 
+From a clean archive of [Web 630ccf3](https://github.com/VampiricHQ/web/commit/630ccf324b35be7085d0e6c90dfcfe94bbfb032c), frozen check and lint passed. Test discovery found 557 cases. The following native **core selection passed all 446**, with zero skips, failures or refusals. Prepare the [PostgreSQL tools](../framework/README.md), a session-enabled SQLite CLI and the image worker first. The independent application and browser tests under `test/` run separately.
+
+```sh
+mkdir -p framework/tmp/variant-smoke/tmp/bin
+(cd tools/variants && blood build --frozen vamp_variants.main -o ../../framework/tmp/variant-smoke/tmp/bin/vamp-variants)
+cd framework
+BLOOD_NO_VERDICT_CACHE=1 VAMP_TEST_PG=1 VAMP_SQLITE_SESSION=1 blood test --frozen --engine native web/ client/ server/ journal/ live/ probes/
+```
+
+With the matching CLI and distribution Clang, the generated acceptance, upgrade, engine, template, owned scaffold, private storage, desktop and mobile checks passed. A cold Journal command exceeded its test deadline during concurrent builds. The restart and live-update test passed after warming the native build. The [paired benchmarks](../BENCHMARKS.md#blood-web-comparison) record both development runs. The p95 ranking changed between them.
+
 The 0.0.18 Linux CLI archive passed verification and its extracted executable reported the matching version. A generated island app upgraded with the pinned host and rebuilt six pages. Asset packaging now checks the combined 16 MiB server limit, including compressed copies. The Wasm asset, parity, behavior and boundary selection passed five native tests with Wasmtime and WABT.
 
 R03 remains open. The [replica probe](../framework/probes/replica/README.md) exercised stale withdrawals, both conflict choices, duplicate confirmation, rollback on a missing change and recovery after the history expired. Two Chromium tabs shared a disposable marker, cleared it and recovered the same public view. The host still provides no worker-backed SQLite filesystem.

@@ -19,18 +19,20 @@ Use Night Journal as the shared application. Build the app, benchmark harness an
 
 ### Blood Web comparison
 
-**December 31, 2026.** The [252-page export](bench/blood_web/README.md) and [SQLite reader](bench/blood_web/server/README.md) each ran 12 alternating pairs. Blood Web had a lower median time in all four full-export cases and a higher median single-client request rate. Vampiric sent 386 bytes of HTML per article against 450. Both passed draft, scheduled visibility where applicable, withdrawal and file or response checks. All 7,200 measured reader responses passed. The observed timing ranges overlap on this shared machine.
+**December 31, 2026.** We repeated the [252-page export](bench/blood_web/README.md) and [SQLite reader](bench/blood_web/server/README.md) on [Web 630ccf3](https://github.com/VampiricHQ/web/commit/630ccf324b35be7085d0e6c90dfcfe94bbfb032c) with [CLI 5ebe9fa](https://github.com/VampiricHQ/cli/commit/5ebe9fa0a43c1c8a4408496569c2f552fd2704a4). Each experiment ran 12 alternating pairs. Blood Web had a lower median time in all four full-export cases and a higher median single-client request rate. Vampiric sent 386 bytes of HTML per article against 450. Both passed draft, scheduled visibility where applicable, withdrawal and file or response checks. All 7,200 measured reader responses passed.
 
-The [raw exports](bench/blood_web/checkout.csv) measure precompiled programs, including staging and replacement. Both render all pages on every pass. The [raw reader trials](bench/blood_web/server/checkout.csv) use fresh loopback connections, one at a time, with buffered identity responses. The development build uses Blood 0.0.24. [Blood Web at 6c5bf35](https://github.com/anomalyco/blood-web/tree/6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa) uses Blood 0.0.28. The compilers, asset validation and HTML wrappers differ. The earlier [export](bench/blood_web/before-sync.csv) and [reader](bench/blood_web/server/before-sync.csv) runs are separate baselines.
+The [raw exports](bench/blood_web/confirmation.csv) measure precompiled programs, including staging and replacement. Both render all pages on every pass. The [raw reader trials](bench/blood_web/server/confirmation.csv) use fresh loopback connections, one at a time, with buffered identity responses. The development build uses Blood 0.0.24. [Blood Web at 6c5bf35](https://github.com/anomalyco/blood-web/tree/6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa) uses Blood 0.0.28. The compilers, asset validation and HTML wrappers differ.
 
 | Median per trial | Vampiric 0.0.18 development | Blood Web v4 |
 | --- | ---: | ---: |
-| First export | 10.82 ms | 8.11 ms |
-| Unchanged full export | 13.26 ms | 11.10 ms |
-| One edited body, full export | 13.20 ms | 11.08 ms |
-| Withdraw newest, full export | 13.65 ms | 11.64 ms |
-| Single-client reads per second | 6,323 | 7,321 |
-| Full response p95 | 268.79 µs | 211.29 µs |
+| First export | 8.74 ms | 7.49 ms |
+| Unchanged full export | 11.90 ms | 9.72 ms |
+| One edited body, full export | 11.50 ms | 9.59 ms |
+| Withdraw newest, full export | 11.76 ms | 9.53 ms |
+| Single-client reads per second | 8,442 | 8,833 |
+| Full response p95 | 140.33 µs | 142.82 µs |
+
+Blood Web also led [full exports](bench/blood_web/checkout.csv) and [throughput](bench/blood_web/server/checkout.csv) in the first development run. The p95 ranking reversed between runs. Both ran on a shared host with concurrent builds, so the latency difference is inconclusive.
 
 The [incremental fixture](framework/test/static_rebuild_tests.blood) independently checks zero renders on an unchanged build and one for a body edit. [Streaming](framework/server/STREAMING.md), [compression](framework/server/ENCODING.md) and [browser requests](framework/web/ISLANDS.md) have their own checks. None contributed to the paired timings.
 
