@@ -44,8 +44,9 @@ priv fn link_blob(tx: sql.Tx, blob: StagedBlob, owner: i64, slot: str, many: boo
     let cardinality = if many { 1i64 } else { 0i64 }
     let _ = tx.exec(sql"INSERT INTO vamp_attachment_slots(owner_id, slot, allow_many)
         VALUES ($owner, $slot, $cardinality) ON CONFLICT(owner_id, slot) DO UPDATE SET slot = excluded.slot")?
-    if tx.scalar<i64>(sql"SELECT allow_many FROM vamp_attachment_slots WHERE owner_id = $owner AND slot = $slot")?
-        != cardinality { fail .Slot }
+    // Decode both integer flags and the Boolean returned by Hemocortex.
+    if tx.scalar<bool>(sql"SELECT allow_many FROM vamp_attachment_slots
+        WHERE owner_id = $owner AND slot = $slot")? != many { fail .Slot }
     if !many && tx.scalar<i64>(sql"SELECT COUNT(*) FROM vamp_attachments
         WHERE owner_id = $owner AND slot = $slot AND blob_id != ${blob.id}")? != 0 { fail .Slot }
     let _ = tx.exec(sql"INSERT INTO vamp_attachments(blob_id, owner_id, slot)
@@ -62,9 +63,9 @@ pub fn download_blob(handle: str, owner: u64, id: i64) -> Option<Vec<u8>>
     if !vamp_web.permitted(handle, owner, .Download) { return .None }
     let owner_id = vamp_web.positive_id("$owner") ?? return .None
     let row = sql"SELECT b.storage_key, b.byte_size FROM vamp_blobs b
-        WHERE b.id = $id AND b.state = 'active' AND EXISTS (
-            SELECT 1 FROM vamp_attachments a WHERE a.owner_id = $owner_id AND a.blob_id = b.id
-        )".query_opt<StoredObject>()? ?? return .None
+        JOIN vamp_attachments a ON a.blob_id = b.id
+        WHERE b.id = $id AND b.state = 'active' AND a.owner_id = $owner_id LIMIT 1".query_opt<StoredObject>()?
+        ?? return .None
     let bytes = BlobStorage.read(row.storage_key)?
     if bytes.len().to_i64() != row.byte_size { fail .Unavailable }
     .Some(bytes)
@@ -80,8 +81,9 @@ pub fn detach_blob(tx: sql.Tx, owner: i64, slot: str, id: i64, mut pending: vamp
     -> bool needs { sql.Db } fails { sql.Error, vamp_web.JobIssue } {
     if !blob_active(tx, id)? { return false }
     if tx.exec(sql"DELETE FROM vamp_attachments WHERE owner_id = $owner AND slot = $slot AND blob_id = $id")? != 1 { return false }
-    if tx.exec(sql"UPDATE vamp_blobs SET state = 'deleting' WHERE id = $id AND state = 'active'
-        AND NOT EXISTS (SELECT 1 FROM vamp_attachments WHERE blob_id = $id)")? == 1 {
+    // blob_active locked the same row that every attach must update.
+    if tx.scalar<i64>(sql"SELECT COUNT(*) FROM vamp_attachments WHERE blob_id = $id")? == 0 &&
+        tx.exec(sql"UPDATE vamp_blobs SET state = 'deleting' WHERE id = $id AND state = 'active'")? == 1 {
         queue_purge(tx, id, mut pending)?
     }
     true
@@ -112,8 +114,9 @@ pub fn reclaim_blobs(now: i64, grace: i64) -> u64 needs { sql.Db, vamp_web.Event
 
 /// A failed delete retains its tombstone. A second delivery can finish after a process restart.
 pub fn purge_blob(id: i64) -> bool needs { sql.Db, BlobStorage } fails { sql.Error, vamp_web.StorageIssue } {
-    let key = sql"SELECT storage_key FROM vamp_blobs WHERE id = $id AND state = 'deleting'
-        AND NOT EXISTS (SELECT 1 FROM vamp_attachments WHERE blob_id = $id)".scalar_opt<str>()?
+    let key = sql"SELECT b.storage_key FROM vamp_blobs b
+        LEFT JOIN vamp_attachments a ON a.blob_id = b.id
+        WHERE b.id = $id AND b.state = 'deleting' AND a.id IS NULL".scalar_opt<str>()?
     if key is .Some(path) {
         purge_variants(id)?
         BlobStorage.remove(path)?

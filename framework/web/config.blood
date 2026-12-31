@@ -13,6 +13,9 @@ pub struct Profile {
     pub trusted_proxies: Vec<str> = []
     pub editor: bool = false
     pub max_bytes: u64 = MAX_FORM_BYTES
+    /// Only server-registered multipart POST routes may use this budget.
+    pub image_routes: Vec<u32> = []
+    pub max_image_bytes: u64 = MAX_IMAGE_FORM_BYTES
     pub requests_per_minute: u64 = 60_000
     pub frame_policy: str = "DENY"
     pub referrer_policy: str = "same-origin"
@@ -68,7 +71,11 @@ priv fn apply_settings(mut settings: Profile, values: [(str, str)], cli: bool) f
         match key {
             "hosts" => { settings.hosts = settings_list(value, false)? },
             "trusted_proxies" => { settings.trusted_proxies = settings_list(value, true)? },
-            "max_bytes" => { settings.max_bytes = positive_setting(value, MAX_FORM_BYTES)? },
+            "max_bytes" => {
+                settings.max_bytes = positive_setting(value, MAX_FORM_BYTES)?
+                // An explicit deployment-wide limit applies to file uploads too.
+                settings.max_image_bytes = settings.max_bytes
+            },
             "requests_per_minute" => { settings.requests_per_minute = positive_setting(value, 1_000_000)? },
             "editor" => {
                 if !cli || settings.environment != .Development || (value != "true" && value != "false") {
@@ -124,9 +131,13 @@ pub struct TrafficWindow {
 pub fn TrafficWindow.new() -> TrafficWindow { TrafficWindow {} }
 
 /// A bounded process budget. Never key in-memory state from a request header.
-pub fn Profile.admit(settings: Profile, mut window: TrafficWindow, authority: str, bytes: u64, now_ms: u64) -> Option<u16> {
+pub fn Profile.admit(settings: Profile, mut window: TrafficWindow, authority: str, bytes: u64,
+                     now_ms: u64, image_route: Option<u32> = .None) -> Option<u16> {
     if !settings.accepts_host(authority) { return .Some(400) }
-    if bytes > settings.max_bytes { return .Some(413) }
+    let limit = if image_route is .Some(id) && settings.image_routes.contains(id) {
+        settings.max_image_bytes
+    } else { settings.max_bytes }
+    if bytes > limit { return .Some(413) }
     if now_ms < window.start_ms { return .Some(429) }
     if window.count == 0 || now_ms - window.start_ms >= 60_000 {
         window.start_ms = now_ms

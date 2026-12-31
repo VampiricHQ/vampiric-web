@@ -19,15 +19,36 @@ priv fn unambiguous(req: http.Request) -> bool {
     true
 }
 
-/// Supply an application-configured authority. This adapter accepts ordinary forms only.
-pub fn session_input(req: http.Request, host: str, secure: bool = true) -> vamp_web.SessionRequest
+priv fn browser_input(req: http.Request, host: str, secure: bool) -> vamp_web.SessionRequest
     fails { vamp_web.SessionError } {
     if host.is_empty() || !unambiguous(req) { fail .Denied }
     let scheme = if secure { "https" } else { "http" }
     if req.header("Host") != .Some(host.clone()) || req.header("X-HTTP-Method-Override") is .Some { fail .Denied }
-    let input = vamp_web.SessionRequest {
+    vamp_web.SessionRequest {
         method: req.method().name(), site: "$scheme://$host", origin: req.header("Origin"), cookie: req.header("Cookie") ?? "",
     }
+}
+
+/// Parse an image POST once. Verify the session and record access before staging files.
+pub fn image_session_input(req: http.Request, host: str, field: str, secure: bool = true)
+    -> (vamp_web.SessionRequest, vamp_web.ImageForm) fails { vamp_web.SessionError } {
+    let input = browser_input(req, host, secure)?
+    if req.method() != .Post || input.origin != .Some(input.site.clone()) || req.header("X-CSRF-Token") is .Some { fail .Denied }
+    let form = vamp_web.image_form(req.header("Content-Type") ?? "", req.body_bytes(), field) ?? fail vamp_web.SessionError.Denied
+    let token = form.field("token") ?? fail vamp_web.SessionError.Denied
+    if token.is_empty() || form.field("_method") is .Some { fail .Denied }
+    input.form_token = .Some(token)
+    (input, form)
+}
+
+/// Supply an application-configured authority and opt into multipart only on a declared image POST.
+pub fn session_input(req: http.Request, host: str, secure: bool = true, image_field: str = "") -> vamp_web.SessionRequest
+    fails { vamp_web.SessionError } {
+    if !image_field.is_empty() {
+        let (input, _) = image_session_input(req, host, image_field, secure)?
+        return input
+    }
+    let input = browser_input(req, host, secure)?
     if req.method() == .Post {
         let text = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? fail vamp_web.SessionError.Denied
         let pairs = http.parse_query_pairs(text) ?? fail vamp_web.SessionError.Denied

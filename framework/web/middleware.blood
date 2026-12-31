@@ -38,11 +38,12 @@ pub fn middleware_info(steps: [Middleware], source: str) -> Vec<HookInfo> {
 }
 
 /// The route policy caps buffering. This second check also protects direct app calls.
-pub fn enter(steps: [Middleware], id: u64, bytes: u64) -> Entered {
+pub fn enter(steps: [Middleware], id: u64, bytes: u64, image: bool = false) -> Entered {
     let state = Entered { id }
+    let limit = if image { MAX_IMAGE_FORM_BYTES } else { MAX_FORM_BYTES }
     for step in steps {
         state.ran.push(step)
-        if step == .BodyLimit && bytes > MAX_FORM_BYTES {
+        if step == .BodyLimit && bytes > limit {
             state.rejected = .Some(413)
             break
         }

@@ -1,0 +1,150 @@
+namespace vamp_server
+
+priv const IMAGE_MEDIA: str = "multipart/form-data; boundary=Frame"
+priv const IMAGE_TOKEN: str = "--Frame\r\nContent-Disposition: form-data; name=\"token\"\r\n\r\na+b=\r\n"
+
+priv layer ImageSessionClock: vamp_web.SessionClock {
+    fn now_ms() -> u64 { 1_000 }
+}
+
+priv layer ImageSessionTokens: vamp_web.SessionTokens {
+    let next: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(1)
+    fn issue() -> str fails { vamp_web.SessionError } {
+        let id = next.fetch_add(1, .AcqRel)
+        "image_fixture_0000000000000000000000000000_$id"
+    }
+    fn matches(stored: str, supplied: str) -> bool { stored == supplied }
+}
+
+priv layer ImageRequests(host: str): http.App needs { vamp_web.Sessions } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Post, "/upload", 1, .{ max_body: .Some(vamp_web.MAX_IMAGE_FORM_BYTES), body_plan: .Worker {} })?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        let state = vamp_web.enter(vamp_web.middleware(), 1, req.body_bytes().len(), req.route_id == 1)
+        if state.rejected is .Some(status) { return http.Response.status(status) }
+        let (input, form) = image_session_input(req, host, "avatar", false) ?? return http.Response.status(403)
+        let visit = vamp_web.session_request(input) ?? return http.Response.status(403)
+        if visit.actor != .Some(7) { return http.Response.status(403) }
+        if form.files.len() != 1 ||
+            form.files[0].bytes.len() != vamp_web.VARIANT_INPUT_BYTES { return http.Response.status(422) }
+        http.Response.status(201)
+    }
+}
+
+priv fn post_image(handle: http.ServerHandle, host: str, visit: vamp_web.SessionVisit) -> u16 needs { http.Client, std.sys.Clock } {
+    defer handle.shutdown()
+    let deadline = http.read_deadline(std.sys.Clock.now(), 3_000)
+    while !handle.is_ready() {
+        if handle.wait_timeout(1_000_000) || std.sys.Clock.now() >= deadline { return 0 }
+    }
+    let body = std.bytes.Writer.new()
+    body.push_bytes("--Frame\r\nContent-Disposition: form-data; name=\"token\"\r\n\r\n${visit.form_token}\r\n")
+    body.push_bytes(b"--Frame\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n")
+    // This exercises transport and header validation. The variant worker owns pixel decoding.
+    let length = body.len() + vamp_web.VARIANT_INPUT_BYTES
+    body.push_bytes(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\0\0\0\0")
+    body.resize(length, 0)
+    body.push_bytes(b"\r\n--Frame--\r\n")
+    let req = http.ClientRequest.post("http://$host/upload").with_bytes_body(body.into_vec())
+    let typed = req.with_header("Content-Type", IMAGE_MEDIA) ?? return 0
+    let same_site = typed.with_header("Origin", "http://$host") ?? return 0
+    let request = same_site.with_header("Cookie", "vamp_session=${visit.handle}") ?? return 0
+    let response = http.Client.execute(request.with_timeout(.{ total_ms: 10_000 })) ?? return 0
+    response.status
+}
+
+test "a full size multipart upload reaches a worker route through the default listener" {
+    provide { Runtime, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup, http.ClientFetch(LOCAL),
+              ImageSessionClock, ImageSessionTokens, vamp_web.Sessions.Memory(.{}) } {
+        let anonymous = vamp_web.Sessions.create()?
+        let visit = vamp_web.Sessions.rotate(anonymous.handle, .Some(7))?
+        let signals = std.sys.Signals.open([.Usr2])?
+        defer { let _ = try signals.close() }
+        let profile = vamp_web.configure_profile("test", false, [], [])?
+        profile.image_routes.push(1)
+        let pool = http.WorkerPool.new(.{ workers: 1 })?
+        defer pool.release()
+        let queue = std.sync.Channel.new<ActionJob>(1)
+        defer queue.close_drain(discard_action)
+        let (server, handle) = bind(.{})?
+        defer handle.release()
+        let host = "127.0.0.1:${handle.port()}"
+        provide { ImageRequests(host), http.Exchange.FromApp, Guarded(profile), ActionWorkers(queue) } {
+            scope {
+                let owner = fork { provide { ImageRequests(host) } { handle_actions(queue) } }
+                defer std.tasks.Task.join_ok(move owner)
+                defer queue.close()
+                let client = fork { post_image(handle, host, visit) }
+                let served: Option<()> = try serve_workers(move server, signals, pool)
+                let status = std.tasks.Task.join_ok(move client)
+                assert served is .Some(())
+                assert status == 201
+            }
+        }
+    }
+}
+
+priv fn image_admission(id: u32, method: str, size: u64, media: str) -> u16 needs { http.Exchange } {
+    let raw = "$method /upload HTTP/1.1\r\nHost: localhost\r\nContent-Type: $media\r\nContent-Length: $size\r\n\r\n"
+    let rx = std.bytes.Bytes.from_vec(std.bytes.of_str(raw))
+    let head = http.parse_head(rx.view_of(), rx.len()) ?? return 0
+    let req = http.Request { head, rx, body_span: .{ off: 0, len: 0 } }
+    let verdict = http.Exchange.check_head(.{ route_id: id }, req)
+    if verdict is .Reply(response) { return response.status }
+    200
+}
+
+test "only registered multipart POSTs can exceed the ordinary body budget" {
+    let profile = vamp_web.configure_profile("release", true, [], [])?
+    profile.image_routes.push(1)
+    let max = vamp_web.MAX_IMAGE_FORM_BYTES
+    provide { SampleExchange, Guarded(profile) } {
+        assert image_admission(1, "POST", max, IMAGE_MEDIA) == 200
+        assert image_admission(1, "POST", max + 1, IMAGE_MEDIA) == 413
+        assert image_admission(1, "POST", max, "application/x-www-form-urlencoded") == 413
+        assert image_admission(1, "POST", max, "multipart/form-data; boundary=") == 413
+        assert image_admission(1, "POST", max, "multipart/form-data; boundary=a; boundary=b") == 413
+        assert image_admission(2, "POST", max, IMAGE_MEDIA) == 413
+        assert image_admission(1, "PUT", max, IMAGE_MEDIA) == 413
+    }
+    assert vamp_web.enter(vamp_web.middleware(), 1, max).rejected == .Some(413)
+    assert vamp_web.enter(vamp_web.middleware(), 1, max, true).rejected is .None
+    assert vamp_web.enter(vamp_web.middleware(), 1, max + 1, true).rejected == .Some(413)
+    let limited = vamp_web.configure_profile("release", true, [("max_bytes", "128")], [])?
+    limited.image_routes.push(1)
+    provide { SampleExchange, Guarded(limited) } {
+        assert image_admission(1, "POST", 128, IMAGE_MEDIA) == 200
+        assert image_admission(1, "POST", 129, IMAGE_MEDIA) == 413
+    }
+}
+
+priv layer ImageSessions: http.App {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Post, "/avatar", 1)?
+        router.add(.Post, "/ordinary", 2)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        let field = if req.route_id == 1 { "avatar" } else { "" }
+        let input = session_input(req, "localhost", true, field) ?? return http.Response.status(403)
+        http.Response.status(if input.form_token == .Some("a+b=") && input.cookie == "sid=id" { 200 } else { 403 })
+    }
+}
+
+test "image session inputs require the expected origin and one body token without method overrides" {
+    let headers = "Host: localhost\r\nCookie: sid=id\r\nContent-Type: $IMAGE_MEDIA\r\n"
+    let allowed = "${headers}Origin: https://localhost\r\n"
+    let body = "${IMAGE_TOKEN}--Frame--"
+    provide { ImageSessions } {
+        assert http.call(.Post, "/avatar", allowed, body).status == 200
+        assert http.call(.Post, "/ordinary", allowed, body).status == 403
+        assert http.call(.Post, "/avatar", headers, body).status == 403
+        assert http.call(.Post, "/avatar", "${headers}Origin: https://foreign.example\r\n", body).status == 403
+        for extra in ["Cookie: other=id", "Origin: https://localhost", "X-HTTP-Method-Override: PUT", "X-CSRF-Token: header"] {
+            assert http.call(.Post, "/avatar", "$allowed$extra\r\n", body).status == 403
+        }
+        let override = "--Frame\r\nContent-Disposition: form-data; name=\"_method\"\r\n\r\nPATCH\r\n"
+        assert http.call(.Post, "/avatar", allowed, "$override$body").status == 403
+        assert http.call(.Post, "/avatar", allowed, "$IMAGE_TOKEN$body").status == 403
+    }
+}

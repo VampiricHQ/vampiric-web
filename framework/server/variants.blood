@@ -31,8 +31,8 @@ pub fn request_variant(handle: str, owner: u64, id: i64, preset: vamp_web.Varian
         let changes = vamp_web.PendingChanges {}
         if !blob_active(tx, id)? { return (.Hidden, changes) }
         let source = tx.query_opt<VariantSource>(sql"SELECT b.content_type, b.byte_size FROM vamp_blobs b
-            WHERE b.id = $id AND EXISTS (SELECT 1 FROM vamp_attachments a
-                WHERE a.owner_id = $owner_id AND a.blob_id = b.id)")? ?? return (.Hidden, changes)
+            JOIN vamp_attachments a ON a.blob_id = b.id
+            WHERE b.id = $id AND a.owner_id = $owner_id LIMIT 1")? ?? return (.Hidden, changes)
         if !VariantAccess.available() { return (.Unavailable, changes) }
         if !vamp_web.variant_source(source.content_type, source.byte_size) {
             return (.Unsupported, changes)
@@ -105,14 +105,22 @@ pub fn process_variant(lease: JobLease) -> vamp_web.JobResult
 
 /// Storage-only apps do not install the additive variant table.
 priv fn purge_variants(id: i64) needs { sql.Db, BlobStorage } fails { sql.Error, vamp_web.StorageIssue } {
-    let exists = if sql.Db.dialect() == .Postgres {
-        sql"SELECT COUNT(*) FROM information_schema.tables
-            WHERE table_schema = current_schema() AND table_name = 'vamp_blob_variants'".scalar<i64>()?
-    } else {
-        sql"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'vamp_blob_variants'".scalar<i64>()?
+    if sql.Db.dialect() == .Sqlite &&
+        sql"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'vamp_blob_variants'".scalar<i64>()? == 0 { return }
+    let rows = try {
+        sql"SELECT state, storage_key, byte_size FROM vamp_blob_variants WHERE blob_id = $id".query_as<VariantRow>()?
+    } catch {
+        // Hemocortex uses PostgreSQL placeholders but has no PostgreSQL catalog.
+        // It reports a missing table as NotFound. sql.pg maps it to Usage, so
+        // verify absence there before allowing deletion of the original.
+        sql.Error.NotFound => return,
+        sql.Error.Usage => {
+            if sql.Db.dialect() == .Postgres && sql"SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema = current_schema() AND table_name = 'vamp_blob_variants'".scalar<i64>()? == 0 { return }
+            fail sql.Error.Usage
+        },
+        _ => ?,
     }
-    if exists == 0 { return }
-    let rows = sql"SELECT state, storage_key, byte_size FROM vamp_blob_variants WHERE blob_id = $id".query_as<VariantRow>()?
     for row in rows { BlobStorage.remove(row.storage_key)? }
     let _ = sql"DELETE FROM vamp_blob_variants WHERE blob_id = $id".exec()?
 }

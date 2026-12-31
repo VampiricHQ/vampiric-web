@@ -1,0 +1,123 @@
+namespace vamp_web
+
+priv const IMAGE_POST: str = "multipart/form-data; boundary=Island"
+priv const FILE_HEADER: str = "Content-Disposition: form-data; name=\"photos\"; filename=\"lake.png\""
+
+priv fn image_post_body(headers: str, payload: [u8]) -> Vec<u8> {
+    let body = std.bytes.Writer.new()
+    body.push_bytes("--Island\r\n$headers\r\n\r\n")
+    body.push_bytes(payload)
+    body.push_bytes(b"\r\n--Island--\r\n")
+    body.into_vec()
+}
+
+priv fn image_post_file(mut body: std.bytes.Writer, filename: str, media: str, payload: [u8]) {
+    body.push_bytes("--Island\r\nContent-Disposition: form-data; name=\"photos\"; filename=\"$filename\"\r\n")
+    body.push_bytes("Content-Type: $media\r\n\r\n")
+    body.push_bytes(payload)
+    body.push_bytes(b"\r\n")
+}
+
+test "image inputs name one control, accept supported types and opt into multiple selection" {
+    let single = image_input("cover")?
+    assert single.as_str().contains("id=\"cover\" name=\"cover\" type=\"file\"")
+    assert single.as_str().contains("accept=\"image/jpeg,image/png,image/webp,image/avif\"")
+    assert !single.as_str().contains("multiple")
+    assert image_input("photos", true)?.as_str().contains("multiple")
+    for bad in ["", "token", "_method", "x\" required", "a/b", std.text.repeat("x", 65)] {
+        assert (try image_input(bad)) is .Err(_)
+    }
+}
+
+test "a multipart action receives ordinary token and text fields and ordered binary images" {
+    let images = upload_samples()
+    let body = std.bytes.Writer.new()
+    body.push_bytes(b"--Island\r\nContent-Disposition: form-data; name=\"token\"\r\n\r\na+b%2F\r\n")
+    image_post_file(mut body, "snow; ridge.jpg", "image/jpeg", images[0])
+    image_post_file(mut body, "ice.webp", "IMAGE/WEBP", images[2])
+    image_post_file(mut body, "café.avif", "image/avif", rotated_avif())
+    body.push_bytes("--Island\r\ncontent-disposition: form-data; name=\"title\"\r\n\r\nCafé\r\nView\r\n--Island--")
+    let form = image_form("Multipart/Form-Data; BOUNDARY=\"Island\"", body.view_of(), "photos")?
+    assert form.field("token") == .Some("a+b%2F") && form.field("photos") is .None
+    assert checked_fields(form.fields, ["token", "title"])? == ["a+b%2F", "Café\r\nView"]
+    assert form.files.len() == 3
+    assert form.files[0].filename == "snow; ridge.jpg" && form.files[0].bytes == images[0]
+    assert form.files[1].content_type == "image/webp" && form.files[1].bytes == images[2]
+    assert form.files[2].filename == "café.avif" && form.files[2].bytes == rotated_avif()
+}
+
+test "near-boundaries and trailing newlines are preserved byte for byte" {
+    let data = std.bytes.Writer.new()
+    data.push_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\0\0\0\0")
+    data.push_bytes(b"\xff\x00\r\n--IslandX\r\n--Island--still-data\r\n\r\n")
+    let body = image_post_body("$FILE_HEADER\r\nContent-Type: image/png", data.view_of())
+    let form = image_form(IMAGE_POST, body, "photos")?
+    assert form.files.len() == 1 && form.fields.is_empty()
+    assert std.bytes.eq(form.files[0].bytes, data.view_of())
+}
+
+test "an absent or unselected file is optional, an empty name cannot carry data" {
+    let token = image_post_body("Content-Disposition: form-data; name=\"token\"", "csrf")
+    let fields = image_form(IMAGE_POST, token, "photos")?
+    assert fields.files.is_empty() && fields.field("token") == .Some("csrf")
+    let blank = "Content-Disposition: form-data; name=\"photos\"; filename=\"\"\r\nContent-Type: application/octet-stream"
+    assert image_form(IMAGE_POST, image_post_body(blank, ""), "photos")?.files.is_empty()
+    assert (try image_form(IMAGE_POST, image_post_body(blank, "x"), "photos")) is .Err(.Name)
+}
+
+test "image forms reject wrong slots, duplicated controls, invalid text and disguised files" {
+    let name = "Content-Disposition: form-data; name=\"token\""
+    let twice = "--Island\r\n$name\r\n\r\nfirst\r\n--Island\r\n$name\r\n\r\nsecond\r\n--Island--"
+    assert (try image_form(IMAGE_POST, twice, "photos")) is .Err(.Slot)
+    assert (try image_form(IMAGE_POST, image_post_body(name, b"\xff"), "photos")) is .Err(.Media)
+    assert (try image_form(IMAGE_POST, image_post_body(name, b"b\0c"), "photos")) is .Err(.Media)
+    assert (try image_form(IMAGE_POST, image_post_body(name, "x"), "token")) is .Err(.Slot)
+    let valid = "$FILE_HEADER\r\nContent-Type: image/avif"
+    let file = image_post_body(valid, blue_avif())
+    assert (try image_form(IMAGE_POST, file, "cover")) is .Err(.Slot)
+    assert (try image_form(IMAGE_POST, file, "")) is .Err(.Slot)
+    let path = image_post_body(valid.replace("lake.png", "../lake.avif"), blue_avif())
+    assert (try image_form(IMAGE_POST, path, "photos")) is .Err(.Name)
+    for bad in ["image/png", "text/plain", "application/octet-stream", "image/svg+xml"] {
+        let body = image_post_body("$FILE_HEADER\r\nContent-Type: $bad", blue_avif())
+        assert (try image_form(IMAGE_POST, body, "photos")) is .Err(.Media)
+    }
+}
+
+test "multipart framing, headers and boundaries must be complete and unambiguous" {
+    let name = "Content-Disposition: form-data; name=\"token\""
+    let body = image_post_body(name, "value")
+    for bad in ["text/plain", "multipart/form-data", "$IMAGE_POST; boundary=Island", "$IMAGE_POST\r\nBad",
+                "multipart/form-data; boundary=\"\"", "multipart/form-data; boundary=\"Island",
+                "multipart/form-data; boundary=Other"] {
+        assert (try image_form(bad, body, "photos")) is .Err(.Media)
+    }
+    for headers in [name.replace("form-data", "inline"), "$name\r\n$name", "$name; name=\"extra\"",
+                    "$name\r\nContent-Type: text/plain\r\nContent-Type: text/plain", "$name\r\nContent-Transfer-Encoding: base64",
+                    "$name; filename*=UTF-8''one.jpg", "$name;", "Content-Disposition: form-data; name=\"broken"] {
+        assert (try image_form(IMAGE_POST, image_post_body(headers, "value"), "photos")) is .Err(.Media)
+    }
+    for n in 0..body.len() - 2 {
+        assert (try image_form(IMAGE_POST, body[0..n], "photos")) is .Err(.Media)
+    }
+}
+
+test "multipart limits cover total bytes, text, individual part headers, file counts and aggregate file bytes" {
+    let large = std.text.repeat("a", MAX_IMAGE_FORM_BYTES + 1)
+    assert (try image_form(IMAGE_POST, large, "photos")) is .Err(.TooLarge)
+    let field = "Content-Disposition: form-data; name=\"title\""
+    assert (try image_form(IMAGE_POST, image_post_body(field, large[0..MAX_FORM_BYTES]), "photos")) is .Err(.TooLarge)
+    let header = "$field${std.text.repeat(" ", IMAGE_PART_HEADERS)}"
+    assert (try image_form(IMAGE_POST, image_post_body(header, "text"), "photos")) is .Err(_)
+    let body = std.bytes.Writer.new()
+    let avif = blue_avif()
+    for _ in 0..MAX_IMAGE_FILES { image_post_file(mut body, "lake.avif", "image/avif", avif) }
+    image_post_file(mut body, "extra.avif", "image/avif", avif)
+    body.push_bytes(b"--Island--")
+    assert (try image_form(IMAGE_POST, body.view_of(), "photos")) is .Err(.TooLarge)
+    let over = std.bytes.Writer.new()
+    image_post_file(mut over, "lake.avif", "image/avif", avif)
+    image_post_file(mut over, "large.avif", "image/avif", large[0..VARIANT_INPUT_BYTES])
+    over.push_bytes(b"--Island--")
+    assert (try image_form(IMAGE_POST, over.view_of(), "photos")) is .Err(.TooLarge)
+}

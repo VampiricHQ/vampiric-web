@@ -19,9 +19,13 @@ Invalid values and duplicate keys reject the profile before the listener binds.
 | --- | --- |
 | `VAMP_HOSTS` | Comma-separated exact host names without ports or wildcards. Default `127.0.0.1,localhost`. A request can add a valid numeric port. |
 | `VAMP_TRUSTED_PROXIES` | Comma-separated literal IPv4 peers. Empty by default. A proxy adapter must call `profile.trusts_proxy(peer)` on the connection peer before reading a forwarded value. Generated apps never use forwarded headers. |
-| `VAMP_MAX_REQUEST_BYTES` | Body budget between 1 and 65,536 bytes. A route can impose a lower limit. |
+| `VAMP_MAX_REQUEST_BYTES` | Explicit body limit between 1 and 65,536 bytes for every route, including image uploads. A route can impose a lower limit. |
 | `VAMP_REQUESTS_PER_MINUTE` | A fixed window shared by the listener. Development defaults to 60,000 requests, test to 100,000 and release to 6,000. Choose 1 through 1,000,000. Separate processes have separate limits. |
 
+The default body limit is 64 KiB. A generated HTML POST route declaring
+`image_field` accepts up to 4 MiB of files plus 64 KiB for form fields, headers
+and boundaries when the request uses `multipart/form-data`. An explicit
+`VAMP_MAX_REQUEST_BYTES` or `--max-request-bytes` limit also caps these uploads.
 Chunked request bodies are rejected before dispatch because their final size is unknown.
 A denied host receives 400, an oversized request 413 and an exhausted rate budget 429.
 The exchange sets `X-Frame-Options: DENY`, `Referrer-Policy: same-origin` and

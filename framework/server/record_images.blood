@@ -1,0 +1,135 @@
+namespace vamp_server
+
+/// Construct only after authorizing access to the parent record.
+pub struct ImageBinding {
+    pub record: vamp_web.ImageRecord
+    pub name: str
+    pub many: bool = false
+}
+
+/// The file has reached private storage. Its record and jobs are still uncommitted.
+pub struct StagedImage { priv blob: StagedBlob, priv width: i64, priv height: i64 }
+
+@derive(Copy, sql.Row)
+pub struct RecordImage { pub blob_id: i64, pub width: i64, pub height: i64 }
+
+/// Advertise a responsive pair only once the worker has published both sizes.
+pub fn RecordImage.ready(item: RecordImage) -> bool needs { sql.Db } fails { sql.Error } {
+    let version = vamp_web.VARIANT_VERSION
+    sql"SELECT COUNT(*) FROM vamp_blob_variants v JOIN vamp_record_images r ON r.blob_id = v.blob_id
+        WHERE v.blob_id = ${item.blob_id} AND v.processor_version = $version
+        AND v.state = 'ready' AND v.preset IN ('thumbnail','preview')".scalar<i64>()? == 2
+}
+
+priv fn binding_slot(field: ImageBinding) -> str fails { vamp_web.StorageIssue } {
+    let row = field.record
+    if row.owner <= 0 || row.id <= 0 || !vamp_web.job_name(row.kind) || !vamp_web.job_name(field.name) { fail .Slot }
+    // The existing attachment registry bounds a slot to 64 characters. Keep
+    // the readable record key in vamp_record_images and scope cardinality to it.
+    std.enc.hex_str(std.crypto.sha256("image:${row.kind}:${row.id}:${field.name}"))
+}
+
+/// Preflight every file before the first write. No selection means no change.
+pub fn validate_image_field(files: [vamp_web.Upload], many: bool)
+    needs { VariantAccess } fails { vamp_web.StorageIssue } {
+    if files.is_empty() { return }
+    if !many && files.len() > 1 { fail .Slot }
+    if files.len() > vamp_web.MAX_IMAGE_FILES { fail .TooLarge }
+    let remaining = vamp_web.VARIANT_INPUT_BYTES
+    for file in files {
+        if file.bytes.len() > remaining { fail .TooLarge }
+        remaining -= file.bytes.len()
+        vamp_web.validate_upload(file, vamp_web.VARIANT_INPUT_BYTES)?
+        if !vamp_web.variant_source(file.content_type, file.bytes.len().to_i64()) { fail .Media }
+        let shape = vamp_web.image_header(file.bytes) ?? fail vamp_web.StorageIssue.Media
+        if shape.width == 0 || shape.height == 0 || shape.width * shape.height > 1_048_576 { fail .Media }
+    }
+    if !VariantAccess.available() { fail .Unavailable }
+}
+
+pub fn stage_record_images(files: [vamp_web.Upload], many: bool, now: i64, orientation: fn([u8]) -> u8)
+    -> Vec<StagedImage> needs { sql.Db, std.sys.Random, BlobStorage, VariantAccess }
+    fails { sql.Error, vamp_web.StorageIssue } {
+    validate_image_field(files, many)?
+    let staged: Vec<StagedImage> = []
+    for file in files {
+        let shape = vamp_web.image_header(file.bytes) ?? fail vamp_web.StorageIssue.Media
+        let direction = orientation(file.bytes)
+        let swap = direction >= 5 && direction <= 8
+        staged.push(.{ blob: stage_blob(file, now)?,
+            width: (if swap { shape.height } else { shape.width }).to_i64(),
+            height: (if swap { shape.width } else { shape.height }).to_i64() })
+    }
+    staged
+}
+
+/// No backing-store reads. The caller supplies a policy-approved scope.
+pub fn record_images(field: ImageBinding) -> Vec<RecordImage>
+    needs { sql.Db } fails { sql.Error, vamp_web.StorageIssue } {
+    let _ = binding_slot(field)?
+    let row = field.record
+    sql"SELECT blob_id, width, height FROM vamp_record_images
+        WHERE owner_id = ${row.owner} AND record_type = ${row.kind} AND record_id = ${row.id}
+        AND field_name = ${field.name} ORDER BY blob_id".query_as<RecordImage>()?
+}
+
+/// Remove only this field's reference. The purge job runs after commit.
+pub fn remove_record_image(tx: sql.Tx, field: ImageBinding, id: i64, mut pending: vamp_web.PendingChanges)
+    -> bool needs { sql.Db } fails { sql.Error, vamp_web.StorageIssue, vamp_web.JobIssue } {
+    let slot = binding_slot(field)?
+    let row = field.record
+    if tx.exec(sql"DELETE FROM vamp_record_images WHERE owner_id = ${row.owner} AND record_type = ${row.kind}
+        AND record_id = ${row.id} AND field_name = ${field.name} AND blob_id = $id")? == 0 { return false }
+    if !detach_blob(tx, row.owner, slot, id, mut pending)? { fail sql.Error.Transaction }
+    true
+}
+
+@derive(sql.Row)
+priv struct ImageLink { blob_id: i64, field_name: str }
+
+/// Call inside the authorized parent deletion to detach all of its fields.
+pub fn remove_record_images(tx: sql.Tx, row: vamp_web.ImageRecord, mut pending: vamp_web.PendingChanges)
+    -> u64 needs { sql.Db } fails { sql.Error, vamp_web.StorageIssue, vamp_web.JobIssue } {
+    if row.owner <= 0 || row.id <= 0 || !vamp_web.job_name(row.kind) { fail vamp_web.StorageIssue.Slot }
+    let links = tx.query_as<ImageLink>(sql"SELECT blob_id, field_name FROM vamp_record_images
+        WHERE owner_id = ${row.owner} AND record_type = ${row.kind} AND record_id = ${row.id} ORDER BY blob_id")?
+    for link in links {
+        let field = ImageBinding { record: row.clone(), name: link.field_name.clone() }
+        if !remove_record_image(tx, field, link.blob_id, mut pending)? { fail sql.Error.Transaction }
+    }
+    links.len()
+}
+
+/// Call inside the parent write. Replacing a single image, linking a gallery,
+/// and enqueuing both presets roll back together with the record changes.
+pub fn assign_record_images(tx: sql.Tx, field: ImageBinding, staged: [StagedImage], mut pending: vamp_web.PendingChanges)
+    -> Vec<i64> needs { sql.Db, VariantAccess } fails { sql.Error, vamp_web.StorageIssue, vamp_web.JobIssue } {
+    let slot = binding_slot(field)?
+    let row = field.record
+    let ids: Vec<i64> = []
+    if staged.is_empty() { return ids }
+    if !field.many {
+        if staged.len() != 1 { fail vamp_web.StorageIssue.Slot }
+        let prior = tx.query_opt<RecordImage>(sql"SELECT blob_id, width, height FROM vamp_record_images
+            WHERE owner_id = ${row.owner} AND record_type = ${row.kind} AND record_id = ${row.id}
+            AND field_name = ${field.name}")?
+        if prior is .Some(old) {
+            if old.blob_id == staged[0].blob.id { return [old.blob_id] }
+            if !remove_record_image(tx, field, old.blob_id, mut pending)? { fail sql.Error.Transaction }
+        }
+    }
+    for item in staged {
+        let id = item.blob.id
+        if field.many && tx.scalar<i64>(sql"SELECT COUNT(*) FROM vamp_record_images WHERE blob_id = $id
+            AND owner_id = ${row.owner} AND record_type = ${row.kind} AND record_id = ${row.id}
+            AND field_name = ${field.name}")? != 0 {
+            ids.push(id)
+            continue
+        }
+        attach_image(tx, item.blob, row.owner, slot, field.many, mut pending)?
+        let _ = tx.exec(sql"INSERT INTO vamp_record_images(blob_id, owner_id, record_type, record_id, field_name, width, height)
+            VALUES ($id, ${row.owner}, ${row.kind}, ${row.id}, ${field.name}, ${item.width}, ${item.height})")?
+        ids.push(id)
+    }
+    ids
+}

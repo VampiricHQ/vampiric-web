@@ -1,0 +1,198 @@
+namespace vamp_server
+
+priv fn install_record_images() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([
+        sql.Migration { version: 1, name: "queue", up: vamp_web.job_schema(false) },
+        sql.Migration { version: 2, name: "storage", up: vamp_web.storage_schema(false) },
+        sql.Migration { version: 3, name: "variants", up: vamp_web.variant_schema(false) },
+    ])?
+}
+
+priv fn post_cover(id: i64) -> ImageBinding {
+    ImageBinding { record: .{ owner: 7, kind: "Post", id }, name: "cover" }
+}
+
+priv fn test_orientation(bytes: [u8]) -> u8 {
+    if bytes[0] == 255 { 6 } else { 1 }
+}
+
+priv fn commit_images(field: ImageBinding, staged: [StagedImage]) -> Vec<i64>
+    needs { sql.Db, VariantAccess, vamp_web.Events } fails { sql.Error, vamp_web.StorageIssue, vamp_web.JobIssue } {
+    let (ids, changes) = sql.tx_write(|mut tx: sql.Tx| -> (Vec<i64>, vamp_web.PendingChanges) {
+        let pending = vamp_web.PendingChanges {}
+        let assigned = assign_record_images(tx, field, staged, mut pending)?
+        (assigned, pending)
+    })?
+    changes.dispatch()
+    ids
+}
+
+priv fn commit_removal(field: ImageBinding, id: i64) -> bool
+    needs { sql.Db, vamp_web.Events } fails { sql.Error, vamp_web.StorageIssue, vamp_web.JobIssue } {
+    let (removed, changes) = sql.tx_write(|mut tx: sql.Tx| -> (bool, vamp_web.PendingChanges) {
+        let pending = vamp_web.PendingChanges {}
+        let found = remove_record_image(tx, field, id, mut pending)?
+        (found, pending)
+    })?
+    changes.dispatch()
+    removed
+}
+
+test "single covers are independent across record ids, types, fields and owners" {
+    provide { sql.sqlite.Memory, std.sys.Clock.Fixed, std.sys.Random.Live, BlobStorage.Memory, vamp_web.Events.Disabled,
+              TestVariantAccess, vamp_web.Sessions.Disabled, vamp_web.Identities.Disabled,
+              StorageSessions, StorageIdentities, StoragePolicy } {
+        install_record_images()?
+        let cover = post_cover(1)
+        let photo = other_images()[0].clone()
+        let first = commit_images(cover, stage_record_images([photo.clone()], false, 10, test_orientation)?)?[0]
+        for field in [
+            post_cover(2),
+            ImageBinding { record: .{ owner: 7, kind: "Page", id: 1 }, name: "cover" },
+            ImageBinding { record: cover.record.clone(), name: "banner" },
+            ImageBinding { record: .{ owner: 8, kind: "Post", id: 1 }, name: "cover" },
+        ] {
+            assert record_images(field)?.is_empty()
+            let id = commit_images(field, stage_record_images([photo.clone()], false, 10, test_orientation)?)?[0]
+            assert id != first
+            assert record_images(field)?[0].blob_id == id
+            assert !commit_removal(field, first)?
+            assert !commit_removal(cover, id)?
+            if field.record.owner == 8 { assert download_blob("alice", 7, id)? is .None }
+        }
+        let attached = record_images(cover)?
+        assert attached.len() == 1 && attached[0].blob_id == first
+        assert attached[0].width == 8 && attached[0].height == 16
+        assert download_blob("alice", 7, first)? == .Some(photo.bytes.clone())
+        assert download_blob("bob", 7, first)? is .None
+        assert sql"SELECT COUNT(*) FROM vamp_attachments".scalar<i64>()? == 5
+        assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE kind = 'ProcessVariant' AND state = 'ready'".scalar<i64>()? == 10
+        assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE kind = 'PurgeBlob'".scalar<i64>()? == 0
+        let changes = sql.tx_write(|mut tx: sql.Tx| -> vamp_web.PendingChanges {
+            let pending = vamp_web.PendingChanges {}
+            assert remove_record_images(tx, cover.record, mut pending)? == 2
+            assert remove_record_images(tx, cover.record, mut pending)? == 0
+            pending
+        })?
+        changes.dispatch()
+        assert record_images(cover)?.is_empty()
+        assert record_images(post_cover(2))?.len() == 1
+        assert sql"SELECT COUNT(*) FROM vamp_record_images".scalar<i64>()? == 3
+        assert sql"SELECT COUNT(*) FROM vamp_attachments".scalar<i64>()? == 3
+        assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE kind = 'PurgeBlob'".scalar<i64>()? == 2
+    }
+}
+
+test "preflight rejects the entire batch before staging any originals" {
+    provide { sql.sqlite.Memory, std.sys.Clock.Fixed, std.sys.Random.Live, BlobStorage.Memory, TestVariantAccess } {
+        install_record_images()?
+        let png = vamp_web.Upload { filename: "photo.png", content_type: "image/png", bytes: tiny_png() }
+        let bad = vamp_web.Upload { filename: "fake.png", content_type: "image/png", bytes: [1u8, 2, 3] }
+        assert (try validate_image_field([png.clone(), png.clone()], false)) is .Err(.Slot)
+        assert (try validate_image_field([png.clone(), bad.clone()], true)) is .Err(.Media)
+        let invalid: Option<Vec<StagedImage>> = try stage_record_images([png.clone(), bad], true, 0, test_orientation)
+        assert invalid is .None
+        let extra: Option<Vec<StagedImage>> = try stage_record_images([png.clone(), png.clone()], false, 0, test_orientation)
+        assert extra is .None
+        let many: Vec<vamp_web.Upload> = []
+        for _ in 0..vamp_web.MAX_IMAGE_FILES + 1 { many.push(png.clone()) }
+        assert (try validate_image_field(many, true)) is .Err(.TooLarge)
+        let full = png.clone()
+        full.bytes = std.bytes.of_str(std.text.repeat("x", vamp_web.VARIANT_INPUT_BYTES))
+        assert (try validate_image_field([png.clone(), full], true)) is .Err(.TooLarge)
+        let oversized = png.clone()
+        oversized.bytes[18] = 8
+        oversized.bytes[22] = 8
+        assert (try validate_image_field([oversized], false)) is .Err(.Media)
+        assert (try validate_image_field([sample_blob()], false)) is .Err(.Media)
+        provide { VariantAccess.Disabled } {
+            assert (try validate_image_field([png], false)) is .Err(.Unavailable)
+            assert stage_record_images([], false, 0, test_orientation)?.is_empty()
+        }
+        assert sql"SELECT COUNT(*) FROM vamp_blobs".scalar<i64>()? == 0
+        assert sql"SELECT COUNT(*) FROM vamp_jobs".scalar<i64>()? == 0
+    }
+}
+
+test "a failed parent update restores the old cover, its variants and the job queue" {
+    provide { sql.sqlite.Memory, std.sys.Clock.Live, std.sys.Random.Live, BlobStorage.Memory,
+              vamp_web.Events.Disabled, TestVariantAccess, SmallImageProcessor } {
+        install_record_images()?
+        let _ = sql"CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT NOT NULL)".exec()?
+        let _ = sql"INSERT INTO posts VALUES (1, 'original')".exec()?
+        let cover = post_cover(1)
+        let original = stage_record_images([other_images()[1].clone()], false, 0, test_orientation)?
+        let old = commit_images(cover, original)?[0]
+        assert commit_images(cover, original)? == [old]
+        let image = record_images(cover)?[0]
+        assert !image.ready()?
+        let now = std.sys.Clock.wall().ns / 1_000_000_000
+        for index in 0..2u64 {
+            let job = claim_job("default", now)? ?? fail sql.Error.NotFound
+            assert process_variant(job)? == .Complete
+            assert finish_job(job, .Complete, now)?
+            assert image.ready()? == (index == 1)
+        }
+        assert commit_images(cover, [])?.is_empty()
+        assert record_images(cover)?[0].blob_id == old
+        let replacement = stage_record_images([other_images()[0].clone()], false, 1, test_orientation)?
+        let aborted: Option<()> = try sql.tx_write(|mut tx: sql.Tx| {
+            let changes = vamp_web.PendingChanges {}
+            let _ = tx.exec(sql"UPDATE posts SET title = 'changed' WHERE id = 1")?
+            let ids = assign_record_images(tx, cover, replacement, mut changes)?
+            assert ids.len() == 1 && ids[0] != old
+            assert tx.scalar<i64>(sql"SELECT COUNT(*) FROM vamp_jobs WHERE state = 'ready'")? == 3
+            fail sql.Error.Transaction
+        })
+        assert aborted is .None
+        assert sql"SELECT title FROM posts WHERE id = 1".scalar<str>()? == "original"
+        assert record_images(cover)?[0].blob_id == old
+        assert sql"SELECT state FROM vamp_blobs WHERE id = $old".scalar<str>()? == "active"
+        assert sql"SELECT COUNT(*) FROM vamp_blobs WHERE state = 'staged'".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM vamp_blob_variants WHERE blob_id = $old AND state = 'ready'".scalar<i64>()? == 2
+        assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE state = 'ready'".scalar<i64>()? == 0
+        let new_id = commit_images(cover, replacement)?[0]
+        let images = record_images(cover)?
+        assert images.len() == 1 && images[0].blob_id == new_id && new_id != old
+        assert !images[0].ready()?
+        assert !image.ready()?
+        assert sql"SELECT state FROM vamp_blobs WHERE id = $old".scalar<str>()? == "deleting"
+        assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE kind = 'PurgeBlob' AND state = 'ready'".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE kind = 'ProcessVariant' AND state = 'ready'".scalar<i64>()? == 2
+        assert purge_blob(old)?
+        assert !image.ready()?
+        assert sql"SELECT COUNT(*) FROM vamp_blob_variants WHERE blob_id = $old".scalar<i64>()? == 0
+        assert sql"SELECT COUNT(*) FROM vamp_blob_variants WHERE blob_id = $new_id AND state = 'pending'".scalar<i64>()? == 2
+    }
+}
+
+test "gallery uploads append in order, preserve dimensions and remove only the selected image" {
+    provide { sql.sqlite.Memory, std.sys.Clock.Fixed, std.sys.Random.Live, BlobStorage.Memory, vamp_web.Events.Disabled, TestVariantAccess } {
+        install_record_images()?
+        let gallery = ImageBinding { record: post_cover(1).record, name: "gallery", many: true }
+        let files = other_images()
+        let batch = stage_record_images([files[0].clone(), files[1].clone()], true, 0, test_orientation)?
+        let rejected: Option<Vec<i64>> = try commit_images(post_cover(1), batch)
+        assert rejected is .None
+        assert record_images(post_cover(1))?.is_empty()
+        let ids = commit_images(gallery, batch)?
+        assert ids.len() == 2
+        assert commit_images(gallery, batch)? == ids
+        assert sql"SELECT COUNT(*) FROM vamp_jobs".scalar<i64>()? == 4
+        let extra = commit_images(gallery, stage_record_images([files[2].clone()], true, 1, test_orientation)?)?[0]
+        assert commit_images(gallery, [])?.is_empty()
+        let images = record_images(gallery)?
+        assert images.len() == 3
+        assert images[0].blob_id == ids[0] && images[0].width == 8 && images[0].height == 16
+        assert images[1].blob_id == ids[1] && images[1].width == 16 && images[1].height == 8
+        assert images[2].blob_id == extra && images[2].width == 480 && images[2].height == 240
+        assert commit_removal(gallery, ids[1])?
+        assert !commit_removal(gallery, ids[1])?
+        assert purge_blob(ids[1])?
+        let remaining = record_images(gallery)?
+        assert remaining.len() == 2 && remaining[0].blob_id == ids[0] && remaining[1].blob_id == extra
+        assert sql"SELECT COUNT(*) FROM vamp_attachments".scalar<i64>()? == 2
+        assert sql"SELECT COUNT(*) FROM vamp_blob_variants".scalar<i64>()? == 4
+        assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE kind = 'PurgeBlob'".scalar<i64>()? == 1
+    }
+}

@@ -22,8 +22,12 @@ pub layer Guarded(settings: vamp_web.Profile): http.Exchange needs { http.Exchan
         if req.head.chunked || req.header("Transfer-Encoding") is .Some {
             return .Reply(http.Response.status(413))
         }
+        // A valid media type alone cannot raise the budget. The route must also opt in.
+        let image_route: Option<u32> = .None
+        if !settings.image_routes.is_empty() && req.method() == .Post &&
+            vamp_web.image_form_type(req.header("Content-Type") ?? "") { image_route = .Some(meta.route_id) }
         let denied = std.sync.Mutex.with<vamp_web.TrafficWindow, Option<u16>>(traffic,
-            |mut window: vamp_web.TrafficWindow| { settings.admit(mut window, host, size, meta.start_ns / 1_000_000) })
+            |mut window: vamp_web.TrafficWindow| { settings.admit(mut window, host, size, meta.start_ns / 1_000_000, image_route) })
         if denied is .Some(status) { return .Reply(http.Response.status(status)) }
         http.Exchange.check_head(meta, req)
     }

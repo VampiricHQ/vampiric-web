@@ -7,7 +7,7 @@ The deployed site only needs a static file host.
 
 ## Start a blog with Vampiric Studio
 
-With [Vamp CLI 0.0.10](https://github.com/VampiricHQ/cli/releases/tag/v0.0.10),
+With [Vamp CLI 0.0.11](https://github.com/VampiricHQ/cli/releases/tag/v0.0.11),
 Blood 0.0.24 and access to the pinned Hemocortex Git packages, run
 
 ```sh
@@ -28,7 +28,7 @@ for comparison, run `VAMP_STATIC_CACHE=0 vamp build --release`. See the
 [benchmark guide](STATIC_BENCHMARK.md#measuring-the-first-build-in-another-checkout)
 for running with a cold compiler as well.
 
-New Studio projects also support [a local JSON feed](https://github.com/VampiricHQ/cli/blob/v0.0.10/STATIC.md#build-from-a-local-json-feed).
+New Studio projects also support [a local JSON feed](https://github.com/VampiricHQ/cli/blob/v0.0.11/STATIC.md#build-from-a-local-json-feed).
 Run `vamp build --release --feed stories.json` from the project root.
 The native feed entry compiles the views without the database engine.
 
@@ -88,7 +88,7 @@ flag from an explicit `--static` command for HTML and CSS alone.
 
 ## A runnable directory exporter
 
-Use Blood 0.0.24, [Vamp CLI 0.0.10](https://github.com/VampiricHQ/cli/releases/tag/v0.0.10)
+Use Blood 0.0.24, [Vamp CLI 0.0.11](https://github.com/VampiricHQ/cli/releases/tag/v0.0.11)
 and a fresh directory. From the root of this Web checkout, create a site
 with the local library.
 

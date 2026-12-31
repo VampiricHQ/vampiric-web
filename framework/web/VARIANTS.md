@@ -7,9 +7,44 @@ Run `vamp generate variants`, `vamp db migrate` and
 files unchanged. Remove an untouched, pending installation with
 `vamp destroy variants BlobVariant --dry-run` before removing storage.
 
+## Attach form uploads to a record
+
+Web 0.0.11 and `vamp add image` provide a
+[working form and action](https://github.com/VampiricHQ/vamp_image/blob/main/examples/record_images.blood.in).
+Declare the file control with `vamp_image.Field { slot: "cover" }`. Use
+`many: true` to append a gallery. Set the HTML POST endpoint's
+`image_field` to that slot and use `image_file(field)` in a multipart
+form with the session's hidden `token`. A request supports one named
+file control, up to 16 files sharing 4 MiB and a separate 64 KiB for
+text and framing. Ordinary routes retain their existing limits.
+
+`image_request` checks the configured host, origin, session, token and
+write policy. Load the parent with the returned owner as a bound predicate.
+Construct `vamp_web.ImageRecord` with that owner, a stable application
+type and a positive database ID. Check the owner again in the parent write.
+Never trust an owner, type, slot or blob ID from the form.
+
+Call `stage_images` before the write, then `save_record_images` in the
+parent transaction. A blank control leaves the field alone. The association,
+replacement, purge request and both variant jobs commit with the parent.
+Dispatch the returned pending changes after commit. Rollback leaves the
+prior image intact. Schedule `vamp_server.reclaim_blobs` with a grace
+period longer than an in-flight upload to clean up unlinked originals.
+
+Read the authorized parent's images with
+`vamp_server.record_images(image_binding(row, field))`. Render each
+with `record_image(image, alt, sizes)` when both sizes are ready.
+Use `vamp_server.remove_record_image` to remove one image or
+`vamp_server.remove_record_images` inside a parent deletion.
+The database cannot infer deletes for application-defined record types.
+
+New variants migrations include `vamp_record_images`. For existing
+applications use a new migration and merge the route changes following the
+[upgrade instructions](https://github.com/VampiricHQ/vamp_image#upgrading-an-existing-variants-installation).
+
 ## Install a bounded processor
 
-With Vamp CLI 0.0.10 and `vamp add image`, build the generated worker with
+With Vamp CLI 0.0.11 and `vamp add image`, build the generated worker with
 `blood build APP.worker.main -o tmp/bin/vamp-variants` from the application
 root. Replace APP with your application namespace. For an existing install,
 drain queued jobs before changing processor versions and follow the

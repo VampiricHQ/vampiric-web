@@ -1,0 +1,176 @@
+namespace vamp_web
+
+/// All files share the private worker's input budget. The remainder covers
+/// ordinary form controls, MIME headers and framing.
+pub const MAX_IMAGE_FORM_BYTES: u64 = VARIANT_INPUT_BYTES + MAX_FORM_BYTES
+pub const MAX_IMAGE_FILES: u64 = 16
+priv const IMAGE_PART_HEADERS: u64 = 2048
+priv const IMAGE_FORM_PARTS: u64 = 64
+
+pub struct ImageForm {
+    pub files: Vec<Upload> = []
+    pub fields: Vec<(str, str)> = []
+}
+
+pub fn ImageForm.field(form: ImageForm, name: str) -> Option<str> {
+    for pair in form.fields {
+        if pair.0 == name { return .Some(pair.1.clone()) }
+    }
+    .None
+}
+
+/// Reserve the CSRF control and the method override across the route, form and parser.
+pub fn image_field_name(name: str) -> bool {
+    job_name(name) && name != "token" && name != "_method"
+}
+
+/// Use inside a POST form with enctype="multipart/form-data" and a label for name.
+pub fn image_input(name: str, many: bool = false) -> html.Html fails { html.Error } {
+    if !image_field_name(name) { fail html.Error.InvalidAttr { name: "name" } }
+    let attrs = html.Attrs.new().flag("multiple", many)
+    html.strict"""
+        <input id="$name" name="$name" type="file" class="file-input w-full" accept="image/jpeg,image/png,image/webp,image/avif" $attrs>
+        """?
+}
+
+// Only browser form-data syntax. Restrict the delimiter to a bounded set of
+// ASCII bytes and reject duplicate parameters and line breaks.
+priv fn image_boundary(content_type: str) -> str fails { StorageIssue } {
+    if content_type.len() > 256 || content_type.contains("\r") || content_type.contains("\n") { fail .Media }
+    let media = content_type.split(";")
+    if media.len() != 2 || !media[0].trim().eq_ignore_ascii_case("multipart/form-data") { fail .Media }
+    let pair = media[1].split_once("=") ?? fail StorageIssue.Media
+    if !pair.before.trim().eq_ignore_ascii_case("boundary") { fail .Media }
+    let boundary = pair.after.trim()
+    let quoted = boundary.starts_with("\"") && boundary.ends_with("\"") && boundary.len() >= 2
+    if quoted { boundary = boundary[1..boundary.len() - 1].clone() }
+    if boundary.is_empty() || boundary.len() > 70 || boundary.ends_with(" ") { fail .Media }
+    for i in 0..boundary.len() {
+        let c = boundary.byte(i)
+        if std.text.is_ascii_alnum(c) || std.bytes.find_byte_opt(b"'_+-.", c) is .Some { continue }
+        if !quoted || std.bytes.find_byte_opt(b"(),/:=? ", c) is .None { fail .Media }
+    }
+    "--$boundary"
+}
+
+/// Validate the same media type and boundary before buffering an upload.
+pub fn image_form_type(content_type: str) -> bool {
+    (try image_boundary(content_type)) is .Ok(_)
+}
+
+priv struct ImagePart { name: str = "", filename: Option<str> = .None, media: str = "" }
+
+// Parse the quoted parameters individually. A semicolon in a filename is data.
+priv fn image_disposition(value: str, mut part: ImagePart) fails { StorageIssue } {
+    let pair = value.split_once(";") ?? fail StorageIssue.Media
+    if !pair.before.trim().eq_ignore_ascii_case("form-data") { fail .Media }
+    let rest = pair.after.trim()
+    while true {
+        let param = rest.split_once("=") ?? fail StorageIssue.Media
+        let key = param.before.trim()
+        let quoted = param.after.trim()
+        if !quoted.starts_with("\"") { fail .Media }
+        let end = std.bytes.find_byte(quoted, 1, quoted.len(), '"')
+        if end == quoted.len() { fail .Media }
+        let item = quoted[1..end].clone()
+        if key.eq_ignore_ascii_case("name") && part.name.is_empty() {
+            if item.is_empty() || item.len() > 128 { fail .Name }
+            part.name = item
+        } else if key.eq_ignore_ascii_case("filename") && part.filename is .None {
+            part.filename = .Some(item)
+        } else { fail .Media }
+        let tail = quoted[end + 1..quoted.len()].trim()
+        if tail.is_empty() { break }
+        rest = (tail.strip_prefix(";") ?? fail StorageIssue.Media).trim()
+    }
+    if part.name.is_empty() { fail .Media }
+}
+
+priv fn image_part(headers: [u8]) -> ImagePart fails { StorageIssue } {
+    let text = std.bytes.to_str(headers) ?? fail StorageIssue.Media
+    let part = ImagePart {}
+    for line in text.split("\r\n") {
+        for i in 0..line.len() {
+            let c = line.byte(i)
+            if (c < 32 && c != 9) || c == 127 { fail .Media }
+        }
+        let header = line.split_once(":") ?? fail StorageIssue.Media
+        let value = header.after.trim()
+        if header.before.eq_ignore_ascii_case("Content-Disposition") && part.name.is_empty() {
+            image_disposition(value, mut part)?
+        } else if header.before.eq_ignore_ascii_case("Content-Type") && part.media.is_empty() && !value.is_empty() {
+            part.media = value.ascii_lower_str()
+        } else { fail .Media }
+    }
+    if part.name.is_empty() { fail .Media }
+    part
+}
+
+// Search the original byte slice. Boundary prefixes embedded in binary data
+// only terminate the part if followed by a complete delimiter line.
+priv fn image_part_end(body: [u8], start: u64, delimiter: str) -> u64 fails { StorageIssue } {
+    let at = start
+    while at < body.len() {
+        let pos = std.bytes.find(body, at, body.len(), delimiter)
+        if pos == body.len() { break }
+        let tail = body[pos + delimiter.len()..body.len()]
+        if std.bytes.starts_with(tail, b"\r\n") || std.bytes.eq(tail, b"--") ||
+            std.bytes.eq(tail, b"--\r\n") { return pos }
+        at = pos + 2
+    }
+    fail .Media
+}
+
+/// Parse one named file control and ordinary UTF-8 fields. Authorize the action
+/// and check its token before staging any file. Use checked_fields on fields
+/// for an action-specific allowlist and enforce the declared cardinality.
+pub fn image_form(content_type: str, body: [u8], field: str) -> ImageForm fails { StorageIssue } {
+    if body.len() > MAX_IMAGE_FORM_BYTES { fail .TooLarge }
+    if !image_field_name(field) { fail .Slot }
+    let boundary = image_boundary(content_type)?
+    if !std.bytes.starts_with(body, boundary) { fail .Media }
+    let delimiter = "\r\n$boundary"
+    let form = ImageForm {}
+    let start = boundary.len()
+    let file_bytes = 0u64
+    let empty = false
+    let count = 0u64
+    while true {
+        let rest = body[start..body.len()]
+        if std.bytes.eq(rest, b"--") || std.bytes.eq(rest, b"--\r\n") { break }
+        if !std.bytes.starts_with(rest, b"\r\n") { fail .Media }
+        count += 1
+        if count > IMAGE_FORM_PARTS { fail .TooLarge }
+        let hdr = start + 2
+        let limit = if body.len() - hdr > IMAGE_PART_HEADERS { hdr + IMAGE_PART_HEADERS } else { body.len() }
+        let split = std.bytes.find(body, hdr, limit, b"\r\n\r\n")
+        if split == limit { fail .Media }
+        let part = image_part(body[hdr..split])?
+        let end = image_part_end(body, split + 4, delimiter)?
+        let data = body[split + 4..end]
+        if part.filename is .Some(filename) {
+            if part.name != field || empty { fail .Slot }
+            if filename.is_empty() {
+                if !data.is_empty() || !form.files.is_empty() { fail .Name }
+                empty = true
+            } else {
+                file_bytes += data.len()
+                if file_bytes > VARIANT_INPUT_BYTES || form.files.len() >= MAX_IMAGE_FILES { fail .TooLarge }
+                if !variant_source(part.media, data.len().to_i64()) { fail .Media }
+                let file = Upload { filename: filename.clone(), content_type: part.media.clone(), bytes: data.to_vec() }
+                validate_upload(file, VARIANT_INPUT_BYTES)?
+                form.files.push(file)
+            }
+        } else {
+            if part.name == field || form.field(part.name) is .Some { fail .Slot }
+            if !part.media.is_empty() && part.media != "text/plain" { fail .Media }
+            if end - file_bytes > MAX_FORM_BYTES { fail .TooLarge }
+            if std.bytes.find_byte_opt(data, 0) is .Some { fail .Media }
+            let value = std.bytes.to_str(data) ?? fail StorageIssue.Media
+            form.fields.push((part.name.clone(), value.clone()))
+        }
+        start = end + delimiter.len()
+    }
+    if body.len() - file_bytes > MAX_FORM_BYTES { fail .TooLarge }
+    form
+}
