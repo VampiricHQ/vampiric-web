@@ -78,7 +78,7 @@ deployment's chosen limit and overload behavior before sizing a server.
 
 ## Reproduce
 
-Use [Vamp CLI](https://github.com/VampiricHQ/cli/releases/latest) on `PATH`. Record the CLI version alongside the framework revision, since each CLI release carries its own generator templates.
+Put a [source build of Vamp CLI](https://github.com/VampiricHQ/cli#build-from-source) on `PATH` for the controller output option. Record the CLI and framework revisions together, since each CLI build carries its own generator templates.
 
 Use a disposable Linux directory. The commands assume the checkout root
 as the starting directory, `blood`, `rails`, Bundler 4.0.20, local gems,
@@ -113,7 +113,7 @@ vamp new vamp_api --api --local "$repo/framework/web"
 cd vamp_api
 vamp generate migration CreatePosts title:str body:str
 vamp generate model Post
-vamp generate api Post
+vamp generate controller Post --output json
 patch -p1 < "$bench/public_posts.patch"
 blood check
 blood lint

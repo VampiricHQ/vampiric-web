@@ -21,8 +21,8 @@ test "an API app exports only public model fields through the compiled contract"
         let steps: Vec<Vec<str>> = [
             ["generate", "migration", "CreatePosts", "title:str", "body:str", "staff_note:str", "published:bool=false"],
             ["generate", "model", "Post"],
-            ["generate", "api", "Post", "--dry-run", "--json"],
-            ["generate", "api", "Post"],
+            ["generate", "controller", "Post", "--output", "json", "--dry-run", "--json"],
+            ["generate", "controller", "Post", "--output", "json"],
             ["check"], ["lint"], ["test"],
         ]
         for args in steps {
@@ -30,6 +30,8 @@ test "an API app exports only public model fields through the compiled contract"
             std.r#test.assert_eq("${result.stdout} ${result.stderr}", result.status, .Code(0))
         }
         let routes = app_invoke(bin, root, ["routes", "--json"])?
+        assert !std.sys.Fs.exists("$root/app/api")?
+        assert routes.stdout.contains("\"output\":\"json\"") && routes.stdout.contains("\"resource\":\"Post\"")
         std.r#test.assert_eq(routes.stdout, routes.status, .Code(0))
         assert routes.stdout.contains("/api/v1/posts/{id}") && !routes.stdout.contains("/assets/")
         let schema = app_invoke(bin, root, ["api", "schema"])?
@@ -39,6 +41,7 @@ test "an API app exports only public model fields through the compiled contract"
         let info = app_invoke(bin, root, ["context", "--route", "GET /api/v1/posts/9", "--json"])?
         std.r#test.assert_eq(info.stdout, info.status, .Code(0))
         assert info.stdout.contains("test/posts_api_tests.blood") && info.stdout.contains("\"valid\":true")
+        assert info.stdout.contains("app/controllers/posts.blood")
 
         // Exercise the generated dispatcher and its actual JSON projection over TCP.
         let model = "$root/app/models/post.blood"

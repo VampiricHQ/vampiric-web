@@ -90,8 +90,28 @@ pub fn sign_out(handle: str) needs { Sessions } fails { SessionError } {
     Sessions.revoke(handle)?
 }
 
+/// Recheck a session without renewing it or consuming flash. Keep store failures
+/// distinct from a guest so the controller can choose the appropriate response.
+pub fn require_sign_in(handle: str) -> u64 needs { Sessions, Identities } fails { SessionError } {
+    let actor = Sessions.actor(handle)? ?? fail SessionError.Denied
+    if actor == 0 || !Identities.active(actor) { fail .Denied }
+    actor
+}
+
+/// Applications own user records. Return only the provider-confirmed ID.
+pub fn current_user(handle: str) -> Option<u64> needs { Sessions, Identities } {
+    try require_sign_in(handle)
+}
+
+pub fn signed_in(handle: str) -> bool needs { Sessions, Identities } {
+    current_user(handle) is .Some
+}
+
+/// Identity comparison for presentation. Use the access policy for private actions.
+pub fn signed_in_as(handle: str, actor: u64) -> bool needs { Sessions, Identities } {
+    current_user(handle) == .Some(actor)
+}
+
 pub fn actor_for(handle: str) -> Option<u64> needs { Sessions, Identities } {
-    let actor = Sessions.actor(handle) ?? return .None
-    if actor is .Some(id) && id > 0 && Identities.active(id) { return .Some(id) }
-    .None
+    current_user(handle)
 }

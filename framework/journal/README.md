@@ -181,7 +181,7 @@ Run `vamp assets build` to return to the ordinary bundle.
 Run `blood test --engine native journal/test/navigation_tests.blood`
 from the workspace for lookup, caching, validation and fallback behavior.
 
-## Posts API
+## HTML and JSON from one Posts controller
 
 The journal mounts two read-only JSON endpoints beside the HTML reader.
 Use `GET /api/v1/posts?limit=20&offset=0` or `GET /api/v1/posts/42`.
@@ -189,7 +189,10 @@ Both formats use the same publication scope and read queue.
 The list is ordered by ID. A hidden or withdrawn post returns the same
 `404 {"error":"not_found"}` as an unknown ID.
 
-The service and public projection live in [posts.blood](app/api/posts.blood).
+The [Posts controller](app/controllers/posts.blood) declares the output
+for each reader route in `posts_routes()`. Its JSON routes form the API.
+The same app serves both formats. The route output selects the response
+and body limit, and only JSON routes enter the exported schema.
 Only `id`, `title` and `body` go over the wire. A Blood caller can provide
 `http.Call.Loopback` in a test or `http.Call.FromClient` with a configured
 `http.ClientFetch` for a live listener, then call the same client.

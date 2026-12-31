@@ -11,6 +11,30 @@ vamp test test/sessions_tests.blood
 
 The app gains an `identities` table with a local ID and an inactive-by-default flag. It stores no passwords, provider assertions or recovery tickets. The live `DisabledAuthentication` adapter returns 503. The deterministic identities, clock, token provider and recovery ticket appear only in the generated test file. No network provider is contacted, and the example sends no mail.
 
+## Check sign-in in a controller
+
+Pass the handle from `session_request`. Each helper rechecks the session and active identity. A lookup neither consumes flash nor extends idle time. The controller can pass the resulting ID or boolean to a view and keep the handle private.
+
+```blood
+let show_account = vamp_web.signed_in(visit.handle)
+let viewer = vamp_web.current_user(visit.handle)
+let viewing_own_profile = vamp_web.signed_in_as(visit.handle, profile_id)
+```
+
+`current_user` returns an optional provider ID (`Option<u64>`). Guests, revoked users and unavailable stores yield `.None` or `false`. The app loads its own user record and checks any local access restrictions. Use `require_sign_in(visit.handle)?` when a controller needs an ID and must distinguish a denied request from a store failure.
+
+For a private operation, `require_access` also checks `AccessPolicy` and returns the acting user's ID on success. For example, a JSON controller can check a server-resolved owner before a download.
+
+```blood
+let actor = match (try vamp_web.require_access(visit.handle, owner, .Download)) {
+    .Ok(id) => id,
+    .Err(.Denied) => return vamp_server.api_error(.Missing),
+    .Err(_) => return vamp_server.api_error(.Internal),
+}
+```
+
+Use `owner_scope` to constrain a private query before loading records. Use `permitted` to decide whether to show an action, then recheck permission when executing it. A sign-in check alone grants no access to private data.
+
 ## Review the boundaries
 
 - Check `config/routes/sessions.blood` for the five form endpoints. Do not add endpoints for absent adapters.

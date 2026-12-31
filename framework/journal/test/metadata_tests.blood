@@ -9,10 +9,12 @@ test "metadata uses the live router and excludes request values without opening 
     assert app_metadata(.Some("GET /ready"))?.routes[0].name == "ready"
     let stream = app_metadata(.Some("GET /posts/events"))?
     assert stream.routes.len() == 1 && stream.routes[0].name == "posts_events"
+    assert stream.routes[0].output == "sse"
     let posts = app_metadata(.Some("GET /posts/42?token=secret"))?
     assert posts.routes.len() == 1
     let found = posts.routes[0]
     assert found.resource == "Post" && found.handler == "posts_show"
+    assert found.output == "html"
     assert found.pattern == "/posts/{id}" && found.origin == "config/routes.blood"
     assert !std.json.encode(posts).contains("secret")
     assert app_metadata(.Some("POST /posts/42"))?.routes.is_empty()
@@ -22,6 +24,24 @@ test "metadata uses the live router and excludes request values without opening 
     assert page.routes[0].resource == "Page" && page.routes[0].handler == "pages_show"
     let archive = app_metadata(.Some("POST /editor/pages/42/archive"))?
     assert archive.routes[0].editor && archive.routes[0].handler == "pages_archive"
+}
+
+test "the Post controller declares both reader formats and exports only its JSON routes" {
+    let app = app_metadata(.None)?
+    let schema = posts_schema()?
+    let json: Vec<str> = []
+    for row in app.routes {
+        if row.output != "json" { continue }
+        assert row.resource == "Post"
+        assert row.origin == "app/controllers/posts.blood"
+        json.push(row.pattern.clone())
+    }
+    assert json.len() == 2 && schema.endpoints.len() == json.len()
+    for endpoint in schema.endpoints { assert json.contains(endpoint.path) }
+    let detail = app_metadata(.Some("GET /api/v1/posts/42"))?
+    assert detail.routes[0].output == "json"
+    assert detail.routes[0].request_test == "test/posts_api_tests.blood"
+    assert detail.resources[1].controller == detail.routes[0].origin
 }
 
 test "fingerprint routes register even when the stylesheet is empty" {

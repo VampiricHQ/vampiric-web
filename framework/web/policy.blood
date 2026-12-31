@@ -17,8 +17,15 @@ pub fn owner_scope(handle: str, operation: Access) -> Option<u64> needs { Sessio
     if AccessPolicy.allows(actor, actor, operation) { .Some(actor) } else { .None }
 }
 
+/// Return the acting user after checking a single operation on the given owner.
+pub fn require_access(handle: str, owner: u64, operation: Access) -> u64
+    needs { Sessions, Identities, AccessPolicy } fails { SessionError } {
+    let actor = require_sign_in(handle)?
+    if owner == 0 || !AccessPolicy.allows(actor, owner, operation) { fail .Denied }
+    actor
+}
+
 /// Evaluate again at delivery time. Never retain a previous true decision.
 pub fn permitted(handle: str, owner: u64, operation: Access) -> bool needs { Sessions, Identities, AccessPolicy } {
-    let actor = actor_for(handle) ?? return false
-    owner > 0 && AccessPolicy.allows(actor, owner, operation)
+    (try require_access(handle, owner, operation)) is .Ok(_)
 }

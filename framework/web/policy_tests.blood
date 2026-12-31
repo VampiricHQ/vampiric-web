@@ -29,6 +29,54 @@ priv layer OwnDrafts: AccessPolicy {
     }
 }
 
+test "controller helpers resolve the active user each time without consuming flash or extending idle time" {
+    provide { TestSessions, TestTime, Sessions.Memory(.{}), ExampleIdentities, Attempts.Window(2, 1000) } {
+        let guest = Sessions.create()?
+        assert !signed_in(guest.handle) && current_user(guest.handle) is .None
+        assert (try require_sign_in(guest.handle)) is .Err(.Denied)
+        let login = sign_in(guest.handle, "owner", "fixture")?
+        assert !signed_in(guest.handle)
+        Sessions.flash(login.handle, "Welcome")?
+        assert signed_in(login.handle) && current_user(login.handle) == .Some(7)
+        assert signed_in_as(login.handle, 7) && !signed_in_as(login.handle, 8)
+        assert require_sign_in(login.handle)? == 7
+        assert Sessions.visit(login.handle, .None)?.flash == .Some("Welcome")
+        provide { RevokedIdentity } {
+            assert !signed_in(login.handle) && !signed_in_as(login.handle, 7)
+            assert (try require_sign_in(login.handle)) is .Err(.Denied)
+        }
+        sign_out(login.handle)?
+        assert current_user(login.handle) is .None
+        assert (try require_sign_in(login.handle)) is .Err(.Denied)
+    }
+    provide { TestSessions, TickTime, ExampleIdentities, Sessions.Memory(.{ idle_ms: 2_000 }) } {
+        let login = Sessions.rotate(Sessions.create()?.handle, .Some(7))?
+        assert signed_in(login.handle)
+        assert !signed_in(login.handle)
+    }
+}
+
+test "controller guards preserve store failures and check the policy for the exact owner and operation" {
+    provide { Sessions.Disabled, ExampleIdentities, OwnDrafts } {
+        assert !signed_in("unknown")
+        assert (try require_sign_in("unknown")) is .Err(.Unavailable)
+        assert (try require_access("unknown", 7, .Read)) is .Err(.Unavailable)
+    }
+    provide { TestSessions, TestTime, Sessions.Memory(.{}), ExampleIdentities, OwnDrafts } {
+        let login = Sessions.rotate(Sessions.create()?.handle, .Some(7))?
+        assert require_access(login.handle, 7, .Write)? == 7
+        assert (try require_access(login.handle, 8, .Read)) is .Err(.Denied)
+        assert (try require_access(login.handle, 7, .Download)) is .Err(.Denied)
+        provide { AccessPolicy.Deny } {
+            assert signed_in_as(login.handle, 7)
+            assert (try require_access(login.handle, 7, .Write)) is .Err(.Denied)
+        }
+        provide { RevokedIdentity } {
+            assert (try require_access(login.handle, 7, .Read)) is .Err(.Denied)
+        }
+    }
+}
+
 test "anonymous, missing provider and exhausted attempts all fail closed" {
     provide { Identities.Disabled, Attempts.Disabled, Sessions.Disabled, AccessPolicy.Deny, TestTime } {
         assert (try sign_in("unknown", "owner", "fixture")) is .Err(.Denied)

@@ -12,6 +12,7 @@ A maintainer sees `GET /posts/42` in a bug report. Before opening an editor they
 | Which records exist for readers | `app/models/post.blood` → `visible_posts` | Singular record, one scoped query for list and detail |
 | Who may perform a protected operation | `app/policies/post.blood` | Add only for actor-specific permissions. Delegate from one place |
 | How a request becomes a response | `app/controllers/posts.blood` → `show` | Plural controller, named action, typed input |
+| Which actions return JSON | `app/controllers/posts.blood` | Declare JSON output on the controller route. Share the model scope with HTML and map only public fields |
 | What the reader sees | `app/views/posts.blood` → `show` | Typed HTML, no query or policy decision |
 | What happens while typing | `app/behaviors/title_feedback.blood` | Local interaction bound to a form. The server checks the same rule on save |
 | A column on an existing table | `db/migrate/002_add_summary_to_posts.blood` | Next unused ID in this example. Register in `db/migrations.blood` |

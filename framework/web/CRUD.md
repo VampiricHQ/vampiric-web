@@ -10,7 +10,7 @@ with two test identities and a separate policy. Those providers never ship in an
 vamp generate authentication
 vamp generate scaffold Note title:str body:str --owned --dry-run --json
 vamp generate scaffold Note title:str body:str --owned
-vamp generate api Note
+vamp generate controller Note --output json
 vamp db prepare
 vamp test test/notes_tests.blood
 vamp test test/notes_api_tests.blood
@@ -21,7 +21,8 @@ vamp api schema --json
 The record name and plural are configurable. The initial owned shape takes two required
 strings, `title` followed by `body`. The migration adds an indexed owner foreign key, a
 positive lock version and a publication flag. The generation receipt records `--owned`.
-Other scaffolds keep their local editor and generate read-only APIs. Generating
+The HTML and JSON actions share `app/controllers/notes.blood`. Other scaffolds
+keep their local editor and expose only read actions as JSON. Generating
 authentication disables the demo editor throughout the application.
 
 ## Follow one write

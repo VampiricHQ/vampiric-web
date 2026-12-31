@@ -9,8 +9,8 @@ and install Blood 0.0.24. The CLI vendors Web and Server into new apps. Use
 
 Run `vamp new journal` in a terminal. The wizard asks up to four questions.
 
-1. **Mode** defaults to static. Choose server for a full-stack app or JSON
-   API for a standalone service. JSON API skips the browser questions.
+1. **Mode** defaults to static. Choose server to serve HTML and JSON together.
+   The JSON API preset skips the browser questions and leaves out views and assets.
 2. **Database** defaults to Hemocortex with Studio. Choose 2 for pages in
    code on a static site or SQLite on a server.
 3. **Frontend** defaults to Blood WebAssembly. Choose 2 for Preact or 3
@@ -28,7 +28,7 @@ override takes the wizard defaults. Explicit modes keep their own defaults.
 | `vamp new field_notes --static --no-wasm` | `app/views/pages.blood`, `config/static.blood` | Public files in `dist/` |
 | `vamp new myblog --static --hemocortex` | `app/models/publication.blood`, `app/views/publication.blood` | Static blog with published articles, covers and ordered galleries |
 | `vamp new garden --full-stack --no-wasm` | `config/routes.blood` and a generated resource | Server bundle with assets |
-| `vamp new catalog --api --hemocortex` | `app/models/post.blood`, `app/api/posts.blood` after generating Post | Hemocortex API server bundle without the HTML views or editor |
+| `vamp new catalog --api --hemocortex` | `app/models/post.blood`, `app/controllers/posts.blood` after generating Post | Hemocortex server bundle without the HTML views or editor |
 
 Use a static build when all readers should receive the same published
 snapshot. Serve requests when the answer depends on the current user,
@@ -70,17 +70,24 @@ remove `config/static.blood` from the app after saving any exporter work.
 The next build will produce a server. A static host only needs the files
 inside `dist/`. Keep the authoring database and private services separate.
 
-## Generate an API-only app
+## Serve JSON from a controller
 
-Run this in a fresh directory. Start with the generated SQLite database.
+A controller route that returns JSON is an API endpoint. In a full-stack
+app with a Post scaffold, run `vamp generate controller Post --output json`
+to add JSON actions alongside the HTML actions in `app/controllers/posts.blood`.
+Both run under the same `vamp server` and share the model's visibility rule.
+
+For a new app that only serves JSON, start with the slim SQLite preset.
+Use a [source build of the CLI](https://github.com/VampiricHQ/cli#build-from-source)
+for the controller output option.
 
 ```sh
 vamp new catalog --api
 cd catalog
 vamp generate resource Post title:str published:bool=false
-vamp generate api Post
+vamp generate controller Post --output json
 vamp db prepare
-vamp routes
+vamp routes --json
 vamp context Post
 vamp api schema
 vamp check --lint
@@ -89,10 +96,12 @@ vamp server --port 3000
 ```
 
 Each generator accepts `--dry-run --json` to preview the plan. The first
-creates a model, controller, migration, fixtures and tests. The second
-registers the JSON service, client and request tests. The API template
-keeps `/up` and `/ready` for health checks. The schema command reports
-only declared API endpoints, including their public fields and parameters.
+creates a model, controller, migration, fixtures and tests. The second adds
+the JSON actions, typed client and request tests. Look for `"output":"json"`
+in the route list. The generated URLs start with `/api/v1/` by convention.
+The controller declares the response format independently of the URL.
+`vamp api schema` reports public fields and parameters for the JSON routes.
+The health checks at `/up` and `/ready` stay out of the schema.
 
 In another terminal, try the private defaults.
 
@@ -113,9 +122,8 @@ Use `vamp context --route 'GET /api/v1/posts/9'` to find one request path.
 
 | Responsibility | Generated Post example |
 | --- | --- |
-| Registered routes | `config/routes.blood` calls `posts_api_routes()` and dispatches to `posts_api_handle` |
-| Controller reads | `app/controllers/posts.blood` contains `posts_index` and `posts_show` |
-| JSON actions | `app/api/posts.blood` declares `PostsApi`, its reader and the public representation |
+| Registered routes | `config/routes.blood` registers the Post controller's routes and dispatches requests |
+| Controller actions | `app/controllers/posts.blood` declares the JSON routes, `PostsApi`, its reader and the public representation |
 | Access rule | `visible_posts_scope` in `app/models/post.blood` controls list, count and detail |
 | Database changes | `db/migrate/001_create_posts.blood` and `db/migrations.blood` |
 | Tests | `test/posts_tests.blood`, `test/posts_api_tests.blood` |
@@ -161,6 +169,40 @@ while the model denies every row. In `visible_posts_scope` replace only
 Run the focused test again, then `vamp check --lint` and `vamp test`.
 Rows created as drafts are still hidden on both URLs.
 
+## Read relationships and choose a delete policy
+
+In a fresh app, generate the parent before the child.
+
+```sh
+vamp generate resource Post title:str
+vamp generate resource Comment post:references body:str
+vamp db migrate
+vamp test test/comments_tests.blood
+```
+
+Use `has_posts()?`, `post_exists(id)?` or `find_post(id)?` for the current reader.
+The first two return booleans. The third returns an optional Post, as do
+`first_post()?` and `last_post()?` in ID order. All five respect `visible_posts_scope`.
+
+In `app/models/comment.blood`, the generator adds functions for both records.
+`comment_parent_post(comment)?` checks both reader scopes. A hidden link yields `.NotFound`.
+Use `post_has_comments(post)?`, `post_comments_count(post)?` or `post_comments(post, 20, 0)?`
+for one parent. Use `posts_with_comments` with trusted predicates for a page
+of parents. A unique reference such as `user:references:unique` on Profile
+gives User an optional `user_profile(user)?` and a `user_has_profile(user)?` check.
+
+By default a comment blocks deletion of its post. If all comments should
+go with their post, use `post:references:cascade` when generating Comment.
+The database deletes every linked row, including hidden ones, and follows
+further cascading links. A restricted link can block the whole transaction.
+Use a forward migration for existing tables.
+
+For ordinary single-ID records, `delete_post(id, scope)?` requires a trusted,
+nonempty write predicate without `WHERE`. A denied or absent row returns
+`.NotFound`. [Owned records](web/CRUD.md) use their own owner and version
+checks. See the [downstream delete test](test/relationship_smoke_tests.blood)
+and [session helpers](web/IDENTITIES.md).
+
 ## Share one Hemocortex database with Studio
 
 For HTML and JSON from the same database, generate a full-stack app in a
@@ -174,15 +216,15 @@ explicit profile. Adding `--database` alone cannot install an adapter.
 vamp new garden --full-stack --hemocortex --no-wasm
 cd garden
 vamp generate scaffold Post title:str body:str published:bool
-vamp generate api Post
+vamp generate controller Post --output json
 vamp test test/posts_api_tests.blood
 vamp db studio
 ```
 
 New Hemocortex projects open `tmp/development.hcx` by default. For
 concurrent access, pass the same Studio address to preparation and serving.
-In this profile the HTML actions live in `app/controllers/posts.blood` and
-the JSON record lives in `shared/posts.blood`. Both readers use the same
+In this profile the HTML and JSON actions live in `app/controllers/posts.blood`
+and the JSON record lives in `shared/posts.blood`. Both readers use the same
 model scope. To opt into publication, test the access rule first. Use
 `sql"published = TRUE"` in place of `sql"1 = 0"` for this example.
 
@@ -197,7 +239,7 @@ vamp server --database "$db" --workers 2 --port 3000
 
 Refresh Studio's table list and add a row to `posts` with a title, body and
 `published` set to `true`. Compare `/posts` and `/api/v1/posts`. Set it to
-`false` and check that both detail URLs return 404. The JSON generator adds
+`false` and check that both detail URLs return 404. The controller adds
 read endpoints by default. Browser writes need separate authentication,
 authorization and input validation. Keep Studio's private link and
 unauthenticated database port on the local machine.

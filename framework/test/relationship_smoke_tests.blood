@@ -1,0 +1,57 @@
+namespace vamp_test
+
+@timeout(ms: 900_000)
+test "generated relationships scope reads and cascade only across selected foreign keys" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        stage_cli(bin)?
+        let root = temp.join("discussion")?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "discussion", "--full-stack", "--no-wasm", "--local", web])?
+        let resources: Vec<Vec<str>> = [
+            ["Post", "title:str"],
+            ["Comment", "post:references:cascade", "body:str"],
+            ["Vote", "comment:references:cascade", "score:i64"],
+            ["Bookmark", "post:references", "label:str"],
+        ]
+        for fields in resources {
+            let args: Vec<str> = ["generate", "resource"]
+            for field in fields { args.push(field.clone()) }
+            let _ = scaffold_ok(bin, root, args)?
+        }
+        std.sys.write_text("$root/test/downstream_tests.blood", r#"namespace discussion
+
+test "a restricted link blocks the whole cascade and deleting a post never affects its neighbor" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let post = save_post(.None, .{ title: "Rain" })?
+        let other = save_post(.None, .{ title: "Sun" })?
+        let allow = sql"1 = 1"
+        let reply = create_comment(.{ body: "Dawn" }, post.id, allow)?
+        let kept = create_comment(.{ body: "Noon" }, other.id, allow)?
+        let _ = create_vote(.{ score: 1 }, reply.id, allow)?
+        let link = create_bookmark(.{ label: "Keep" }, post.id, allow)?
+        assert !post_has_comments(post)?
+        assert !post_exists(post.id)?
+        let visible = PostCommentScopes { parents: sql"WHERE 1 = 1", children: sql"WHERE 1 = 1" }
+        assert post_has_comments(post, visible)? && post_comments_count(post, visible)? == 1
+        assert comment_parent_post(reply, visible)? == post
+        assert (try delete_post(post.id, sql"1 = 0")) is .Err(.NotFound)
+        assert (try delete_post(post.id, allow)) is .Err(_)
+        assert sql"SELECT count(*) FROM votes".scalar<i64>()? == 1
+        assert delete_bookmark(link.id, allow)? == link
+        assert delete_post(post.id, allow)? == post
+        assert sql"SELECT count(*) FROM votes".scalar<i64>()? == 0
+        assert sql"SELECT count(*) FROM comments".scalar<i64>()? == 1
+        assert comment_parent_post(kept, visible)? == other
+        assert !post_has_comments(post, visible)?
+    }
+}
+"#)?
+        let _ = scaffold_ok(bin, root, ["check"])?
+        let _ = scaffold_ok(bin, root, ["lint"])?
+        let _ = scaffold_ok(bin, root, ["test"])?
+    }
+}

@@ -3,7 +3,8 @@ namespace vamp_server
 priv layer FaultPage(env: vamp_web.Environment, status: u16, rejected: bool): http.App {
     fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
         router.add(.Post, "/posts/{id}", 1)?
-        router.add(.Get, "/api/v1/posts", 2)?
+        router.add(.Get, "/catalog", 2)?
+        router.add(.Get, "/api/docs", 3)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -11,7 +12,18 @@ priv layer FaultPage(env: vamp_web.Environment, status: u16, rejected: bool): ht
             method: "POST", pattern: "/posts/{id}", name: "posts_update", handler: "posts_write",
             origin: "config/routes/posts.blood", resource: "Post",
         }
-        if req.route_id == 2 { route.pattern = "/api/v1/posts" }
+        if req.route_id == 2 {
+            route.method = "GET"
+            route.pattern = "/catalog"
+            route.name = "catalog"
+            route.output = "json"
+        }
+        if req.route_id == 3 {
+            route.method = "GET"
+            route.pattern = "/api/docs"
+            route.name = "api_docs"
+            route.output = "html"
+        }
         let resource = vamp_web.ResourceInfo {
             name: "Post", reader: "visible_posts", model: "app/models/post.blood",
             controller: "app/controllers/posts.blood", view: "app/views/posts.blood",
@@ -40,6 +52,8 @@ test "a development HTML error gives the declared route and a local testable han
         assert page.contains("vamp context Post") && page.contains("vamp test test/posts_tests.blood")
         assert page.contains("href=\"#agent-handoff\"") && page.contains("readonly")
         assert !page.contains("private-") && !page.contains("https://") && !page.contains("http://")
+        let docs = http.call(.Get, "/api/docs", headers)
+        assert docs.content_type.starts_with("text/html") && docs.body is .Text(html) && html.contains("GET /api/docs")
     }
 }
 
@@ -53,7 +67,7 @@ test "release, test and non-HTML requests retain only a generic server failure" 
                 assert !response.headers.contains("private-") && response.headers.contains("X-Request-ID: 815")
                 assert response.headers.contains("X-Frame-Options: DENY") && response.headers.contains("no-store")
             }
-            let api = http.call(.Get, "/api/v1/posts", "Accept: text/html\r\n")
+            let api = http.call(.Get, "/catalog", "Accept: text/html\r\n")
             assert api.status == 500 && api.content_type.starts_with("application/json")
             assert api.body == api_error(.Internal).body
         }

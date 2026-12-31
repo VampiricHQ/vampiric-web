@@ -35,8 +35,11 @@ test "the renderer fails closed for other profiles, ordinary failures and unsafe
         reader: "private-reader\n", view: "app/views/private-view.html", migrations: ["private-migration"],
         request_test: "test/ok.blood --private-flag",
     }
-    let page = action_error_page(.Development, 500, .None, route, [resource]) ?? fail std.NotFound {}
+    let page = action_error_page(.Development, 500, .None, route, [resource.clone()]) ?? fail std.NotFound {}
     assert !page.as_str().contains("private-")
     assert !page.as_str().contains("vamp test ")
     assert page.as_str().contains("vamp context Identity")
+    route.request_test = "test/session_requests_tests.blood"
+    let specific = action_error_page(.Development, 500, .None, route, [resource]) ?? fail std.NotFound {}
+    assert specific.as_str().contains("vamp test test/session_requests_tests.blood")
 }

@@ -6,6 +6,7 @@ test "a resource expands explicitly selected read routes with deterministic IDs 
     assert rows == resource_routes(spec)
     assert rows.len() == 2 && rows[0].id == 1 && rows[1].id == 2
     assert rows[0].info.method == "GET" && rows[0].info.name == "posts_index"
+    assert rows[0].info.output == "html" && rows[1].info.output == "html"
     assert rows[0].path([])? == "/posts"
     assert rows[1].info.handler == "posts_show" && rows[1].info.pattern == "/posts/{id}"
     assert rows[1].path([.Id(42)])? == "/posts/42"
@@ -19,6 +20,22 @@ test "a resource expands explicitly selected read routes with deterministic IDs 
     let profile = resource_routes(.{ model: "Profile", path: "profile", singular: true, show: .Some(9) })
     assert profile.len() == 1 && profile[0].path([])? == "/profile"
     assert (try profile[0].path([.Id(2)])) is .Err
+}
+
+test "the route carries the controller output and per-action overrides through discovery" {
+    let rows = resource_routes(.{
+        model: "Post", path: "posts", output: "json", index: .Some(1), show: .Some(2),
+        collection: [.{ id: 3, name: "archive", handler: "posts_archive", output: "html" }],
+        members: [.{ id: 4, name: "history", handler: "posts_history" }],
+    })
+    validate_routes(rows)?
+    assert rows[0].info.output == "json" && rows[2].info.output == "json"
+    assert rows[1].info.output == "html" && rows[3].info.output == "json"
+    let encoded = std.json.encode(rows[0].info)
+    assert encoded.contains(r#""output":"json""#)
+    assert std.json.decode<RouteInfo>(encoded)? == rows[0].info
+    let legacy = std.json.decode<RouteInfo>(r#"{"method":"GET","pattern":"/posts","name":"posts_index","handler":"posts_index","origin":"routes","editor":false}"#)?
+    assert legacy.output.is_empty() && !std.json.encode(legacy).contains("output")
 }
 
 test "nested paths escape each typed segment and reserve collection routes before dynamic IDs" {

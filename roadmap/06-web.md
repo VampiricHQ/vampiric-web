@@ -36,21 +36,21 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 **Stop** If the browser target needs additional host code, ship the asset pipeline and complete HTML navigation. Document partial updates as unavailable. Keep rendering and authorization on the server.
 
-## W03 Derive a JSON service, client and API-only app
+## W03 Declare JSON output on controller routes and derive a typed client
 
 - [x] The [native app exercise](../framework/test/api_smoke_tests.blood) reproduced the Journal schema with an extra internal column and excluded private fields. The stale typed client failed to compile after changing a public return type. Generated API and HTML routes can coexist.
 
 **Requires** G08 C05
 
-**Files** `framework/web/{api,api_tests}.blood`, `framework/vamp/{commands,api}.blood`, `framework/vamp/generate/{new,api,api_tests}.blood`, `framework/journal/app/api/posts.blood`, `framework/journal/test/posts_api_tests.blood`.
+**Files** `framework/web/{api,api_tests}.blood`, `framework/journal/app/controllers/posts.blood`, `framework/journal/test/posts_api_tests.blood` and the [CLI generators](https://github.com/VampiricHQ/cli/tree/main/generate).
 
 1. Create a public Post representation containing only fields a reader may see. Define one versioned service for list and detail under `/api/v1/posts`. Implement it with the J01 query. Keep separate input and output types. Test that adding an internal model field leaves the response unchanged.
-2. Use [http.Api, std.Json and Loopback](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/README.md#http11-server) to derive typed routes and a Blood client. Verify how to mount the service alongside HTML. If composition fails, use a dedicated API app in the fixture and report the mounting gap.
+2. Use [http.Api, std.Json and Loopback](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/README.md#http11-server) to derive typed routes and a Blood client. Mount JSON and HTML actions in one controller. Identify API routes by their declared JSON output independently of the URL.
 3. Define predictable errors for invalid input, unsupported content type, invalid fields, missing record and internal failure. Cap JSON size and pagination, reject unknown writable keys and parameter conflicts. Assert a hidden row returns exactly the same 404 as missing. Default cross-origin requests to denied.
-4. Register `vamp new NAME --api`, `vamp generate api Post` and `vamp api schema`. Reuse the model and tests, omit views, editor and asset boot. Check the generated app code has no direct HTML dependency. Derive or export the schema from the same endpoint metadata. Compare route, parameter, status and response fields with a checked-in fixture. Fail explicitly for an unsupported shape.
+4. Use `vamp generate controller Post --output json` on an existing model, resource or scaffold. The optional `vamp new NAME --api` preset omits views, editor and asset boot. Check that the preset has no direct HTML dependency. Export the schema from the same endpoint metadata with `vamp api schema`. Compare route, parameter, status and response fields with a checked-in fixture. Fail explicitly for an unsupported shape.
 5. Run a compiled client against the real listener and the loopback provider. Modify a return type in a temporary copy and require a stale client reference to fail at check time.
 
-**Verify** `blood test web/api_tests.blood journal/test/posts_api_tests.blood vamp/generate/api_tests.blood`. In an API-only project generate a model and API, then run `vamp routes --json`, `vamp api schema`, `vamp check` and `vamp test`. Compare the three visibility states across HTML and JSON.
+**Verify** `blood test web/api_tests.blood journal/test/posts_api_tests.blood`. In an API-only project generate a model and a controller with JSON output, then run `vamp routes --json`, `vamp api schema`, `vamp check` and `vamp test`. Compare the three visibility states across HTML and JSON in a full-stack project.
 
 **Stop** Read-only API first. Add authenticated writes only through A02 and W05. Never serialize an entire persistence record by default.
 
@@ -82,7 +82,7 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 1. In a scratch app generate a Note with title and body. Add the seven resource actions index, show, new, create, edit, update and destroy. Keep read scope and write policy separate. Exercise the scaffold through an explicit owner fixture and denied visitor before enabling the routes.
 2. Use POST for create, PATCH or PUT for update and DELETE for destroy. Support form method override only on a verified POST with a permitted target verb. Apply the final verb consistently to routing and policy. No mutation via GET.
 3. Reuse W01 errors, A02 authorization and the D01 transaction helpers. Bind only declared writable fields and constrain IDs to the authorized scope. For a stale edit return a conflict without discarding typed input. Redirect after successful mutation. Make delete confirmation work with an ordinary HTML form.
-4. Extend W03's API generator. Reuse the same write operations and map validation, policy, version conflict and deletion to explicit API results. Run forged-owner, missing token, stale update and repeated delete tests against both formats.
+4. Extend W03's JSON controller actions. Reuse the same write operations and map validation, policy, version conflict and deletion to explicit API results. Run forged-owner, missing token, stale update and repeated delete tests against both formats.
 
 **Verify** Run `blood test --engine native test/crud_smoke_tests.blood` from `framework/`, then `vamp test` on the generated fixture. Confirm exactly one row is created, success redirects, denied updates preserve state, and an authorized delete removes the row and both reader representations.
 

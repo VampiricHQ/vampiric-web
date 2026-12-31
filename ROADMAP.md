@@ -102,7 +102,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] P02 · Frozen Linux x64 packages with a movable executable and verified assets
 - [x] D05 · Named primary, replica and independent archive connections
 - [x] L05 · Defaulted column plans and an independently tested maintainer handoff
-- [x] W03 · Typed JSON services, clients and a generated API-only profile
+- [x] W03 · Controller routes with JSON output, typed clients and a slim API-only preset
 - [x] T06 · Optional app skill and read-only Blood MCP documentation
 - [x] L06 · Constant-size app guidance and a 100-resource inspection exercise
 - [x] W06 · English and French presentation stays local to each request. The CLI checks typed substitutions.

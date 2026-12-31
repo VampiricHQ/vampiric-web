@@ -20,8 +20,8 @@ priv const POSTS_EVENTS: u32 = 17
 priv const UP: u32 = 18
 priv const READY: u32 = 19
 priv const ASSET: u32 = 20
-priv const POSTS_API: u32 = 21
-priv const POSTS_CHANNEL: u32 = 23
+priv const POSTS_CHANNEL: u32 = 21
+priv const POSTS_JSON: u32 = 22
 
 /// Only the experimental channel exchange installs this route. It must stay on the reactor.
 priv fn register_posts_channel(mut router: http.RouterBuilder) fails { http.RouteConflict } {
@@ -44,17 +44,15 @@ priv fn route(id: u32, method: http.Method, pattern: str, move endpoint: Endpoin
     Route { id, method, info }
 }
 
-priv fn journal_routes(css: bool, editor: bool, events: bool = false) -> Vec<Route> {
+priv fn journal_routes(css: bool, editor: bool, events: bool = false, posts: Vec<Route> = posts_routes()) -> Vec<Route> {
     let routes: Vec<Route> = []
-    let posts = vamp_web.Resource { model: "Post", path: "posts", index: .Some(POSTS_INDEX), show: .Some(POSTS_SHOW) }
-    if events {
-        posts.collection.push(.{ id: POSTS_EVENTS, name: "events", handler: "Stream.handle" })
+    for row in posts {
+        if row.id == POSTS_EVENTS && !events { continue }
+        routes.push(row.clone())
     }
     let pages = vamp_web.Resource { model: "Page", path: "pages", index: .Some(PAGES_INDEX), show: .Some(PAGES_SHOW) }
-    for spec in [posts, pages] {
-        for named in move vamp_web.resource_routes(spec) {
-            routes.push(Route { id: named.id, method: .Get, info: named.info })
-        }
+    for named in move vamp_web.resource_routes(pages) {
+        routes.push(Route { id: named.id, method: .Get, info: named.info })
     }
     if css {
         routes.push(route(STYLESHEET, .Get, "/assets/vamp.css", .{ resource: "", name: "stylesheet", handler: "Journal.handle" }))
@@ -75,13 +73,6 @@ priv fn journal_routes(css: bool, editor: bool, events: bool = false) -> Vec<Rou
     }
     routes.push(route(UP, .Get, "/up", .{ resource: "", name: "up", handler: "LiveProbes.handle" }))
     routes.push(route(READY, .Get, "/ready", .{ resource: "", name: "ready", handler: "LiveProbes.handle" }))
-    let api = PostsApi.Http.contract()
-    for i in 0..api.endpoints.len() {
-        let endpoint = api.endpoints[i]
-        routes.push(route(POSTS_API + i.to_u32(), endpoint.method, endpoint.path, .{
-            resource: "Post", name: "api_v1_posts_${endpoint.operation}", handler: "PostsApi.${endpoint.operation}",
-        }))
-    }
     routes
 }
 
@@ -92,8 +83,8 @@ priv fn register_routes(mut router: http.RouterBuilder, routes: [Route], workers
     for row in routes {
         let policy = http.RoutePolicy {}
         if row.method == .Post { policy.max_body = .Some(vamp_web.MAX_FORM_BYTES) }
-        if row.id == POSTS_API || row.id == POSTS_API + 1 { policy.max_body = .Some(vamp_web.MAX_API_BYTES) }
-        if row.id == POSTS_EVENTS {
+        if row.info.output == "json" { policy.max_body = .Some(vamp_web.MAX_API_BYTES) }
+        if row.info.output == "sse" {
             policy.route_kind = .Sse
             policy.body_plan = .Discard
         } else if workers && row.id != STYLESHEET && row.id != ASSET && row.id != UP && row.id != READY { policy.body_plan = .Worker {} }
@@ -103,7 +94,7 @@ priv fn register_routes(mut router: http.RouterBuilder, routes: [Route], workers
 
 priv layer Journal(config: AppConfig): http.App needs { sql.Db, std.sys.Clock, vamp_web.Events } {
     fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
-        let routes = journal_routes(!config.css.is_empty(), config.editor is .Some, config.events is .Some)
+        let routes = journal_routes(!config.css.is_empty(), config.editor is .Some, config.events is .Some, config.posts)
         register_routes(mut router, routes, config.workers)?
     }
 
@@ -173,11 +164,8 @@ priv fn index_offset(req: http.Request) -> i64 {
 }
 
 priv fn dispatch_action(req: http.Request, config: AppConfig) -> http.Response needs { Store, vamp_web.AssetUrls, vamp_web.CurrentLocale, std.sys.Clock } {
-    if req.route_id == POSTS_API || req.route_id == POSTS_API + 1 { return posts_api(req) }
-    if req.route_id == POSTS_INDEX { return posts_index(req.header("Vamp-Frame"), index_offset(req), reader_config(config)) }
-    if req.route_id == POSTS_SHOW {
-        let can_edit = config.editor is .Some(local) && (req.header("Host") ?? "") == local.host
-        return posts_show(req.param(0) ?? "", req.header("Vamp-Frame"), can_edit, reader_config(config))
+    for row in config.posts {
+        if req.route_id == row.id { return posts_response(req, config, row.info.output) }
     }
     if req.route_id == PAGES_INDEX { return pages_index(index_offset(req)) }
     if req.route_id == PAGES_SHOW { return pages_show(req.param(0) ?? "") }

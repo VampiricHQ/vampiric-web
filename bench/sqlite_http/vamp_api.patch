@@ -1,18 +1,26 @@
---- a/app/api/posts.blood
-+++ b/app/api/posts.blood
-@@ -44,6 +44,8 @@
-         endpoints.push(Endpoint { method: endpoint.method, pattern: endpoint.path.clone(),
-             name: "api_v1_posts_${endpoint.operation}", handler: "posts_api_handle" })
+--- a/app/controllers/posts.blood
++++ b/app/controllers/posts.blood
+@@ -45,6 +45,16 @@
+             name: "api_v1_posts_${endpoint.operation}", handler: "posts_json", output: "json" })
      }
-+    endpoints.push(Endpoint { method: .Post, pattern: "/api/v1/posts",
-+        name: "api_v1_posts_create", handler: "posts_api_handle" })
      let schema: std.Result<vamp_web.ApiSchema, vamp_web.UnsupportedApi> = try vamp_server.api_schema<PublicPost>(contract, "PublicPost")
++    if schema is .Ok(reads) {
++        let full = reads.clone()
++        let path = reads.endpoints[0].path.clone()
++        full.endpoints.push(.{ method: "POST", path: path.clone(), operation: "create", status: 201,
++            params: [.{ name: "post", source: "body", kind: "PostInput", required: true }],
++            response: "PublicPost", fields: reads.endpoints[1].fields.clone() })
++        endpoints.push(Endpoint { method: .Post, pattern: path,
++            name: "api_v1_posts_create", handler: "posts_json", output: "json" })
++        schema = .Ok(full)
++    }
      ResourceRoutes {
          resource: vamp_web.ResourceInfo {
-@@ -56,6 +58,11 @@
+             name: "Post", record: "Post", reader: "visible_posts", model: "app/models/post.blood",
+@@ -56,6 +66,11 @@
  }
 
- priv fn posts_api_handle(req: http.Request, action: str) -> http.Response needs { sql.Db } {
+ priv fn posts_json(req: http.Request, action: str) -> http.Response needs { sql.Db } {
 +    if action == "api_v1_posts_create" {
 +        let input = try { benchmark_post(req)? } catch { reason => return vamp_server.api_error(reason), }
 +        let row = save_post(.None, input) ?? return vamp_server.api_error(.Internal)
@@ -21,7 +29,7 @@
      let collection = action == "api_v1_posts_list"
      if vamp_server.api_guard(req, collection) is .Some(error) { return error }
      let first = if collection { req.route_id } else { req.route_id - 1 }
-@@ -63,3 +70,21 @@
+@@ -63,3 +78,21 @@
      let at = http.At.new(req.clone(), move table)
      provide { PostsApiReader } { PostsApi.Http.handle(mut at) }
  }
@@ -69,7 +77,7 @@
      }
  }
 --- /dev/null
-+++ b/test/profile_tests.blood
++++ b/test/benchmark_profile_tests.blood
 @@ -0,0 +1,14 @@
 +namespace vamp_api
 +

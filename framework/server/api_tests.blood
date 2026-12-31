@@ -31,6 +31,19 @@ test "unsupported outputs fail explicitly" {
     assert (try api_schema<str>(ItemApi.Http.contract(), "str")) is .Err(_)
 }
 
+test "the controller contract describes JSON at any local route" {
+    let contract = ItemApi.Http.contract()
+    contract.endpoints[0].path = "/catalog"
+    contract.endpoints[1].path = "/catalog/{id}"
+    let schema = api_schema<PublicItem>(contract, "PublicItem")?
+    assert schema.endpoints[0].path == "/catalog"
+    assert schema.endpoints[1].path == "/catalog/{id}"
+    for path in ["catalog", "//host/catalog", "https://host/catalog"] {
+        contract.endpoints[0].path = path.clone()
+        assert (try api_schema<PublicItem>(contract, "PublicItem")) is .Err(_)
+    }
+}
+
 priv layer ReadBoundary: http.App {
     fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
         router.add(.Get, "/items", 1)?

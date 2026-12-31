@@ -1,5 +1,45 @@
 namespace journal
 
+/// Both representations are served by this controller. The typed JSON contract
+/// also supplies the paths, parameter bindings and client for the public reads.
+priv fn posts_routes() -> Vec<Route> {
+    let readers = vamp_web.resource_routes(.{
+        model: "Post", path: "posts", output: "html", index: .Some(POSTS_INDEX), show: .Some(POSTS_SHOW),
+        collection: [.{ id: POSTS_EVENTS, name: "events", handler: "Stream.handle", output: "sse" }],
+    })
+    let routes: Vec<Route> = []
+    for named in move readers { routes.push(Route { id: named.id, method: .Get, info: named.info }) }
+    let contract = PostsApi.Http.contract()
+    for i in 0..contract.endpoints.len() {
+        let endpoint = contract.endpoints[i]
+        routes.push(Route {
+            id: POSTS_JSON + i.to_u32(), method: endpoint.method,
+            info: .{
+                resource: "Post", method: endpoint.method.name(), pattern: endpoint.path.clone(),
+                name: "api_v1_posts_${endpoint.operation}", handler: "PostsApi.${endpoint.operation}",
+                output: "json", origin: "app/controllers/posts.blood", request_test: "test/posts_api_tests.blood",
+            },
+        })
+    }
+    routes
+}
+
+priv fn posts_response(req: http.Request, config: AppConfig, output: str) -> http.Response
+    needs { Store, vamp_web.AssetUrls, vamp_web.CurrentLocale } {
+    if output == "json" {
+        if vamp_server.api_guard(req, req.param_count == 0) is .Some(error) { return error }
+        let (table, _) = http.ApiTable.layout<PostsApi.Http.Routes>(POSTS_JSON, 0)
+        let at = http.At.new(req.clone(), move table)
+        return provide { PostsReader } { PostsApi.Http.handle(mut at) }
+    }
+    if req.route_id == POSTS_INDEX { return posts_index(req.header("Vamp-Frame"), index_offset(req), reader_config(config)) }
+    if req.route_id == POSTS_SHOW {
+        let can_edit = config.editor is .Some(local) && (req.header("Host") ?? "") == local.host
+        return posts_show(req.param(0) ?? "", req.header("Vamp-Frame"), can_edit, reader_config(config))
+    }
+    error_page(404)
+}
+
 priv struct ReaderConfig { environment: str = "development", sse: bool = false }
 
 priv fn reader_config(config: AppConfig) -> ReaderConfig {
@@ -65,4 +105,54 @@ priv fn save_editor_draft(id: Option<i64>, draft: Draft, token: str, hint: Optio
 
 priv fn redirect_to_edit(id: i64) -> http.Response {
     http.Response.status(303).with_header("Location", post_edit_path(id))
+}
+
+/// This type, independent of the storage row and Draft, is the complete wire contract.
+@derive(std.Json, std.JsonSchema, Eq)
+pub struct PublicPost { pub id: i64, pub title: str, pub body: str }
+
+priv fn public_post(post: Post) -> PublicPost {
+    PublicPost { id: post.id, title: post.title.clone(), body: post.body.clone() }
+}
+
+@derive(http.Api)
+pub service PostsApi {
+    @http.get(path: "/api/v1/posts")
+    fn list(limit: Option<i64>, offset: Option<i64>) -> Vec<PublicPost> fails { http.Answered }
+
+    @http.get(path: "/api/v1/posts/{id}")
+    fn detail(id: i64) -> PublicPost fails { http.Answered }
+}
+
+priv layer PostsReader: PostsApi needs { Store } {
+    fn list(limit: Option<i64>, offset: Option<i64>) -> Vec<PublicPost> fails { http.Answered } {
+        let window = vamp_web.ReaderWindow { limit: limit ?? 20, offset: offset ?? 0 }
+        if !window.valid() || window.offset > 100_000 { fail vamp_server.api_reject(.Input) }
+        let result = Store.query(.PostPage(window)) ?? fail vamp_server.api_reject(.Internal)
+        let .Posts(rows) = result else { fail vamp_server.api_reject(.Internal) }
+        [public_post(row) for row in rows]
+    }
+
+    fn detail(id: i64) -> PublicPost fails { http.Answered } {
+        if id < 1 { fail vamp_server.api_reject(.Input) }
+        let result = Store.query(.Posts(.Some(id))) ?? fail vamp_server.api_reject(.Internal)
+        let .Posts(rows) = result else { fail vamp_server.api_reject(.Internal) }
+        if rows.is_empty() { fail vamp_server.api_reject(.Missing) }
+        public_post(rows[0])
+    }
+}
+
+priv fn posts_schema() -> vamp_web.ApiSchema fails { vamp_web.UnsupportedApi } {
+    let schema = vamp_server.api_schema<PublicPost>(PostsApi.Http.contract(), "PublicPost")?
+    let result = vamp_web.ApiSchema {}
+    for row in posts_routes() {
+        if row.info.output != "json" { continue }
+        let matched = for endpoint in schema.endpoints {
+            if row.info.method != endpoint.method || row.info.pattern != endpoint.path { continue }
+            result.endpoints.push(endpoint.clone())
+            break true
+        } else { false }
+        if !matched { fail vamp_web.UnsupportedApi {} }
+    }
+    result
 }

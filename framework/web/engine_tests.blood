@@ -6,8 +6,9 @@ priv fn reports_mount() -> EngineMount {
 
 test "changing only the mount relocates the page, API schema and typed paths while preserving helper names" {
     let mount = reports_mount()
-    let home = named_route(2, .{ method: "GET", pattern: "/", name: "index", handler: "render_reports", origin: "app/engines/reports/routes.blood" })
-    let detail = named_route(3, .{ method: "GET", pattern: "/api/v1/items/{id}", name: "detail", handler: "show", origin: home.info.origin.clone() })
+    let home = named_route(2, .{ method: "GET", pattern: "/", name: "index", handler: "render_reports", output: "html", origin: "app/engines/reports/routes.blood" })
+    let detail = named_route(3, .{ method: "GET", pattern: "/items/{id}", name: "detail", handler: "show", output: "json",
+        request_test: "test/items_api_tests.blood", origin: home.info.origin.clone() })
     let schema = ApiSchema { endpoints: [.{ method: "GET", path: detail.info.pattern.clone(), operation: "detail",
         params: [], status: 200, response: "Item", fields: [.{ name: "id", kind: "integer" }] }] }
     let host = named_route(1, .{ method: "GET", pattern: "/library", name: "index", handler: "host", origin: "host" })
@@ -16,11 +17,13 @@ test "changing only the mount relocates the page, API schema and typed paths whi
         let mounted = mount.routes([host.clone()], [home.clone(), detail.clone()])?
         assert mounted.len() == 3 && mounted[0] == host
         assert mounted[1].info.name == "reports_engine_index" && mounted[1].path([])? == prefix
-        assert mounted[2].path([.Id(4)])? == "$prefix/api/v1/items/4"
+        assert mounted[1].info.output == "html" && mounted[2].info.output == "json"
+        assert mounted[2].info.request_test == "test/items_api_tests.blood"
+        assert mounted[2].path([.Id(4)])? == "$prefix/items/4"
         let api = mount.api(schema)?
         assert api.endpoints[0].path == mounted[2].info.pattern
         assert api.endpoints[0].operation == "reports_engine_detail"
-        assert schema.endpoints[0].path == "/api/v1/items/{id}"
+        assert schema.endpoints[0].path == "/items/{id}"
     }
 }
 

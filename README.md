@@ -24,7 +24,7 @@ vamp new journal
 
 Press Enter four times to create a static blog with Hemocortex, Studio, Blood WebAssembly and daisyUI. The same command with `--yes` accepts those defaults in a script. Inside `journal/`, run `vamp doctor --browser` to check the Wasm tools, `vamp build --release` to generate `dist/` and `vamp db studio` to edit posts, covers and ordered galleries.
 
-Choose **Server** for a full-stack application or **JSON API** for a standalone service. Both let you choose Hemocortex or SQLite. HTML projects can use Blood WebAssembly, Preact or plain HTML and CSS, with daisyUI or Tailwind alone. For a server without browser build tools, use `vamp new garden --full-stack --no-wasm`.
+Choose **Server** for an application that serves HTML, JSON or both. Choose **JSON API** to start without views or browser assets. Both use the same controller conventions and let you choose Hemocortex or SQLite. HTML projects can use Blood WebAssembly, Preact or plain HTML and CSS, with daisyUI or Tailwind alone. For a server without browser build tools, use `vamp new garden --full-stack --no-wasm`.
 
 The CLI includes the Web runtime. To try local framework changes, pass the absolute path to this checkout’s `framework/web` directory with [`vamp new --local`](https://github.com/VampiricHQ/cli/blob/main/README.md#create-an-independent-app).
 

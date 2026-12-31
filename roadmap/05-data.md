@@ -28,8 +28,8 @@ Keep the editable rules in `app/models/`. Build on Blood's [SQL layers](https://
 
 **Files** `framework/web/{associations,associations_tests}.blood`, `framework/vamp/generate/{spec,components,association_tests}.blood`, `framework/vamp/templates/components/`
 
-1. Extend G01 with `post:references`. Resolve Post through existing registrations and the shared inflector. Require a known single key. Plan a typed `post_id`, an index and a foreign key restricting deletion. Reject unresolved names or a duplicate `post_id` before writing.
-2. Generate a child-to-parent lookup and a parent-to-children loader in the child module. Keep existing parent files untouched. Require a caller-supplied authorized scope for both sides. Restrict assignment of a new parent to an explicit authorized model operation.
+1. Extend G01 with `post:references`. Resolve Post through existing registrations and the shared inflector. Require a known single key. Plan a typed `post_id`, an index and a foreign key restricting deletion by default. Opt into downstream deletes per relationship with `post:references:cascade`. Reject unresolved names or a duplicate `post_id` before writing.
+2. Generate a child-to-parent lookup and a parent-to-children loader in the child module. Keep existing parent files untouched. Use both models' visibility scopes for relationship methods. Require explicit authorized predicates for the bulk loader. Restrict assignment of a new parent to an explicit authorized model operation.
 3. Fetch a bounded parent page, collect distinct IDs and skip the child query on empty input. Bind one list per chunk within adapter limits. Order by parent and child key, group the sorted rows, then return groups in parent order including empty groups. Avoid implicit queries during rendering.
 4. For one-to-one links add a unique foreign key. Exercise many-to-many through an explicit join model with a unique pair. Require a declared delete policy. Add a `sql.QueryBudget` test that fails when one lookup per parent sneaks back in.
 

@@ -18,16 +18,30 @@ test "an owned scaffold exercises HTML and JSON writes in a fresh authenticated 
         assert !std.sys.Fs.exists("$root/app/models/note.blood")?
         assert plan == scaffold_ok(bin, root, args)?
         assert scaffold_ok(bin, root, args)?.contains("unchanged")
-        let _ = scaffold_ok(bin, root, ["generate", "api", "Note"])?
+        let _ = scaffold_ok(bin, root, ["generate", "controller", "Note", "--output", "json"])?
+        assert !std.sys.Fs.exists("$root/app/api")?
+        let controller = "$root/app/controllers/notes.blood"
+        let code = std.sys.Fs.read_text(controller)?
+        assert code.contains("fn notes_show(") && code.contains("fn notes_json(")
         let _ = scaffold_ok(bin, root, ["db", "prepare"])?
         let _ = scaffold_ok(bin, root, ["check"])?
         assert scaffold_ok(bin, root, ["lint", "--json"])?.contains("\"count\":0")
         let _ = scaffold_ok(bin, root, ["test"])?
         let routes = scaffold_ok(bin, root, ["routes", "--json"])?
         assert routes.contains("/notes/new") && routes.contains("/notes/{id}/edit")
+        assert routes.contains("\"output\":\"html\"") && routes.contains("\"output\":\"json\"")
+        assert !routes.contains("\"resource\":\"NoteApi\"")
         let context = scaffold_ok(bin, root, ["context", "--route", "PATCH /notes/1", "--json"])?
         assert context.contains("\"valid\":true") && context.contains("\"symbol\":\"notes_write\"")
         let schema = scaffold_ok(bin, root, ["api", "schema", "--json"])?
         assert schema.contains("lock_version") && schema.contains("DELETE") && !schema.contains("owner_id")
+        let api = scaffold_ok(bin, root, ["context", "--route", "PATCH /api/v1/notes/1", "--json"])?
+        assert api.contains("app/controllers/notes.blood") && api.contains("test/notes_api_tests.blood")
+        // A controller can change its public URL without changing the output or private write policy.
+        std.sys.write_text(controller, code.replace("/api/v1/notes", "/catalog"))?
+        let moved = scaffold_ok(bin, root, ["api", "schema"])?
+        assert moved.contains("/catalog/{id}") && !moved.contains("/api/v1")
+        let selected = scaffold_ok(bin, root, ["routes", "--json"])?
+        assert selected.contains("/catalog") && selected.contains("\"output\":\"json\"")
     }
 }
