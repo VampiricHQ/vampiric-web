@@ -2,6 +2,10 @@
 
 For Nightwire, Coven and Fangmates see the separate [two-reader live demo tests](../../live/README.md#run-the-two-reader-tests).
 
+For the fixed page starter, see the [island mount and loading tests](../../web/ISLANDS.md#reproduce).
+The [slots host probe](../../probes/wasm/README.md#i01--independent-title-hints-in-stock-chromium)
+is a separate experiment.
+
 Run this opt-in test from `framework/` with matching `chromium` and `chromedriver` executables on `PATH`.
 
 ```sh

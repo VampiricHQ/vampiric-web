@@ -1,0 +1,147 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct OrchardStory {
+    slug: str
+    title: str
+    body: str
+    published: bool = true
+    due: i64 = 0
+    illustrated: bool = false
+}
+
+@derive(std.Json)
+priv struct OrchardInput {
+    at: i64 = 43199
+    layout: str = "Orchard"
+    locale: str = "en"
+    spring: bool = false
+    dark: bool = false
+    stories: Vec<OrchardStory>
+}
+
+@derive(std.Json)
+priv struct OrchardResult { file: str, reused: bool, reason: str }
+
+@derive(std.Json)
+priv struct OrchardReport { pages: Vec<OrchardResult> }
+
+priv fn orchard_files(root: str, relative: str, mut files: Vec<str>)
+    needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list("$root/$relative")? {
+        let file = "$relative${entry.name}"
+        if entry.kind == .Dir { orchard_files(root, "$file/", mut files)? }
+        else {
+            assert entry.kind == .File
+            files.push(file)
+        }
+    }
+}
+
+priv fn orchard_export(root: str, stage: str, prior: str, renderer: str)
+    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$stage/site")?
+    let context = "{\"root\":${std.json.encode("$root/last/site")},\"renderer\":\"$renderer\",\"toolchain\":\"0.0.24\",\"previous\":$prior}"
+    std.sys.write_text("$stage/rebuild-context.json", context)?
+    let cmd = std.sys.command("$root/orchard")
+    cmd.cwd = root.clone()
+    cmd.args = ["$stage/site"]
+    cmd.timeout_ns = 10_000_000_000
+    let result = std.sys.Process.run_status(cmd)?
+    std.r#test.assert_eq(result.stderr, result.status, .Code(0))
+}
+
+// Compare every byte to a fresh process with no prior metadata. Keep the
+// previous tree intact until both the bytes and the render list agree.
+priv fn orchard_step(root: str, input: OrchardInput, rendered: [str], renderer: str = "one")
+    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.sys.write_text("$root/edition.json", std.json.encode(input))?
+    let previous = if std.sys.Fs.exists("$root/last")? {
+        std.sys.Fs.read_text("$root/last/rebuild.json")?
+    } else { "null" }
+    orchard_export(root, "$root/current", previous, renderer)?
+    orchard_export(root, "$root/clean", "null", renderer)?
+    let now = std.sys.Fs.read_text("$root/current/rebuild.json")?
+    let report = std.json.decode<OrchardReport>(now)?
+    let files = Vec.new<str>()
+    let reference = Vec.new<str>()
+    orchard_files("$root/current/site", "", mut files)?
+    orchard_files("$root/clean/site", "", mut reference)?
+    files.sort()
+    reference.sort()
+    assert files == reference
+    let pages = 0u64
+    for file in files {
+        let current = std.sys.Fs.read("$root/current/site/$file")?
+        assert current == std.sys.Fs.read("$root/clean/site/$file")?
+        assert !(std.text.from_utf8_slice(current) ?? "").contains("PRIVATE")
+        assert !file.ends_with(".json")
+        if file.ends_with(".html") { pages += 1 }
+    }
+    assert pages == report.pages.len()
+    let count = 0u64
+    for page in report.pages {
+        assert !page.reason.is_empty()
+        let expected = false
+        for path in rendered { if page.file == path { expected = true } }
+        assert page.reused != expected
+        if !page.reused { count += 1 }
+    }
+    assert count == rendered.len()
+    std.sys.Fs.remove_tree("$root/clean")?
+    if std.sys.Fs.exists("$root/last")? { std.sys.Fs.remove_tree("$root/last")? }
+    std.sys.Fs.rename("$root/current", "$root/last")?
+}
+
+@timeout(ms: 600000)
+test "the Orchard directory exporter reuses verified pages and equals a clean build after each public change" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        build_example("field_notes.site.main", "$root/orchard", "orchard-rebuild")?
+        let input = OrchardInput { stories: [
+            .{ slug: "pear", title: "Pear", body: "Ripe & ready", illustrated: true },
+            .{ slug: "apple", title: "Apple", body: "Frost", illustrated: true },
+            .{ slug: "plum", title: "Plum", body: "Late harvest", due: 43200 },
+            .{ slug: "secret", title: "PRIVATE", body: "PRIVATE", published: false },
+        ] }
+        let home = "index.html"
+        let pear = "posts/pear/index.html"
+        let apple = "posts/apple/index.html"
+        let plum = "posts/plum/index.html"
+        let new_pear = "posts/pear-tree/index.html"
+        orchard_step(root, input, [home.clone(), pear.clone(), apple.clone()])?
+        orchard_step(root, input, [])?
+        input.stories[0].body = "Body only"
+        orchard_step(root, input, [pear.clone()])?
+        input.stories[0].slug = "pear-tree"
+        orchard_step(root, input, [home.clone(), new_pear.clone()])?
+        assert !std.sys.Fs.exists("$root/last/site/$pear")?
+        input.spring = true
+        orchard_step(root, input, [new_pear.clone(), apple.clone()])?
+        assert std.sys.Fs.list("$root/last/site/media")?.len() == 1
+        input.layout = "From the orchard"
+        orchard_step(root, input, [home.clone(), new_pear.clone(), apple.clone()])?
+        input.at = 43200
+        orchard_step(root, input, [home.clone(), plum.clone()])?
+        input.at = 43201
+        orchard_step(root, input, [])?
+        input.stories[0].published = false
+        input.stories[1].published = false
+        orchard_step(root, input, [home.clone()])?
+        assert !std.sys.Fs.exists("$root/last/site/media")?
+        assert !std.sys.Fs.exists("$root/last/site/$new_pear")?
+        input.dark = true
+        orchard_step(root, input, [home.clone(), plum.clone()])?
+        input.locale = "fr"
+        orchard_step(root, input, [home.clone(), plum.clone()])?
+        orchard_step(root, input, [home.clone(), plum.clone()], "two")?
+        std.sys.write_text("$root/last/site/$plum", "corrupt")?
+        orchard_step(root, input, [plum.clone()], "two")?
+        let metadata = std.sys.Fs.read_text("$root/last/rebuild.json")?
+        std.sys.write_text("$root/last/rebuild.json", metadata.replace("two", "bad"))?
+        orchard_step(root, input, [home.clone(), plum.clone()], "two")?
+    }
+}

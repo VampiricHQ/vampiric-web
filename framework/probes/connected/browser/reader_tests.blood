@@ -1,0 +1,51 @@
+namespace story_browser
+
+test "sources buffer initial updates, ignore repeats, recover gaps and isolate a new account" {
+    let reader = Reader.new()
+    let a = reader.subscribe()
+    let b = reader.subscribe()
+    let first = story_wire.Story { id: 7, revision: 1, title: "Ridge" }
+    let update = story_wire.Story { id: 7, revision: 2, title: "Snow" }
+    let initial = story_wire.Batch { snapshot: .Some(.{ cursor: 3, rows: [first.clone()] }) }
+    let changed = story_wire.Delta { cursor: 4, changed: [update.clone()] }
+    reader.receive(a, .{ deltas: [changed.clone()] })
+    assert reader.phase(a) == .Subscribing && reader.stories().is_empty()
+    reader.receive(a, initial)
+    reader.receive(b, initial)
+    reader.receive(a, .{ deltas: [changed.clone()] })
+    assert reader.stories() == [update.clone()] && reader.cursor(a) == 4
+    reader.stop(a)
+    assert reader.stories() == [first.clone()] && reader.count() == 1
+    reader.receive(b, .{ deltas: [.{ cursor: 5, removed: [7] }] })
+    assert reader.phase(b) == .Retry && reader.cursor(b) == -1
+    reader.receive(b, .{ snapshot: .Some(.{ cursor: 6, rows: [] }) })
+    assert reader.phase(b) == .Ready && reader.stories().is_empty()
+    reader.sign_out()
+    let new_account = reader.subscribe()
+    reader.receive(b, initial)
+    assert reader.stories().is_empty() && reader.phase(b) == .Stopped && new_account != b
+}
+
+test "retired denials are inert while a live denial clears every active source" {
+    let reader = Reader.new()
+    let prior = reader.subscribe()
+    reader.sign_out()
+    let field = reader.subscribe()
+    let city = reader.subscribe()
+    let row = story_wire.Story { id: 1, revision: 2, title: "Lake" }
+    let body = std.json.encode(story_wire.Batch { snapshot: .Some(.{ cursor: 2, rows: [row.clone()] }) })
+    reader.reply(field, 200, body)
+    reader.reply(prior, 403, "")
+    reader.reply(prior, 200, body)
+    assert reader.count() == 2 && reader.stories() == [row.clone()]
+    reader.reply(city, 200, "{")
+    assert reader.phase(city) == .Retry && reader.phase(field) == .Ready
+    let spaces = std.text.repeat(" ", 8192 - body.len())
+    let full = "$body$spaces"
+    reader.reply(city, 200, full)
+    assert reader.cursor(city) == 2
+    reader.reply(city, 200, "$full ")
+    assert reader.phase(city) == .Retry && reader.cursor(city) == -1
+    reader.reply(city, 401, "")
+    assert reader.count() == 0 && reader.stories().is_empty()
+}

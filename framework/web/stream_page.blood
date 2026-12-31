@@ -1,0 +1,96 @@
+namespace vamp_web
+
+pub const MAX_PAGE_QUEUE: u64 = 65_536
+
+@derive(Copy, Eq)
+pub enum PageIssue { Layout, Limit, Busy, Closed }
+
+/// A single typed HTML fragment sent back by a producer.
+pub struct PageSection { pub body: html.Html }
+
+@derive(Copy, Eq)
+pub enum PageState { Busy, Ready, Closed }
+
+pub struct PageStreamOptions {
+    pub stylesheet: str = "/assets/vamp.css",
+    pub locale: Locale = .En,
+    pub visit_revision: Option<str> = .None,
+    pub head: Option<html.Html> = .None,
+    pub unavailable: str = "This section is unavailable.",
+    pub limit: u64 = MAX_PAGE_QUEUE,
+}
+
+/// One document on the owning reactor. Reserve space for a safe ending
+/// before accepting any bytes, including the initial article.
+pub struct PageStream {
+    priv bytes: std.bytes.Bytes,
+    priv read: u64 = 0,
+    priv closed: bool = false,
+    priv peak: u64 = 0,
+    priv ending: str,
+    priv fallback: str,
+    priv limit: u64,
+}
+
+/// Use the ordinary layout for all metadata, escaping and surrounding markup.
+/// Split only at a unique, renderer-owned element. A conflicting custom head
+/// is an error before any headers go out. Article text is never scanned.
+pub fn stream_page(title: str, site: str, first: html.Html, options: PageStreamOptions = PageStreamOptions {})
+    -> PageStream fails { PageIssue } {
+    let limit = options.limit
+    if limit == 0 || limit > MAX_PAGE_QUEUE { fail .Limit }
+    let slot = html"<template data-vamp-page-section></template>"
+    let layout = page_layout(title, site, slot, options.stylesheet, options.locale, options.visit_revision, options.head)
+        ?? fail PageIssue.Layout
+    let source = layout.into_str()
+    let pieces = source.split(slot.into_str())
+    if pieces.len() != 2 { fail .Layout }
+    let fallback = html"<p role=\"status\">${options.unavailable}</p>"
+    let bytes = std.bytes.Bytes.new()
+    if pieces[0].len() + pieces[1].len() + first.as_str().len() + fallback.as_str().len() > limit { fail .Limit }
+    bytes.push_str(pieces[0])
+    bytes.push_str(first.as_str())
+    PageStream {
+        peak: bytes.len(), bytes: move bytes, ending: pieces[1].clone(), fallback: fallback.into_str(), limit,
+    }
+}
+
+pub fn PageStream.pending(page: PageStream) -> u64 { page.bytes.len() - page.read }
+pub fn PageStream.peak_bytes(page: PageStream) -> u64 { page.peak }
+pub fn PageStream.done(page: PageStream) -> bool { page.closed && page.pending() == 0 }
+
+pub fn PageStream.state(page: PageStream) -> PageState {
+    if page.closed { .Closed } else if page.pending() > 0 { .Busy } else { .Ready }
+}
+
+/// Queue one complete section. On Busy, retain the section outside the
+/// reactor or delay rendering it until the previous bytes have drained.
+pub fn PageStream.append(mut page: PageStream, section: html.Html) fails { PageIssue } {
+    if page.closed { fail .Closed }
+    if section.as_str().len() + page.ending.len() + page.fallback.len() > page.limit { fail .Limit }
+    if page.pending() > 0 { fail .Busy }
+    page.bytes.push_str(section.as_str())
+    if page.pending() > page.peak { page.peak = page.pending() }
+}
+
+/// End the document exactly once. Only a pre-escaped message can follow
+/// a failed section. The exception and any partial markup stay private.
+pub fn PageStream.finish(mut page: PageStream, failed: bool = false) {
+    if page.closed { return }
+    if failed { page.bytes.push_str(page.fallback) }
+    page.bytes.push_str(page.ending)
+    page.closed = true
+    if page.pending() > page.peak { page.peak = page.pending() }
+}
+
+/// Chunks are bytes, including when a transport boundary splits UTF-8.
+pub fn PageStream.drain_into(mut page: PageStream, mut out: std.bytes.Bytes, max_bytes: u64) -> u64 {
+    let count = if page.pending() > max_bytes { max_bytes } else { page.pending() }
+    out.push_bytes(page.bytes.view_range(page.read, page.read + count))
+    page.read += count
+    if page.read == page.bytes.len() {
+        page.bytes.clear()
+        page.read = 0
+    }
+    count
+}

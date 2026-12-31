@@ -56,3 +56,25 @@ pub fn form_control(id: str, kind: ControlKind, value: str, invalid: bool, local
         $error
         """?
 }
+
+/// Render the complete single-value control. An interpolated Html fragment
+/// inside a select is refused by Blood's context guard, even for options.
+/// For required selects, place an empty prompt first. Callers wrap the result
+/// in a label and check the submitted value on save.
+pub fn select_input(name: str, choices: [(str, str)], current: str, required: bool = false) -> html.Html {
+    let buffer = html.Buffer.new()
+    buffer.element_with("select", |mut tag: html.Tag| -> () {
+        tag.attr("name", name)
+        tag.flag("required", required)
+    }, |mut body: html.Buffer| -> () {
+        for choice in choices {
+            let (value, label) = choice
+            if value == current {
+                body.element("option", [("value", value.clone()), ("selected", "selected")], label)
+            } else {
+                body.element("option", [("value", value.clone())], label)
+            }
+        }
+    })
+    buffer.finish()
+}

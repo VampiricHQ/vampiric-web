@@ -1,12 +1,24 @@
 namespace journal
 
-/// Both representations are served by this controller. The typed JSON contract
-/// also supplies the paths, parameter bindings and client for the public reads.
-priv fn posts_routes() -> Vec<Route> {
+/// Only the public HTML representation is available to a static exporter.
+priv fn post_readers() -> Vec<vamp_web.NamedRoute> {
     let readers = vamp_web.resource_routes(.{
         model: "Post", path: "posts", output: "html", index: .Some(POSTS_INDEX), show: .Some(POSTS_SHOW),
         collection: [.{ id: POSTS_EVENTS, name: "events", handler: "Stream.handle", output: "sse" }],
     })
+    for i in 0..readers.len() {
+        if readers[i].id == POSTS_INDEX || readers[i].id == POSTS_SHOW {
+            readers[i].access = .Public
+            readers[i].export = true
+        }
+    }
+    readers
+}
+
+/// Both representations are served by this controller. The typed JSON contract
+/// also supplies the paths, parameter bindings and client for the public reads.
+priv fn posts_routes() -> Vec<Route> {
+    let readers = post_readers()
     let routes: Vec<Route> = []
     for named in move readers { routes.push(Route { id: named.id, method: .Get, info: named.info }) }
     let contract = PostsApi.Http.contract()

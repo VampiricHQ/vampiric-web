@@ -1,0 +1,48 @@
+namespace vamp_web
+
+test "an ordered page releases the article and retains the buffered layout" {
+    let first = html"<article>Étoile</article>"
+    let second = html"<section>Related</section>"
+    let body = html"$first$second"
+    let page = stream_page("A", "Site", first)?
+    let out = std.bytes.Bytes.new()
+    while page.pending() > 0 { assert page.drain_into(mut out, 1) == 1 }
+    assert !page.done()
+    assert out.to_str()?.ends_with("</article>")
+    page.append(second)?
+    page.finish()
+    let _ = page.drain_into(mut out, 65_536)
+    assert page.done()
+    assert out.to_str()? == page_layout("A", "Site", body)?.as_str()
+}
+
+test "pages reserve an escaped fallback, reject queue overflow and close once" {
+    let article = html"<article>First</article>"
+    let page = stream_page("Journal", "Site", article, unavailable: "</p><script>", limit: 1024)?
+    let out = std.bytes.Bytes.new()
+    assert page.state() == .Busy
+    assert (try page.append(article)) is .Err(.Busy)
+    let _ = page.drain_into(mut out, 1024)
+    assert page.state() == .Ready
+    let huge = "a".repeat(1024)
+    assert (try page.append(html"<p>$huge</p>")) is .Err(.Limit)
+    page.append(html"<p>Next</p>")?
+    assert page.drain_into(mut out, 1) == 1
+    page.finish(true)
+    page.finish(true)
+    assert page.state() == .Closed && !page.done() && page.peak_bytes() <= 1024
+    assert (try page.append(article)) is .Err(.Closed)
+    let _ = page.drain_into(mut out, 1024)
+    let markup = out.to_str()?
+    assert markup.contains("<p>Next</p><p role=\"status\">&lt;/p&gt;&lt;script&gt;</p>")
+    assert markup.count("</html>") == 1 && page.done()
+}
+
+test "failure before the first byte is explicit and a custom head cannot steal the slot" {
+    let article = html"<article>First</article>"
+    assert (try stream_page("A", "Site", article, limit: 32)) is .Err(_)
+    assert (try stream_page("A", "Site", article, limit: MAX_PAGE_QUEUE + 1)) is .Err(_)
+    assert (try stream_page("A", "Site", article, stylesheet: "//bad.example/")) is .Err(_)
+    let duplicate = html"<template data-vamp-page-section></template>"
+    assert (try stream_page("A", "Site", article, head: .Some(duplicate))) is .Err(_)
+}

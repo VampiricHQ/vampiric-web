@@ -1,0 +1,50 @@
+namespace island_dom
+
+/// Version one DOM op frame for the unmodified Blood Web host. The text
+/// and command offsets address UTF-8 bytes in a single bounded table.
+pub struct Frame {
+    pub ops: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv data: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+pub fn Frame.new() -> Frame { Frame {} }
+
+pub fn Frame.number(mut frame: Frame, n: u64) {
+    let value = n
+    while value >= 128 {
+        frame.ops.push_byte(((value & 127) | 128).to_u8())
+        value = value >> 7
+    }
+    frame.ops.push_byte(value.to_u8())
+}
+
+pub fn Frame.string(mut frame: Frame, value: str) {
+    frame.number(frame.data.len())
+    frame.number(value.len())
+    frame.data.push_str(value)
+}
+
+pub fn Frame.command(mut frame: Frame, kind: u8, token: u32, payload: str) {
+    frame.ops.push_bytes([27, kind])
+    frame.number(token.to_u64())
+    frame.string(payload)
+}
+
+pub fn Frame.text(mut frame: Frame, node: u8, value: str) {
+    frame.ops.push_bytes([3, node])
+    frame.string(value)
+}
+
+pub fn Frame.write(frame: Frame, mut out: [u8]) -> u32 {
+    let ops = frame.ops.view_of()
+    let data = frame.data.view_of()
+    let size = 16 + ops.len() + data.len()
+    if size > out.len() { return 0 }
+    std.bytes.store_u32_le_slice(mut out, 0, 0x504f5742)
+    std.bytes.store_u32_le_slice(mut out, 4, 1)
+    std.bytes.store_u32_le_slice(mut out, 8, ops.len().to_u32())
+    std.bytes.store_u32_le_slice(mut out, 12, data.len().to_u32())
+    for i in 0..ops.len() { out[16 + i] = ops[i] }
+    for i in 0..data.len() { out[16 + ops.len() + i] = data[i] }
+    size.to_u32()
+}

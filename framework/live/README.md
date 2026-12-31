@@ -71,3 +71,11 @@ the session cookie, returns to its private view and checks the reset result.
 
 This exercises a local TLS boundary. Public hosting, domain certificates,
 off-machine recovery and ongoing moderation require separate verification.
+
+## Optional island visit experiment
+
+The [connected reader](../probes/connected/README.md#visits-validation-and-read-only-refresh)
+tests same-document visits and a content-free invalidation signal in stock
+Chromium. It owns a separate loopback route and checks authorization on the
+subsequent projection request. The ordinary watch above remains independent
+of Wasm, JavaScript, and the probe's fixture controls.

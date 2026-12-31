@@ -1,0 +1,187 @@
+namespace journal_island
+
+// A narrow, capability-free adapter for the Blood Web slots host. Each handle
+// owns a single form. No input, document pointer or output slice is retained.
+@derive(Copy)
+priv struct State {
+    root: u32 = 0
+    epoch: u32 = 1
+    mounted: bool = false
+    calls: u32 = 0
+}
+
+priv const TOGGLE: str = r#"<button type="button" hidden>Remove form</button>"#
+priv const FORM: str = r#"<form method="get" action="/check"><label>Title<input name="title"></label><output>Ready</output><button type="submit">Check title</button></form>"#
+
+// DOM event envelope + length-prefixed UTF-8 text + checked/composing flags.
+priv fn input_hint(event: [u8]) -> Option<str> {
+    if event.len() < 24 || event.len() > 1048 || event[0] != 1 || event[5] != 12 ||
+        std.bytes.load_u64_le(event, 6) != 1 || std.bytes.load_u32_le(event, 14).to_u64() != event.len() - 18 ||
+        std.bytes.load_u32_le(event, 18).to_u64() != event.len() - 24 || event[event.len() - 1] != 0 {
+        return .None
+    }
+    let title = std.bytes.to_str(event[22..event.len() - 2]) ?? return .None
+    match journal_rules.check_title(title) {
+        .Blank => .Some("Enter a title."),
+        .Valid => .Some("Title accepted."),
+    }
+}
+
+priv fn toggle(mut state: State, mut patch: Patch) {
+    state.epoch += 1
+    state.calls = 0
+    if state.mounted {
+        Patch.op(mut patch, REMOVE)
+        patch.ops.push_u32_le(FORM_NODE)
+        Patch.text(mut patch, TOGGLE_LABEL, "Mount form")
+    } else {
+        Patch.bind(mut patch, SPAWN, FORM_TEMPLATE, FORM_NODE, 1, INPUT, 1)
+        Patch.text(mut patch, TOGGLE_LABEL, "Remove form")
+    }
+    state.mounted = !state.mounted
+}
+
+priv fn event_patch(mut state: State, event: [u8], mut patch: Patch) {
+    if event.len() < 18 || event[0] != 1 || std.bytes.load_u32_le(event, 1) != state.epoch ||
+        std.bytes.load_u32_le(event, 14).to_u64() != event.len() - 18 { return }
+    if event[5] == CLICK && std.bytes.load_u64_le(event, 6) == 2 {
+        toggle(mut state, mut patch)
+    } else if state.mounted && input_hint(event) is .Some(message) {
+        state.calls += 1
+        Patch.text(mut patch, HINT_TEXT, message)
+        Patch.op(mut patch, SET_ATTR)
+        patch.ops.push_u32_le(FORM_NODE)
+        Patch.ascii(mut patch, "data-calls")
+        Patch.ascii(mut patch, "${state.calls}")
+    }
+}
+
+priv fn adopt(mut state: State, mut patch: Patch) {
+    // The button's first child is its label. The form paths are
+    // label > input and output > text. These templates contain no user data.
+    Patch.template(mut patch, TOGGLE_TEMPLATE, TOGGLE, 1, [1, 0])
+    Patch.template(mut patch, FORM_TEMPLATE, FORM, 2, [2, 0, 1, 2, 1, 0])
+    Patch.bind(mut patch, ADOPT, TOGGLE_TEMPLATE, 1, 0, CLICK, 2)
+    Patch.bind(mut patch, ADOPT, FORM_TEMPLATE, FORM_NODE, 1, INPUT, 1)
+    Patch.op(mut patch, DEL_ATTR)
+    patch.ops.push_u32_le(1)
+    Patch.ascii(mut patch, "hidden")
+    state.mounted = true
+}
+
+// The pinned host supplies a 16 KiB output buffer and reuses closed handles.
+// Refuse short buffers before modifying the state. Every patch fits in 1 KiB.
+@export("bw_call")
+pub fn bw_call(op: u32, handle: u64, root: u32, event: [u8], mut out: [u8]) -> u64 {
+    if op == 0 { return std.hot.box_new(State {}) }
+    if root == 0 || out.len() < 1024 { return 0 }
+    let .Some(state) = std.hot.try_box_take<State>(handle) else { return 0 }
+    let patch = Patch {}
+    if op == 1 && state.root == 0 {
+        if event.len() >= 17 && std.bytes.load_u32_le(event, 0) == 8 &&
+            (std.bytes.to_str(event[4..12]) ?? "") == "title-v1" &&
+            std.bytes.load_u32_le(event, 13) == 0 {
+            state.root = root
+        }
+    } else if state.root == root {
+        match op {
+            2 => event_patch(mut state, event, mut patch),
+            6 => adopt(mut state, mut patch),
+            9 => state = State {},
+            _ => {},
+        }
+    }
+    let epoch = state.epoch
+    let _ = std.hot.try_box_put(handle, move state)
+    Patch.write(patch, epoch, mut out)
+}
+
+// BWOP v4. The module produces only the commands used by this two-form
+// probe. The host owns all nodes and delegates events to their root.
+priv const REMOVE: u8 = 6
+priv const SET_TEXT: u8 = 7
+priv const SET_ATTR: u8 = 8
+priv const DEL_ATTR: u8 = 9
+priv const DEF_TEMPLATE: u8 = 33
+priv const DEF_SLOTS: u8 = 35
+priv const SPAWN: u8 = 36
+priv const ADOPT: u8 = 39
+priv const INPUT: u8 = 12
+priv const CLICK: u8 = 1
+priv const TOGGLE_TEMPLATE: u32 = 1
+priv const FORM_TEMPLATE: u32 = 2
+priv const TOGGLE_LABEL: u32 = 2
+priv const FORM_NODE: u32 = 3
+priv const HINT_TEXT: u32 = 5
+
+priv struct Patch {
+    ops: std.bytes.Bytes = std.bytes.Bytes.new()
+    strings: std.bytes.Bytes = std.bytes.Bytes.new()
+    count: u32 = 0
+}
+
+priv fn Patch.op(mut p: Patch, code: u8) {
+    p.ops.push_byte(code)
+    p.count += 1
+}
+
+priv fn Patch.number(mut p: Patch, n: u64) {
+    let value = n
+    while value >= 128 {
+        p.ops.push_byte(((value & 127) | 128).to_u8())
+        value = value >> 7
+    }
+    p.ops.push_byte(value.to_u8())
+}
+
+// The host counts UTF-16 offsets. Only compile-time ASCII and decimal
+// counters reach this arena, so offsets and byte lengths agree.
+priv fn Patch.ascii(mut p: Patch, s: str) {
+    let offset = p.strings.len()
+    p.number(offset)
+    p.number(s.len())
+    p.strings.push_str(s)
+}
+
+priv fn Patch.template(mut p: Patch, id: u32, html: str, slots: u32, paths: [u8]) {
+    p.op(DEF_TEMPLATE)
+    p.ops.push_u32_le(id)
+    p.ascii(html)
+    p.op(DEF_SLOTS)
+    p.ops.push_u32_le(id)
+    p.ops.push_byte(1)
+    p.ops.push_u32_le(slots)
+    p.ops.push_bytes(paths)
+}
+
+priv fn Patch.bind(mut p: Patch, code: u8, id: u32, node: u32, slot: u8, event: u8, handler: u32) {
+    p.op(code)
+    p.ops.push_u32_le(id)
+    p.ops.push_u32_le(1) // attach to the existing root
+    p.ops.push_u32_le(node)
+    p.ops.push_byte(0) // no dynamic text overrides
+    p.ops.push_byte(1) // one event handler
+    p.ops.push_byte(slot)
+    p.ops.push_byte(event)
+    p.ops.push_u32_le(handler)
+}
+
+priv fn Patch.text(mut p: Patch, node: u32, text: str) {
+    p.op(SET_TEXT)
+    p.ops.push_u32_le(node)
+    p.ascii(text)
+}
+
+priv fn Patch.write(p: Patch, epoch: u32, mut out: [u8]) -> u64 {
+    let total = 24 + p.ops.len() + p.strings.len()
+    if p.count == 0 || total > out.len() { return 0 }
+    std.bytes.store_u32_le_slice(mut out, 0, 0x504f5742)
+    std.bytes.store_u32_le_slice(mut out, 4, 0x00010004)
+    std.bytes.store_u32_le_slice(mut out, 8, epoch)
+    std.bytes.store_u32_le_slice(mut out, 12, p.count)
+    std.bytes.store_u32_le_slice(mut out, 16, p.ops.len().to_u32())
+    std.bytes.store_u32_le_slice(mut out, 20, p.strings.len().to_u32())
+    for i in 0..p.ops.len() { out[24 + i] = p.ops.byte(i) }
+    for i in 0..p.strings.len() { out[24 + p.ops.len() + i] = p.strings.byte(i) }
+    total
+}

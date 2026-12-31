@@ -1,0 +1,78 @@
+namespace field_notes
+
+// vamp:mixed v1 static
+// Change the last word to live to move article detail to request time.
+
+priv const PREVIEW: u32 = 5
+
+priv fn mixed_routes(live: bool) -> Vec<vamp_web.NamedRoute> {
+    let site = publication_routes()
+    site.article.export = !live
+    let preview = vamp_web.named_route(PREVIEW, .{ method: "GET", pattern: "/editor/posts/{id}/preview/",
+        name: "preview", handler: "preview", editor: true, origin: "config/mixed.blood" })
+    preview.access = .PerViewer
+    [site.archive, site.article, preview]
+}
+
+@derive(std.Json)
+priv struct RouteNote {
+    method: str
+    path: str
+    owner: str
+    policy: str
+    view: str = "app/pages/posts.blood"
+    registration: str = "config/mixed.blood"
+    r#test: str = "test/mixed_release_tests.blood"
+}
+
+@derive(std.Json)
+priv struct Inspection { at: i64, delivery: str, routes: Vec<RouteNote> = [] }
+
+priv fn inspection(pair: vamp_web.MixedBundle) -> str {
+    let info = Inspection { at: pair.at, delivery: pair.delivery.clone() }
+    for route in mixed_routes(pair.delivery == "live") {
+        info.routes.push(.{ method: route.info.method.clone(), path: route.info.pattern.clone(),
+            owner: if route.export { "static" } else { "server" },
+            policy: if route.id == PREVIEW { "app/data/preview.blood" } else { "app/data/post.blood" } })
+    }
+    std.json.encode(info)
+}
+
+priv fn package_pair(root: str, at: i64, live: bool, binary: str)
+    needs { std.sys.Fs, sql.Db } fails { std.sys.IoError, sql.Error, vamp_web.RouteIssue } {
+    let posts = visible_posts(at, .None)?
+    let site = publication_routes()
+    let keys = Vec.new<vamp_web.ExportKey>()
+    let positions = Map.new<i64, u64>()
+    if !live {
+        for i in 0..posts.len() {
+            let id = posts[i].id
+            positions.insert(id, i)
+            keys.push(.{ route_id: ARTICLE, keys: [.Id(id)], origin: "posts/$id" })
+        }
+    }
+    let plan = vamp_web.mixed_plan(mixed_routes(live), keys, ["media/frost.svg", "assets/notes.css"], [])?
+    let parent = std.path.parent(root) ?? "."
+    let temp = std.r#test.TempDir.new_in(parent, "field-notes")?
+    defer temp.close_quiet()
+    let stage = temp.join("bundle")?
+    std.sys.Fs.make_dir_all("$stage/bin")?
+    let _ = std.sys.Fs.copy_file_with(binary, "$stage/bin/server", .{ overwrite: .FailIfExists })?
+    for item in plan.pages {
+        let page = if item.route_id == ARCHIVE { index(site, posts) } else {
+            let .Id(id) = item.keys[0] else { fail sql.Error.Usage }
+            show(site, posts[positions.get(id) ?? fail sql.Error.Usage])
+        }
+        let path = "$stage/public/${item.page.file}"
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? stage)?
+        std.sys.write_text(path, page.as_str())?
+    }
+    std.sys.Fs.make_dir_all("$stage/public/media")?
+    std.sys.Fs.make_dir_all("$stage/public/assets")?
+    std.sys.write_text("$stage/public$COVER_PATH", IMAGE)?
+    std.sys.write_text("$stage/public$CSS_PATH", CSS)?
+    vamp_web.write_mixed_bundle(stage, plan, at, if live { "live" } else { "static" })?
+    let _ = vamp_web.read_mixed_bundle(stage)?
+    if std.sys.Fs.exists(root)? { fail std.sys.io(.Invalid, root) }
+    std.sys.Fs.rename(stage, root)?
+}

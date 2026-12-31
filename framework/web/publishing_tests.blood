@@ -1,0 +1,61 @@
+namespace vamp_web
+
+test "one normalized mount keeps typed URLs and public filenames separate" {
+    let site = SiteMount.new("https://journal.example", "/journal/")?
+    assert site.url("/")? == "/journal/"
+    assert site.url("/posts/41/")? == "/journal/posts/41/"
+    assert site.canonical("/posts/41/")? == "https://journal.example/journal/posts/41/"
+    assert site.url("/assets/notes.css")? == "/journal/assets/notes.css"
+    assert SiteMount.new("https://journal.example")?.url("/")? == "/"
+    for bad in ["//", "/../", "notes", "/journal", "/a//b/", "/a?b/", "/%2f/", "/a.b/", "/.private/"] {
+        assert (try SiteMount.new("https://journal.example", bad)) is .Err
+    }
+    for bad in ["", "//host", "https://guest@host", "https://host/x", "https://host?u", "http://host"] {
+        assert (try SiteMount.new(bad)) is .Err
+    }
+    for bad in ["//remote", "/../away", "no-slash", "/a?x", "/%2e%2e/file", "/\\other"] {
+        assert (try site.url(bad)) is .Err
+    }
+}
+
+test "a page budget counts the eager copy once and attributes missing and excess files" {
+    let site = SiteMount.new("https://journal.example", "/docs/")?
+    let page = PageUse { path: "/", view: "app/pages/posts.blood", html_bytes: 45, references: [
+        .{ file: "media/frost.png", deferred: true }, .{ file: "assets/vamp.css" },
+        .{ file: "media/other.png" }, .{ file: "assets/filter.wasm", deferred: true },
+    ] }
+    let assets = [
+        PublicationAsset { file: "media/frost.png", bytes: 23, digest: "a" },
+        PublicationAsset { file: "media/other.png", bytes: 23, digest: "a" },
+        PublicationAsset { file: "assets/vamp.css", bytes: 7, digest: "b" },
+        PublicationAsset { file: "assets/filter.wasm", bytes: 100, digest: "c" },
+    ]
+    let totals = publication_report(site, [page.clone()], assets)?
+    assert totals[0].url == "/docs/" && totals[0].file == "index.html"
+    assert totals[0].eager.html == 45 && totals[0].eager.css == 7 && totals[0].eager.media == 23
+    assert totals[0].deferred.media == 0 && totals[0].deferred.wasm == 100
+    page.budget = .Some(74)
+    let .Err(excess) = try publication_report(site, [page.clone()], assets) else { fail std.NotFound {} }
+    assert excess.view == page.view && excess.file == "media/other.png"
+    page.budget = .Some(75)
+    let .Err(missing) = try publication_report(site, [page], assets[0..3]) else { fail std.NotFound {} }
+    assert missing.file == "assets/filter.wasm" && missing.view == "app/pages/posts.blood"
+}
+
+test "discovery files contain only public indexable canonical URLs and never overwrite app files" {
+    let site = SiteMount.new("https://journal.example", "/docs/")?
+    let pages = [
+        PageUse { path: "/", view: "index", html_bytes: 20 },
+        PageUse { path: "/archive", view: "archive", html_bytes: 30 },
+        PageUse { path: "/unlisted", view: "archive", html_bytes: 30, indexed: false },
+        PageUse { path: "/404.html", view: "error", html_bytes: 20 },
+    ]
+    let files = publication_files(site, pages, [], .{ sitemap: true, robots: true, headers: true })?
+    assert files.len() == 3
+    assert files[0].content.contains("<loc>https://journal.example/docs/archive/</loc>")
+    assert !files[0].content.contains("unlisted") && !files[0].content.contains("404.html")
+    assert files[1].content.contains("https://journal.example/docs/sitemap.xml")
+    assert files[2].content.contains("/docs/*")
+    assert publication_files(site, pages, [], .{})?.is_empty()
+    assert (try publication_files(site, pages, ["sitemap.xml"], .{ sitemap: true })) is .Err
+}

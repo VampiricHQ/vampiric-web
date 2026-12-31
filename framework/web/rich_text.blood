@@ -13,7 +13,11 @@ pub struct RichDocument {
 
 @derive(std.Json, Eq)
 @std.Json(deny_unknown_fields)
-pub struct RichParagraph { pub spans: Vec<RichSpan> }
+pub struct RichParagraph {
+    pub spans: Vec<RichSpan>
+    // Version one stored ordinary paragraphs with only a spans key.
+    @std.Json(omit_empty) pub block: str = ""
+}
 
 @derive(std.Json, Eq)
 @std.Json(deny_unknown_fields)
@@ -25,6 +29,14 @@ pub struct RichSpan {
 }
 
 pub struct RichView { pub markup: html.Html, pub plain: str }
+
+/// Check a submitted block style before recovering an editor draft.
+pub fn valid_rich_block(kind: str) -> bool {
+    match kind {
+        "" | "h2" | "h3" | "quote" | "bullet" | "number" => true,
+        _ => false,
+    }
+}
 
 priv fn checked_rich_url(value: str) -> html.Url fails { RichIssue } {
     if value.len() > 2048 || value.contains("\\") || value.contains(" ") { fail .Url }
@@ -51,7 +63,7 @@ pub fn encode_rich_text(doc: RichDocument) -> str fails { RichIssue } {
     let count = 0u64
     let remaining = MAX_FORM_BYTES
     for paragraph in doc.paragraphs {
-        if paragraph.spans.is_empty() { fail .Document }
+        if paragraph.spans.is_empty() || !valid_rich_block(paragraph.block) { fail .Document }
         count += paragraph.spans.len()
         if count > 128 { fail .Size }
         for span in paragraph.spans {
@@ -64,7 +76,8 @@ pub fn encode_rich_text(doc: RichDocument) -> str fails { RichIssue } {
             if span.kind == "attachment" {
                 if span.blob <= 0 { fail .Document }
             } else if span.blob != 0 { fail .Document }
-            if span.kind != "text" && span.kind != "link" && span.kind != "emphasis" && span.kind != "attachment" {
+            if span.kind != "text" && span.kind != "link" && span.kind != "emphasis" &&
+               span.kind != "strong" && span.kind != "attachment" {
                 fail .Document
             }
         }
@@ -80,6 +93,45 @@ pub fn parse_rich_text(source: str) -> RichDocument fails { RichIssue } {
     let doc = std.json.decode<RichDocument>(source) ?? fail RichIssue.Document
     let _ = encode_rich_text(doc)?
     doc
+}
+
+// The ordinary and custom renderers both validate the complete document
+// once before wrapping inline content. Never interpolate a tag name.
+priv fn rich_block_markup(doc: RichDocument, contents: [html.Html]) -> html.Html fails { RichIssue } {
+    if contents.len() != doc.paragraphs.len() { fail .Document }
+    let output: Vec<html.Html> = []
+    let i = 0u64
+    while i < contents.len() {
+        let kind = doc.paragraphs[i].block
+        if kind == "bullet" || kind == "number" {
+            let items: Vec<html.Html> = []
+            while i < contents.len() && doc.paragraphs[i].block == kind {
+                let item = contents[i]
+                items.push(html"<li>$item</li>")
+                i += 1
+            }
+            let list = html.Html.concat(items)
+            output.push(if kind == "bullet" { html"<ul>$list</ul>" } else { html"<ol>$list</ol>" })
+            continue
+        }
+        let value = contents[i]
+        output.push(match kind {
+            "" => html"<p>$value</p>",
+            "h2" => html"<h2>$value</h2>",
+            "h3" => html"<h3>$value</h3>",
+            "quote" => html"<blockquote>$value</blockquote>",
+            _ => fail RichIssue.Document,
+        })
+        i += 1
+    }
+    html.Html.concat(output)
+}
+
+/// Supply one typed inline fragment per paragraph, in order. The caller
+/// must authorize attachments and escape text in those custom fragments.
+pub fn render_rich_blocks(doc: RichDocument, contents: Vec<html.Html>) -> html.Html fails { RichIssue } {
+    let _ = encode_rich_text(doc)?
+    rich_block_markup(doc, contents)?
 }
 
 /// Pass only IDs rechecked against the current reader, owner and active attachments.
@@ -100,16 +152,16 @@ pub fn render_rich_text(doc: RichDocument, allowed: Vec<i64>) -> RichView fails 
             plain.push(text)
             if span.kind == "text" { spans.push(html.strict"$text"?) }
             else if span.kind == "emphasis" { spans.push(html.strict"<em>$text</em>"?) }
+            else if span.kind == "strong" { spans.push(html.strict"<strong>$text</strong>"?) }
             else {
                 let href = if span.kind == "link" { checked_rich_url(span.href)? }
                     else { html.Url.parse_local("/attachments/${span.blob}")? }
                 spans.push(html.strict"<a class=\"link\" href=\"$href\">$text</a>"?)
             }
         }
-        let content = html.Html.concat(spans)
-        paragraphs.push(html.strict"<p>$content</p>"?)
+        paragraphs.push(html.Html.concat(spans))
     }
-    RichView { markup: html.Html.concat(paragraphs), plain }
+    RichView { markup: rich_block_markup(doc, paragraphs)?, plain }
 }
 
 pub fn rich_text_schema() -> str {

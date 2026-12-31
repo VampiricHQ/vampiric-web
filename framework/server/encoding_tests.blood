@@ -1,0 +1,38 @@
+namespace vamp_server
+
+priv layer EncodingProbe(bytes: u64): http.App {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Get, "/{kind}", 1)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let data = std.text.repeat("x", bytes)
+        let response = http.Response.text(200, data).with_header("Content-Type", vamp_web.HTML_CONTENT_TYPE)
+        let kind = req.param(0) ?? ""
+        if kind == "cookie" { response = response.with_header("Set-Cookie", "example=value") }
+        if kind == "vary" { response = response.with_header("Vary", "Accept-Language, Cookie") }
+        if kind == "private" { response = response.with_header("Cache-Control", "private") }
+        if kind == "events" { response = response.with_header("Content-Type", "text/event-stream") }
+        public_html_response(req, move response)
+    }
+}
+
+test "gzip is bounded to public buffered text and cannot validate personalized or event data" {
+    let accept = "Accept-Encoding: gzip\r\n"
+    for size in [1023u64, 1024, 262_144, 262_145] {
+        provide { EncodingProbe(size) } {
+            let response = http.call(.Get, "/page", accept)
+            let offered = size >= 1024 && size <= 262_144
+            assert response.status == 200
+            assert (response.header("Content-Encoding") is .Some(_)) == offered
+            if !offered { assert http.call(.Get, "/page", "Accept-Encoding: gzip, identity;q=0\r\n").status == 406 }
+        }
+    }
+    provide { EncodingProbe(2000) } {
+        for path in ["/cookie", "/vary", "/private", "/events"] {
+            let response = http.call(.Get, path, "${accept}If-None-Match: *\r\n")
+            assert response.status == 200 && response.header("ETag") is .None
+            assert response.header("Content-Encoding") is .None && response.header("Cache-Control") is .Some(_)
+        }
+    }
+}

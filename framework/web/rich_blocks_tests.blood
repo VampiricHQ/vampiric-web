@@ -1,0 +1,129 @@
+namespace vamp_web
+
+test "version one omits ordinary block names and round trips a strong heading" {
+    let legacy = r#"{"version":1,"paragraphs":[{"spans":[{"kind":"text","text":"Opening","href":"","blob":0}]}]}"#
+    assert encode_rich_text(parse_rich_text(legacy)?)? == legacy
+    let heading = r#"{"version":1,"paragraphs":[{"spans":[{"kind":"strong","text":"A & B","href":"","blob":0}],"block":"h2"}]}"#
+    let doc = parse_rich_text(heading)?
+    assert encode_rich_text(doc)? == heading
+    let view = render_rich_text(doc, [])?
+    assert view.markup.as_str() == "<h2><strong>A &amp; B</strong></h2>"
+    assert view.plain == "A & B"
+}
+
+priv fn rich_outline() -> RichDocument {
+    RichDocument { paragraphs: [
+        .{ block: "h2", spans: [.{ text: "Walk <west>" }] },
+        .{ block: "bullet", spans: [.{ text: "A" }, .{ kind: "strong", text: "&" }] },
+        .{ block: "bullet", spans: [.{ kind: "attachment", text: "Map", blob: 7 }] },
+        .{ block: "number", spans: [.{ kind: "emphasis", text: "First" }] },
+        .{ block: "number", spans: [.{ text: "Last" }] },
+        .{ block: "quote", spans: [.{ text: "<Keep going>" }] },
+        .{ block: "number", spans: [.{ text: "Restart" }] },
+        .{ block: "h3", spans: [.{ text: "" }] },
+        .{ spans: [.{ text: "End" }] },
+    ] }
+}
+
+test "block runs group only adjacent items of the same list type and keep attachment checks" {
+    let doc = rich_outline()
+    let view = render_rich_text(doc, [])?
+    let first = "<h2>Walk &lt;west&gt;</h2><ul><li>A<strong>&amp;</strong></li><li><span>[attachment unavailable]</span></li></ul>"
+    let last = "<ol><li><em>First</em></li><li>Last</li></ol><blockquote>&lt;Keep going&gt;</blockquote><ol><li>Restart</li></ol><h3></h3><p>End</p>"
+    assert view.markup.as_str() == "$first$last"
+    assert view.plain == "Walk <west>\nA&\n[attachment unavailable]\nFirst\nLast\n<Keep going>\nRestart\n\nEnd"
+    let allowed = render_rich_text(doc, [7])?
+    assert allowed.markup.as_str().contains("<li><a class=\"link\" href=\"/attachments/7\">Map</a></li>")
+    assert allowed.plain.contains("\nMap\n")
+    let parts: Vec<html.Html> = []
+    for i in 0..doc.paragraphs.len() { parts.push(html"<em>$i</em>") }
+    assert render_rich_blocks(doc, parts)?.as_str().contains("<ul><li><em>1</em></li><li><em>2</em></li></ul>")
+    assert (try render_rich_blocks(doc, [])) is .Err(.Document)
+    parts.push(html"<em>extra</em>")
+    assert (try render_rich_blocks(doc, parts)) is .Err(.Document)
+}
+
+test "the enhanced editor appends block controls, preserves legacy styles and moves all parts together" {
+    let base = sample_rich_text()
+    let plain = rich_inputs(base, "copy")?
+    let fields = rich_inputs(base, "copy", true)?
+    assert plain.len() == 16 && fields.len() == 18
+    for i in 0..plain.len() { assert fields[i] == plain[i] }
+    assert fields[16] == ("copy_0_block", "") && fields[17] == ("copy_1_block", "")
+    fields[0] = ("copy_0_0_kind", "strong")
+    fields[16] = ("copy_0_block", "quote")
+    fields[17] = ("copy_1_block", "h3")
+    fields.swap(0, 17)
+    let styled = edit_rich_text(base, "copy", fields)?
+    assert styled.paragraphs[0].block == "quote" && styled.paragraphs[1].block == "h3"
+    assert styled.paragraphs[0].spans[0].kind == "strong"
+    let saved = rich_inputs(styled, "copy")?
+    assert saved.len() == 18 && saved[17] == ("copy_1_block", "h3")
+    let legacy = plain.clone()
+    legacy[0] = ("copy_0_0_kind", "strong")
+    assert edit_rich_text(styled, "copy", legacy)? == styled
+    legacy.push(("copy_action", "up_1"))
+    let moved = edit_rich_text(styled, "copy", legacy)?
+    assert moved.paragraphs[0] == styled.paragraphs[1] && moved.paragraphs[1] == styled.paragraphs[0]
+    let reverse = rich_inputs(moved, "copy")?
+    reverse.push(("copy_action", "down_0"))
+    assert edit_rich_text(moved, "copy", reverse)? == styled
+    let markup = rich_form(styled, "copy", true)?.as_str()
+    assert markup.contains("name=\"copy_0_block\"") && markup.contains("name=\"copy_1_block\"")
+    assert markup.contains("value=\"strong\"") && markup.contains("value=\"quote\"")
+    assert markup.contains("value=\"up_1\"") && markup.contains("value=\"down_0\"")
+    assert !markup.contains("value=\"up_0\"") && !markup.contains("value=\"down_1\"")
+    for action in ["up_0", "up_01", "down_1", "down_20"] {
+        let invalid = saved.clone()
+        invalid.push(("copy_action", action.clone()))
+        assert (try edit_rich_text(styled, "copy", invalid)) is .Err(.Document)
+    }
+    let incomplete = plain.clone()
+    incomplete.push(("copy_1_block", "h2"))
+    assert (try edit_rich_text(styled, "copy", incomplete)) is .Err(.Document)
+    incomplete.push(("copy_1_block", "h3"))
+    assert (try edit_rich_text(styled, "copy", incomplete)) is .Err(.Document)
+}
+
+test "unknown or malformed block controls fail even when removing the last part" {
+    let doc = RichDocument { paragraphs: [.{ block: "h2", spans: [.{ text: "North" }] }] }
+    for bad in ["p", "h1", "h4", "H2", "quote ", "ol", "strong", "<script>"] {
+        let changed = doc.clone()
+        changed.paragraphs[0].block = bad.clone()
+        assert (try parse_rich_text(std.json.encode(changed))) is .Err(.Document)
+        assert (try render_rich_blocks(changed, [html"North"])) is .Err(.Document)
+        let fields = rich_inputs(doc, "copy")?
+        fields[4] = ("copy_0_block", bad.clone())
+        fields.push(("copy_action", "remove_0_0"))
+        assert (try edit_rich_text(doc, "copy", fields)) is .Err(.Document)
+    }
+    assert (try plain_edit(doc, "North")) is .Err(.Conversion)
+    assert rich_form(doc, "copy", false)?.as_str().contains("copy_convert")
+    assert plain_edit(doc, "North", true)?.paragraphs[0].block.is_empty()
+    let strong = doc.clone()
+    strong.paragraphs[0].block = ""
+    strong.paragraphs[0].spans[0].kind = "strong"
+    assert (try plain_edit(strong, "North")) is .Err(.Conversion)
+    strong.paragraphs[0].spans[0].href = "/read"
+    assert (try encode_rich_text(strong)) is .Err(.Document)
+    strong.paragraphs[0].spans[0].href = ""
+    strong.paragraphs[0].spans[0].blob = 7
+    assert (try encode_rich_text(strong)) is .Err(.Document)
+}
+
+test "block controls fit the exact form budget and a legacy document at the old limit stays editable" {
+    let field = std.text.repeat("a", 64)
+    let token = std.text.repeat("t", 128)
+    let key = "${field}_0_0"
+    let fixed = "form_token=$token&revision=9223372036854775807&_method=PATCH&${field}_action=add_paragraph&${key}_kind=text&${key}_text=&${key}_href=&${key}_blob="
+    let block_bytes = "&${field}_0_block=number".len()
+    let limit = MAX_FORM_BYTES - fixed.len()
+    let doc = RichDocument { paragraphs: [.{ spans: [.{ text: std.text.repeat("a", limit) }] }] }
+    assert !rich_form(doc, field, true)?.as_str().contains("${field}_0_block")
+    assert edit_rich_text(doc, field, rich_inputs(doc, field)?)? == doc
+    doc.paragraphs[0].block = "number"
+    doc.paragraphs[0].spans[0].text = std.text.repeat("a", limit - block_bytes)
+    assert edit_rich_text(doc, field, rich_inputs(doc, field)?)? == doc
+    doc.paragraphs[0].spans[0].text.push("A")
+    assert (try encode_rich_text(doc)) is .Err(.Size)
+}

@@ -38,6 +38,39 @@ test "authority matching, proxy trust, browser headers, body and traffic budgets
     assert cfg.admit(mut window, "localhost", 0, 59_999) == .Some(429)
 }
 
+test "local virtual hosts require an explicit opt-in and localhost on a non-release profile" {
+    for name in ["development", "test", "release"] {
+        let settings = configure_profile(name, name == "release", [], [])?
+        assert !settings.accepts_host("gallery.localhost:8080")
+        settings.local_subdomains = true
+        let allowed = name != "release"
+        assert settings.accepts_host("gallery.localhost:8080") == allowed
+        assert settings.accepts_host("GALLERY-2.LOCALHOST") == allowed
+        assert settings.accepts_host("127.0.0.1") && settings.accepts_host("localhost")
+        settings.hosts = ["127.0.0.1", "first.localhost"]
+        assert settings.accepts_host("first.localhost:443")
+        assert !settings.accepts_host("second.localhost")
+    }
+    let override = [("local_subdomains", "true")]
+    assert (try configure_profile("development", false, override, [])) is .Err(.Invalid)
+    assert (try configure_profile("test", false, [], override)) is .Err(.Invalid)
+}
+
+test "local virtual hosts admit exactly one ASCII DNS label and keep normal port checks" {
+    let settings = Profile { environment: .Test, local_subdomains: true }
+    let label = "abcdefghijklmnopqrstuvwxyz0123456789-abcdefghijklmnopqrstuvwxyz"
+    assert settings.accepts_host("$label.localhost:65535")
+    assert settings.accepts_host("a.localhost:1")
+    let window = TrafficWindow {}
+    assert settings.admit(mut window, "gallery-2.localhost:443", 0, 0) is .None
+    for host in [".localhost", "-a.localhost", "a-.localhost", "a_b.localhost", "é.localhost",
+                 "a.b.localhost", "a..localhost", "*.localhost", "a.localhost.", "a.localhost.example",
+                 "a.127.0.0.1", "a.localhost:0", "a.localhost:65536", "a.localhost:080", "a.localhost:",
+                 "a.localhost:80:443", "a.localhost:ftp", "${label}0.localhost"] {
+        assert !settings.accepts_host(host)
+    }
+}
+
 test "secret names are the only data in the missing list" {
     let refs = ["VAMP_SECRET_ALPHA", "VAMP_SECRET_BETA"]
     provide { Secrets.Memory([("VAMP_SECRET_ALPHA", "fixture-secret-placeholder"), ("VAMP_SECRET_BETA", "")]) } {

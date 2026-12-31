@@ -1,0 +1,143 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct JourneyRoute {
+    method: str
+    path: str
+    owner: str
+    policy: str
+    registration: str
+    view: str
+    r#test: str
+}
+
+@derive(std.Json)
+priv struct JourneyInspection { at: i64, delivery: str, routes: Vec<JourneyRoute> }
+
+priv fn journey_inspect(bin: str, root: str, bundle: str, at: i64, mode: str)
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let shown = app_invoke(bin, root, ["inspect", bundle.clone()])?
+    std.r#test.assert_eq(shown.stderr, shown.status, .Code(0))
+    let result = std.json.decode<JourneyInspection>(shown.stdout)?
+    assert result.at == at && result.delivery == mode
+    for path in ["/", "/posts/{id}/", "/editor/posts/{id}/preview/"] {
+        let count = 0u64
+        for route in result.routes {
+            if route.path != path || route.method != "GET" { continue }
+            count += 1
+            let dynamic = path.starts_with("/editor/") || (path == "/posts/{id}/" && mode == "live")
+            assert route.owner == (if dynamic { "server" } else { "static" })
+            let policy = if path.starts_with("/editor/") { "app/data/preview.blood" } else { "app/data/post.blood" }
+            assert route.registration == "config/mixed.blood" && route.policy == policy
+            assert route.view == "app/pages/posts.blood" && route.r#test == "test/mixed_release_tests.blood"
+        }
+        assert count == 1
+    }
+}
+
+priv fn journey_public(page: str) -> bool {
+    !page.contains("SECRET DRAFT") && !page.contains("PRIVATE BODY") &&
+        !page.contains("/posts/3/") && !page.contains("alice-token") && !page.contains("/editor/")
+}
+
+priv fn journey_tree(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for entry in std.sys.Fs.list(path)? {
+        let name = "$path/${entry.name}"
+        if entry.kind == .Dir {
+            if !journey_tree(name)? { return false }
+        } else if entry.kind != .File || !journey_public(std.sys.Fs.read_text(name)?) { return false }
+    }
+    true
+}
+
+priv fn journey_preview(port: u16)
+    needs { http.Client, std.r#test.Asserts } fails { http.InvalidHeader, http.ClientError } {
+    let url = "http://127.0.0.1:$port/editor/posts/3/preview/"
+    for (token, allowed) in [("anonymous", false), ("alice-token", true), ("bob-token", false)] {
+        let request = http.ClientRequest.get(url).with_timeout(.{ total_ms: 3000 })
+        if token != "anonymous" { request = request.with_header("Cookie", "session=$token")? }
+        let reply = http.Client.execute(request)?
+        assert reply.status == (if allowed { 200 } else { 404 })
+        assert (reply.headers.get("Cache-Control") ?? "").contains("no-store")
+        let text = reply.text()?
+        assert text.contains("SECRET DRAFT") == allowed && text.contains("PRIVATE BODY") == allowed
+    }
+}
+
+priv fn journey_edition(bin: str, root: str, db: str, mode: str, at: i64, first: bool, noon: bool)
+    -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.r#test.Asserts, std.sys.Stdio, http.Client }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, http.ClientError, http.InvalidHeader, std.os.Errno } {
+    let bundle = "$root/$mode-$at"
+    let start = std.sys.Clock.now()
+    let result = app_invoke(bin, root, ["package", db.clone(), "$at", bundle.clone(), mode.clone()])?
+    std.r#test.assert_eq(result.stderr, result.status, .Code(0))
+    let elapsed = std.sys.Clock.now() - start
+    journey_inspect(bin, root, bundle, at, mode)?
+    assert journey_tree("$bundle/public")?
+    assert !std.sys.Fs.exists("$bundle/public/editor")?
+    let archive = std.sys.Fs.read_text("$bundle/public/index.html")?
+    assert archive.contains("/posts/1/") == first && archive.contains("/posts/2/") == noon
+    let launch = std.sys.command(bin)
+    launch.args = ["serve", bundle.clone(), db.clone(), "$at"]
+    let child = std.sys.spawn_io(launch, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit,
+        own_group: true, reset_sigpipe: true })?
+    defer child.abort()
+    let port = ready_port(mut child)?
+    assert fetch(port, "/", 200)? == archive
+    for (id, visible) in [("1", first), ("2", noon), ("3", false)] {
+        let url = "/posts/$id/"
+        let page = fetch(port, url, if visible { 200 } else { 404 })?
+        assert journey_public(page)
+        let saved = "$bundle/public/posts/$id/index.html"
+        assert std.sys.Fs.exists(saved)? == (mode == "static" && visible)
+        if !visible { continue }
+        assert page.contains("https://journal.example$url")
+        if mode == "static" { assert page == std.sys.Fs.read_text(saved)? }
+    }
+    journey_preview(port)?
+    stop(mut child)?
+    std.sys.Stdio.eprintln("delivery=$mode clock=$at package_ns=$elapsed")
+    archive
+}
+
+@timeout(ms: 900000)
+test "a publication grows a private editor in either direction without changing links or leaking a draft" {
+    provide { PublicationTest, std.sys.SystemStdio, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("field-notes")?
+        build_example("field_notes.mixed.main", bin, "publication-journey")?
+        for (from, to) in [("static", "live"), ("live", "static")] {
+            let root = temp.join(from)?
+            std.sys.Fs.create_dir(root)?
+            let db = "$root/posts.sqlite3"
+            delivery_fixture(db)?
+            provide { sql.sqlite.Open(db, .{}) } {
+                let _ = sql"CREATE TABLE sessions (token_digest TEXT, post_id INTEGER, expires_at INTEGER)".exec()?
+                let one = std.enc.hex_str(std.crypto.sha256("alice-token"))
+                let two = std.enc.hex_str(std.crypto.sha256("bob-token"))
+                let _ = sql"INSERT INTO sessions VALUES ($one,3,90000),($two,1,90000)".exec()?
+            }
+            let morning = journey_edition(bin, root, db, from, 43199, true, false)?
+            let moved = journey_edition(bin, root, db, to, 43199, true, false)?
+            assert morning == moved
+            let noon = journey_edition(bin, root, db, to, 43200, true, true)?
+            let failed = app_invoke(bin, root, ["package", "$root/absent.sqlite3", "43201", "$root/failed", to.clone()])?
+            assert failed.status != .Code(0)
+            assert !std.sys.Fs.exists("$root/failed/public/index.html")?
+            assert std.sys.Fs.read_text("$root/$to-43200/public/index.html")? == noon
+            provide { sql.sqlite.Open(db, .{}) } {
+                let _ = sql"UPDATE posts SET published = FALSE WHERE id = 1".exec()?
+            }
+            let _ = journey_edition(bin, root, db, to, 43202, false, true)?
+            // Simulate the bug where a draft is selected as a public row.
+            // This deliberately bad bundle never starts a listener.
+            provide { sql.sqlite.Open(db, .{}) } {
+                let _ = sql"UPDATE posts SET published = TRUE WHERE id = 3".exec()?
+            }
+            let broken = app_invoke(bin, root, ["package", db.clone(), "43203", "$root/leak", "static"])?
+            assert broken.status == .Code(0)
+            assert !journey_tree("$root/leak/public")?
+        }
+    }
+}

@@ -1,0 +1,120 @@
+namespace vamp_test
+
+// The driver navigates, blocks selected requests and reads accessible text.
+// The optional storage probe writes a disposable marker in the same profile.
+// All subscription decisions run in Blood Wasm.
+priv fn story_visit(session: str, base: str, path: str)
+    needs { http.Client } fails { http.ClientError, vamp_browser.BrowserError } {
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$base$path\"}")?
+}
+
+priv fn story_click(session: str, selector: str)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let button = vamp_browser.element(session, selector)?
+    vamp_browser.navigate(session, "$session/element/$button/click")?
+}
+
+priv fn story_text(session: str, selector: str, value: str)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let start = std.sys.Clock.now()
+    let id = vamp_browser.element(session, selector)?
+    loop {
+        let text = vamp_browser.webdriver("GET", "$session/element/$id/text")?
+        if text == .Str(value.clone()) { return }
+        if std.sys.Clock.now() - start > 4_000_000_000 {
+            let diagnostics = vamp_browser.webdriver("POST", "$session/se/log", r#"{"type":"browser"}"#)?
+            fail vamp_browser.BrowserError.Unexpected("expected $value got ${std.json.encode(text)} ${std.json.encode(diagnostics)}")
+        }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+}
+
+priv fn block_story_requests(session: str, urls: Vec<str>)
+    needs { http.Client } fails { http.ClientError, vamp_browser.BrowserError } {
+    let endpoint = "$session/goog/cdp/execute"
+    let _ = vamp_browser.webdriver("POST", endpoint, r#"{"cmd":"Network.enable","params":{}}"#)?
+    let _ = vamp_browser.webdriver("POST", endpoint, "{\"cmd\":\"Network.setBlockedURLs\",\"params\":{\"urls\":${std.json.encode(urls)}}}")?
+}
+
+priv fn verify_visible_stories(session: str, fresh: StoryView)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let titles: Vec<str> = []
+    for row in fresh.rows { titles.push(row.title.clone()) }
+    story_text(session, "#status", "Live · ${fresh.cursor} · 1 subscription")?
+    story_text(session, "#titles", std.text.join(titles, " · "))?
+}
+
+@timeout(ms: 900_000)
+test "two Chromium readers recover from duplicate delivery and a missed removal using Blood Wasm" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+              std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let source = std.sys.Env.var("VAMP_BLOOD_WEB") ?? ""
+        if source.is_empty() { std.r#test.skip("set VAMP_BLOOD_WEB to the pinned Blood Web checkout") }
+        let host = "$source/js/blood-dom.min.js"
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? ""
+        let driver = std.sys.which("chromedriver", .BinaryOnly) ?? ""
+        assert !browser.is_empty() && !driver.is_empty()
+        let temp = std.r#test.TempDir.new_in("/tmp", "story-reader")?
+        defer temp.close_quiet()
+        let module = temp.join("stories.wasm")?
+        let bin = temp.join("connected")?
+        build_example("connected.main", bin, "r02-stories")?
+        let compile = std.sys.command("blood")
+        compile.args = ["build", "story_browser.bw_open_entry", "--slot", "r02-wasm", "--frozen",
+            "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--opt", "z", "--lto", "full", "-o", module.clone()]
+        compile.timeout_ns = 600_000_000_000
+        let built = std.sys.Process.run_status(compile)?
+        std.r#test.assert_eq(built.stderr, built.status, .Code(0))
+        let cmd = std.sys.command(bin)
+        cmd.args = [host.clone(), module.clone()]
+        cmd.timeout_ns = 90_000_000_000
+        let child = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+        defer child.abort()
+        let port = ready_port(mut child)?
+        let base = "http://127.0.0.1:$port"
+        let (one, endpoint) = vamp_browser.start_driver(driver, temp.path())?
+        defer one.abort()
+        let a = vamp_browser.open_session(endpoint, browser, temp.join("profile-a")?, .Scripts)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", a) }
+        let (two, second) = vamp_browser.start_driver(driver, temp.path())?
+        defer two.abort()
+        let b = vamp_browser.open_session(second, browser, temp.join("profile-b")?, .Scripts)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", b) }
+        let start = std.sys.Clock.now()
+        story_visit(a, base, "/fixture/login/a")?
+        story_visit(b, base, "/fixture/login/b")?
+        for session in [a.clone(), b.clone()] { verify_visible_stories(session, fresh_stories(port, "a")?)? }
+        let initial = std.sys.Clock.now() - start
+        if std.sys.Env.var("VAMP_TEST_REPLICA") == .Some("1") { replica_storage(a, port)? }
+        change_story(port, "publish")?
+        for session in [a.clone(), b.clone()] { verify_visible_stories(session, fresh_stories(port, "a")?)? }
+        block_story_requests(b, ["*/sync/stories/field"])?
+        story_text(b, "#status", "Retrying")?
+        change_story(port, "edit")?
+        change_story(port, "withdraw")?
+        verify_visible_stories(a, fresh_stories(port, "a")?)?
+        let resume = std.sys.Clock.now()
+        block_story_requests(b, [])?
+        verify_visible_stories(b, fresh_stories(port, "b")?)?
+        let recovered = std.sys.Clock.now() - resume
+        story_click(b, "#reader")?
+        verify_visible_stories(b, fresh_stories(port, "b")?)?
+        story_click(b, "#logout")?
+        story_text(b, "#signed-out", "Signed out")?
+        assert http.Client.execute(stories_request(port, "b", "/read/stories/field")?)?.status == 403
+        story_visit(b, base, "/fixture/login/c")?
+        verify_visible_stories(b, fresh_stories(port, "c")?)?
+        block_story_requests(a, ["*/stories.wasm"])?
+        story_click(a, "#reader")?
+        story_text(a, "#status", "Snapshot")?
+        change_story(port, "publish")?
+        story_click(a, "#refresh")?
+        story_text(a, "#status", "Snapshot")?
+        story_text(a, "#titles", "Snow · Lake")?
+        verify_visible_stories(b, fresh_stories(port, "c")?)?
+        std.sys.Stdio.write_out("profiles=2 subscriptions_per_view=1 initial_ns=$initial recovery_ns=$recovered\n")?
+        stop(mut child)?
+    }
+}

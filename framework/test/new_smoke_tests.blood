@@ -32,7 +32,15 @@ test "the installed vamp builds a clean independent app with offline styles and 
         std.r#test.assert_eq(applied.stdout, applied.status, .Code(0))
         let planned = std.json.decode<CliResponse>(dry.stdout)?
         let result = std.json.decode<CliResponse>(applied.stdout)?
-        assert std.json.encode(planned.data) == std.json.encode(result.data)
+        // The phase changes the summary only. Account for every data field
+        // and compare the complete ordered list, including paths and reasons.
+        assert planned.data.len() == 2 && result.data.len() == 2
+        let profile = "garden  ·  Server · SQLite · HTML and CSS · daisyUI (Tailwind)"
+        assert planned.data.get("summary")? == .Str("Preview  $profile")
+        assert result.data.get("summary")? == .Str("Created $profile")
+        let changes = planned.data.get("changes")?
+        assert changes is .List { .. } && changes.len() > 0
+        assert changes == result.data.get("changes")?
         let app = "$work/garden"
         let web_manifest = std.sys.Fs.read_text("$app/framework/vamp_web/package.blood")?
         assert web_manifest.contains("name: \"html\"") && !web_manifest.contains("vamp_test") && !web_manifest.contains("sql.pg")

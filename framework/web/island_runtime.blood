@@ -1,0 +1,108 @@
+namespace vamp_web
+
+// Blood Web's unmodified DOM host delegates events to each root and calls
+// close on removal. All indices below are local to that root. The adapter
+// adopts existing controls, binds one handler, patches text and button
+// state, and can request activation of one explicitly named sibling.
+priv struct IslandSession {
+    state: IslandValue
+    name: str
+    kind: IslandEventKind
+    bound: bool = false
+}
+
+pub fn open_island(move component: IslandComponent<IslandValue>, input: [u8]) -> u64 {
+    if input.len() > 8192 { return 0 }
+    let wire = std.bytes.to_str(input) ?? return 0
+    let name = component.binding.name.clone()
+    let kind = component.binding.event
+    let root = mount_island(move component, wire) ?? return 0
+    std.hot.box_new(IslandSession { state: root.state.clone(), name, kind })
+}
+
+priv fn island_frame(ops: [u8], text: [u8], mut out: [u8]) -> u32 {
+    let length = 16 + ops.len() + text.len()
+    if length > out.len() { return 0 }
+    std.bytes.store_u32_le_slice(mut out, 0, 0x504f5742)
+    std.bytes.store_u32_le_slice(mut out, 4, 1)
+    std.bytes.store_u32_le_slice(mut out, 8, ops.len().to_u32())
+    std.bytes.store_u32_le_slice(mut out, 12, text.len().to_u32())
+    for i in 0..ops.len() { out[16 + i] = ops[i] }
+    for i in 0..text.len() { out[16 + ops.len() + i] = text[i] }
+    length.to_u32()
+}
+
+pub fn adopt_island(handle: u64, mut out: [u8]) -> u32 {
+    if handle == 0 || out.len() < 24 { return 0 }
+    let .Some(session) = std.hot.try_box_take<IslandSession>(handle) else { return 0 }
+    defer { let _ = std.hot.try_box_put(handle, move session) }
+    if session.bound { return 0 }
+    session.bound = true
+    let kind: u8 = if session.kind == .Click { 1 } else { 2 }
+    // Bind the existing input or button. Leave its live value, focus,
+    // selection and any text typed before the download alone.
+    island_frame([13, 1, 13, 2, 9, 1, kind, 1], [], mut out)
+}
+
+priv fn island_patch(view: IslandView, mut out: [u8]) -> u32 {
+    if view.hint.len() > 2048 { return 0 }
+    let ops = std.bytes.Bytes.new()
+    let strings = std.bytes.Bytes.new()
+    if view.value is .Toggle(pressed) {
+        let state = if pressed { "true" } else { "false" }
+        strings.push_str("aria-pressed")
+        strings.push_str(state)
+        // Cancel only a successfully handled button click. Form submission
+        // and unrelated events retain their browser defaults.
+        ops.push_byte(25)
+        ops.push_bytes([4, 1, 0, 12, 12, state.len().to_u8()])
+        if view.activate is .Some(target) {
+            // CMD_BOOT_ISLAND identifies one registered root, never a selector.
+            let label = island_label(target.name, target.key)
+            ops.push_bytes([27, 26, 0, strings.len().to_u8()])
+            island_length(mut ops, label.len())
+            strings.push_str(label)
+        }
+    }
+    ops.push_bytes([3, 2])
+    island_length(mut ops, strings.len())
+    island_length(mut ops, view.hint.len())
+    strings.push_str(view.hint)
+    island_frame(ops.view_of(), strings.view_of(), mut out)
+}
+
+// All frame offsets and lengths fit in two bytes of unsigned LEB128.
+priv fn island_length(mut ops: std.bytes.Bytes, n: u64) {
+    if n < 128 { ops.push_byte(n.to_u8()) }
+    else {
+        ops.push_byte((128 + n % 128).to_u8())
+        ops.push_byte((n / 128).to_u8())
+    }
+}
+
+pub fn island_event(handle: u64, slot: u32, payload: [u8], mut out: [u8],
+                    resolve: fn(str) -> Option<IslandComponent<IslandValue>>) -> u32 {
+    if handle == 0 || slot != 1 || payload.len() > 1024 || out.len() < 4096 { return 0 }
+    let text = std.bytes.to_str(payload) ?? return 0
+    let .Some(session) = std.hot.try_box_take<IslandSession>(handle) else { return 0 }
+    defer { let _ = std.hot.try_box_put(handle, move session) }
+    if !session.bound { return 0 }
+    let event: IslandEvent = match session.kind {
+        .Input => .Input(text.clone()),
+        .Click => {
+            if text != "0,0" { return 0 }
+            IslandEvent.Click
+        },
+    }
+    let component = resolve(session.name) ?? return 0
+    let source = component.binding.source.clone()
+    let root = IslandRoot { component, state: session.state.clone() }
+    let view = IslandRoot.send(mut root, source, event) ?? return 0
+    let length = island_patch(view, mut out)
+    if length != 0 { session.state = root.state.clone() }
+    length
+}
+
+pub fn close_island(handle: u64) {
+    if handle != 0 { std.hot.box_drop<IslandSession>(handle) }
+}

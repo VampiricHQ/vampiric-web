@@ -1,0 +1,65 @@
+namespace journal_island
+
+test "a malformed or composing input cannot produce a title hint" {
+    let event = std.bytes.Bytes.new()
+    event.push_byte(1)
+    event.push_u32_le(1)
+    event.push_byte(12)
+    event.push_u64_le(1)
+    event.push_u32_le(7)
+    event.push_u32_le(1)
+    event.push_byte(32)
+    event.push_byte(0)
+    event.push_byte(0)
+    let bytes = event.into_vec()
+    assert input_hint(bytes) == .Some("Enter a title.")
+    for i in 0..bytes.len() { assert input_hint(bytes.slice(0, i)) is .None }
+    bytes[24] = 1
+    assert input_hint(bytes) is .None
+    bytes[24] = 0
+    bytes[22] = 255
+    assert input_hint(bytes) is .None
+    bytes[22] = 97
+    assert input_hint(bytes) == .Some("Title accepted.")
+    bytes[14] = 6
+    assert input_hint(bytes) is .None
+}
+
+test "an incompatible, stale or closed mount cannot deliver an input to a replacement" {
+    let out = std.bytes.Bytes.zeroed(1024).into_vec()
+    let handle = bw_call(0, 0, 0, [], mut out)
+    defer std.hot.box_drop<State>(handle)
+    let open = std.bytes.Bytes.new()
+    open.push_u32_le(8)
+    open.push_str("title-v2")
+    open.push_byte(0)
+    open.push_u32_le(0)
+    assert bw_call(1, handle, 1, open.view_of(), mut out) == 0
+    assert bw_call(6, handle, 1, [], mut out) == 0
+    open.set(11, '1')
+    assert bw_call(1, handle, 1, open.view_of(), mut out) == 0
+    assert bw_call(6, handle, 2, [], mut out) == 0
+    let length = bw_call(6, handle, 1, [], mut out)
+    assert length > 24 && length < 1024
+    assert std.bytes.load_u32_le(out, 0) == 0x504f5742 && std.bytes.load_u32_le(out, 4) == 0x00010004
+    assert length == 24 + std.bytes.load_u32_le(out, 16).to_u64() + std.bytes.load_u32_le(out, 20).to_u64()
+
+    let click: Vec<u8> = [1, 1, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let blank: Vec<u8> = [1, 1, 0, 0, 0, 12, 1, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    assert bw_call(2, handle, 1, blank, mut out) > 0
+    assert bw_call(2, handle, 1, click, mut out) > 0
+    assert std.bytes.load_u32_le(out, 8) == 2
+    blank[1] = 2
+    assert bw_call(2, handle, 1, blank, mut out) == 0
+    click[1] = 2
+    assert bw_call(2, handle, 1, click, mut out) > 0
+    assert std.bytes.load_u32_le(out, 8) == 3
+    assert bw_call(2, handle, 1, blank, mut out) == 0
+    blank[1] = 3
+    assert bw_call(2, handle, 1, blank, mut out) > 0
+    assert bw_call(9, handle, 1, [], mut out) == 0
+    assert bw_call(2, handle, 1, blank, mut out) == 0
+    assert bw_call(1, handle, 2, open.view_of(), mut out) == 0
+    assert bw_call(6, handle, 2, [], mut out) > 0
+    assert std.bytes.load_u32_le(out, 8) == 1
+}

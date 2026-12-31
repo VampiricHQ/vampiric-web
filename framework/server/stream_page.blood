@@ -1,0 +1,116 @@
+namespace vamp_server
+
+/// Resolve visibility, status and validators before choosing a response mode.
+/// A missing head asks the caller to use the ordinary buffered path.
+pub fn page_stream_head(req: http.Request, status: u16, needs_validator: bool = false) -> Option<http.ResponseHead> {
+    if req.method() != .Get || status != 200 || needs_validator { return .None }
+    for name in ["If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "Range"] {
+        if req.header(name) is .Some { return .None }
+    }
+    let head = http.ResponseHead.ok()
+    head = head.with_header("Content-Type", "text/html; charset=utf-8") ?? return .None
+    head = head.with_header("Cache-Control", "no-store") ?? return .None
+    head = head.with_header("X-Accel-Buffering", "no") ?? return .None
+    .Some(head)
+}
+
+@derive(Copy, std.Json)
+pub struct PageCounts {
+    pub active: u64,
+    pub peak_bytes: u64,
+}
+
+/// One layer per reactor. A live generational connection owns at most one
+/// page because the HTTP pull transport closes the connection at EOF.
+pub shareable service PageStreams {
+    fn start(id: http.ConnId, move page: vamp_web.PageStream) -> bool
+    fn state(id: http.ConnId) -> vamp_web.PageState
+    fn append(id: http.ConnId, part: vamp_web.PageSection) fails { vamp_web.PageIssue }
+    fn finish(id: http.ConnId, failed: bool)
+    fn pull(id: http.ConnId, mut out: std.bytes.Bytes) -> http.PullStep
+    fn cancel(id: http.ConnId)
+    fn counts() -> PageCounts
+}
+
+priv struct PageSlots {
+    open: Map<http.ConnId, vamp_web.PageStream> = Map.new(),
+    peak: u64 = 0,
+}
+
+priv fn release_pages(move pages: std.sync.Mutex<PageSlots>) {
+    let _ = std.sync.Mutex.into_inner<PageSlots>(move pages)
+}
+
+/// Never render or wait on the producer under this lock. A worker checks
+/// state before each bounded section and wakes the reactor on completion.
+pub layer PageStreams.Local(handle: http.ServerHandle, max_pages: u64): PageStreams {
+    let pages: std.sync.Mutex<PageSlots> = std.sync.Mutex.new(PageSlots {})
+    defer release_pages(move pages)
+
+    fn start(id: http.ConnId, move page: vamp_web.PageStream) -> bool {
+        if handle.is_stopping() || page.state() == .Closed { return false }
+        pages.with(|mut slots: PageSlots| -> bool {
+            if slots.open.len() >= max_pages || slots.open.contains(id) { return false }
+            if page.peak_bytes() > slots.peak { slots.peak = page.peak_bytes() }
+            let _ = slots.open.put(id, move page)
+            true
+        })
+    }
+
+    fn state(id: http.ConnId) -> vamp_web.PageState {
+        if handle.is_stopping() { return .Closed }
+        pages.with(|mut slots: PageSlots| -> vamp_web.PageState {
+            let page = slots.open.get_view(id) ?? return .Closed
+            page.state()
+        })
+    }
+
+    fn append(id: http.ConnId, part: vamp_web.PageSection) fails { vamp_web.PageIssue } {
+        if handle.is_stopping() { fail .Closed }
+        let error = pages.with(|mut slots: PageSlots| -> Option<vamp_web.PageIssue> {
+            let index = slots.open.index_of(id) ?? return .Some(.Closed)
+            let values = slots.open.values_view_mut()
+            if (try values[index].append(part.body)) is .Err(issue) { return .Some(issue) }
+            if values[index].peak_bytes() > slots.peak { slots.peak = values[index].peak_bytes() }
+            .None
+        })
+        if error is .Some(issue) { fail issue }
+        handle.wake()
+    }
+
+    fn finish(id: http.ConnId, failed: bool) {
+        pages.with(|mut slots: PageSlots| {
+            let index = slots.open.index_of(id) ?? return
+            let values = slots.open.values_view_mut()
+            values[index].finish(failed)
+            if values[index].peak_bytes() > slots.peak { slots.peak = values[index].peak_bytes() }
+        })
+        handle.wake()
+    }
+
+    fn pull(id: http.ConnId, mut out: std.bytes.Bytes) -> http.PullStep {
+        let draining = handle.is_stopping()
+        pages.with(|mut slots: PageSlots| -> http.PullStep {
+            let index = slots.open.index_of(id) ?? return .Abort
+            let values = slots.open.values_view_mut()
+            if draining {
+                values[index].finish(true)
+                if values[index].peak_bytes() > slots.peak { slots.peak = values[index].peak_bytes() }
+            }
+            let _ = values[index].drain_into(mut out, 16_384)
+            if values[index].done() { return .Done }
+            // Wait flushes nonempty output immediately, then parks the stream.
+            if values[index].pending() == 0 { .Wait } else { .More }
+        })
+    }
+
+    fn cancel(id: http.ConnId) {
+        pages.with(|mut slots: PageSlots| { let _ = slots.open.remove(id) })
+    }
+
+    fn counts() -> PageCounts {
+        pages.with(|mut slots: PageSlots| -> PageCounts {
+            PageCounts { active: slots.open.len(), peak_bytes: slots.peak }
+        })
+    }
+}

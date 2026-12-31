@@ -17,6 +17,34 @@ Use Night Journal as the shared application. Build the app, benchmark harness an
 - Report cold start separately from warmed request latency, throughput and memory. Record the median and tail latency with the run count and error rate. An in-memory predicate is not a substitute for measuring an HTTP app.
 - Publish the harness, raw observations and hardware configuration before drawing conclusions.
 
+### Blood Web comparison
+
+**December 31, 2026.** The [252-page export](bench/blood_web/README.md) and [SQLite reader](bench/blood_web/server/README.md) each ran 12 alternating pairs. Blood Web had a lower median time in all four full-export cases and a higher median single-client request rate. Vampiric sent 386 bytes of HTML per article against 450. Both passed draft, scheduled visibility where applicable, withdrawal and file or response checks. All 7,200 measured reader responses passed. The observed timing ranges overlap on this shared machine.
+
+The [raw exports](bench/blood_web/checkout.csv) measure precompiled programs, including staging and replacement. Both render all pages on every pass. The [raw reader trials](bench/blood_web/server/checkout.csv) use fresh loopback connections, one at a time, with buffered identity responses. The development build uses Blood 0.0.24. [Blood Web at 6c5bf35](https://github.com/anomalyco/blood-web/tree/6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa) uses Blood 0.0.28. The compilers, asset validation and HTML wrappers differ. The earlier [export](bench/blood_web/before-sync.csv) and [reader](bench/blood_web/server/before-sync.csv) runs are separate baselines.
+
+| Median per trial | Vampiric 0.0.18 development | Blood Web v4 |
+| --- | ---: | ---: |
+| First export | 10.82 ms | 8.11 ms |
+| Unchanged full export | 13.26 ms | 11.10 ms |
+| One edited body, full export | 13.20 ms | 11.08 ms |
+| Withdraw newest, full export | 13.65 ms | 11.64 ms |
+| Single-client reads per second | 6,323 | 7,321 |
+| Full response p95 | 268.79 µs | 211.29 µs |
+
+The [incremental fixture](framework/test/static_rebuild_tests.blood) independently checks zero renders on an unchanged build and one for a body edit. [Streaming](framework/server/STREAMING.md), [compression](framework/server/ENCODING.md) and [browser requests](framework/web/ISLANDS.md) have their own checks. None contributed to the paired timings.
+
+**Protocol.** Freeze the fixtures before optimizing either implementation. Use the same public input, expected output and independent Blood evaluator for both. Pin both revisions, their respective supported compilers and the CLI. Record toolchain differences as a possible explanation for any measured difference.
+
+| Exercise | Correctness gate | Record separately |
+| --- | --- | --- |
+| Static publication | Reuse the [252-page fixture](framework/web/STATIC_BENCHMARK.md) with the same JSON feed, images and CSS. Verify every page and link, no draft, and removal after withdrawal. | First build, no-change rebuild, one body edit and withdrawal. Count rendered pages, changed files, output bytes and elapsed time. Separate compilation and cache reuse. |
+| Server reader | Use the same SQLite rows, queries, publication clock and response content. Hold a related section until the client observes the article in the streaming case. | Time to article and completion, median and p95 latency, errors, memory and throughput. Separate buffered, streamed, identity and compressed runs. |
+| Browser | Exercise the same plain article and two independent archive filters. Preserve input typed during startup. With scripting blocked, follow the archive links and read the same stories. | Cold and warm requests, host and Wasm bytes, time to visible text and first successful filter action. Record work deferred until interaction. |
+| Maintaining the app | Add a private preview while keeping the public URLs and one visibility rule. Use the [V07](roadmap/13-delivery-modes.md#v07-prove-a-static-site-can-grow-into-an-app) assertions on clean checkouts. | Independent completion, hand-edited files, duplicated decisions, time and retries. Report human and agent trials separately. |
+
+Alternate run order on the same hardware, fix the browser and network profile, and publish repetitions, dispersion, failures and raw data. Show unsupported cases separately. A missing implementation earns no timing. Keep earlier Gatsby, HTTP loopback and dedicated WebKitGTK measurements out of this comparison.
+
 ### Night Journal on loopback
 
 Run `blood check && blood lint && blood test && blood run` from

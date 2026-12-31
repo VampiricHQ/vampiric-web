@@ -17,6 +17,32 @@ From the framework workspace run `blood test --engine native server/server_tests
 The suite exercises invalid routes, early stop, bounded bodies and graceful and
 forced shutdown on real sockets. The journal smoke test covers app-level restart.
 
+## TLS workers on loopback
+
+For local HTTPS, call
+`serve_tls_workers(move server, signals, pool, certificate, key, limits)`
+after binding. Supply the same HTTP services and pool as `serve_workers`,
+plus `std.sys.Fs` and `std.sys.Random`. The caller closes the signal watcher
+and releases the pool after return. The existing HTTP entry point is unchanged.
+
+Pass two regular file paths outside the application and public asset roots.
+The certificate file holds a leaf-first PEM chain up to 256 KiB. The key
+file holds its matching unencrypted PEM private key up to 64 KiB. Blood
+accepts PKCS#8, SEC1 EC and PKCS#1 RSA keys. A final symbolic link, invalid
+PEM, oversized input or mismatched key closes the listener before readiness.
+Keep the key private. Restart the process to pick up changed files.
+
+The listener serves HTTP/1.1 over Blood TLS 1.3 only. It uses one identity
+and retains worker admission, the caller's stream hub, the JSON readiness
+line and graceful drain. Use a certificate valid for the requested host
+and a client that trusts its issuer. Clients check names, dates and trust.
+Use this experimental transport for local development.
+
+Run `blood test --engine native server/tls_worker_tests.blood` from the
+framework workspace. The tests generate a disposable authority and leaf
+in memory, check an HTTPS worker response and a streamed refresh, reject
+plaintext, and exercise invalid credentials without changing host trust.
+
 ## A development error in a generated HTML app
 
 When a registered resource returns 500 or 503 and a development request

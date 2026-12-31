@@ -10,6 +10,8 @@ pub enum ConfigError { Invalid, Missing }
 pub struct Profile {
     pub environment: Environment
     pub hosts: Vec<str> = ["localhost", "127.0.0.1"]
+    /// Also allow one DNS label before an allowed localhost in development and test.
+    pub local_subdomains: bool = false
     pub trusted_proxies: Vec<str> = []
     pub editor: bool = false
     pub max_bytes: u64 = MAX_FORM_BYTES
@@ -115,7 +117,11 @@ pub fn Profile.accepts_host(settings: Profile, authority: str) -> bool {
         name = parts.before.clone()
     }
     for host in settings.hosts { if name.eq_ignore_ascii_case(host) { return true } }
-    false
+    if !settings.local_subdomains || settings.environment == .Release || !settings.hosts.contains("localhost") {
+        return false
+    }
+    let parts = name.split_once(".") ?? return false
+    parts.after.eq_ignore_ascii_case("localhost") && valid_host_name(parts.before)
 }
 
 pub fn Profile.trusts_proxy(settings: Profile, peer: str) -> bool {

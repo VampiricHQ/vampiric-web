@@ -1,0 +1,58 @@
+namespace connected
+
+// A host receives a cursor and a cancellation ticket. It owns transport
+// and account credentials. The screen owns only the public projection.
+@derive(Copy, Eq)
+pub struct PollTicket { source: u32, serial: u64, cursor: i64 }
+
+pub struct MobileFeed {
+    reader: story_browser.Reader = story_browser.Reader.new()
+    source: u32 = 0
+    serial: u64 = 0
+    pending: Option<PollTicket> = .None
+    closed: bool = false
+}
+
+pub fn MobileFeed.resume(mut feed: MobileFeed) {
+    if !feed.closed && feed.source == 0 { feed.source = feed.reader.subscribe() }
+}
+
+pub fn MobileFeed.poll(mut feed: MobileFeed) -> Option<PollTicket> {
+    if feed.source == 0 || feed.pending is .Some || feed.serial == 18_446_744_073_709_551_615u64 { return .None }
+    feed.serial += 1
+    feed.pending = .Some(PollTicket { source: feed.source, serial: feed.serial, cursor: feed.reader.cursor(feed.source) })
+    feed.pending
+}
+
+pub fn MobileFeed.background(mut feed: MobileFeed) -> Option<PollTicket> {
+    let cancel = feed.pending
+    feed.reader.stop(feed.source)
+    feed.pending = .None
+    feed.source = 0
+    cancel
+}
+
+pub fn MobileFeed.sign_out(mut feed: MobileFeed) -> Option<PollTicket> {
+    feed.closed = true
+    feed.reader.sign_out()
+    feed.background()
+}
+
+pub fn MobileFeed.disconnected(mut feed: MobileFeed) -> Option<PollTicket> {
+    let cancel = feed.pending
+    feed.pending = .None
+    feed.reader.retry(feed.source)
+    cancel
+}
+
+pub fn MobileFeed.accept(mut feed: MobileFeed, ticket: PollTicket, status: u16, body: str) -> bool {
+    if feed.pending != .Some(ticket) { return false }
+    feed.pending = .None
+    feed.reader.reply(ticket.source, status, body)
+    if feed.reader.phase(ticket.source) == .Stopped { let _ = feed.sign_out() }
+    true
+}
+
+pub fn MobileFeed.visible(feed: MobileFeed) -> Vec<story_wire.Story> {
+    if feed.reader.phase(feed.source) == .Ready { feed.reader.stories() } else { [] }
+}

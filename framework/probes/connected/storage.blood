@@ -1,0 +1,100 @@
+namespace connected
+
+priv const HISTORY: i64 = 3
+
+@derive(Copy, Eq)
+priv enum Section { Field, City }
+
+@derive(sql.Row)
+priv struct PublicRow { id: i64, revision: i64, title: str }
+
+priv fn section_name(filter: Section) -> str {
+    match filter { .Field => "field", .City => "city" }
+}
+
+priv fn seed() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"CREATE TABLE stories (tenant INTEGER, id INTEGER, revision INTEGER, title TEXT,
+        section TEXT, published INTEGER, notes TEXT, PRIMARY KEY(tenant, id))".exec()?
+    let _ = sql"CREATE TABLE editions (tenant INTEGER, section TEXT, cursor INTEGER, PRIMARY KEY(tenant, section))".exec()?
+    let _ = sql"CREATE TABLE history (tenant INTEGER, section TEXT, cursor INTEGER, projection TEXT,
+        PRIMARY KEY(tenant, section, cursor))".exec()?
+    let _ = sql"INSERT INTO editions VALUES (10, 'field', 0), (10, 'city', 0), (20, 'field', 0), (20, 'city', 0)".exec()?
+    let _ = sql"INSERT INTO stories VALUES
+        (10, 1, 1, 'Ridge', 'field', 1, 'private notes'),
+        (10, 2, 1, 'Lake', 'field', 1, 'private notes'),
+        (10, 3, 1, 'Draft', 'field', 0, 'private notes'),
+        (20, 3, 1, 'Harbour', 'field', 1, 'private notes')".exec()?
+    let initial = std.json.encode(visible(10, .Field)?.rows)
+    let _ = sql"INSERT INTO history VALUES (10, 'field', 0, $initial)".exec()?
+}
+
+// One scope for the first read, every commit and every recovery snapshot.
+// The public projection never materializes the private notes column.
+priv fn visible(tenant: i64, filter: Section) -> story_wire.Snapshot needs { sql.Db } fails { sql.Error } {
+    let section = section_name(filter)
+    let cursor = sql"SELECT cursor FROM editions WHERE tenant=$tenant AND section=$section".scalar<i64>()?
+    let result = sql"SELECT id,revision,title FROM stories WHERE tenant=$tenant AND section=$section
+        AND published=1 ORDER BY id DESC LIMIT 2".query_as<PublicRow>()?
+    let rows: Vec<story_wire.Story> = []
+    for row in move result {
+        let story = story_wire.Story { id: row.id, revision: row.revision, title: row.title }
+        if !story_wire.displayable(story) { fail sql.Error.Decode }
+        rows.push(story)
+    }
+    story_wire.Snapshot { cursor, rows }
+}
+
+priv fn snapshot(tenant: i64, filter: Section) -> story_wire.Snapshot needs { sql.Db } fails { sql.Error } {
+    sql.tx(|mut tx: sql.Tx| -> story_wire.Snapshot {
+        provide { sql.InTx(tx.id()) } { visible(tenant, filter)? }
+    })?
+}
+
+priv fn record(filter: Section, before: story_wire.Snapshot) needs { sql.Db } fails { sql.Error } {
+    let after = visible(10, filter)?
+    if before.rows == after.rows { return }
+    after.cursor += 1
+    let section = section_name(filter)
+    let body = std.json.encode(after.rows)
+    let cursor = after.cursor
+    let oldest = cursor - HISTORY
+    let _ = sql"UPDATE editions SET cursor=$cursor WHERE tenant=10 AND section=$section".exec()?
+    let _ = sql"INSERT INTO history VALUES (10,$section,$cursor,$body)".exec()?
+    let _ = sql"DELETE FROM history WHERE tenant=10 AND section=$section AND cursor<=$oldest".exec()?
+}
+
+// All mutations are fixed fixture commands. The cursor and visible window
+// commit under the same SQLite transaction as the row that changed.
+priv fn write_fixture(op: str) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| {
+        provide { sql.InTx(tx.id()) } {
+            let field = visible(10, .Field)?
+            let city = visible(10, .City)?
+            match op {
+                "publish" => { let _ = sql"UPDATE stories SET published=1, title='Snow', revision=revision+1 WHERE tenant=10 AND id=3".exec()? },
+                "edit" => { let _ = sql"UPDATE stories SET title='Fresh snow', revision=revision+1 WHERE tenant=10 AND id=3".exec()? },
+                "leave" => { let _ = sql"UPDATE stories SET section='city', revision=revision+1 WHERE tenant=10 AND id=3".exec()? },
+                "withdraw" => { let _ = sql"UPDATE stories SET published=0, revision=revision+1 WHERE tenant=10 AND id=3".exec()? },
+                "rollback" => { let _ = sql"UPDATE stories SET title='Aborted', revision=revision+1 WHERE tenant=10".exec()? },
+                _ => fail sql.Error.Usage,
+            }
+            record(.Field, field)?
+            record(.City, city)?
+            if op == "rollback" { fail sql.Error.Transaction }
+        }
+    })?
+}
+
+priv enum Update { Idle, Advance(story_wire.Snapshot), Reset(story_wire.Snapshot) }
+
+priv fn next_window(tenant: i64, filter: Section, cursor: i64) -> Update needs { sql.Db } fails { sql.Error } {
+    let section = section_name(filter)
+    let current = sql"SELECT cursor FROM editions WHERE tenant=$tenant AND section=$section".scalar<i64>()?
+    if current == cursor { return .Idle }
+    let next = cursor + 1
+    let payload = try sql"SELECT projection FROM history WHERE tenant=$tenant AND section=$section AND cursor=$next".scalar<str>()
+    if payload is .Ok(text) && (try std.json.decode<Vec<story_wire.Story>>(text)) is .Ok(rows) {
+        return .Advance(story_wire.Snapshot { cursor: next, rows })
+    }
+    .Reset(snapshot(tenant, filter)?)
+}

@@ -1,0 +1,177 @@
+namespace vamp_web
+
+pub struct MixedRedirect { pub path: str, pub target: str, pub origin: str }
+pub struct MixedPlan {
+    pub pages: Vec<ExportPage>
+    pub requests: Vec<NamedRoute>
+    pub assets: Vec<str>
+    pub redirects: Vec<MixedRedirect>
+}
+
+// A fixed route before a parameter is valid inside a single router. Two
+// independent owners must agree even if their routers differ in precedence.
+priv fn intersects(left: str, right: str) -> bool {
+    let a = left.split("/")
+    let b = right.split("/")
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] && !parameter(a[i]) && !parameter(b[i]) { return false }
+    }
+    true
+}
+
+priv fn mixed_issue(first: str, second: str, path: str) -> RouteIssue {
+    RouteIssue { first: first.clone(), second: second.clone(), reason: "ambiguous or reserved release path $path", index: 0 }
+}
+
+priv fn mixed_path(path: str) -> bool {
+    if path == "/" { return true }
+    let raw = path.strip_prefix("/") ?? return false
+    let relative = raw.strip_suffix("/") ?? raw
+    public_file(relative) && relative != "up" && relative != "ready"
+}
+
+priv fn claim_mixed(path: str, origin: str, routes: [NamedRoute], mut files: Map<str, str>) fails { RouteIssue } {
+    if !mixed_path(path) { fail mixed_issue(origin, origin, path) }
+    if files.lookup(path) is .Some(previous) { fail mixed_issue(previous, origin, path) }
+    for route in routes {
+        if route.info.method != "GET" && route.info.method != "HEAD" { continue }
+        if intersects(path, route.info.pattern) { fail mixed_issue(route.info.origin, origin, path) }
+    }
+    files.insert(path.clone(), origin.clone())
+}
+
+/// Validate before allocating a stage. HEAD belongs to the GET owner.
+/// Explicit index filenames and slash aliases can never shadow another owner.
+pub fn mixed_plan(routes: [NamedRoute], records: [ExportKey], assets: [str], redirects: [MixedRedirect])
+    -> MixedPlan fails { RouteIssue } {
+    let pages = export_pages(routes, records)?
+    let requests = Vec.new<NamedRoute>()
+    for route in routes {
+        if route.export { continue }
+        let path = route.info.pattern
+        if !path.starts_with("/") || path.contains("//") || path.contains("?") || path.contains("#") ||
+           path.contains("..") || path.contains("\\") || path == "/up" || path == "/ready" ||
+           path.starts_with("/assets/") || path == "/assets" || route.access == .Unspecified {
+            fail mixed_issue(route.info.origin, route.info.origin, path)
+        }
+        for prior in requests {
+            let a = prior.info.method
+            let b = route.info.method
+            if (a == b || (a == "GET" && b == "HEAD") || (a == "HEAD" && b == "GET")) &&
+               intersects(path, prior.info.pattern) { fail mixed_issue(prior.info.origin, route.info.origin, path) }
+        }
+        requests.push(route.clone())
+    }
+    let paths = Map.new<str, str>()
+    let canonical = Set.new<str>()
+    for item in pages {
+        let url = item.page.url
+        let file = item.page.file
+        claim_mixed(url, file, requests, mut paths)?
+        let _ = canonical.insert(url.clone())
+        if url.ends_with("/") {
+            if url != "/" { claim_mixed(url.strip_suffix("/") ?? url, file, requests, mut paths)? }
+            claim_mixed("/$file", file, requests, mut paths)?
+        }
+    }
+    for asset in assets {
+        if !public_file(asset) || asset.ends_with(".html") || (!asset.starts_with("assets/") && !asset.starts_with("media/")) {
+            fail mixed_issue(asset, asset, asset)
+        }
+        claim_mixed("/$asset", asset, requests, mut paths)?
+        let _ = canonical.insert("/$asset")
+    }
+    for rule in redirects {
+        if !canonical.contains(rule.target) { fail mixed_issue(rule.origin, rule.origin, rule.target) }
+        claim_mixed(rule.path, rule.origin, requests, mut paths)?
+    }
+    MixedPlan { pages, requests, assets: assets.to_vec(), redirects: redirects.to_vec() }
+}
+
+@derive(std.Json, Eq)
+pub struct MixedFile { pub url: str, pub file: str, pub digest: str }
+
+/// Pair the exact executable and public projection. This is an integrity
+/// receipt for a locally built artifact, not a signature for downloaded code.
+@derive(std.Json, Eq)
+pub struct MixedBundle {
+    pub version: u8 = 1
+    pub at: i64
+    pub delivery: str
+    pub server: str
+    pub files: Vec<MixedFile> = []
+    pub checksum: str = ""
+}
+
+pub fn mixed_digest(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 134_217_728)?
+    std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+}
+
+priv fn seal_pair(bundle: MixedBundle) -> str {
+    let raw = bundle.clone()
+    raw.checksum = ""
+    std.enc.hex_32(std.crypto.sha256(std.json.encode(raw)))
+}
+
+pub fn write_mixed_bundle(root: str, plan: MixedPlan, at: i64, delivery: str)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let pair = MixedBundle { at, delivery: delivery.clone(), server: mixed_digest("$root/bin/server")? }
+    for item in plan.pages {
+        let file = item.page.file
+        pair.files.push(.{ url: item.page.url.clone(), file: file.clone(), digest: mixed_digest("$root/public/$file")? })
+    }
+    for file in plan.assets {
+        pair.files.push(.{ url: "/$file", file: file.clone(), digest: mixed_digest("$root/public/$file")? })
+    }
+    pair.checksum = seal_pair(pair)
+    let fd = std.sys.Fs.open("$root/mixed.json", .CreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.json.encode(pair))?
+}
+
+priv fn check_mixed_files(root: str, path: str, expected: Map<str, str>, directories: Set<str>) -> u64
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let count = 0u64
+    for entry in std.sys.Fs.list("$root/$path")? {
+        let file = "$path${entry.name}"
+        if entry.kind == .Dir && directories.contains(file) {
+            count += check_mixed_files(root, "$file/", expected, directories)?
+        } else if entry.kind == .File && expected.lookup(file) is .Some(digest) &&
+            digest == mixed_digest("$root/$file")? {
+            count += 1
+        } else { fail std.sys.io(.Invalid, file) }
+    }
+    count
+}
+
+/// Validate the entire pair before binding a listener or replacing a release.
+/// Extra paths, indirect entries and file changes all invalidate the pair.
+pub fn read_mixed_bundle(root: str) -> MixedBundle needs { std.sys.Fs } fails { std.sys.IoError } {
+    let invalid = std.sys.io(.Invalid, "$root/mixed.json")
+    if std.sys.Fs.lstat(root)?.kind != .Dir || std.sys.Fs.lstat("$root/bin")?.kind != .Dir ||
+       std.sys.Fs.lstat("$root/public")?.kind != .Dir || std.sys.Fs.list(root)?.len() != 3 ||
+       std.sys.Fs.list("$root/bin")?.len() != 1 { fail invalid }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow("$root/mixed.json", 16_777_216)?
+    let pair = std.json.decode_bytes<MixedBundle>(raw.view_of()) ?? fail invalid
+    if pair.version != 1 || pair.checksum != seal_pair(pair) || pair.files.is_empty() ||
+       pair.server != mixed_digest("$root/bin/server")? { fail invalid }
+    let digests = Map.new<str, str>()
+    let urls = Set.new<str>()
+    let directories = Set.new<str>()
+    for item in pair.files {
+        if !public_file(item.file) || !mixed_path(item.url) || !urls.insert(item.url.clone()) ||
+           digests.contains(item.file) { fail invalid }
+        let expected = if item.url.ends_with("/") { "${item.url}index.html" } else { item.url.clone() }
+        if expected != "/${item.file}" { fail invalid }
+        digests.insert(item.file.clone(), item.digest.clone())
+        let parent = std.path.parent(item.file) ?? ""
+        while !parent.is_empty() && parent != "." {
+            let _ = directories.insert(parent.clone())
+            parent = std.path.parent(parent) ?? ""
+        }
+    }
+    if check_mixed_files("$root/public", "", digests, directories)? != pair.files.len() { fail invalid }
+    pair
+}

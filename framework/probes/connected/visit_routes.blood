@@ -1,0 +1,137 @@
+namespace connected
+
+priv const OPEN_VISIT: u32 = 11
+priv const VISIT: u32 = 12
+priv const SIGNAL: u32 = 13
+priv const PROJECT: u32 = 14
+priv const VALIDATE: u32 = 15
+priv const DELAYED: u32 = 16
+priv const HELD: u32 = 17
+
+priv fn visit_routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+    router.add(.Get, "/fixture/visits/{account}", OPEN_VISIT)?
+    router.add(.Get, "/visits/{section}", VISIT)?
+    router.add(.Post, "/signal/{section}", SIGNAL)?
+    router.add(.Post, "/projection/{section}", PROJECT)?
+    router.add(.Post, "/delayed/{section}", DELAYED)?
+    router.add(.Get, "/fixture/held", HELD)?
+    router.add(.Post, "/validate", VALIDATE)?
+}
+
+@derive(std.Json)
+priv struct Shell {
+    origin: str
+    path: str
+    main: str = "reader"
+    revision: str = "visit-v1"
+    status: u16 = 200
+    media: str = "text/html"
+    title: str
+}
+
+@derive(std.Json)
+priv struct Correction { target: str, revision: str, message: str }
+
+priv fn visit_response(host: str, tenant: i64, section: str) -> http.Response needs { sql.Db } {
+    if section == "plain" { return http.Response.text(200, "Ordinary text reader") }
+    let filter: Section = match section {
+        "field" => .Field, "city" => .City, _ => return http.Response.status(404),
+    }
+    let current = snapshot(tenant, filter) ?? return http.Response.status(500)
+    let titles: Vec<str> = []
+    for row in current.rows { titles.push(row.title.clone()) }
+    let summary = if titles.is_empty() { "No stories" } else { std.text.join(titles, " · ") }
+    // Preload only inert shell metadata. A visit always reads authorized
+    // records again, including Back, Forward and same-URL remounts.
+    let origin = "http://$host"
+    let pages: Vec<Shell> = [
+        .{ origin: origin.clone(), path: "/visits/field", title: "Field notes" },
+        .{ origin: origin.clone(), path: "/visits/city", title: "City notes" },
+        .{ origin: origin.clone(), path: "/visits/plain", title: "Text", media: "text/plain" },
+    ]
+    let heading = if filter == .Field { "Field notes" } else { "City notes" }
+    let context = std.text.repeat("The journal follows seasonal changes from the hills to the harbour. ", 240)
+    let seed = "$section\n${std.json.encode(pages)}"
+    let page = html"""
+        <!doctype html><html lang="en"><head><title>$heading</title>
+        <link rel="icon" href="data:,"><script type="module" src="/dom.js"></script></head>
+        <body><main id="reader" tabindex="-1" data-bw-island="visits" data-bw-entry="visits"
+           data-bw-state="$seed" data-bw-on="load" data-bw-src="/stories.wasm">
+        <nav><a id="field" data-b="4" href="/visits/field">Fields</a>
+        <a id="city" data-b="5" href="/visits/city">City</a>
+        <a id="plain" data-b="6" href="/visits/plain">Text reader</a></nav>
+        <h1 data-b="1">$heading</h1><p id="titles" data-b="2">$summary</p>
+        <output id="status" data-b="3">Snapshot</output>
+        <form method="get"><button id="again" data-b="9" type="submit">Refresh</button></form>
+        <form id="editor" data-b="7" method="post" action="/validate">
+        <label>Title<input id="title" name="title" data-b="14" aria-describedby="error"></label>
+        <button id="check" type="submit">Check title</button><p id="error" role="alert" data-b="8"></p></form>
+        <form method="post" action="/logout"><button id="logout" data-b="10" type="submit">Sign out</button></form>
+        <p id="counts" data-b="11">No subscriptions</p>
+        <button type="button" id="slow" data-b="12">Request a delayed refresh</button>
+        <p id="late" data-b="13">No delayed refresh</p>
+        <details open><summary>Reading notes</summary><p>$context</p></details>
+        </main></body></html>
+        """
+    http.Response.html(200, move page).with_header("Content-Security-Policy",
+        "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src data:; form-action 'self'; base-uri 'none'")
+}
+
+priv fn visit_data(req: http.Request, tenant: i64) -> http.Response needs { sql.Db } {
+    if req.route_id == VALIDATE {
+        if req.body_bytes().len() > 1024 { return http.Response.status(400) }
+        let fields = http.parse_query_pairs(std.bytes.to_str(req.body_bytes()) ?? "") ?? return http.Response.status(400)
+        if fields.len() != 1 || fields[0].0 != "title" { return http.Response.status(400) }
+        let value = fields[0].1
+        let valid = !value.trim().is_empty()
+        let status: u16 = if valid { 200 } else { 422 }
+        let message = if valid { "Valid title" } else { "Enter a title" }
+        if req.header("Vamp-Frame") == .Some("editor") {
+            return http.Response.json(status, Correction { target: "editor", revision: "visit-v1", message })
+        }
+        return http.Response.html(status, html"""
+            <main><form method="post" action="/validate">
+            <label>Title<input name="title" value="$value"></label>
+            <p id="error" role="alert">$message</p><button type="submit">Check title</button></form>
+            <a id="return" href="/visits/field">Return to reader</a></main>
+            """)
+    }
+    let filter: Section = match req.param(0) ?? "" {
+        "field" => .Field, "city" => .City, _ => return http.Response.status(404),
+    }
+    let fresh = snapshot(tenant, filter) ?? return http.Response.status(500)
+    if req.route_id == SIGNAL {
+        let cursor = (std.bytes.to_str(req.body_bytes()) ?? "").parse_i64() ?? return http.Response.status(400)
+        if cursor == fresh.cursor { return http.Response.empty(204) }
+        return http.Response.text(200, "refresh")
+    }
+    http.Response.json(200, fresh)
+}
+
+priv struct HeldResponse { channel: vamp_web.ChannelSession, expires: u64, body: Vec<u8> }
+
+// Test gate for a real outstanding fetch. Admission and release check the
+// session separately. A canceled request is removed in Exchange.on_close.
+priv fn hold_visit(req: http.Request, files: BrowserFiles, host: str, id: http.ConnId,
+                   book: std.sync.Mutex<ReadersBook>) -> http.Outcome
+    needs { sql.Db, std.sys.Clock, Directory, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy } {
+    let response = browser_route(req, files, host)
+    if response.status != 200 { return .Reply(response) }
+    let denied = http.Response.status(403)
+    let cookie = vamp_web.session_handle(req.header("Cookie") ?? "") ?? return .Reply(denied)
+    let channel = vamp_web.channel_open(cookie ?? return .Reply(denied)) ?? return .Reply(denied)
+    if !channel.authorize(.Subscribe) { return .Reply(denied) }
+    let head = http.ResponseHead.ok()
+    head = head.with_header("Content-Type", response.content_type) ?? return .Reply(http.Response.status(500))
+    head = head.with_header("Cache-Control", "no-store") ?? return .Reply(http.Response.status(500))
+    let pending = HeldResponse {
+        channel, body: response.body.as_bytes().to_vec(), expires: http.read_deadline(std.sys.Clock.now(), 5000),
+    }
+    let admitted = book.with(|mut state: ReadersBook| -> bool {
+        if state.delayed.len() >= FANOUT { return false }
+        let _ = state.delayed.put(id, move pending)
+        true
+    })
+    if !admitted { return .Reply(http.Response.status(503)) }
+    .Pull { head, flight: http.FlightId.new(id.raw()) }
+}

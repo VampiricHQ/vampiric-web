@@ -1,8 +1,17 @@
 # Vampiric Web roadmap
 
-**Goal** — Bring the everyday [Rails 8.1 workflows](https://guides.rubyonrails.org/) to Blood. A maintainer should be able to predict where a rule lives. A coding agent should be able to locate it, change it and prove the result without reading the entire app.
+**Goal** — Make Vampiric the first choice for a full-stack Blood app, whether it publishes static files, serves requests or does both. Keep the familiar [Rails workflows](https://guides.rubyonrails.org/) and one predictable place to edit a rule. A maintainer or coding agent should be able to find it, change it and prove the result without reading the entire app.
 
-**Today** — The [development workspace](framework/README.md) builds Vampiric Web and Night Journal. [Vamp CLI](https://github.com/VampiricHQ/cli) is a separate toolkit for Blood and Vampiric projects with its own [roadmap](https://github.com/VampiricHQ/cli/blob/main/ROADMAP.md). The first 94 tasks are verified. Four [connected app experiments](roadmap/12-connected-apps.md) remain open.
+**Today** — **110 of 112 tasks are verified.** This tracks development sources for Web and [Vamp CLI](https://github.com/VampiricHQ/cli). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
+
+**Start here** — Try the [mixed publication guide](framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview) or the [opt-in island starter](framework/web/ISLANDS.md). See the [feature comparison](roadmap/BLOOD-WEB.md) and [paired benchmarks](BENCHMARKS.md#blood-web-comparison) for tradeoffs.
+
+## Work remaining
+
+| Task | Implemented | Next check or blocker |
+| --- | --- | --- |
+| [R03](framework/probes/replica/README.md) | Two native SQLite replicas, conflict choices, replay recovery and cross-tab clearing | Browser host lacks worker and filesystem access for persistent SQLite |
+| [R04](framework/probes/connected/MOBILE.md) | One story feed, display rule and reconnect tests across browser, API and two headless mobile models | Installed lifecycle checks require Xcode on macOS and an Android SDK, NDK and device |
 
 Completed briefs preserve the original build steps and file paths. For a path like `framework/vamp/commands.blood`, look for [`commands.blood`](https://github.com/VampiricHQ/cli/blob/main/commands.blood) at the CLI repository root. Follow the [current CLI build instructions](https://github.com/VampiricHQ/cli#build-from-source) to work on those commands.
 
@@ -12,14 +21,14 @@ Completed briefs preserve the original build steps and file paths. For a path li
 
 ## Give one task to a coding agent
 
-Run `blood run tools/roadmap/main.blood -- --next` from the repository root. Pick one task from the result and use its ID in the brief. For example, to work on live native readers use the following instruction.
+Run `blood run tools/roadmap/main.blood -- --next` from the repository root. It lists eligible work in dependency order. Pick one task and use its ID in the brief. For example, to work on shared public pages use the following instruction.
 
-> Read S07 in `roadmap/04-server.md` and verify its prerequisites. Use Blood 0.0.24 for all code, tools and tests. Reproduce the missing behavior first. Implement one tested increment at a time. Report changed paths, checks, results and per-target blockers. Keep unsupported targets open.
+> Read V01 in `roadmap/13-delivery-modes.md` and verify its prerequisites. Use Blood 0.0.24 for all code, tools and tests. Reproduce the missing behavior first. Implement one tested increment at a time. Report changed paths, checks, results and per-target blockers. Keep unsupported targets open.
 
 The Markdown files are the source of truth. For a self-contained prompt, the optional Blood helper runs from the checkout root.
 
 ```sh
-blood run tools/roadmap/main.blood -- S07
+blood run tools/roadmap/main.blood -- V01
 ```
 
 Each brief supplies prerequisites, target files, ordered changes, checks, expected results and a stopping point. Ask for the changed paths and test output. Accept it only after the tests ran and the requested behavior is visible. A reported limitation stays open. Keep the accepted IDs with the work log or issue tracker.
@@ -28,6 +37,9 @@ Each brief supplies prerequisites, target files, ordered changes, checks, expect
 | --- | --- |
 | See the whole build order | `blood run tools/roadmap/main.blood -- --list` |
 | Get the verified count and all available tasks | `blood run tools/roadmap/main.blood -- --next` |
+| Inspect the path to a combined static and server release | `blood run tools/roadmap/main.blood -- --path V03` |
+| Inspect the path to Wasm islands in both builds | `blood run tools/roadmap/main.blood -- --path I03` |
+| Hand off the ordinary browser experiment | `blood run tools/roadmap/main.blood -- I01` |
 | See only the prerequisites and task for a working scaffold | `blood run tools/roadmap/main.blood -- --path G06` |
 | See the path to live reader pages in Night Journal | `blood run tools/roadmap/main.blood -- --path S07` |
 | Bring real-time updates to a generated app | `blood run tools/roadmap/main.blood -- --path S12` |
@@ -133,6 +145,22 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] P06 · Isolated images drain in-flight work, reject a failed candidate and restore a verified backup.
 - [x] P07 · Mounted engines expose their handlers to agents and reject route collisions.
 - [x] P08 · App-owned list headings with typed placeholders, recorded origins and safe replay.
+- [x] [V01 · Shared public routes, typed article keys and matching exported and served HTML](roadmap/13-delivery-modes.md#v01-render-one-public-route-at-build-time-or-on-request)
+- [x] [V02 · Mounted sites, discovery, page budgets and private build reports](framework/test/static_publish_tests.blood)
+- [x] [V03 · Combined static and live publication with private previews](framework/test/mixed_release_tests.blood)
+- [x] [V04 · Verified page reuse for an explicitly declared publication](framework/test/static_rebuild_tests.blood)
+- [x] [V05 · Bounded, ordered HTML over a real loopback listener](framework/server/STREAMING.md)
+- [x] [V06 · Verified gzip assets and negotiated buffered public HTML](framework/server/ENCODING.md)
+- [x] [V07 · Public-only starting point and both directions of delivery change](bench/agents/PUBLICATION.md)
+- [x] [I01 · Independent Blood title hints in stock Chromium with an external slots host](framework/probes/wasm/README.md#i01--independent-title-hints-in-stock-chromium)
+- [x] [I02 · Typed island inputs, local events and checked module manifests](framework/web/island_tests.blood)
+- [x] [I03 · Independent hydration in generated static and server releases on Chromium](framework/test/browser/island_mount_tests.blood)
+- [x] [I04 · Five activation schedules and per-page byte budgets in the island starter](framework/web/ISLANDS.md#choose-a-schedule)
+- [x] [I05 · Revision-checked inline editing against a generated Note controller](framework/web/ISLANDS.md#edit-a-record)
+- [x] [I06 · Chromium visits, fresh reads and teardown in a two-page reader](framework/probes/connected/README.md#visits-validation-and-read-only-refresh)
+- [x] [I07 · Loopback development reload for a compatible archive filter in Chromium](framework/test/browser/island_reload_tests.blood)
+- [x] [R01 · Authorized story windows and bounded replay on loopback](framework/probes/connected/README.md)
+- [x] [R02 · Two ordinary Chromium readers reconcile authorized windows in memory](framework/test/browser/connected_tests.blood)
 
 ## What to ship first
 
@@ -144,13 +172,15 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 | 4 · Generate and safely change an app | G01–G09, L02, L04, C07, T01 | Create an app outside the checkout. Preview and apply a scaffold, migrate, rename a field, fix the compiler error and pass independent tests |
 | 5 · Prove the agent workflow | L05–L06, T02–T04 and their prerequisites | Reproduce the draft fix, compare matched runs and give the noon change to a different maintainer without the chat |
 | 6 · Broader Rails workflows | C06, D, W, A, B, S09–S12, P, T05–T06 | Each supported feature has a generator or documented entry, focused tests, failure behavior, an independent example and an explicit support boundary |
-| 7 · Connected app experiments | [R01–R04](roadmap/12-connected-apps.md) | Recover authorized subscriptions after a disconnect, compare SQLite replicas with fresh reads and run one reader on the web, iOS and Android from a shared Blood repository |
+| 7a · Static and server delivery | [V01–V07](roadmap/13-delivery-modes.md) | Add a private preview to a static publication without moving public URLs. Compare clean and incremental output, early HTML and transferred bytes |
+| 7b · Wasm islands in parallel | [I01–I07](roadmap/14-islands.md) | Ship no client code on plain pages. Hydrate independent components in both builds and preserve ordinary forms through a failed load |
+| 8 · Connected app experiments | [R01–R04](roadmap/12-connected-apps.md) | Recover authorized subscriptions after a disconnect, compare SQLite replicas with fresh reads and run one reader on the web, iOS and Android from a shared Blood repository |
 
 The table prioritizes outcomes. Use the task's **Requires** line for exact dependencies. For example, scheduling at noon need not wait for a queue. The query checks the clock. Jobs can notify subscribers later.
 
 ## Feature map
 
-| Implementation cards | Rails workflow | What Blood and Vampiric bring |
+| Implementation cards | Workflow | What Blood and Vampiric bring |
 | --- | --- | --- |
 | [F01 · J01–J05](roadmap/01-foundation.md) | App boot, MVC, migrations, Active Model, request tests | Native entry points, explicit providers, shared reader query, escaped HTML and a real restart |
 | [C01–C07](roadmap/02-cli.md) | Rails command line, tasks, console, development reload | One command registry, typed arguments, compact diagnostics and app inspection |
@@ -163,8 +193,12 @@ The table prioritizes outcomes. Use the task's **Requires** line for exact depen
 | [P01–P08](roadmap/08-delivery.md) | Instrumentation, deployment packaging, plugins, engines, upgrades and templates | A native release bundle, source-linked diagnostics and rehearsed recovery |
 | [L01–L06](roadmap/09-agents.md) | Convention over configuration for people and tools | Predictable files, small context responses, change-aware checks and protected hand edits |
 | [T01–T06](roadmap/10-proof.md) | Test suites, CI, system tests and benchmarks | Independent acceptance, repeatable agent comparisons, local replay, maintainability handoff and optional docs tools |
+| [V01–V07](roadmap/13-delivery-modes.md) | Static generation, server rendering and mixed releases | Shared public routes, subpath hosting, page budgets, selective rebuilds, streaming and compression |
+| [I01–I07](roadmap/14-islands.md) | Interactive components on otherwise ordinary pages | Typed Wasm islands, selective loading, server actions, live visits and state-preserving development reloads |
+| [R01–R04](roadmap/12-connected-apps.md) | Connected applications | Authorized collections, reconciliation, offline replicas and installed mobile readers |
 
 The [one-repository mobile experiment](roadmap/12-connected-apps.md#r04-deliver-the-same-reader-on-ios-and-android) requires installed iOS and Android tests. The [host notes](IDEAS.md) track the existing adapters, the need for a macOS host for iOS and separate ideas for desktop windows and cross-target server bundles.
+
 ## Product decisions to test
 
 **Use Blood throughout.** The framework, CLI, generators, applications, developer tools, browser logic, benchmarks and test harnesses must be written in Blood. HTML, CSS, SQL and data files are application assets. Keep complete HTML responses and native streaming clients working if the pinned browser target cannot provide live updates using Blood alone.

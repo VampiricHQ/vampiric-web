@@ -1,0 +1,127 @@
+namespace note_editor
+
+// Both the original form and the enhanced request submit to the generated
+// Note action. The CSRF token is read from this form only at submit time.
+priv struct Editor { model: vamp_client.IslandEditor, mounted: bool = false }
+
+@export("bw_open_entry")
+pub fn bw_open_entry(entry: [u8], input: [u8]) -> u64 {
+    if (std.bytes.to_str(entry) ?? "") != "note" { return 0 }
+    let model = vamp_client.IslandEditor.new()
+    if !model.seed(std.bytes.to_str(input) ?? return 0) { return 0 }
+    std.hot.box_new(Editor { model })
+}
+
+@export("bw_mount")
+pub fn bw_mount(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(editor) = std.hot.try_box_take<Editor>(handle) else { return 0 }
+    defer { let _ = std.hot.try_box_put(handle, move editor) }
+    if editor.mounted { return 0 }
+    editor.mounted = true
+    let frame = island_dom.Frame.new()
+    // Form, title, feedback, review choice, revision, body, current title.
+    for id in 1u8..8u8 { frame.ops.push_bytes([13, id]) }
+    frame.ops.push_bytes([9, 1, 3, 1, 9, 4, 1, 2])
+    frame.write(mut out)
+}
+
+@export("bw_resume")
+pub fn bw_resume(handle: u64, mut out: [u8]) -> u32 { bw_mount(handle, mut out) }
+
+priv fn assign(mut frame: island_dom.Frame, node: u8, text: str) {
+    frame.ops.push_bytes([15, node])
+    frame.string("value")
+    frame.string(text)
+}
+
+priv fn review(mut frame: island_dom.Frame, show: bool) {
+    frame.ops.push_bytes([11, 4])
+    frame.string("hidden")
+    frame.ops.push_byte(if show { 0 } else { 1 })
+}
+
+priv fn reload(mut editor: Editor, mut frame: island_dom.Frame) {
+    let call = editor.model.read(1) ?? return
+    frame.command(28, call.request, "GET\n/owner/notes/${call.record}\nAccept: application/json\n\n")
+}
+
+priv fn save(mut editor: Editor, payload: [u8], mut frame: island_dom.Frame) {
+    let fields = std.bytes.to_str(payload) ?? return
+    let title = std.url.query_param(fields, "title") ?? return
+    let token = std.url.query_param(fields, "token") ?? return
+    if token.is_empty() || token.len() > 512 || token.contains("\r") || token.contains("\n") { return }
+    let call = editor.model.save(title) ?? return
+    let headers = "Content-Type: application/json\nX-CSRF-Token: $token"
+    frame.text(3, "Saving…")
+    frame.command(28, call.request, "PATCH\n/api/v1/notes/${call.record}\n$headers\n\n${call.body}")
+}
+
+@export("bw_event")
+pub fn bw_event(handle: u64, slot: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(editor) = std.hot.try_box_take<Editor>(handle) else { return 0 }
+    defer { let _ = std.hot.try_box_put(handle, move editor) }
+    let frame = island_dom.Frame.new()
+    if !editor.mounted { return 0 }
+    if slot == 1 { save(mut editor, payload, mut frame) }
+    else if slot == 2 && editor.model.record() is .Some(note) && editor.model.choose(note.lock_version) {
+        review(mut frame, false)
+        assign(mut frame, 5, "${note.lock_version}")
+        assign(mut frame, 6, note.body)
+        frame.text(3, "Review your edit and save when ready.")
+        frame.ops.push_bytes([20, 2])
+    }
+    frame.write(mut out)
+}
+
+priv fn answer(mut editor: Editor, kind: u32, request: u32, payload: [u8]) -> vamp_client.EditOutcome {
+    if kind == 3 && payload.len() <= 65540 {
+        let message = std.bytes.to_str(payload) ?? ""
+        if (try message.split_once("\n")) is .Ok(parts) {
+            let code = parts.before.parse_u64() ?? 0
+            if code >= 100 && code < 600 { return editor.model.finish(request, code.to_u16(), parts.after) }
+        }
+    }
+    editor.model.finish(request, 0, "")
+}
+
+@export("bw_notify")
+pub fn bw_notify(handle: u64, kind: u32, request: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(editor) = std.hot.try_box_take<Editor>(handle) else { return 0 }
+    defer { let _ = std.hot.try_box_put(handle, move editor) }
+    let frame = island_dom.Frame.new()
+    match answer(mut editor, kind, request, payload) {
+        .Ignored => {},
+        .Saved | .Ready => {
+            let note = editor.model.record() ?? return 0
+            assign(mut frame, 5, "${note.lock_version}")
+            frame.text(7, note.title)
+            frame.text(3, "Saved.")
+        },
+        .Invalid => {
+            frame.text(3, "Enter a title.")
+            frame.ops.push_bytes([20, 2])
+        },
+        .Denied => {
+            assign(mut frame, 2, "")
+            assign(mut frame, 6, "")
+            frame.text(7, "")
+            frame.text(3, "Access ended.")
+        },
+        .Conflict | .Uncertain => {
+            frame.text(3, "Checking the latest version…")
+            reload(mut editor, mut frame)
+        },
+        .Review => {
+            let note = editor.model.record() ?? return 0
+            frame.text(7, note.title)
+            frame.text(3, "Review the current title before saving again.")
+            review(mut frame, true)
+            frame.ops.push_bytes([20, 4])
+        },
+        .Unavailable => frame.text(3, "Unable to check the latest version. Reload before saving."),
+    }
+    frame.write(mut out)
+}
+
+@export("bw_close")
+pub fn bw_close(handle: u64) { std.hot.box_drop<Editor>(handle) }

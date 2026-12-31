@@ -1,0 +1,18 @@
+namespace journal
+
+test "a public Post snapshot renders the same English HTML as a fresh reader and omits withdrawn rows" {
+    provide { TestDatabase, Journal(.{}) } {
+        seed_posts(false)?
+        let _ = publish_post(42)?
+        let snapshot = public_post_pages()?
+        assert snapshot.len() == 2
+        assert snapshot[0].0.file == "posts/index.html" && snapshot[0].1 == reader("/posts", 200)
+        assert snapshot[1].0.file == "posts/42/index.html" && snapshot[1].1 == reader("/posts/42", 200)
+        for (_, html) in snapshot {
+            assert !html.contains("Second draft") && !html.contains("/editor/")
+        }
+        let _ = withdraw_post(42)?
+        let after = public_post_pages()?
+        assert after.len() == 1 && !after[0].1.contains("First snow")
+    }
+}

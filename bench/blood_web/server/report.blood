@@ -1,0 +1,54 @@
+namespace paired_reader
+
+priv fn median(sorted: [u64]) -> u64 {
+    let lower = sorted[(sorted.len() - 1) / 2]
+    let upper = sorted[sorted.len() / 2]
+    lower + (upper - lower) / 2
+}
+
+priv fn summary(csv: str) -> str fails { Rejected } {
+    let lines = csv.trim().lines()
+    if lines.len() < 3 || lines.len() % 2 == 0 || lines[0] != HEADER { fail .Csv }
+    let trials = (lines.len() - 1) / 2
+    let out = "app,trials,body_bytes,median_requests_per_second,median_p50_ns,median_p95_ns,median_text_p50_ns,median_text_p95_ns,median_rss_kib\n"
+    for app in ["vamp", "web"] {
+        let rates = Vec.new<u64>()
+        let p50 = Vec.new<u64>()
+        let p95 = Vec.new<u64>()
+        let text50 = Vec.new<u64>()
+        let text95 = Vec.new<u64>()
+        let memory = Vec.new<u64>()
+        let bytes = 0u64
+        for trial in 1u64..(trials + 1) {
+            let order = if (trial % 2 == 1) == (app == "vamp") { 1u64 } else { 2u64 }
+            let line = lines[(trial - 1) * 2 + order]
+            let cells = line.split(",")
+            if cells.len() != 12 || !line.starts_with("$trial,$order,$app,$REQUESTS,") { fail .Csv }
+            let size = std.text.parse_u64(cells[4]) ?? fail Rejected.Csv
+            let elapsed = std.text.parse_u64(cells[5]) ?? fail Rejected.Csv
+            let rate = std.text.parse_u64(cells[6]) ?? fail Rejected.Csv
+            let mid = std.text.parse_u64(cells[7]) ?? fail Rejected.Csv
+            let tail = std.text.parse_u64(cells[8]) ?? fail Rejected.Csv
+            let first = std.text.parse_u64(cells[9]) ?? fail Rejected.Csv
+            let late = std.text.parse_u64(cells[10]) ?? fail Rejected.Csv
+            if size == 0 || (bytes != 0 && size != bytes) || elapsed == 0 || rate != REQUESTS * 1_000_000_000 / elapsed ||
+                mid == 0 || tail < mid || first == 0 || first > mid || late < first || late > tail { fail .Csv }
+            bytes = size
+            rates.push(rate)
+            p50.push(mid)
+            p95.push(tail)
+            text50.push(first)
+            text95.push(late)
+            if cells[11] != "unavailable" { memory.push(std.text.parse_u64(cells[11]) ?? fail Rejected.Csv) }
+        }
+        rates.sort()
+        p50.sort()
+        p95.sort()
+        text50.sort()
+        text95.sort()
+        memory.sort()
+        let rss = if memory.len() == trials { "${median(memory)}" } else { "unavailable" }
+        out.push("$app,$trials,$bytes,${median(rates)},${median(p50)},${median(p95)},${median(text50)},${median(text95)},$rss\n")
+    }
+    out
+}

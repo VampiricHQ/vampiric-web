@@ -1,0 +1,119 @@
+namespace vamp_test
+
+priv fn prepare_inline(temp: str) -> str
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let root = "$temp/bureau"
+    let bin = "$temp/vamp"
+    stage_cli(bin)?
+    let web = std.sys.Fs.resolve("web")?
+    let _ = scaffold_ok(bin, temp, ["new", "bureau", "--full-stack", "--no-wasm", "--no-seo", "--local", web])?
+    let _ = scaffold_ok(bin, root, ["generate", "authentication"])?
+    let _ = scaffold_ok(bin, root, ["generate", "scaffold", "Note", "title:str", "body:str", "--owned", "--json"])?
+    let _ = scaffold_ok(bin, root, ["generate", "controller", "Note", "--output", "json"])?
+    // Deterministic session providers stay inside this disposable test project.
+    let sessions = std.sys.Fs.read_text("$root/test/sessions_tests.blood")?
+    let layers = sessions.split_once("priv layer OwnRecords") ?? fail std.sys.io(.Invalid, "session fixtures")
+    let providers = layers.before.strip_prefix("namespace bureau") ?? fail std.sys.io(.Invalid, "namespace")
+    let code = std.sys.Fs.read_text("test/fixtures/publication/editor.blood.in")?
+    std.sys.write_text("$root/config/inline.blood", "$code\n$providers".replace("Fixture", "InlineFixture"))?
+    std.sys.write_text("$root/config/inline_main.blood", std.sys.Fs.read_text("test/fixtures/publication/inline_main.blood.in")?)?
+    let _ = scaffold_ok("blood", root, ["build", "bureau.inline.main", "--slot", "inline", "--opt", "0", "--frozen", "-o", "inline"])?
+    root
+}
+
+priv fn title_input(session: str, value: str) needs { http.Client }
+    fails { http.ClientError, vamp_browser.BrowserError } {
+    let input = vamp_browser.element(session, "#title")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$input/clear")?
+    behavior_input_key(session, "#title", value)?
+}
+
+priv fn edit_button(session: str, selector: str) needs { http.Client }
+    fails { http.ClientError, vamp_browser.BrowserError } {
+    let id = vamp_browser.element(session, selector)?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$id/click")?
+}
+
+priv fn edit_value(session: str, selector: str) -> str needs { http.Client }
+    fails { http.ClientError, vamp_browser.BrowserError } {
+    let id = vamp_browser.element(session, selector)?
+    let result = vamp_browser.webdriver("GET", "$session/element/$id/property/value")?
+    result.as_str() ?? fail vamp_browser.BrowserError.Unexpected("expected a value for $selector")
+}
+
+priv fn check_inline(a: str, b: str, base: str) needs { http.Client, std.sys.Clock, std.r#test.Asserts }
+    fails { http.ClientError, vamp_browser.BrowserError } {
+    for session in [a.clone(), b.clone()] {
+        story_visit(session, base, "/")?
+        let _ = vamp_browser.element(session, "[data-bw-hydrated]")?
+        story_text(session, "#current", "Morning")?
+    }
+    let input = vamp_browser.element(a, "#title")?
+    title_input(a, "  ")?
+    edit_button(a, "#save")?
+    story_text(a, "#status", "Enter a title.")?
+    assert vamp_browser.element_id(vamp_browser.webdriver("GET", "$a/element/active")?)? == input
+    assert edit_value(a, "#title")? == "  "
+    title_input(a, "Café & ice")?
+    edit_button(a, "#save")?
+    story_text(a, "#current", "Café & ice")?
+    assert edit_value(a, "[name='lock_version']")? == "2"
+    title_input(b, "Evening")?
+    edit_button(b, "#save")?
+    story_text(b, "#status", "Review the current title before saving again.")?
+    assert edit_value(b, "#title")? == "Evening"
+    story_text(b, "#current", "Café & ice")?
+    edit_button(b, "#review")?
+    edit_button(b, "#save")?
+    story_text(b, "#current", "Evening")?
+    assert edit_value(b, "[name='lock_version']")? == "3"
+    title_input(b, "Interrupted")?
+    edit_button(b, "#save")?
+    story_text(b, "#status", "Review the current title before saving again.")?
+    story_text(b, "#current", "Interrupted")?
+    // A fresh authorized read proves that losing the success response did
+    // not cause an automatic retry. The original form works without Wasm.
+    block_story_requests(a, ["*/notes.wasm"])?
+    story_visit(a, base, "/")?
+    assert edit_value(a, "[name='lock_version']")? == "4"
+    assert edit_value(a, "#title")? == "Interrupted"
+    title_input(a, "Ordinary form")?
+    story_click(a, "#save")?
+    assert edit_value(a, "[name='title']")? == "Ordinary form"
+    assert edit_value(a, "[name='lock_version']")? == "5"
+    story_visit(b, base, "/")?
+    story_text(b, "#current", "Ordinary form")?
+}
+
+@timeout(ms: 1500000)
+test "two Chromium editors share the generated Note actions with native forms and reconcile uncertain saves" {
+    provide { PublicationTest, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let upstream = std.sys.Env.var("VAMP_BLOOD_WEB") ?? ""
+        if upstream.is_empty() { std.r#test.skip("set VAMP_BLOOD_WEB to the pinned Blood Web checkout") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = prepare_inline(temp.path())?
+        let _ = wasm_command("blood", ["build", "note_editor.bw_open_entry", "--slot", "edit-widget", "--frozen",
+            "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--opt", "z", "--lto", "full",
+            "-o", "$root/notes.wasm"])?
+        let cmd = std.sys.command("$root/inline")
+        cmd.cwd = root.clone()
+        cmd.args = ["$upstream/js/blood-dom.min.js"]
+        let child = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+        defer child.abort()
+        let port = ready_port(mut child)?
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? ""
+        let driver = std.sys.which("chromedriver", .BinaryOnly) ?? ""
+        assert !browser.is_empty() && !driver.is_empty()
+        let (one, first) = vamp_browser.start_driver(driver, temp.path())?
+        defer one.abort()
+        let a = vamp_browser.open_session(first, browser, temp.join("a")?, .Scripts)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", a) }
+        let (two, second) = vamp_browser.start_driver(driver, temp.path())?
+        defer two.abort()
+        let b = vamp_browser.open_session(second, browser, temp.join("b")?, .Scripts)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", b) }
+        check_inline(a, b, "http://127.0.0.1:$port")?
+        stop(mut child)?
+    }
+}

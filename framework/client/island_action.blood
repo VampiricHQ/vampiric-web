@@ -1,0 +1,132 @@
+namespace vamp_client
+
+/// The versioned projection used by an owned Note action. Form protection
+/// stays with the request adapter. Neither owner nor credential is a field.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct EditableNote {
+    pub id: i64
+    pub title: str
+    pub body: str
+    pub lock_version: i64
+}
+
+@derive(std.Json)
+priv struct NotePatch { title: str, body: str, lock_version: i64 }
+
+@derive(Copy, Eq, Show)
+pub enum EditOutcome { Ignored, Ready, Saved, Invalid, Denied, Conflict, Uncertain, Review, Unavailable }
+
+pub struct EditCall {
+    pub request: u32
+    pub cancel: u32 = 0
+    pub record: i64
+    pub body: str = ""
+}
+
+@derive(Copy, Eq)
+priv enum PendingEdit { None, Read, Save }
+
+/// One editor per root. The view keeps its own unsaved text. A read can
+/// replace the authorized projection without overwriting a user's input.
+pub struct IslandEditor {
+    priv sequence: u32 = 0
+    priv initial: bool = true
+    priv revision: i64 = 0
+    priv pending: PendingEdit = .None
+    priv target: i64 = 0
+    priv current: Option<EditableNote> = .None
+    priv review: bool = false
+}
+
+priv fn decode_note(wire: str) -> Option<EditableNote> {
+    if wire.len() > 65536 { return .None }
+    let value = std.json.decode<EditableNote>(wire) ?? return .None
+    if value.id <= 0 || value.lock_version <= 0 || value.title.trim().is_empty() ||
+        value.body.trim().is_empty() || value.title.len() > 4096 || value.body.len() > 49152 { return .None }
+    .Some(value)
+}
+
+pub fn IslandEditor.new() -> IslandEditor { IslandEditor {} }
+pub fn IslandEditor.record(editor: IslandEditor) -> Option<EditableNote> { editor.current.clone() }
+
+/// A root can be seeded exactly once. After changing identity, read afresh.
+pub fn IslandEditor.seed(mut editor: IslandEditor, wire: str) -> bool {
+    if !editor.initial { return false }
+    let value = decode_note(wire) ?? return false
+    editor.initial = false
+    editor.revision = value.lock_version
+    editor.target = value.id
+    editor.current = .Some(value)
+    true
+}
+
+pub fn IslandEditor.reset(mut editor: IslandEditor) -> u32 {
+    let cancel = if editor.pending == .Read { editor.sequence } else { 0u32 }
+    editor.initial = false
+    editor.revision = 0
+    editor.pending = .None
+    editor.target = 0
+    editor.current = .None
+    editor.review = false
+    cancel
+}
+
+pub fn IslandEditor.read(mut editor: IslandEditor, id: i64) -> Option<EditCall> {
+    if id <= 0 || editor.sequence == 4294967295u32 || editor.pending == .Save ||
+        (editor.pending == .Read && editor.target == id) { return .None }
+    let cancel = if id != editor.target { editor.reset() } else { 0u32 }
+    editor.pending = .Read
+    editor.target = id
+    editor.sequence += 1
+    .Some(.{ request: editor.sequence, cancel, record: id })
+}
+
+/// A conflict or lost acknowledgment can only be retried after reviewing
+/// the exact revision returned by a new read.
+pub fn IslandEditor.choose(mut editor: IslandEditor, revision: i64) -> bool {
+    if editor.pending != .None || !editor.review { return false }
+    let .Some(row) = editor.current else { return false }
+    if row.lock_version != revision { return false }
+    editor.review = false
+    true
+}
+
+pub fn IslandEditor.save(mut editor: IslandEditor, title: str) -> Option<EditCall> {
+    if editor.pending != .None || editor.review || editor.sequence == 4294967295u32 ||
+        title.len() > 4096 { return .None }
+    let .Some(row) = editor.current else { return .None }
+    let body = std.json.encode(NotePatch { title: title.clone(), body: row.body.clone(), lock_version: row.lock_version })
+    if body.len() > 65536 { return .None }
+    editor.pending = .Save
+    editor.sequence += 1
+    .Some(.{ request: editor.sequence, record: row.id, body })
+}
+
+pub fn IslandEditor.finish(mut editor: IslandEditor, request: u32, status: u16, wire: str) -> EditOutcome {
+    if editor.pending == .None || request != editor.sequence { return .Ignored }
+    let save = editor.pending == .Save
+    editor.pending = .None
+    if status == 401 || status == 403 || status == 404 {
+        let _ = editor.reset()
+        return .Denied
+    }
+    if save && status == 422 { return .Invalid }
+    if status == 200 && decode_note(wire) is .Some(row) && row.id == editor.target {
+        // Retain the revision floor even when a failed read cleared the
+        // projection. An old representation cannot authorize another save.
+        let newer = if save {
+            editor.revision < 9223372036854775807 && row.lock_version == editor.revision + 1
+        } else { row.lock_version >= editor.revision }
+        if newer {
+            editor.revision = row.lock_version
+            editor.current = .Some(row)
+            if save { return .Saved }
+            return if editor.review { .Review } else { .Ready }
+        }
+    }
+    editor.current = .None
+    if !save { return .Unavailable }
+    editor.review = true
+    if status == 409 { .Conflict } else { .Uncertain }
+}

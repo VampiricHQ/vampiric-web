@@ -106,7 +106,7 @@ pub fn start_driver(driver_path: str, home: str = "") -> (std.sys.IoChild, str)
 }
 
 @derive(Copy, Eq)
-pub enum SessionMode { Html, Scripts, Measure }
+pub enum SessionMode { Html, Scripts, Measure, MeasureScripts }
 
 pub fn open_session(origin: str, browser: str, profile: str, mode: SessionMode) -> str
     needs { http.Client, std.sys.Clock } fails { BrowserError, http.ClientError } {
@@ -118,8 +118,8 @@ pub fn open_session(origin: str, browser: str, profile: str, mode: SessionMode) 
         std.sys.Clock.sleep(std.time.millis(20))
     }
     let directory = std.json.encode("--user-data-dir=$profile")
-    let performance = mode == .Measure
-    let setting: u8 = if mode == .Scripts { 1 } else { 2 }
+    let performance = mode == .Measure || mode == .MeasureScripts
+    let setting: u8 = if mode == .Scripts || mode == .MeasureScripts { 1 } else { 2 }
     let logs = if performance { r#""goog:loggingPrefs":{"performance":"ALL"},"# } else { "" }
     let viewport = if performance { r#""--window-size=1280,800","--force-device-scale-factor=1","# } else { "" }
     let payload = """

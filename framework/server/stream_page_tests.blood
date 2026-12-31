@@ -1,0 +1,18 @@
+namespace vamp_server
+
+test "only eligible public GETs stream, before committing any response bytes" {
+    for (method, header) in [("GET", ""), ("GET", "If-None-Match: *\r\n"),
+                              ("GET", "If-Modified-Since: Fri, 01 Jan 2027 00:00:00 GMT\r\n"),
+                              ("GET", "Range: bytes=0-16\r\n"), ("HEAD", ""), ("POST", "")] {
+        let raw = "$method /posts/1 HTTP/1.1\r\nHost: localhost\r\n$header\r\n"
+        let rx = std.bytes.Bytes.from_vec(std.bytes.of_str(raw))
+        let head = http.parse_head(rx.view_of(), rx.len())?
+        let req = http.Request { head, rx, body_span: .{ off: 0, len: 0 } }
+        for status in [100u16, 204u16, 304u16, 403u16, 404u16, 500u16] {
+            assert page_stream_head(req, status) is .None
+        }
+        assert page_stream_head(req, 200, true) is .None
+        let eligible = method == "GET" && header.is_empty()
+        assert (page_stream_head(req, 200) is .Some) == eligible
+    }
+}

@@ -1,0 +1,73 @@
+namespace vamp_test
+
+priv fn storage_command(session: str, command: str, args: str)
+    -> std.json.Value needs { http.Client } fails { http.ClientError, vamp_browser.BrowserError } {
+    vamp_browser.webdriver("POST", "$session/goog/cdp/execute", "{\"cmd\":\"$command\",\"params\":$args}")?
+}
+
+// Only a fixed, disposable marker is ever written to the test profile.
+// A successful clear of an already empty origin would prove very little.
+priv fn replica_marker(session: str, storage: str) -> bool
+    needs { http.Client } fails { http.ClientError, vamp_browser.BrowserError } {
+    let listing = storage_command(session, "DOMStorage.getDOMStorageItems", "{\"storageId\":$storage}")?
+    let invalid = vamp_browser.BrowserError.Unexpected("invalid origin storage listing")
+    let entries = listing.get("entries") ?? fail invalid
+    if !entries.is_array() { fail invalid }
+    for i in 0..entries.len() {
+        let pair = entries.at(i) ?? fail invalid
+        if (pair.at(0) ?? fail invalid) != .Str("vamp-replica-check") { continue }
+        if (pair.at(1) ?? fail invalid) != .Str("disposable") { fail invalid }
+        return true
+    }
+    false
+}
+
+// This exercises the actual in-memory fallback. It must never claim a
+// durable database simply because Chromium advertises space for the origin.
+priv fn replica_storage(session: str, port: u16)
+    needs { http.Client, std.sys.Clock, std.sys.Stdio, std.r#test.Asserts }
+    fails { http.ClientError, http.InvalidHeader, std.json.Bad, vamp_browser.BrowserError, std.sys.IoError } {
+    let base = "http://127.0.0.1:$port"
+    let args = "{\"origin\":\"$base\"}"
+    let page = http.Client.execute(stories_request(port, "a", "/reader")?)?
+    assert page.status == 200
+    assert page.headers.get("Cross-Origin-Opener-Policy") is .None
+    assert page.headers.get("Cross-Origin-Embedder-Policy") is .None
+    let report = storage_command(session, "Storage.getUsageAndQuota", args)?
+    let quota = report.get("quota") ?? fail vamp_browser.BrowserError.Unexpected("missing origin quota")
+    let usage = report.get("usage") ?? fail vamp_browser.BrowserError.Unexpected("missing origin usage")
+    let storage = "{\"securityOrigin\":\"$base\",\"isLocalStorage\":true}"
+    let _ = storage_command(session, "DOMStorage.enable", "{}")?
+    assert !replica_marker(session, storage)?
+    let marker = "{\"storageId\":$storage,\"key\":\"vamp-replica-check\",\"value\":\"disposable\"}"
+    let _ = storage_command(session, "DOMStorage.setDOMStorageItem", marker)?
+    assert replica_marker(session, storage)?
+    let original = vamp_browser.webdriver("GET", "$session/window")?
+    let tab = vamp_browser.webdriver("POST", "$session/window/new", r#"{"type":"tab"}"#)?
+    let other = tab.get("handle") ?? fail vamp_browser.BrowserError.Startup
+    let _ = vamp_browser.webdriver("POST", "$session/window", "{\"handle\":${std.json.encode(other)}}")?
+    story_visit(session, base, "/reader")?
+    verify_visible_stories(session, fresh_stories(port, "a")?)?
+    let _ = storage_command(session, "DOMStorage.enable", "{}")?
+    assert replica_marker(session, storage)?
+    let targets = storage_command(session, "Target.getTargets", "{}")?
+    let list = targets.get("targetInfos") ?? fail vamp_browser.BrowserError.Startup
+    for i in 0..list.len() {
+        let target = list.at(i) ?? continue
+        let url = target.get("url") ?? continue
+        if !(url.as_str() ?? "").contains(base) { continue }
+        let kind = target.get("type") ?? continue
+        assert kind != .Str("worker") && kind != .Str("shared_worker")
+    }
+    let data = "{\"origin\":\"$base\",\"storageTypes\":\"indexeddb,file_systems,local_storage\"}"
+    let _ = storage_command(session, "Storage.clearDataForOrigin", data)?
+    assert !replica_marker(session, storage)?
+    story_click(session, "#refresh")?
+    verify_visible_stories(session, fresh_stories(port, "a")?)?
+    let _ = vamp_browser.webdriver("DELETE", "$session/window")?
+    let _ = vamp_browser.webdriver("POST", "$session/window", "{\"handle\":${std.json.encode(original)}}")?
+    assert !replica_marker(session, storage)?
+    verify_visible_stories(session, fresh_stories(port, "a")?)?
+    let _ = storage_command(session, "DOMStorage.disable", "{}")?
+    std.sys.Stdio.write_out("tabs=2 marker_shared=true marker_cleared_both=true worker=absent persistent_vfs=none origin_quota=${std.json.encode(quota)} initial_origin_usage=${std.json.encode(usage)}\n")?
+}

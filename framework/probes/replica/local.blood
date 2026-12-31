@@ -1,0 +1,128 @@
+namespace story_replica
+
+priv fn initialize() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"CREATE TABLE scope(slot INTEGER PRIMARY KEY NOT NULL CHECK(slot=1), actor INTEGER NOT NULL,
+        tenant INTEGER NOT NULL, version INTEGER NOT NULL, cursor INTEGER NOT NULL)".exec()?
+    let _ = sql"CREATE TABLE local_rows(id INTEGER PRIMARY KEY NOT NULL, revision INTEGER NOT NULL, title TEXT NOT NULL)".exec()?
+    let _ = sql"CREATE TABLE outbox(slot INTEGER PRIMARY KEY NOT NULL CHECK(slot=1), proposal TEXT NOT NULL)".exec()?
+}
+
+priv fn clear_local() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM scope".exec()?
+    let _ = sql"DELETE FROM local_rows".exec()?
+    let _ = sql"DELETE FROM outbox".exec()?
+}
+
+// Select an already reauthorized account. Never silently change to the
+// account in an incoming batch, including a delayed response after logout.
+priv fn select_account(user: Option<Scope>) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| {
+        provide { sql.InTx(tx.id()) } {
+            clear_local()?
+            if user is .Some(scope) {
+                let _ = sql"INSERT INTO scope VALUES(1,${scope.actor},${scope.tenant},1,-1)".exec()?
+            }
+        }
+    })?
+}
+
+priv fn local_window(scope: Scope) -> story_wire.Snapshot needs { sql.Db } fails { sql.Error } {
+    let cursor = sql"SELECT cursor FROM scope WHERE actor=${scope.actor} AND tenant=${scope.tenant} AND version=1".scalar<i64>()?
+    let rows: Vec<story_wire.Story> = []
+    let stored = sql"SELECT id,revision,title FROM local_rows ORDER BY id DESC".query_as<PublicStory>()?
+    for row in move stored { rows.push(.{ id: row.id, revision: row.revision, title: row.title }) }
+    story_wire.Snapshot { cursor, rows }
+}
+
+priv fn insert_story(row: story_wire.Story) needs { sql.Db } fails { sql.Error } {
+    if row.id <= 0 || row.revision <= 0 || row.title.len() > 256 { fail sql.Error.Usage }
+    let _ = sql"INSERT INTO local_rows VALUES(${row.id},${row.revision},${row.title})".exec()?
+}
+
+priv fn merge(scope: Scope, transfer: Transfer, quota: u64 = 4096, interrupt: bool = false)
+    needs { sql.Db } fails { sql.Error } {
+    if transfer.scope != scope || transfer.schema != 1 || transfer.batch.deltas.len() > 3 { fail sql.Error.Usage }
+    sql.tx_write(|mut tx: sql.Tx| {
+        provide { sql.InTx(tx.id()) } {
+            let cursor = local_window(scope)?.cursor
+            if transfer.batch.snapshot is .Some(fresh) {
+                if fresh.cursor < cursor || fresh.rows.len() > 2 { fail sql.Error.Usage }
+                let _ = sql"DELETE FROM local_rows".exec()?
+                for row in fresh.rows { insert_story(row)? }
+                cursor = fresh.cursor
+            }
+            for delta in transfer.batch.deltas {
+                if delta.cursor <= cursor { continue }
+                if cursor < 0 || delta.cursor != cursor + 1 { fail sql.Error.Usage }
+                for id in delta.removed { let _ = sql"DELETE FROM local_rows WHERE id=$id".exec()? }
+                for row in delta.changed {
+                    let prior = sql"SELECT revision FROM local_rows WHERE id=${row.id}".scalar<i64>()?
+                    if row.revision <= prior { fail sql.Error.Usage }
+                    let _ = sql"DELETE FROM local_rows WHERE id=${row.id}".exec()?
+                    insert_story(row)?
+                }
+                for row in delta.added { insert_story(row)? }
+                cursor = delta.cursor
+            }
+            let rows = local_window(scope)?.rows
+            if interrupt || rows.len() > 2 || std.json.encode(rows).len() > quota { fail sql.Error.Transaction }
+            let _ = sql"UPDATE scope SET cursor=$cursor WHERE slot=1".exec()?
+        }
+    })?
+}
+
+priv fn enqueue(scope: Scope, id: i64, title: str, operation: str, remove: bool = false) -> Edit
+    needs { sql.Db } fails { sql.Error } {
+    let view = local_window(scope)?
+    let index = story_wire.find_story(view.rows, id) ?? fail sql.Error.NotFound
+    let edit = Edit { operation: operation.clone(), id, base: view.rows[index].revision, title: title.clone(), remove }
+    let proposal = std.json.encode(edit)
+    let _ = sql"INSERT INTO outbox VALUES(1,$proposal)".exec()?
+    edit
+}
+
+priv fn pending(scope: Scope) -> Edit needs { sql.Db } fails { sql.Error } {
+    let _ = local_window(scope)?
+    let value = sql"SELECT proposal FROM outbox WHERE slot=1".scalar<str>()?
+    std.json.decode<Edit>(value) ?? fail sql.Error.Usage
+}
+
+priv fn acknowledge(scope: Scope, edit: Edit) needs { sql.Db } fails { sql.Error } {
+    if pending(scope)? != edit { fail sql.Error.Usage }
+    let _ = sql"DELETE FROM outbox".exec()?
+}
+
+priv fn conflict_view(edit: Edit, current: story_wire.Story) -> html.Html {
+    if edit.remove {
+        return html"""
+            <p role="alert">This story changed while you were offline.</p>
+            <p>You asked to withdraw it. The current title is ${current.title}.</p>
+            <button name="choice" value="keep">Keep story published</button>
+            <button name="choice" value="retry">Withdraw revision ${current.revision}</button>
+            """
+    }
+    html"""
+        <p role="alert">This story changed while you were offline.</p>
+        <p>Saved title: ${current.title}</p><p>Your title: ${edit.title}</p>
+        <button name="choice" value="keep">Keep saved title</button>
+        <button name="choice" value="retry">Retry my title on revision ${current.revision}</button>
+        """
+}
+
+priv enum Resolution { Keep, Retry(str) }
+
+// Require a fresh operation ID and explicit consent after a conflict.
+priv fn resolve(scope: Scope, edit: Edit, choice: Resolution) -> Option<Edit> needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> Option<Edit> {
+        provide { sql.InTx(tx.id()) } {
+            acknowledge(scope, edit)?
+            match choice {
+                .Keep => .None,
+                .Retry(operation) => {
+                    if operation == edit.operation { fail sql.Error.Usage }
+                    .Some(enqueue(scope, edit.id, edit.title, operation, edit.remove)?)
+                },
+            }
+        }
+    })?
+}

@@ -5,6 +5,61 @@ priv fn public_page(id: u32, pattern: str) -> NamedRoute {
         handler: "render_page", origin: "page_$id.blood" })
 }
 
+test "snapshot planning expands typed keys and preserves request dispatch identity" {
+    let index = public_page(41, "/posts")
+    let detail = public_page(52, "/posts/{id}")
+    let editor = public_page(53, "/editor")
+    assert export_pages([index.clone(), detail.clone(), editor.clone()], [])?.is_empty()
+    index.access = .Public
+    index.export = true
+    detail.access = .Public
+    detail.export = true
+    let keys = [
+        ExportKey { route_id: 52, keys: [.Id(7)], origin: "row 7" },
+        ExportKey { route_id: 52, keys: [.Id(9)], origin: "row 9" },
+    ]
+    let routes = [index, detail, editor]
+    let pages = export_pages(routes, keys)?
+    assert pages.len() == 3
+    assert pages[0].route_id == 41 && pages[0].page.file == "posts/index.html"
+    assert pages[1].page.id != pages[2].page.id && pages[2].route_id == 52
+    assert pages[1].path == "/posts/7" && pages[1].page.url == "/posts/7/"
+    assert pages[2].keys == [.Id(9)] && pages[2].page.file == "posts/9/index.html"
+    for id in [41u32, 53u32, 999u32] {
+        assert (try export_pages(routes, [.{ route_id: id, keys: [.Id(1)], origin: "bad" }])) is .Err
+    }
+    assert (try export_pages(routes, [.{ route_id: 52, keys: [.Slug("bad")], origin: "bad" }])) is .Err
+    keys[1].keys = [.Id(7)]
+    let .Err(issue) = try export_pages(routes, keys) else { fail std.NotFound {} }
+    assert issue.first == "row 7" && issue.second == "row 9"
+}
+
+test "an export flag cannot publish a private route or shadow a reserved action" {
+    let page = public_page(1, "/news/{slug}")
+    page.export = true
+    for access in [PageAccess.Unspecified, PageAccess.Authenticated, PageAccess.PerViewer] {
+        page.access = access
+        assert (try export_pages([page.clone()], [])) is .Err
+    }
+    page.access = .Public
+    page.info.editor = true
+    assert (try export_pages([page.clone()], [])) is .Err
+    page.info.editor = false
+    page.info.method = "POST"
+    assert (try export_pages([page.clone()], [])) is .Err
+    page.info.method = "GET"
+    page.info.output = "json"
+    assert (try export_pages([page.clone()], [])) is .Err
+    page.info.output = "html"
+    let keys = [ExportKey { route_id: 1, keys: [.Slug("new")], origin: "record" }]
+    for path in ["/news/new", "/news/new/", "/news/new/index.html"] {
+        let .Err(issue) = try export_pages([public_page(2, path), page.clone()], keys) else { fail std.NotFound {} }
+        assert issue.first == "page_2.blood" && issue.second == "record"
+    }
+    page.info.pattern = "/news/{slug}/"
+    assert (try export_pages([public_page(2, "/news/new"), page], keys)) is .Err
+}
+
 test "static pages plan directory indexes and explicit HTML documents in declaration order" {
     let routes = [public_page(1, "/"), public_page(3, "/docs"), public_page(2, "/docs/first-steps/"),
                   public_page(4, "/404.html"), public_page(5, "/legacy/about_us.html")]

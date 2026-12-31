@@ -1,0 +1,38 @@
+namespace vamp_web
+
+test "encoding weights respect explicit vetoes, wildcard and identity, including repeated fields" {
+    for value in ["", "br", "gzip;q=0", "gzip;q=0, *", "gzip;q=0.5, identity;q=0.501",
+                  "gzip, gzip;q=0", "gzip;q=0.0001", "gzip;q=1.01", "gzip;q=none", "gzip;q=.5"] {
+        assert select_encoding(value, true) == .Some(.Identity)
+    }
+    for value in ["gzip", "br, *", "GZip ;Q=0.25", "*;q=0, gzip", "gzip;q=0.001",
+                  "gzip;q=1.000, identity", "identity;q=0.1, gzip;q=0.101"] {
+        assert select_encoding(value, true) == .Some(.Gzip)
+    }
+    for value in ["*;q=0", "br, identity;q=0", "gzip;q=0, *;q=0", "identity;q=0, gzip;q=0, *"] {
+        assert select_encoding(value, true) is .None
+    }
+    assert select_encoding("gzip, identity;q=0", false) is .None
+    assert select_encoding("*;q=0, identity", true) == .Some(.Identity)
+    assert select_encoding("gzip", false) == .Some(.Identity)
+}
+
+test "only active identity files own a single canonical compressed digest" {
+    let css = fingerprint("vamp.css", "one")?
+    let other = fingerprint("old.css", "two")?
+    let manifest = AssetManifest { entries: [css.clone()], expired: [other.clone()] }
+    assert !std.json.encode(manifest).contains("gzip")
+    let compressed = std.compress.gzip.compress_level("one", 6)
+    let digest = std.enc.hex_str(std.crypto.sha256(compressed))
+    let variant = GzipAsset { file: css.file.clone(), digest: digest.clone() }
+    assert variant.valid(compressed, "one") && !variant.valid(compressed, "two")
+    assert !variant.valid(compressed, "o") && !variant.valid("invalid", "one")
+    manifest.gzip = [variant.clone()]
+    assert read_asset_manifest(std.json.encode(manifest))? == manifest
+    manifest.gzip.push(variant.clone())
+    assert (try read_asset_manifest(std.json.encode(manifest))) is .Err(_)
+    manifest.gzip = [GzipAsset { file: other.file, digest }]
+    assert (try read_asset_manifest(std.json.encode(manifest))) is .Err(_)
+    manifest.gzip = [GzipAsset { file: css.file, digest: "../outside" }]
+    assert (try read_asset_manifest(std.json.encode(manifest))) is .Err(_)
+}

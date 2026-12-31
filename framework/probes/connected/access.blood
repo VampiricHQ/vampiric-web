@@ -1,0 +1,57 @@
+namespace connected
+
+// Fixed accounts exist only on this isolated loopback probe. Never copy
+// these fixture providers or their control routes into an application.
+priv layer FixtureSessions: vamp_web.Sessions {
+    fn actor(handle: str) -> Option<u64> fails { vamp_web.SessionError } {
+        match handle {
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" => .Some(1),
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" => .Some(2),
+            "cccccccccccccccccccccccccccccccc" => .Some(3),
+            _ => fail .Denied,
+        }
+    }
+    fn create() -> vamp_web.SessionVisit fails { vamp_web.SessionError } { fail .Unavailable }
+    fn visit(_handle: str, _token: Option<str>) -> vamp_web.SessionVisit fails { vamp_web.SessionError } { fail .Unavailable }
+    fn rotate(_handle: str, _actor: Option<u64>) -> vamp_web.SessionVisit fails { vamp_web.SessionError } { fail .Unavailable }
+    fn flash(_handle: str, _message: str) fails { vamp_web.SessionError } { fail .Unavailable }
+    fn revoke(_handle: str) fails { vamp_web.SessionError } { fail .Unavailable }
+}
+
+priv layer Accounts: vamp_web.Identities {
+    fn active(actor: u64) -> bool { actor >= 1 && actor <= 3 }
+    fn authenticate(_subject: str, _proof: str) -> Option<u64> { .None }
+    fn request_recovery(_subject: str) {}
+    fn redeem(_ticket: str) -> Option<vamp_web.Recovery> { .None }
+}
+
+priv shareable service Directory {
+    fn tenant(actor: u64) -> Option<i64>
+    fn revoke_partner()
+    fn sign_out(actor: u64)
+}
+
+priv layer Membership: Directory {
+    let revoked: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    let writer_out: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    let guest_out: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    fn tenant(actor: u64) -> Option<i64> {
+        if (actor == 1 && !writer_out.is_set()) || (actor == 2 && !revoked.is_set()) { return .Some(10) }
+        if actor == 3 && !guest_out.is_set() { return .Some(20) }
+        .None
+    }
+    fn revoke_partner() { revoked.notify_all() }
+    fn sign_out(actor: u64) {
+        if actor == 1 { writer_out.notify_all() }
+        if actor == 2 { revoked.notify_all() }
+        if actor == 3 { guest_out.notify_all() }
+    }
+}
+
+priv layer Readers: vamp_web.AccessPolicy needs { Directory } {
+    fn allows(actor: u64, owner: u64, op: vamp_web.Access) -> bool {
+        if actor != owner || Directory.tenant(actor) is .None { return false }
+        if op == .Write { return actor == 1 }
+        op == .Subscribe || op == .Deliver || op == .Command || op == .Read
+    }
+}

@@ -81,4 +81,57 @@ working feedback, the probe fails and the host capabilities remain unknown.
 | Fetch and cancellation, HTML parsing and form interception from Blood | Unknown |
 | Focus, history, scroll, page lifecycle and SSE from Blood | Unknown |
 
-The [pinned Blood browser adapter](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/ui/web/README.md) uses separate host scripts for startup, canvas rendering and input. It cannot establish this direct DOM path under the Blood-only constraint. Keep W02 navigation native and S07 browser streaming disabled until a compatible host can load the module and bind the existing HTML elements. The [keyboard test](../../test/browser/README.md) covers native disclosure and focus separately.
+The [pinned Blood browser adapter](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/ui/web/README.md) uses separate host scripts for startup, canvas rendering and input. It cannot establish this direct DOM path under the Blood-only constraint. Keep W02 navigation native and S07 browser streaming disabled until those capabilities have separate proofs. The [keyboard test](../../test/browser/README.md) covers native disclosure and focus separately.
+
+## I01 · Independent title hints in stock Chromium
+
+The [island probe](island/main.blood) loads a Blood 0.0.24 module through
+the unmodified [Blood Web slots runtime](https://github.com/anomalyco/blood-web/blob/6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa/js/blood-boot-slots-pure.min.js).
+This is an optional external JavaScript dependency. Its [MIT license](https://github.com/anomalyco/blood-web/blob/6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa/LICENSE)
+requires keeping the notice with copies. The test reads a local file,
+checks its SHA-256 digest and serves it unchanged on loopback. It never
+downloads a script or adds a script to generated projects.
+
+With the Wasm linker, Chromium and ChromeDriver available, run from
+`framework/` against a checkout of Blood Web at that commit.
+
+```sh
+blood test probes/wasm/island/
+VAMP_ISLAND_HOST=/absolute/path/to/blood-web/js/blood-boot-slots-pure.min.js \
+  BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output test/browser/island_host_tests.blood
+```
+
+On December 31, 2026 the [WebDriver test](../../test/browser/island_host_tests.blood)
+passed on Linux x86-64 in stock Chromium and ChromeDriver 159.0.8154.112.
+Two independent labelled forms shared one host request (18,468 bytes)
+and one module request (24,930 bytes with `--opt z --lto full`). These
+are uncompressed response body bytes, excluding headers and HTML.
+Typing and three form removal and replacement cycles made no requests.
+Each keystroke delivered one callback and the other input kept its identity.
+Each of the four cases submitted once through native HTML, including
+when ChromeDriver blocked the host, the module returned 404 or the
+server supplied the incompatible v1 client. No test code injected events
+through script or wrote feedback.
+
+| Path exercised | Startup | Input, local output and removal |
+| --- | --- | --- |
+| Static starter from Vamp CLI 0.0.17 | A fresh `vamp new field_notes --static --wasm` and `vamp build --release` reached `data-vamp-wasm="ready"` in Chromium via `vamp preview`. Wasmtime returned 1 for the ABI version and 1 for `vamp_title_utf8_v1(0, 0)`. | Page-wide rule only. The loader binds no fields. |
+| Direct module script | Chromium rejected the Wasm script as above. Both fallback submissions passed. | Unavailable |
+| Dedicated Linux WebKitGTK | The separate [native extension test](../../../tools/webkit/README.md) passed. | Input, output and disconnect passed only in the dedicated host. |
+| Slots host in ordinary Chromium | One module for two separate roots. | Independent input and hints, removal and recreation of the form inside one stable root. |
+| Slots host in Firefox or ordinary WebKit | Untested | Untested |
+
+The v1 title export accepts a borrowed pointer and length and returns a
+decision. The slots host instead calls `bw_call` with an operation, handle,
+root ID and borrowed input and output buffers allocated through Blood.
+It retains the buffers across calls. The module keeps a small state handle
+per root, validates the versioned name and event epoch, calls the journal
+rule and writes a BWOP v4 response. No form values or buffers survive the
+call. The host adopts the markup inside `data-bw-island` wrappers and
+delegates input and click events. The module imports nothing.
+
+The fixture uses same-origin script, module and form URLs, allows
+`'wasm-unsafe-eval'` for compilation and requires no inline script.
+It proves removal of a **form subtree**. The [packaged island starter](../../web/ISLANDS.md)
+uses a different unmodified host for whole-root disposal, scheduling and
+both release formats. Keep this opt-in probe out of application builds.

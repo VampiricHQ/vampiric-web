@@ -5,6 +5,11 @@ for [Vamp CLI 0.0.17](https://github.com/VampiricHQ/cli/releases/tag/v0.0.17)
 and install Blood 0.0.24. The CLI copies Web and Server into
 `framework/vamp_web/` and `framework/vamp_server/` in each new app. Use
 `--local /absolute/path/to/framework/web` to try a matching development checkout.
+For [mixed releases](#keep-the-archive-static-and-add-a-private-preview)
+and [island starters](web/ISLANDS.md), first build both [development
+sources at 0.0.18](https://github.com/VampiricHQ/cli#build-from-source).
+The `--local` option selects the runtime source. It leaves the installed
+CLI executable unchanged.
 
 ## Choose a project
 
@@ -70,6 +75,133 @@ To turn the starter into a server project, keep the views and routes and
 remove `config/static.blood` from the app after saving any exporter work.
 The next build will produce a server. A static host only needs the files
 inside `dist/`. Keep the authoring database and private services separate.
+
+## Keep the archive static and add a private preview
+
+[Field Notes](probes/publication/) is a local Linux example. Its
+[registration](probes/publication/config/mixed.blood) starts with the same
+named routes, [public query](probes/publication/app/data/post.blood)
+and [typed pages](probes/publication/app/pages/posts.blood) for both
+delivery modes. Only the detail route changes owner. The private preview
+checks the viewer's [session grant for that post](probes/publication/app/data/preview.blood)
+on every request, including requests for a published post.
+
+Start in `framework/` with Blood 0.0.24. Use a disposable directory.
+These commands build and inspect both choices without changing existing
+applications or databases.
+
+```sh
+work=$(mktemp -d)
+blood run field_notes.sample.main -- "$work/posts.sqlite3"
+blood build --frozen field_notes.mixed.main -o "$work/notes"
+"$work/notes" package "$work/posts.sqlite3" 43200 "$work/snapshot" static
+"$work/notes" package "$work/posts.sqlite3" 43200 "$work/live" live
+"$work/notes" inspect "$work/live"
+"$work/live/bin/server" serve "$work/live" "$work/posts.sqlite3" 43200
+```
+
+The last command announces a loopback port as JSON. Visit `/` and
+`/posts/1/`. The archive is a file in both releases. With `static`,
+`public/posts/1/index.html` also works with the server stopped.
+With `live`, that file is absent and the same URL reads SQLite. Stop
+the process and swap `live` for `snapshot` in both paths to go back.
+The sample uses a fixed Unix second for reproducible publication and
+session expiry. The fictional `session=alice-token` cookie can read
+`/editor/posts/3/preview/` before second 90000. Missing or expired
+grants return 404. Both responses are private and uncacheable. No
+preview files enter the public tree.
+
+In an app that implements the same `<app>.mixed.main` contract, the
+matching development CLI reads one marker in `config/mixed.blood`.
+Switch from a static detail to a live detail with this one edit.
+Reverse the edit to return to snapshots.
+
+```diff
+-// vamp:mixed v1 static
++// vamp:mixed v1 live
+```
+
+Run `vamp build --release` to compile the host application and populate
+`tmp/releases/mixed/` using the current Unix second and the development
+SQLite database. The CLI validates the new pair and the old receipt
+before exchanging them. `vamp preview` shows the checked static subset.
+Run the paired binary to exercise live and private URLs. Keep
+`bin/server` and `mixed.json` outside the document root. Only
+`public/` belongs on the static host. The [planner](web/mixed_release.blood)
+rejects conflicting owners, aliases, reserved routes and asset names.
+The [socket test](test/mixed_release_tests.blood) checks relocation,
+HEAD, two preview grants, misses and rollback.
+
+**Freshness follows the last build.** A withdrawal does not update a
+published file. Rebuild from the current database when reverting a
+deployment. Never restore an older tree across a withdrawal. If a
+revocation must take effect immediately, keep that page and any listing
+that would disclose it on the server. The loopback sample has no login
+flow or production session clock.
+
+### Add the preview to a public-only app
+
+Start in `framework/` on Linux with Bash, Blood 0.0.24 and the matching
+development `vamp` on PATH. This walkthrough used 0.0.18. The published
+0.0.17 CLI lacks the mixed build. Use a fresh static starter for its
+framework packages, then copy only the public Field Notes sources.
+
+```bash
+root=$PWD
+src=$root/probes/publication
+work=$(mktemp -d)
+cd "$work"
+vamp new starter --static --no-wasm --no-seo --local "$root/web"
+mkdir -p field_notes/{app/data,app/pages,config,storage/databases}
+cd field_notes
+cp -R ../starter/framework .
+cp "$root/test/fixtures/publication/workspace.blood.in" workspace.blood
+cp "$src"/{main,sample,package}.blood .
+cp "$src/app/data/post.blood" app/data/
+cp "$src/app/pages/posts.blood" app/pages/
+cp "$src"/config/{static,routes}.blood config/
+blood pkg lock
+db=storage/databases/development.sqlite3
+blood run field_notes.sample.main -- "$db"
+blood run field_notes.main -- export "$db" 43200 "$work/before"
+```
+
+Keep the same shell. Add the paired entry point, route registration and
+per-post grant check. The public query, views and URLs stay unchanged.
+
+```bash
+cp "$src"/{mixed,mixed_main}.blood .
+cp "$src/config/mixed.blood" config/
+cp "$src/app/data/preview.blood" app/data/
+pair=tmp/releases/mixed
+vamp build --release
+"$pair/bin/server" inspect "$pair"
+diff -ru "$work/before" "$pair/public"
+```
+
+Expect an empty diff and server ownership only for the preview. The
+inspection's test path is relative to the original `framework/` directory.
+Now apply the one-line `static` to `live` edit above in the disposable
+`config/mixed.blood` and rebuild.
+
+```bash
+vamp build --release
+"$pair/bin/server" inspect "$pair"
+cmp "$work/before/index.html" "$pair/public/index.html"
+test ! -e "$pair/public/posts" && test ! -e "$pair/public/editor"
+"$pair/bin/server" serve "$pair" "$db" 43200
+```
+
+In a second terminal replace `PORT` with the announced port. Expect
+200 for the public story, 404 for the anonymous preview and 200 for the
+granted preview. Both preview responses must send `Cache-Control: private, no-store`.
+
+```sh
+base=http://127.0.0.1:PORT
+curl -i "$base/posts/1/"
+curl -i "$base/editor/posts/3/preview/"
+curl -i -b session=alice-token "$base/editor/posts/3/preview/"
+```
 
 ## Serve JSON from a controller
 

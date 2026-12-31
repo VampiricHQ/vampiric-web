@@ -1,0 +1,93 @@
+namespace vamp_client
+
+/// Only pages with a server-supplied, inert shell can advance in place.
+/// The host retains all ordinary link behavior for any other destination.
+@derive(std.Json)
+pub struct WarmPage {
+    pub origin: str
+    pub path: str
+    pub main: str
+    pub revision: str
+    pub status: u16
+    pub media: str
+    pub title: str
+}
+
+pub fn WarmPage.accepts(page: WarmPage, to: WarmPage, modified: bool) -> bool {
+    let current = VisitShell { origin: page.origin.clone(), main: page.main.clone(), revision: page.revision.clone() }
+    if modified || !destination(to.origin, to.path, current) { return false }
+    let pending = PendingVisit { path: to.path.clone(), shell: current.clone(), mode: .Advance }
+    can_install(pending, current, VisitPage {
+        origin: to.origin.clone(), path: to.path.clone(), revision: to.revision.clone(),
+        title: to.title.clone(), media: to.media.clone(), status: to.status, candidate: .Inert(to.main.clone()),
+    })
+}
+
+pub struct FrameSelection {
+    pub action: str
+    pub target: str
+    pub revision: str
+    pub returned: str
+}
+
+/// Check both the submitted action and the returned inert frame. This
+/// adapter handles validation only, never a mutation or uncertain redirect.
+pub fn WarmPage.validation_frame(page: WarmPage, frame: FrameSelection) -> bool {
+    let action = frame.action
+    let target = frame.target
+    let shell = VisitShell { origin: page.origin.clone(), main: page.main.clone(), revision: page.revision.clone() }
+    let root = EditorRoot { id: 1, target: target.clone(), shell: shell.clone(), readback: page.path.clone(), save: action.clone() }
+    if !frame_action(root, VisitLink { origin: page.origin.clone(), path: action.clone(), method: "POST" }, "POST") {
+        return false
+    }
+    let req = EditRequest { phase: .Edit, shell, target: target.clone(), path: action.clone() }
+    editor_region(req, root, EditorReply {
+        origin: page.origin.clone(), path: action.clone(), status: 422,
+        revision: frame.revision.clone(), media: "text/html", candidate: .Inert(frame.returned.clone()),
+    })
+}
+
+@derive(Copy, Eq)
+pub enum IslandChange { Ignore, Keep, Render, Clear, Reload }
+
+pub struct IslandRegion {
+    priv reads: RegionReads
+    priv current: ReaderImage
+    priv ticket: Option<RegionRead> = .None
+}
+
+pub fn IslandRegion.mount(visit: u64) -> IslandRegion {
+    let owner = RegionMount { visit, mount: visit, target: .Posts }
+    IslandRegion {
+        reads: RegionReads { owner },
+        current: ReaderImage { target: .Posts, rows: [], permission: visit, chrome: 1 },
+    }
+}
+
+pub fn IslandRegion.begin(mut mount: IslandRegion, reconnect: bool) -> bool {
+    let _ = signal_region(mut mount.reads, if reconnect { .Reconnected } else { .Changed })
+    let ticket = begin_region(mut mount.reads) ?? return false
+    mount.ticket = .Some(ticket)
+    true
+}
+
+pub fn IslandRegion.finish(mut mount: IslandRegion, visit: u64, status: u16, rows: [(i64, u64)]) -> IslandChange {
+    let ticket = mount.ticket ?? return .Ignore
+    if ticket.owner.visit != visit { return .Ignore }
+    mount.ticket = .None
+    let fresh = ReaderImage { target: .Posts, permission: visit, chrome: 1, rows: [] }
+    for (id, revision) in rows { fresh.rows.push(ReaderRow { key: id, revision }) }
+    let result = finish_region(mut mount.reads, ticket, mount.current, status, .Some(fresh.clone()))
+    match result {
+        .Reload => .Reload,
+        .Discard => .Ignore,
+        .Clear => .Clear,
+        .Keep => .Keep,
+        .Patch(_) | .Refresh => { mount.current = fresh; .Render },
+    }
+}
+
+pub fn IslandRegion.stop(mut mount: IslandRegion) -> bool {
+    mount.ticket = .None
+    stop_region(mut mount.reads) is .Some
+}

@@ -36,11 +36,9 @@ Submit setup changes for [CLI review](https://github.com/VampiricHQ/cli#maintain
 
 ## Document an extension
 
-Add a tested package to the [extension directory](https://vampiric.dev/ecosystem/#contribute) with a catalog entry in [vampiric.dev](https://github.com/VampiricHQ/vampiric.dev/tree/main/site/ecosystem). To include a usage guide, write `GUIDE.md` in the root of your public `vamp_NAME` repository. Show what the extension adds, a working example and how to verify it. The site supplies the title and install commands.
+Keep installation steps and manual prerequisites in the extension README. For a worked example, add `GUIDE.md` at the repository root. Explain what to do if setup was skipped and how to verify the result. The site supplies the title and install commands.
 
-Push the guide and copy its full commit ID with `git rev-parse HEAD`. In the **vampiric.dev** checkout, add the catalog entry first, then run `blood run tools/extension_guide.blood -- NAME COMMIT` from the repository root. Use the short name without `vamp_`. Paste the printed `guide` field into the entry and include the downloaded Markdown in the same website pull request. Repeat the import to publish changes.
-
-See the [format and review instructions](https://github.com/VampiricHQ/vampiric.dev/blob/main/site/ecosystem/README.md#import-a-markdown-guide) and compare [Vampiric Image’s source](https://github.com/VampiricHQ/vamp_image/blob/main/GUIDE.md) with its [published guide](https://vampiric.dev/ecosystem/image/#guide).
+Follow the [Markdown guide import instructions](https://github.com/VampiricHQ/vampiric.dev/blob/main/site/ecosystem/README.md#import-a-markdown-guide) to copy a reviewed revision into Vampiric.dev. Verify the pinned snapshot and include it with the catalog change. Edit the source guide in the extension repository before reimporting.
 
 ## Run framework tests
 

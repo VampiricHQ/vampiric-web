@@ -17,16 +17,24 @@ priv fn rich_value_bytes(value: str) -> u64 {
     size
 }
 
+priv fn rich_has_blocks(doc: RichDocument) -> bool {
+    for paragraph in doc.paragraphs {
+        if !paragraph.block.is_empty() { return true }
+    }
+    false
+}
+
 // Documents have no field name in storage. Allow every prefix accepted by
 // job_name, the largest valid session token, a revision, the method override
 // and one clicked submit button. add_paragraph and remove_63_127 tie for
-// longest action. Plain conversion uses fewer controls than this form.
-priv fn check_editor_size(doc: RichDocument) fails { RichIssue } {
-    let prefix = 64u64
+// longest action. Legacy documents may still need the original control set.
+priv fn check_editor_size(doc: RichDocument, blocks: bool = false, prefix: u64 = 64) fails { RichIssue } {
+    let expanded = blocks || rich_has_blocks(doc)
     let bytes = "form_token=".len() + 128 + "&revision=9223372036854775807&_method=PATCH".len()
     bytes += 1 + prefix + "_action=add_paragraph".len()
     for i in 0..doc.paragraphs.len() {
         let row = doc.paragraphs[i]
+        if expanded { bytes += 1 + prefix + "_${i}_block=".len() + row.block.len() }
         for j in 0..row.spans.len() {
             let span = row.spans[j]
             // Each key ends in one of the four-byte suffixes kind, text, href or blob.
@@ -40,7 +48,7 @@ priv fn check_editor_size(doc: RichDocument) fails { RichIssue } {
 
 priv fn rich_formatting(doc: RichDocument) -> bool {
     for paragraph in doc.paragraphs {
-        if paragraph.spans.len() != 1 || paragraph.spans[0].kind != "text" ||
+        if !paragraph.block.is_empty() || paragraph.spans.len() != 1 || paragraph.spans[0].kind != "text" ||
             paragraph.spans[0].text.contains("\n") { return true }
     }
     false
@@ -60,9 +68,12 @@ pub fn plain_edit(current: RichDocument, value: str, convert: bool = false)
     result
 }
 
-pub fn rich_inputs(doc: RichDocument, field: str) -> Vec<(str, str)> fails { RichIssue } {
+/// Preserve the original span indexes. Block selectors follow all spans
+/// when requested and whenever the current document uses block styles.
+pub fn rich_inputs(doc: RichDocument, field: str, blocks: bool = false) -> Vec<(str, str)> fails { RichIssue } {
     let _ = encode_rich_text(doc)?
     if !job_name(field) { fail .Document }
+    if blocks { check_editor_size(doc, true, field.len())? }
     let fields: Vec<(str, str)> = []
     for i in 0..doc.paragraphs.len() {
         let row = doc.paragraphs[i]
@@ -75,14 +86,26 @@ pub fn rich_inputs(doc: RichDocument, field: str) -> Vec<(str, str)> fails { Ric
             fields.push(("${key}_blob", if span.blob > 0 { "${span.blob}" } else { "" }))
         }
     }
+    if blocks || rich_has_blocks(doc) {
+        for i in 0..doc.paragraphs.len() {
+            fields.push(("${field}_${i}_block", doc.paragraphs[i].block.clone()))
+        }
+    }
     fields
 }
 
 /// Only controls from this field belong here. The outer form checks request size,
 /// CSRF and revision before passing the current document and submitted controls.
 pub fn edit_rich_text(doc: RichDocument, field: str, submitted: [(str, str)]) -> RichDocument fails { RichIssue } {
+    let blocks = for pair in submitted {
+        if pair.0.ends_with("_block") { break true }
+    } else { false }
     let keys: Vec<str> = []
-    for input in rich_inputs(doc, field)? { keys.push(input.0.clone()) }
+    for input in rich_inputs(doc, field, blocks)? {
+        if !blocks && input.0.ends_with("_block") { continue }
+        keys.push(input.0.clone())
+    }
+    let start = if blocks { keys.len() - doc.paragraphs.len() } else { 0u64 }
     let action_key = "${field}_action"
     keys.push(action_key.clone())
     let values = checked_fields(submitted, keys, [action_key]) ?? fail RichIssue.Document
@@ -91,6 +114,10 @@ pub fn edit_rich_text(doc: RichDocument, field: str, submitted: [(str, str)]) ->
     let index = 0u64
     let result = RichDocument { paragraphs: [] }
     for i in 0..doc.paragraphs.len() {
+        // A legacy form can change span contents without flattening a
+        // heading. A modern form must supply one valid selector per row.
+        let block = if blocks { values[start + i] } else { doc.paragraphs[i].block }
+        if !valid_rich_block(block) { fail .Document }
         let spans: Vec<RichSpan> = []
         for j in 0..doc.paragraphs[i].spans.len() {
             let kind = values[index]
@@ -106,11 +133,20 @@ pub fn edit_rich_text(doc: RichDocument, field: str, submitted: [(str, str)]) ->
             spans.push(.{ text: "" })
             recognized = true
         }
-        if !spans.is_empty() { result.paragraphs.push(.{ spans }) }
+        if !spans.is_empty() { result.paragraphs.push(.{ spans, block: block.clone() }) }
     }
     if action == "add_paragraph" {
         recognized = true
         result.paragraphs.push(.{ spans: [RichSpan { text: "" }] })
+    }
+    if !recognized {
+        for i in 1..result.paragraphs.len() {
+            if action == "up_$i" || action == "down_${i - 1}" {
+                result.paragraphs.swap(i - 1, i)
+                recognized = true
+                break
+            }
+        }
     }
     if !recognized { fail .Document }
     if result.paragraphs.is_empty() {
@@ -139,16 +175,40 @@ pub fn rich_form(doc: RichDocument, field: str, enhanced: bool) -> html.Html fai
             """?
     }
     let controls: Vec<html.Html> = []
+    let blocks = (try check_editor_size(doc, true, field.len())) is .Ok(_)
+    if !blocks {
+        controls.push(html.strict"<p>Shorten the text and save to make room for block styles.</p>"?)
+    }
     for i in 0..doc.paragraphs.len() {
         let row = doc.paragraphs[i]
+        if blocks {
+            let select = select_input("${field}_${i}_block", [
+                ("", "Paragraph"), ("h2", "Heading 2"), ("h3", "Heading 3"),
+                ("quote", "Quote"), ("bullet", "Bulleted item"), ("number", "Numbered item"),
+            ], row.block)
+            controls.push(html.strict"""
+                <label class="fieldset">Block ${i + 1}$select</label>
+                """?)
+        }
+        if i > 0 {
+            controls.push(html.strict"""
+                <button class="btn btn-ghost" name="${field}_action" value="up_$i" type="submit">Move block ${i + 1} up</button>
+                """?)
+        }
+        if i + 1 < doc.paragraphs.len() {
+            controls.push(html.strict"""
+                <button class="btn btn-ghost" name="${field}_action" value="down_$i" type="submit">Move block ${i + 1} down</button>
+                """?)
+        }
         for j in 0..row.spans.len() {
             let key = "${field}_${i}_$j"
             let span = row.spans[j]
             let plain = html.Attrs.new().flag("selected", span.kind == "text")
             let emphasis = html.Attrs.new().flag("selected", span.kind == "emphasis")
+            let strong = html.Attrs.new().flag("selected", span.kind == "strong")
             let link = html.Attrs.new().flag("selected", span.kind == "link")
             let attachment = html.Attrs.new().flag("selected", span.kind == "attachment")
-            let legend = "Paragraph ${i + 1}, part ${j + 1}"
+            let legend = "Block ${i + 1}, part ${j + 1}"
             let remove = "remove_${i}_$j"
             let blob = if span.blob > 0 { "${span.blob}" } else { "" }
             controls.push(html.strict"""
@@ -157,6 +217,7 @@ pub fn rich_form(doc: RichDocument, field: str, enhanced: bool) -> html.Html fai
                 <label>Style<select class="select" name="${key}_kind">
                   <option value="text" $plain>Text</option>
                   <option value="emphasis" $emphasis>Emphasis</option>
+                  <option value="strong" $strong>Strong</option>
                   <option value="link" $link>Link</option>
                   <option value="attachment" $attachment>Attachment</option>
                 </select></label>

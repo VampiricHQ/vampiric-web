@@ -32,6 +32,19 @@ The exchange sets `X-Frame-Options: DENY`, `Referrer-Policy: same-origin` and
 `X-Content-Type-Options: nosniff` on responses. Keep a separate upstream budget for
 multiple processes. Configuring host names does not change the loopback bind address.
 
+## Local virtual hosts
+
+For a development or test server that routes requests by host, set
+`profile.local_subdomains = true` in Blood after calling `configure_profile`.
+Keep `localhost` in `profile.hosts`. The server then accepts a single ASCII
+DNS label before `.localhost`, such as `gallery-2.localhost:8080`. The usual
+port checks still apply. Nested names such as `a.b.localhost` and wildcard
+patterns do not match this rule.
+
+This option defaults to `false` and has no environment or CLI override.
+Release profiles always use exact host matching. The application still
+decides which names have a route and which resources each request may read.
+
 ## Declare names only
 
 Track `config/credentials.json` in the app. The initial array is empty. A declaration

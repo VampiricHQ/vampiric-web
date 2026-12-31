@@ -1,0 +1,179 @@
+namespace vamp_test
+
+// Independent wire types. Re-encoding each frame catches additional fields,
+// even if a local decoder would otherwise tolerate them.
+@derive(std.Json, Eq)
+priv struct StoryRow { id: i64, revision: i64, title: str }
+
+@derive(std.Json, Eq)
+priv struct StoryView { cursor: i64, rows: Vec<StoryRow> }
+
+@derive(std.Json)
+priv struct StoryDelta { cursor: i64, added: Vec<StoryRow>, changed: Vec<StoryRow>, removed: Vec<i64> }
+
+priv fn stories_request(port: u16, account: str, path: str, post: bool = false) -> http.ClientRequest
+    fails { http.InvalidHeader } {
+    let origin = "http://127.0.0.1:$port"
+    let request = if post { http.ClientRequest.post("$origin$path") } else { http.ClientRequest.get("$origin$path") }
+    let cookie = std.text.repeat(account, 32)
+    request.with_header("Origin", origin)?.with_header("Cookie", "vamp_session=$cookie")?
+        .with_timeout(.{ headers_ms: 3000, idle_ms: 6000, total_ms: 12_000 })
+}
+
+priv fn subscribe_stories(port: u16, account: str) -> http.HttpStream
+    needs { http.HostLookup, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.r#test.Asserts }
+    fails { http.ClientError, http.InvalidHeader } {
+    let req = stories_request(port, account, "/subscribe/stories/field")?
+    let stream = http.HttpStream.open(req, .{ allow_http: true, allow_private_ips: true })?
+    assert stream.status() == 200 && stream.header("Content-Type") == .Some("text/event-stream")
+    assert stream.header("Cache-Control") == .Some("no-store")
+    move stream
+}
+
+priv fn connected_event(mut stream: http.HttpStream, mut parser: http.SseParser, expected: str) -> str
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.r#test.Asserts } fails { http.ClientError } {
+    let event = stream.next_sse(mut parser)? ?? http.SseEvent {}
+    std.r#test.assert_eq("publication frame", event.event, expected)
+    assert !event.data.contains("Draft") && !event.data.contains("private") && !event.data.contains("Aborted")
+    event.data
+}
+
+priv fn story_view(text: str) -> StoryView needs { std.r#test.Asserts } fails { std.json.Bad } {
+    let view = std.json.decode<StoryView>(text)?
+    assert std.json.encode(view) == text && view.rows.len() <= 2
+    view
+}
+
+priv fn fresh_stories(port: u16, account: str, section: str = "field") -> StoryView
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, http.InvalidHeader, std.json.Bad } {
+    let response = http.Client.execute(stories_request(port, account, "/read/stories/$section")?)?
+    assert response.status == 200 && response.headers.get("Cache-Control") == .Some("no-store")
+    story_view(response.text()?)?
+}
+
+priv fn apply_stories(mut view: StoryView, text: str)
+    needs { std.r#test.Asserts } fails { std.json.Bad } {
+    let delta = std.json.decode<StoryDelta>(text)?
+    assert std.json.encode(delta) == text && delta.cursor == view.cursor + 1
+    for id in delta.removed {
+        let length = view.rows.len()
+        view.rows.retain(|row| row.id != id)
+        assert view.rows.len() + 1 == length
+    }
+    for change in delta.changed {
+        for row in mut view.rows {
+            if row.id != change.id { continue }
+            assert row.revision < change.revision
+            row = change.clone()
+            break
+        } else { std.r#test.fail_msg("update for a missing story") }
+    }
+    for row in delta.added {
+        for existing in view.rows { assert existing.id != row.id }
+        view.rows.push(row.clone())
+    }
+    view.rows.sort_by { a, b => b.id.cmp(a.id) }
+    view.cursor = delta.cursor
+    assert view.rows.len() <= 2
+}
+
+priv fn change_story(port: u16, action: str, status: u16 = 204, actor: str = "a")
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, http.InvalidHeader } {
+    let result = http.Client.execute(stories_request(port, actor, "/control/$action", true)?)?
+    std.r#test.assert_eq(action, result.status, status)
+}
+
+priv fn readers_left(port: u16, count: u64)
+    needs { http.Client, std.sys.Clock, std.r#test.Asserts } fails { http.ClientError, http.InvalidHeader } {
+    let deadline = http.read_deadline(std.sys.Clock.now(), 1500)
+    while std.sys.Clock.now() < deadline {
+        let response = http.Client.execute(stories_request(port, "a", "/count")?)?
+        if response.status == 200 && response.text()? == "$count" { return }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    std.r#test.fail_msg("expected $count live subscribers")
+}
+
+@timeout(ms: 900_000)
+test "two authorized story subscriptions replay one committed window and release every reader" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("connected")?
+        build_example("connected.main", bin, "r01-stories")?
+        let cmd = std.sys.command(bin)
+        cmd.timeout_ns = 30_000_000_000
+        let child = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+        defer child.abort()
+        let port = ready_port(mut child)?
+        let path = "/subscribe/stories/field"
+        assert http.Client.execute(stories_request(port, "x", path)?)?.status == 403
+        assert http.Client.execute(stories_request(port, "a", "$path?tenant=20&fields=notes")?)?.status == 400
+        assert http.Client.execute(stories_request(port, "a", "/subscribe/stories/all")?)?.status == 400
+        assert http.Client.execute(stories_request(port, "a", "/subscribe/anything/field")?)?.status == 404
+        change_story(port, "publish", 403, "b")?
+        let b = subscribe_stories(port, "b")?
+        defer b.close()
+        let bp = http.SseParser.new()
+        let second = story_view(connected_event(mut b, mut bp, "snapshot")?)?
+        assert second == fresh_stories(port, "b")? && second.cursor == 0
+        change_story(port, "during")?
+        let a = subscribe_stories(port, "a")?
+        defer a.close()
+        let ap = http.SseParser.new()
+        let first = story_view(connected_event(mut a, mut ap, "snapshot")?)?
+        assert first == second
+        let c = subscribe_stories(port, "c")?
+        defer c.close()
+        let cp = http.SseParser.new()
+        let other = story_view(connected_event(mut c, mut cp, "snapshot")?)?
+        assert other.rows.len() == 1 && other.rows[0].id == 3 && other.rows[0].title == "Harbour"
+        readers_left(port, 3)?
+        assert http.Client.execute(stories_request(port, "b", path)?)?.status == 503
+        for step in ["during", "edit", "withdraw", "publish", "leave"] {
+            if step == "edit" {
+                change_story(port, "rollback", 409)?
+                assert first == fresh_stories(port, "a")?
+            }
+            if step != "during" { change_story(port, step)? }
+            apply_stories(mut first, connected_event(mut a, mut ap, "delta")?)?
+            apply_stories(mut second, connected_event(mut b, mut bp, "delta")?)?
+            assert first == fresh_stories(port, "a")? && second == fresh_stories(port, "b")?
+            assert first == second && other == fresh_stories(port, "c")?
+            if step == "during" { assert first.rows[0].id == 3 && first.rows[0].title == "Snow" }
+            if step == "edit" { assert first.rows[0].title == "Fresh snow" }
+            if step == "withdraw" || step == "leave" { assert first.rows[1].id == 1 }
+            if step == "publish" {
+                // Hold delivery past the three-revision backlog. Skipping a
+                // missing interval would leave the clients at stale revisions.
+                change_story(port, "hold")?
+                for _ in 0..4 { change_story(port, "edit")? }
+                change_story(port, "resume")?
+                first = story_view(connected_event(mut a, mut ap, "reset")?)?
+                second = story_view(connected_event(mut b, mut bp, "reset")?)?
+                assert first == fresh_stories(port, "a")? && first == second
+            }
+        }
+        assert fresh_stories(port, "a", "city")?.rows[0].id == 3
+        change_story(port, "revoke")?
+        assert connected_event(mut b, mut bp, "revoked")? == "{}"
+        assert b.next_sse(mut bp)? is .None
+        assert http.Client.execute(stories_request(port, "b", path)?)?.status == 403
+        assert http.Client.execute(stories_request(port, "b", "/read/stories/field")?)?.status == 403
+        readers_left(port, 2)?
+        change_story(port, "cancel", 204, "c")?
+        assert connected_event(mut c, mut cp, "cancelled")? == "{}"
+        readers_left(port, 1)?
+        a.abort()
+        readers_left(port, 0)?
+        let idle = subscribe_stories(port, "a")?
+        defer idle.close()
+        let ip = http.SseParser.new()
+        assert story_view(connected_event(mut idle, mut ip, "snapshot")?)? == fresh_stories(port, "a")?
+        assert connected_event(mut idle, mut ip, "expired")? == "{}"
+        readers_left(port, 0)?
+        stop(mut child)?
+    }
+}

@@ -1,0 +1,174 @@
+namespace vamp_browser
+
+/// Local development only. No browser API or reload endpoint is linked
+/// into a deployed app. The existing restart loop owns build success.
+@derive(Eq, Show)
+pub enum DevEdit { Styles, Interaction(str), Contract, Server }
+
+@derive(Copy, Eq, Show)
+pub enum DevResult { StylesApplied, FilterRestored, RefreshRequired, Unchanged }
+
+pub fn local_driver(session: str) -> bool {
+    let raw = session.strip_prefix("http://127.0.0.1:") ?? return false
+    let parts = raw.split_once("/session/") ?? return false
+    let port = std.num.parse_u16(parts.before) ?? return false
+    port != 0 && parts.before == "$port" && parts.after.len() == 32 && std.enc.is_lower_hex(parts.after)
+}
+
+priv fn dev_key(value: str) -> bool {
+    if value.is_empty() || value.len() > 128 { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' { return false }
+    }
+    true
+}
+
+priv fn public_query(value: str) -> bool {
+    if value.len() > 128 { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c < 32 || c > 126 { return false }
+    }
+    true
+}
+
+priv fn driver_command(session: str, command: str, args: str) -> std.json.Value
+    needs { http.Client } fails { BrowserError, http.ClientError } {
+    webdriver("POST", "$session/goog/cdp/execute", "{\"cmd\":\"$command\",\"params\":$args}")?
+}
+
+priv fn dev_root(session: str) -> u64 needs { http.Client } fails { BrowserError, http.ClientError } {
+    let invalid = BrowserError.Unexpected("missing development target")
+    let doc = driver_command(session, "DOM.getDocument", "{}")?.get("root") ?? fail invalid
+    let root = doc.get("nodeId") ?? fail invalid
+    root.as_u64() ?? fail invalid
+}
+
+priv fn dev_node(session: str, root: u64, selector: str) -> u64 needs { http.Client } fails { BrowserError, http.ClientError } {
+    let invalid = BrowserError.Unexpected("missing development target")
+    let params = "{\"nodeId\":$root,\"selector\":${std.json.encode(selector)}}"
+    let match_node = driver_command(session, "DOM.querySelector", params)?.get("nodeId") ?? fail invalid
+    let id = match_node.as_u64() ?? fail invalid
+    if id == 0 { fail invalid }
+    id
+}
+
+priv fn public_css(page: str) -> Option<str> {
+    let marker = "<link rel=\"stylesheet\" href=\"/assets/"
+    if page.count(marker) != 1 { return .None }
+    let suffix = page.split_once(marker) ?? return .None
+    let href = (suffix.after.split_once("\"") ?? return .None).before
+    if !dev_key(href.strip_suffix(".css") ?? return .None) { return .None }
+    .Some("/assets/$href")
+}
+
+// Only a single versioned, explicitly public query control is eligible.
+// Never snapshot a form, hidden state, password, textarea or arbitrary node.
+priv const DEV_QUERY: str = r#"<input name="query" data-vamp-local="query" data-b="1" value="">"#
+priv const DEV_VERSION: str = "public_filter_v1"
+
+priv fn filter_fragment(page: str, key: str) -> Option<str> {
+    if !dev_key(key) { return .None }
+    let marker = "<span data-vamp-key=\"$DEV_VERSION\" "
+    if page.count(marker) != 1 { return .None }
+    let rest = (page.split_once(marker) ?? return .None).after
+    let body = (rest.split_once("</span>") ?? return .None).before
+    let attributes = "data-bw-entry=\"$key\" data-bw-on=\"load\" data-bw-state=\""
+    let src = (body.split_once(" data-bw-src=\"/assets/vamp-") ?? return .None).after
+    let digest = (src.split_once(".wasm\">") ?? return .None).before
+    if digest.len() != 64 || !std.enc.is_lower_hex(digest) || body.len() > 8192 || !body.contains(attributes) ||
+       body.count(DEV_QUERY) != 1 || body.count("<input") != 1 ||
+       body.count("data-bw-island=") != 1 || body.contains("data-vamp-candidate") ||
+       body.contains("<span") || body.contains("<script") || body.contains("<textarea") ||
+       body.contains("<iframe") || body.contains("data-bw-hydrated") { return .None }
+    .Some("$marker$body</span>")
+}
+
+priv fn remove_dev_node(session: str, node: u64) needs { http.Client } fails { BrowserError, http.ClientError } {
+    let _ = driver_command(session, "DOM.removeNode", "{\"nodeId\":$node}")?
+}
+
+priv fn await_dev_filter(session: str, selector: str) -> Option<str> needs { http.Client, std.sys.Clock } {
+    let started = std.sys.Clock.now()
+    while std.sys.Clock.now() - started < 2_000_000_000 {
+        let ready: Option<str> = try element(session, selector)
+        if ready is .Some { return ready }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    .None
+}
+
+priv fn update_filter(session: str, key: str, document: str)
+    -> DevResult needs { http.Client, std.sys.Clock } fails { BrowserError, http.ClientError } {
+    let fragment = filter_fragment(document, key) ?? return .RefreshRequired
+    let selector = "span[data-vamp-key='$DEV_VERSION'][data-bw-entry='$key'][data-bw-on='load']"
+    let field = "input:not([type])[name='query'][data-vamp-local='query'][data-b='1']"
+    let old = element(session, selector)?
+    let state = webdriver("GET", "$session/element/$old/attribute/data-bw-state")?
+    let props = std.json.Value.parse(state.as_str() ?? "") ?? return .RefreshRequired
+    if (props.get("version") ?? return .RefreshRequired).as_u64() != .Some(1) { return .RefreshRequired }
+    let source = webdriver("GET", "$session/element/$old/attribute/data-bw-src")?
+    let original = element(session, "$selector[data-bw-hydrated] $field")?
+    let current = element_id(webdriver("GET", "$session/element/active")?)?
+    if current != original { return .RefreshRequired }
+    let value = webdriver("GET", "$session/element/$original/property/value")?.as_str() ?? return .RefreshRequired
+    if !public_query(value) { return .RefreshRequired }
+    // setOuterHTML may retain matching children and their old listeners.
+    // Create a distinct sibling first, with the original left fully usable
+    // until its replacement has booted and taken focus.
+    let root = dev_root(session)?
+    let node = dev_node(session, root, selector)?
+    let form = dev_node(session, root, "form[method='get']:has(> $selector)")?
+    let title = dev_node(session, root, "head > title")?
+    let copy = driver_command(session, "DOM.copyTo", "{\"nodeId\":$title,\"targetNodeId\":$form,\"insertBeforeNodeId\":$node}")?
+    let slot = (copy.get("nodeId") ?? return .RefreshRequired).as_u64() ?? return .RefreshRequired
+    let candidate = fragment.replace("<span ", "<span data-vamp-candidate ")
+    let request = "{\"nodeId\":$slot,\"outerHTML\":${std.json.encode(candidate)}}"
+    errdefer { let _: Option<()> = try remove_dev_node(session, slot) }
+    let _ = driver_command(session, "DOM.setOuterHTML", request)?
+    let target = "$selector[data-vamp-candidate]"
+    let fresh = dev_node(session, root, target)?
+    let installed = false
+    defer { if !installed { let _: Option<()> = try remove_dev_node(session, fresh) } }
+    let replacement = element(session, target)?
+    if webdriver("GET", "$session/element/$replacement/attribute/data-bw-state")? != state ||
+       webdriver("GET", "$session/element/$replacement/attribute/data-bw-src")? == source { return .RefreshRequired }
+    let next = await_dev_filter(session, "$target[data-bw-hydrated] $field") ?? return .RefreshRequired
+    if next == original || element_id(webdriver("GET", "$session/element/active")?)? != original ||
+       webdriver("GET", "$session/element/$original/property/value")? != .Str(value.clone()) { return .RefreshRequired }
+    if value.is_empty() {
+        let _ = webdriver("POST", "$session/element/$next/click")?
+    } else {
+        let _ = webdriver("POST", "$session/element/$next/value", "{\"text\":${std.json.encode(value)}}")?
+    }
+    if webdriver("GET", "$session/element/$next/property/value")? != .Str(value) ||
+       element_id(webdriver("GET", "$session/element/active")?)? != next { return .RefreshRequired }
+    remove_dev_node(session, node)?
+    installed = true
+    let _ = driver_command(session, "DOM.removeAttribute", "{\"nodeId\":$fresh,\"name\":\"data-vamp-candidate\"}")?
+    .FilterRestored
+}
+
+/// The only state is a short-lived local variable inside one replacement.
+/// A navigation, sign-out or changed contract cannot retrieve a prior value.
+pub fn reload_development(session: str, port: u16, edit: DevEdit, generation: u64)
+    -> DevResult needs { http.Client, std.sys.Clock } fails { BrowserError, http.ClientError } {
+    if !local_driver(session) || port == 0 { return .Unchanged }
+    if edit is .Contract || edit is .Server { return .RefreshRequired }
+    let home = "http://127.0.0.1:$port/"
+    if webdriver("GET", "$session/url")? != .Str(home.clone()) { return .Unchanged }
+    let request = http.ClientRequest.get(home).with_timeout(.{ total_ms: 3000 }).with_max_response_bytes(1_048_576)
+    let page = http.Client.execute(request)?
+    if page.status != 200 || !(page.headers.get("Content-Type") ?? "").starts_with("text/html") {
+        return .RefreshRequired
+    }
+    let document = page.text()?
+    if document.len() > 1_048_576 || webdriver("GET", "$session/url")? != .Str(home) { return .Unchanged }
+    if edit is .Interaction(key) { return update_filter(session, key, document)? }
+    let href = public_css(document) ?? return .RefreshRequired
+    let node = dev_node(session, dev_root(session)?, "link[rel='stylesheet']")?
+    let params = "{\"nodeId\":$node,\"name\":\"href\",\"value\":\"$href?vamp-edit=$generation\"}"
+    let _ = driver_command(session, "DOM.setAttributeValue", params)?
+    .StylesApplied
+}

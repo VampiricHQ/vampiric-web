@@ -1,0 +1,33 @@
+namespace field_notes
+
+priv const COVER_PATH: str = "/media/frost.svg"
+priv const CSS_PATH: str = "/assets/notes.css"
+priv const CSS: str = "body{max-width:42rem;margin:auto}img{max-width:100%}"
+priv const IMAGE: str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 90"><path fill="aliceblue" d="M0 90L90 20 130 60 190 5 300 90Z"/></svg>"#
+
+priv fn document(path: str, title: str, content: html.Html) -> html.Html {
+    let canonical = "https://journal.example$path"
+    html"""
+        <!doctype html>
+        <html lang="en"><head><meta charset="utf-8"><title>$title</title>
+        <link rel="canonical" href="$canonical"><link rel="stylesheet" href="$CSS_PATH">
+        </head><body><main>$content</main></body></html>
+        """
+}
+
+priv fn index(site: Site, posts: [Post]) -> html.Html {
+    let links: Vec<html.Html> = []
+    for post in posts {
+        let link = site.article.path([.Id(post.id)]) ?? ""
+        links.push(html"<li><a href=\"$link\">${post.title}</a></li>")
+    }
+    document(site.archive.info.pattern, "Field Notes", html"<h1>Field Notes</h1><ul>${html.Html.concat(links)}</ul>")
+}
+
+priv fn show(site: Site, post: Post) -> html.Html {
+    let path = site.article.path([.Id(post.id)]) ?? ""
+    document(path, post.title, html"""
+        <article><h1>${post.title}</h1><img src="$COVER_PATH" alt="Snowy peaks"><p>${post.body}</p></article>
+        <a href="${site.archive.info.pattern}">All notes</a>
+        """)
+}

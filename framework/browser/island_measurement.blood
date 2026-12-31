@@ -1,0 +1,69 @@
+namespace vamp_browser
+
+/// Completed HTTP transfers only. Keep DevTools records, cookies, request
+/// headers and URLs inside the measurement boundary.
+@derive(std.Json, Eq, Copy)
+pub struct IslandTraffic {
+    pub html: u64 = 0
+    pub css: u64 = 0
+    pub host: u64 = 0
+    pub wasm: u64 = 0
+    pub scripts: u64 = 0
+    pub modules: u64 = 0
+}
+
+priv fn traffic_sample(events: std.json.Value, origin: str) -> Option<IslandTraffic> {
+    if !events.is_array() || events.len() > 4096 { return .None }
+    let pending = Map.new<str, str>()
+    let sample = IslandTraffic {}
+    for i in 0..events.len() {
+        let entry = events.at(i) ?? return .None
+        let encoded = entry.get("message") ?? return .None
+        let envelope = std.json.Value.parse(encoded.as_str() ?? "") ?? return .None
+        let event = envelope.get("message") ?? return .None
+        let kind = event.get("method") ?? continue
+        let params = event.get("params") ?? continue
+        let request = params.get("requestId") ?? continue
+        let id = request.as_str() ?? continue
+        if kind == .Str("Network.responseReceived") {
+            let response = params.get("response") ?? return .None
+            let address = response.get("url") ?? return .None
+            let path = address.as_str() ?? return .None
+            if !path.starts_with("$origin/") { continue }
+            let category = params.get("type") ?? return .None
+            let resource = if category == .Str("Document") { "html" }
+                else if path.ends_with(".css") { "css" }
+                else if path.ends_with(".wasm") { "wasm" }
+                else if path.ends_with(".js") { "host" }
+                else { continue }
+            let status = response.get("status") ?? return .None
+            if status.as_u64() != .Some(200) || pending.contains(id) { return .None }
+            let _ = pending.put(id.clone(), resource)
+        } else if kind == .Str("Network.loadingFinished") {
+            let resource = pending.remove(id) ?? continue
+            let length = params.get("encodedDataLength") ?? return .None
+            let bytes = length.as_u64() ?? return .None
+            if bytes > 268_435_456 { return .None }
+            match resource {
+                "html" => sample.html += bytes,
+                "css" => sample.css += bytes,
+                "host" => {
+                    sample.host += bytes
+                    sample.scripts += 1
+                },
+                "wasm" => {
+                    sample.wasm += bytes
+                    sample.modules += 1
+                },
+                _ => return .None,
+            }
+        }
+    }
+    if pending.is_empty() { .Some(sample) } else { .None }
+}
+
+pub fn island_traffic(session: str, origin: str) -> IslandTraffic
+    needs { http.Client } fails { http.ClientError, BrowserError } {
+    let events = webdriver("POST", "$session/se/log", r#"{"type":"performance"}"#)?
+    traffic_sample(events, origin) ?? fail BrowserError.Unexpected("invalid or incomplete island transfer log")
+}

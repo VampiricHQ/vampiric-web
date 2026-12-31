@@ -1,0 +1,177 @@
+namespace vamp_web
+
+/// Declare all inputs from one public snapshot before rendering any page.
+/// Supply an explicit stable value for unused dimensions, or pass None
+/// for an opaque dependency. Only fingerprints enter the private report.
+pub struct PageInputs {
+    pub record: str
+    pub listing: str
+    pub boundary: str
+    pub layout: str
+    pub locale: str
+    pub media: str
+    pub assets: str
+}
+
+@derive(std.Json, Eq)
+pub struct PageFingerprint {
+    pub record: str
+    pub listing: str
+    pub boundary: str
+    pub layout: str
+    pub locale: str
+    pub media: str
+    pub assets: str
+    pub page: str
+}
+
+@derive(std.Json, Eq)
+pub struct PageBuild {
+    pub file: str
+    pub inputs: Option<PageFingerprint>
+    pub digest: str
+    pub reused: bool
+    pub reason: str
+}
+
+@derive(std.Json, Eq)
+pub struct RebuildReport {
+    pub version: u8 = 1
+    pub renderer: str
+    pub toolchain: str
+    pub pages: Vec<PageBuild> = []
+    pub checksum: str = ""
+}
+
+/// Written only by the publisher beside its fresh site directory. Neither
+/// the old root nor a filename supplied by the cache selects a destination.
+@derive(std.Json)
+pub struct RebuildContext {
+    pub renderer: str = ""
+    pub toolchain: str = ""
+    pub previous: Option<RebuildReport> = .None
+    pub root: str = ""
+}
+
+priv fn rebuild_digest(data: str) -> str { std.enc.hex_32(std.crypto.sha256(data)) }
+
+priv fn dependency_key(input: Option<PageInputs>, plan: PublicationPlan, index: u64) -> Option<PageFingerprint> {
+    let item = input ?? return .None
+    if item.record.is_empty() || item.listing.is_empty() || item.boundary.is_empty() ||
+       item.layout.is_empty() || item.locale.is_empty() || item.media.is_empty() || item.assets.is_empty() {
+        return .None
+    }
+    let page = plan.pages[index].clone()
+    page.html_bytes = 0
+    let metadata: Vec<str> = [plan.origin.clone(), plan.mount.clone(), std.json.encode(page)]
+    .Some(PageFingerprint {
+        record: rebuild_digest(item.record), listing: rebuild_digest(item.listing), boundary: rebuild_digest(item.boundary),
+        layout: rebuild_digest(item.layout), locale: rebuild_digest(item.locale), media: rebuild_digest(item.media),
+        assets: rebuild_digest(item.assets), page: rebuild_digest(std.json.encode(metadata)),
+    })
+}
+
+priv fn checksum(report: RebuildReport) -> str {
+    let copy = report.clone()
+    copy.checksum = ""
+    rebuild_digest(std.json.encode(copy))
+}
+
+/// This checksum detects damaged private metadata. The publisher also
+/// verifies the prior release receipt and every actual output digest.
+pub fn RebuildReport.valid(report: RebuildReport) -> bool {
+    if report.version != 1 || report.checksum != checksum(report) { return false }
+    let files = Set.new<str>()
+    for page in report.pages {
+        if !files.insert(page.file.clone()) || !public_file(page.file) || !page.file.ends_with(".html") ||
+           page.digest.len() != 64 || !std.enc.is_lower_hex(page.digest) { return false }
+    }
+    true
+}
+
+priv fn changed(a: PageFingerprint, b: PageFingerprint) -> str {
+    if a.page != b.page { return "page declaration changed" }
+    if a.layout != b.layout { return "layout changed" }
+    if a.locale != b.locale { return "locale changed" }
+    if a.assets != b.assets { return "assets changed" }
+    if a.media != b.media { return "media changed" }
+    if a.boundary != b.boundary { return "publication boundary changed" }
+    if a.listing != b.listing { return "membership or order changed" }
+    if a.record != b.record { return "record changed" }
+    ""
+}
+
+priv fn read_context(stage: str) -> RebuildContext needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded_nofollow("$stage/rebuild-context.json", 16_777_216)
+        ?? return RebuildContext {}
+    std.json.decode_bytes<RebuildContext>(raw.view_of()) ?? RebuildContext {}
+}
+
+priv fn clean_reason(context: RebuildContext, inputs: [Option<PageFingerprint>]) -> str {
+    for key in inputs { if key is .None { return "unknown dependencies" } }
+    if context.renderer.is_empty() || context.toolchain.is_empty() { return "unknown renderer" }
+    let old = context.previous ?? return "no verified prior publication"
+    if !old.valid() || context.root.is_empty() { return "invalid prior publication" }
+    if context.renderer != old.renderer { return "renderer changed" }
+    if context.toolchain != old.toolchain { return "toolchain changed" }
+    for page in old.pages { if page.inputs is .None { return "incomplete prior publication" } }
+    ""
+}
+
+priv fn stage_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, text)?
+}
+
+/// Render only known misses into a new stage. The caller always queries
+/// visibility again, stages its current assets, and declares the whole plan.
+/// The previous directory is read-only and is never copied wholesale.
+pub fn rebuild_publication(out: str, mut plan: PublicationPlan, inputs: [Option<PageInputs>],
+                           render: u64 -> html.Html) -> RebuildReport
+    needs { std.sys.Fs } fails { std.sys.IoError, PublicationError } {
+    let stage = std.path.parent(out) ?? fail PublicationError { reason: "expected a staging parent" }
+    let outputs = publication_pages(plan.pages)?
+    let context = read_context(stage)
+    let report = RebuildReport { renderer: context.renderer.clone(), toolchain: context.toolchain.clone() }
+    let keys = Vec.new<Option<PageFingerprint>>()
+    for i in 0..outputs.len() {
+        keys.push(if inputs.len() == outputs.len() { dependency_key(inputs[i], plan, i) } else { .None })
+    }
+    let clean = clean_reason(context, keys)
+    let prior = Map.new<str, PageBuild>()
+    if clean.is_empty() && context.previous is .Some(previous) {
+        for entry in previous.pages { prior.insert(entry.file.clone(), entry.clone()) }
+    }
+    for i in 0..outputs.len() {
+        let file = outputs[i].file
+        let reason = clean.clone()
+        let content = ""
+        if reason.is_empty() {
+            reason = "new page"
+            if prior.lookup(file) is .Some(last) && last.inputs is .Some(a) && keys[i] is .Some(b) {
+                reason = changed(a, b)
+                if reason.is_empty() {
+                    reason = "prior bytes unavailable"
+                    if (try std.sys.Fs.read_regular_bounded_nofollow("${context.root}/$file", 16_777_216)) is .Ok(bytes) &&
+                       std.enc.hex_32(std.crypto.sha256(bytes.view_of())) == last.digest {
+                        content = bytes.to_str() ?? ""
+                        if !content.is_empty() { reason = "" }
+                    }
+                }
+            }
+        }
+        let reused = reason.is_empty()
+        if !reused { content = render(i).into_str() }
+        let path = "$out/$file"
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? out)?
+        stage_text(path, content)?
+        plan.pages[i].html_bytes = content.len()
+        report.pages.push(PageBuild { file: file.clone(), inputs: keys[i].clone(), digest: rebuild_digest(content),
+            reused, reason: if reused { "verified unchanged inputs" } else { reason } })
+    }
+    report.checksum = checksum(report)
+    stage_text("$stage/publication.json", std.json.encode(plan))?
+    stage_text("$stage/rebuild.json", std.json.encode(report))?
+    report
+}

@@ -1,0 +1,59 @@
+namespace field_notes.site
+
+// vamp:static directory
+// vamp:rebuild v1
+
+/// Independent directory-exporter fixture. Use as config/static.blood in
+/// an Orchard publication, or run field_notes.site.main with a fresh stage.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, vamp_web.PublicationError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let out = args[0]
+    let source = std.sys.Fs.read_regular_bounded_nofollow("edition.json", 1_048_576)?
+    let edition = std.json.decode_bytes<Edition>(source.view_of()) ?? return 2
+    let posts = public_stories(edition)
+    let css = if edition.dark { "body{background:#202720;color:#fafafa}" } else { "body{color:#202720}" }
+    let fill = if edition.spring { "green" } else { "orange" }
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"20\" fill=\"$fill\"/></svg>"
+    let image = "media/${std.enc.hex_32(std.crypto.sha256(svg))}.svg"
+    let plan = vamp_web.PublicationPlan { origin: "https://orchard.example", pages: [] }
+    let links = Vec.new<str>()
+    let dates = Vec.new<str>()
+    for post in posts {
+        links.push(post.slug.clone())
+        links.push(post.title.clone())
+        dates.push("${post.due}")
+    }
+    let inputs = Vec.new<Option<vamp_web.PageInputs>>()
+    let illustrated = false
+    for i in 0..(posts.len() + 1) {
+        let page = vamp_web.PageUse { path: "/", view: "app/pages/edition.blood", html_bytes: 0,
+            references: [.{ file: "assets/orchard.css" }] }
+        let key = vamp_web.PageInputs { record: "none", listing: "none", boundary: "none",
+            layout: edition.layout.clone(), locale: edition.locale.clone(), media: "none", assets: css.clone() }
+        if i == 0 {
+            key.listing = std.json.encode(links)
+            key.boundary = std.json.encode(dates)
+        } else {
+            let post = posts[i - 1]
+            page.path = "/posts/${post.slug}/"
+            key.record = std.json.encode(post)
+            key.boundary = "published since ${post.due}"
+            if post.illustrated {
+                illustrated = true
+                page.references.push(.{ file: image.clone() })
+                key.media = image.clone()
+            }
+        }
+        inputs.push(.Some(key))
+        plan.pages.push(page)
+    }
+    std.sys.Fs.make_dir_all("$out/assets")?
+    std.sys.write_text("$out/assets/orchard.css", css)?
+    if illustrated {
+        std.sys.Fs.make_dir_all("$out/media")?
+        std.sys.write_text("$out/$image", svg)?
+    }
+    let _ = vamp_web.rebuild_publication(out, mut plan, inputs, |i| edition_page(edition, posts, i, "/$image"))?
+    0
+}

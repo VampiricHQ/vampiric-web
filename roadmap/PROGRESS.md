@@ -1,6 +1,42 @@
 # Progress and completion notes
 
-The [verified checklist](../ROADMAP.md#verified-work) covers the first **94 of 98 tasks**. The four [connected app experiments](12-connected-apps.md) remain open. Dated entries below record the work and intermediate checkpoints that led here. Run `blood run tools/roadmap/main.blood -- --next` and `--check` at the repository root to check status. Replace `--next` with an ID to print that brief. Run each card's evidence checks from its package directory.
+The [verified checklist](../ROADMAP.md#verified-work) covers **110 of 112 tasks**. The [remaining work](../ROADMAP.md#work-remaining) lists partial results and blockers. Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
+
+## December 31, 2026 · Release and client verification
+
+The 0.0.18 Linux CLI archive passed verification and its extracted executable reported the matching version. A generated island app upgraded with the pinned host and rebuilt six pages. Asset packaging now checks the combined 16 MiB server limit, including compressed copies. The Wasm asset, parity, behavior and boundary selection passed five native tests with Wasmtime and WABT.
+
+R03 remains open. The [replica probe](../framework/probes/replica/README.md) exercised stale withdrawals, both conflict choices, duplicate confirmation, rollback on a missing change and recovery after the history expired. Two Chromium tabs shared a disposable marker, cleared it and recovered the same public view. The host still provides no worker-backed SQLite filesystem.
+
+R04 remains open. [Two headless journeys](../framework/probes/connected/MOBILE.md) checked the same public projection across browser callbacks, HTTP, iOS scene and Android activity models. Installed device behavior needs separate evidence for each platform.
+
+## December 31, 2026 · Publishing walkthroughs and local development
+
+V07 passed [both guide trials and the corrected public-only setup](../bench/agents/PUBLICATION.md). I07 passed [Chromium development reload](../framework/test/browser/island_reload_tests.blood) and [release isolation](../framework/test/release_smoke_tests.blood). A local trial applied CSS in 86 ms and rebuilt and restored the filter in 1,323 ms. One more key produced one update. A changed contract requested refresh. This is a development adapter for one compatible control. R03 browser persistence and R04 installed devices remain open.
+
+## December 31, 2026 · Island loading, edits and visits
+
+I04 passed the [static and server loading trials](../framework/web/ISLANDS.md#observed-in-chromium). Article and disclosure pages loaded no host or Wasm. Three archive controls shared one host and two modules. A warm native server visit transferred zero additional script or module bytes. I05 passed on a [freshly generated owned Note](../framework/test/browser/island_action_tests.blood) with two simultaneous editors. I06 passed [navigation and revocation](../framework/test/browser/island_visit_tests.blood) for two known layouts. These are Chromium checks. The editor and visits are separate probes.
+
+## December 31, 2026 · Mixed releases and ordinary browsers
+
+V03 passed the [combined release checks](../framework/test/mixed_release_tests.blood). I03 passed on both [generated builds](../framework/web/ISLANDS.md). R02 passed with [two Chromium profiles](../framework/probes/connected/README.md#ordinary-chromium-with-blood-wasm). The [SQLite replica](../framework/probes/replica/README.md) works in native tests. The browser keeps its copy in memory. Fresh [export and HTTP runs](../BENCHMARKS.md#blood-web-comparison) measure the development checkout separately from earlier baselines.
+
+## December 31, 2026 · Publication, typed islands and private subscriptions
+
+V02 verified [a generated directory exporter](../framework/test/static_publish_tests.blood) at two mounts in Chromium. V04 compared [every Orchard file](../framework/test/static_rebuild_tests.blood) against clean renders and checked CLI rollback. I02 passed [component and manifest tests](../framework/web/island_tests.blood), the client boundary and CLI registration checks. R01 passed the [private story stream](../framework/probes/connected/README.md) on a single loopback server. These are checks of the development sources. The [published baseline](../BENCHMARKS.md#blood-web-comparison) predates them.
+
+## December 31, 2026 · Negotiated representations and matched baselines
+
+V06 passed [the release and loopback checks](../framework/server/ENCODING.md) for CSS, Wasm and eligible public HTML. The [Blood Web comparisons](../BENCHMARKS.md#blood-web-comparison) record measured full exports and buffered SQLite reads separately. They do not measure compression or incremental updates.
+
+## December 31, 2026 · Shared pages, ordered HTML and a Chromium host
+
+V01 passed the [real HTTP and static comparison](../framework/test/delivery_tests.blood) across noon and withdrawal, plus [Night Journal's reader comparison](../framework/journal/test/static_tests.blood). V05 passed the [ordered streaming proof](../framework/server/STREAMING.md) including disconnect and drain. I01 passed the [Chromium input and fallback checks](../framework/probes/wasm/README.md#i01--independent-title-hints-in-stock-chromium) with an optional external host. This evidence covers two stable roots and remounting a form inside one. General component lifecycle and delivery remain open.
+
+## December 31, 2026 · Static and server delivery and Wasm islands
+
+The [Blood Web comparison](BLOOD-WEB.md) adds seven [delivery tasks](13-delivery-modes.md) and seven [browser tasks](14-islands.md). All 14 are open alongside the four [connected app experiments](12-connected-apps.md). The verified count is unchanged. Start V01 and I01 independently. Earlier counts below describe the roadmap at each checkpoint.
 
 ## December 27, 2026 · Roadmap complete (94 of 94 verified)
 

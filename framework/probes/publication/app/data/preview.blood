@@ -1,0 +1,17 @@
+namespace field_notes
+
+/// The local probe accepts a previously issued opaque session for one
+/// specific post. Access and content are read in a single query.
+priv fn permitted_preview(cookie: str, id: i64, at: i64) -> Option<Post> needs { sql.Db } {
+    let token = cookie.strip_prefix("session=") ?? return .None
+    if token.is_empty() || token.len() > 128 { return .None }
+    for i in 0..token.len() {
+        let c = token.byte(i)
+        if !(c >= 'a' && c <= 'z') && !std.text.is_ascii_digit(c) && c != '-' { return .None }
+    }
+    let token_digest = std.enc.hex_32(std.crypto.sha256(token))
+    let rows = sql"SELECT id, title, body FROM posts WHERE id = $id AND EXISTS
+        (SELECT 1 FROM sessions WHERE token_digest = $token_digest AND post_id = $id AND expires_at > $at)"
+        .query_as<Post>() ?? return .None
+    if rows.len() == 1 { .Some(rows[0].clone()) } else { .None }
+}

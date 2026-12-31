@@ -1,0 +1,109 @@
+namespace vamp_web
+
+pub struct IslandModule { pub name: str, pub bytes: Vec<u8> }
+
+@derive(std.Json)
+priv struct IslandEntry { binding: IslandBinding, file: str }
+
+@derive(std.Json)
+priv struct IslandPlan { version: u8 = 1, bytes: u64 = 0, entries: Vec<IslandEntry> = [] }
+
+/// Constructed only from checked bytes. Reading arbitrary JSON cannot confer
+/// ownership of an asset or authorize a client URL.
+pub struct IslandManifest {
+    priv plan: IslandPlan
+    priv files: Vec<str>
+}
+
+pub fn IslandManifest.json(manifest: IslandManifest) -> str { std.json.encode(manifest.plan) }
+pub fn IslandManifest.files(manifest: IslandManifest) -> [str] { manifest.files }
+pub fn IslandManifest.bytes(manifest: IslandManifest) -> u64 { manifest.plan.bytes }
+
+pub fn IslandManifest.url(manifest: IslandManifest, binding: IslandBinding) -> Option<str> {
+    for entry in manifest.plan.entries {
+        if entry.binding == binding { return .Some("/assets/${entry.file}") }
+    }
+    .None
+}
+
+/// The builder supplies its ABI validator after wasm-validate. Check the
+/// exact bytes being fingerprinted. Never admit .wasm through asset_source.
+pub fn plan_islands(bindings: [IslandBinding], modules: [IslandModule], validate: fn([u8]) -> bool)
+    -> IslandManifest fails { IslandIssue } {
+    let registry = "config/interactions.blood"
+    let limit = IslandIssue { problem: .Limit, path: registry.clone() }
+    if bindings.len() > 256 || modules.len() > 256 { fail limit }
+    let names: Vec<str> = []
+    let required: Vec<str> = []
+    for binding in bindings {
+        check_island(binding)?
+        if names.contains(binding.name) { fail island_issue(binding, .Duplicate) }
+        names.push(binding.name.clone())
+        if !required.contains(binding.module) { required.push(binding.module.clone()) }
+    }
+    let checked: Vec<AssetEntry> = []
+    let files: Vec<str> = []
+    let size = 0u64
+    for module in modules {
+        if !required.contains(module.name) { fail IslandIssue { problem: .Module, path: registry.clone() } }
+        for entry in checked {
+            if entry.logical == module.name { fail IslandIssue { problem: .Duplicate, path: registry.clone() } }
+        }
+        let invalid = IslandIssue { problem: .Module, path: registry.clone() }
+        for binding in bindings {
+            if binding.module == module.name {
+                invalid = island_issue(binding, .Module)
+                break
+            }
+        }
+        let item = fingerprint(CLIENT_ASSET, module.bytes) ?? fail invalid
+        if !files.contains(item.file) {
+            size += module.bytes.len()
+            if size > MAX_BUNDLE_BYTES { fail limit }
+            if !validate(module.bytes) { fail invalid }
+            files.push(item.file.clone())
+        }
+        checked.push(AssetEntry { logical: module.name.clone(), file: item.file.clone() })
+    }
+    let plan = IslandPlan { bytes: size }
+    for binding in bindings {
+        for entry in checked {
+            if entry.logical == binding.module {
+                plan.entries.push(IslandEntry { binding: binding.clone(), file: entry.file.clone() })
+                break
+            }
+        } else { fail island_issue(binding, .Module) }
+    }
+    plan.entries.sort_by { a, b => a.binding.name.cmp(b.binding.name) }
+    files.sort_by { a, b => a.cmp(b) }
+    if std.json.encode(plan).len() > MAX_MANIFEST_BYTES { fail limit }
+    IslandManifest { plan, files }
+}
+
+pub const ISLAND_HOST_DIGEST: str = "2850379acfa1680484da9504560597295fb59ccc5eba82e822b81c76b53ad0de"
+pub fn island_host_file() -> str { "vamp-$ISLAND_HOST_DIGEST.js" }
+
+pub fn IslandManifest.empty() -> IslandManifest { IslandManifest { plan: IslandPlan {}, files: [] } }
+
+/// Only canonical links to local SHA-256 names may reach the asset reader.
+/// The loader checks the digest of each file separately before serving it.
+pub fn read_island_manifest(text: str) -> IslandManifest fails { AssetError } {
+    if text.len() > MAX_MANIFEST_BYTES { fail .Limit }
+    let plan = std.json.decode<IslandPlan>(text) ?? fail AssetError.Manifest
+    if plan.version != 1 || plan.entries.len() > 256 || plan.bytes > MAX_BUNDLE_BYTES ||
+       text.trim() != std.json.encode(plan) { fail .Manifest }
+    let previous = ""
+    let files: Vec<str> = []
+    for entry in plan.entries {
+        check_island(entry.binding) ?? fail AssetError.Manifest
+        validate_entry(AssetEntry { logical: CLIENT_ASSET, file: entry.file.clone() })?
+        if previous >= entry.binding.name { fail .Manifest }
+        previous = entry.binding.name.clone()
+        for other in plan.entries {
+            if other.binding.module == entry.binding.module && other.file != entry.file { fail .Manifest }
+        }
+        if !files.contains(entry.file) { files.push(entry.file.clone()) }
+    }
+    files.sort_by { a, b => a.cmp(b) }
+    IslandManifest { plan, files }
+}

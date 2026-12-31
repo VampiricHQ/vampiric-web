@@ -1,0 +1,243 @@
+namespace story_replica
+
+priv fn fresh(actor: i64) -> story_wire.Snapshot needs { sql.Db } fails { sql.Error } {
+    download(actor)?.batch.snapshot ?? fail sql.Error.Usage
+}
+
+test "two SQLite replicas recover atomically, resolve a stale edit and erase a revoked account" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, sql.sqlite.Memory } {
+        seed_authority()?
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let laptop = dir.join("laptop.sqlite3")?
+        let phone = dir.join("phone.sqlite3")?
+        let a = authenticated(1)?
+        let b = authenticated(2)?
+        let start = std.sys.Clock.now()
+        let initial = download(1)?
+        assert !std.json.encode(initial).contains("private") && !std.json.encode(initial).contains("Draft")
+        let first = provide { sql.sqlite.Open(laptop, .{}) } {
+            initialize()?
+            select_account(.Some(a))?
+            merge(a, initial)?
+            assert local_window(a)?.cursor == 0
+            enqueue(a, 1, "Frost", "laptop-1")?
+        }
+        let elapsed = std.sys.Clock.now() - start
+        let boot = download(2)?
+        let offline = provide { sql.sqlite.Open(phone, .{}) } {
+            initialize()?
+            select_account(.Some(b))?
+            merge(b, boot)?
+            enqueue(b, 1, "Peak <sunrise>", "phone-1")?
+        }
+        assert submit(1, first)? == .Accepted(1)
+        assert submit(1, first)? == .Accepted(1)
+        let other = first.clone()
+        other.title = "Changed payload"
+        assert submit(1, other)? == .Denied
+        other.operation = "laptop-x"
+        other.title = "   "
+        assert submit(1, other)? == .Denied
+        assert submit(2, offline)? == .Conflict
+        let changed = download(2, 0)?
+        let current = fresh(2)?
+        let retry = provide { sql.sqlite.Open(phone, .{}) } {
+            assert pending(b)? == offline
+            for fault in ["interrupt", "quota", "schema"] {
+                let batch = changed.clone()
+                if fault == "schema" { batch.schema = 2 }
+                let quota = if fault == "quota" { 1u64 } else { 4096u64 }
+                assert (try merge(b, batch, quota, fault == "interrupt")) is .Err(_)
+                assert local_window(b)?.cursor == 0 && local_window(b)?.rows[1].title == "Ridge"
+                assert pending(b)? == offline
+            }
+            merge(b, changed)?
+            merge(b, changed)?
+            assert local_window(b)? == current
+            let view = conflict_view(offline, current.rows[1])
+            assert view.as_str().contains("Keep saved title") && view.as_str().contains("Peak &lt;sunrise&gt;")
+            assert (try resolve(b, offline, .Retry("phone-1"))) is .Err(_)
+            assert pending(b)? == offline
+            resolve(b, offline, .Retry("phone-2"))? ?? fail sql.Error.Usage
+        }
+        assert retry.base == 2 && submit(2, retry)? == .Accepted(2)
+        assert submit(2, retry)? == .Accepted(2)
+        let laptop_back = download(1, 0)?
+        let remove = provide { sql.sqlite.Open(laptop, .{}) } {
+            acknowledge(a, first)?
+            merge(a, laptop_back)?
+            enqueue(a, 2, "", "laptop-2", true)?
+        }
+        assert submit(1, remove)? == .Accepted(3)
+        let resumed = std.sys.Clock.now()
+        let tail = download(2, 1)?
+        assert tail.batch.deltas[1].removed == [2]
+        let caught_up = provide { sql.sqlite.Open(phone, .{}) } {
+            acknowledge(b, retry)?
+            merge(b, tail)?
+            local_window(b)?
+        }
+        let catchup = std.sys.Clock.now() - resumed
+        let full_start = std.sys.Clock.now()
+        let replacement = download(1)?
+        let restored = provide { sql.sqlite.Open(laptop, .{}) } {
+            acknowledge(a, remove)?
+            merge(a, replacement)?
+            local_window(a)?
+        }
+        let full_time = std.sys.Clock.now() - full_start
+        assert restored == caught_up && restored == fresh(1)? && restored == fresh(2)?
+        assert restored.cursor == 3 && restored.rows.len() == 1
+        assert sql"SELECT count(*) FROM accepted".scalar<i64>()? == 3
+        let disk = std.sys.Fs.read(phone)?.len()
+        std.sys.Stdio.write_out("first_ns=$elapsed file_bytes=$disk incremental_bytes=${std.json.encode(tail).len()} incremental_ns=$catchup snapshot_bytes=${std.json.encode(replacement).len()} snapshot_ns=$full_time\n")?
+        let late = download(2)?
+        let orphan = provide { sql.sqlite.Open(phone, .{}) } { enqueue(b, 1, "Lost access", "phone-3")? }
+        let _ = sql"DELETE FROM membership WHERE actor=2".exec()?
+        assert submit(2, orphan)? == .Denied && submit(2, retry)? == .Denied
+        assert (try download(2)) is .Err(_)
+        let c = authenticated(3)?
+        let new_account = download(3)?
+        provide { sql.sqlite.Open(phone, .{}) } {
+            select_account(.None)?
+            assert sql"SELECT count(*) FROM local_rows".scalar<i64>()? == 0
+            assert sql"SELECT count(*) FROM outbox".scalar<i64>()? == 0
+            assert (try merge(b, late)) is .Err(_)
+            select_account(.Some(c))?
+            assert (try merge(c, late)) is .Err(_)
+            assert local_window(c)?.rows.is_empty()
+            merge(c, new_account)?
+            assert local_window(c)?.rows[0].title == "Harbour" && (try pending(c)) is .Err(_)
+            let discard = enqueue(c, 1, "Discard", "guest-1")?
+            assert resolve(c, discard, .Keep)? is .None && (try pending(c)) is .Err(_)
+        }
+    }
+}
+
+// Cross the same JSON boundary for snapshots, tombstones and replay.
+priv fn through_wire(batch: Transfer) -> Transfer fails { std.json.Bad } {
+    std.json.decode<Transfer>(std.json.encode(batch))?
+}
+
+test "offline withdrawal waits for consent and an expired replica replaces a rejected partial replay" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, sql.sqlite.Memory } {
+        seed_authority()?
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let laptop = dir.join("laptop.sqlite3")?
+        let phone = dir.join("phone.sqlite3")?
+        let a = authenticated(1)?
+        let b = authenticated(2)?
+        let first = through_wire(download(1)?)?
+        let second = through_wire(download(2)?)?
+        provide { sql.sqlite.Open(laptop, .{}) } {
+            initialize()?
+            select_account(.Some(a))?
+            merge(a, first)?
+            let _ = enqueue(a, 1, "", "withdraw-1", true)?
+        }
+        let before = provide { sql.sqlite.Open(phone, .{}) } {
+            initialize()?
+            select_account(.Some(b))?
+            merge(b, second)?
+            let _ = enqueue(b, 2, "Lake at dawn", "pending")?
+            local_window(b)?
+        }
+
+        // A second writer changes the row while the laptop is closed.
+        assert submit(2, .{ id: 1, operation: "title-1", base: 1, title: "High <Ridge>" })? == .Accepted(1)
+        let offline = provide { sql.sqlite.Open(laptop, .{}) } { pending(a)? }
+        assert offline.remove && submit(1, offline)? == .Conflict
+        let changed = through_wire(download(1, 0)?)?
+        let retry = provide { sql.sqlite.Open(laptop, .{}) } {
+            merge(a, changed)?
+            let view = conflict_view(offline, local_window(a)?.rows[1])
+            assert view.as_str().contains("High &lt;Ridge&gt;") && view.as_str().contains("Keep story published")
+            assert view.as_str().contains("Withdraw revision 2") && !view.as_str().contains("Retry my title")
+            assert resolve(a, offline, .Keep)? is .None && (try pending(a)) is .Err(_)
+            assert local_window(a)?.rows[1].title == "High <Ridge>"
+            enqueue(a, 1, "", "withdraw-2", true)?
+        }
+        assert fresh(1)?.cursor == 1 && fresh(1)?.rows.len() == 2
+        assert submit(2, .{ id: 1, operation: "title-2", base: 2, title: "High ridge" })? == .Accepted(2)
+        assert submit(1, retry)? == .Conflict
+        let latest = through_wire(download(1, 1)?)?
+        let confirmed = provide { sql.sqlite.Open(laptop, .{}) } {
+            merge(a, latest)?
+            assert (try resolve(a, retry, .Retry("withdraw-2"))) is .Err(_)
+            assert pending(a)? == retry
+            resolve(a, retry, .Retry("withdraw-3"))? ?? fail sql.Error.Usage
+        }
+        assert confirmed.remove && confirmed.base == 3 && confirmed.operation == "withdraw-3"
+        assert submit(1, confirmed)? == .Accepted(3) && submit(1, confirmed)? == .Accepted(3)
+        assert sql"SELECT count(*) FROM accepted".scalar<i64>()? == 3
+
+        // Drop the middle delta. The first written title must roll back
+        // together with the cursor, and the independent proposal must survive.
+        let broken = through_wire(download(2, 0)?)?
+        assert broken.batch.snapshot is .None && broken.batch.deltas.len() == 3
+        assert broken.batch.deltas[2].removed == [1]
+        broken.batch.deltas = [broken.batch.deltas[0].clone(), broken.batch.deltas[2].clone()]
+        let waiting = provide { sql.sqlite.Open(phone, .{}) } {
+            assert (try merge(b, broken)) is .Err(sql.Error.Usage)
+            assert local_window(b)? == before
+            pending(b)?
+        }
+        assert waiting.operation == "pending" && submit(2, waiting)? == .Accepted(4)
+        assert sql"SELECT count(*) FROM log".scalar<i64>()? == 3
+        let expired = through_wire(download(2, before.cursor)?)?
+        assert expired.batch.snapshot is .Some && expired.batch.deltas.is_empty()
+        let tail = through_wire(download(1, 2)?)?
+        assert tail.batch.snapshot is .None && tail.batch.deltas.len() == 2
+        let restored = provide { sql.sqlite.Open(phone, .{}) } {
+            acknowledge(b, waiting)?
+            merge(b, expired)?
+            local_window(b)?
+        }
+        let replayed = provide { sql.sqlite.Open(laptop, .{}) } {
+            acknowledge(a, confirmed)?
+            merge(a, tail)?
+            local_window(a)?
+        }
+        assert restored == replayed && restored == fresh(1)? && restored == fresh(2)?
+        assert restored.cursor == 4 && restored.rows.len() == 1 && restored.rows[0].title == "Lake at dawn"
+    }
+}
+
+test "SQLite session bytes contain private fields and other tenants unless the source table is already projected" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Clock.Live, sql.sqlite.Memory } {
+        if std.sys.Env.var("VAMP_SQLITE_SESSION") != .Some("1") {
+            std.r#test.skip("set VAMP_SQLITE_SESSION=1 with the session-enabled SQLite CLI")
+        }
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let command = std.sys.command("sqlite3")
+        command.cwd = dir.path().clone()
+        command.args = [
+            ":memory:",
+            "CREATE TABLE stories(tenant INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL,title TEXT,notes TEXT,published INTEGER,PRIMARY KEY(tenant,id))",
+            ".session open main feed", ".session attach stories",
+            "INSERT INTO stories VALUES(10,1,1,'Ridge','private notes',1),(10,2,1,'Lake','private notes',1),(10,3,1,'Draft','private notes',0),(20,1,1,'Harbour','private notes',1)",
+            ".session changeset raw.bin", ".session close",
+            "CREATE TABLE visible(id INTEGER PRIMARY KEY NOT NULL,revision INTEGER NOT NULL,title TEXT)",
+            ".session open main filtered", ".session attach visible",
+            "INSERT INTO visible SELECT id,revision,title FROM stories WHERE tenant=10 AND published=1",
+            ".session changeset filtered.bin",
+        ]
+        command.timeout_ns = 5_000_000_000
+        let result = std.sys.Process.run_status(command)?
+        std.r#test.assert_eq(result.stderr, result.status, .Code(0))
+        let raw = std.sys.Fs.read(dir.join("raw.bin")?)?
+        let filtered = std.sys.Fs.read(dir.join("filtered.bin")?)?
+        seed_authority()?
+        let application = std.json.encode(download(1)?)
+        for text in ["private notes", "Draft", "Harbour"] {
+            let marker = std.enc.hex_str(text)
+            assert std.enc.hex_str(raw).contains(marker) && !std.enc.hex_str(filtered).contains(marker)
+            assert !application.contains(text)
+        }
+        assert std.enc.hex_str(filtered).contains(std.enc.hex_str("Ridge")) && application.contains("Ridge")
+        std.sys.Stdio.write_out("session_bytes=${raw.len()} projected_session_bytes=${filtered.len()} projected_json_bytes=${application.len()}\n")?
+    }
+}

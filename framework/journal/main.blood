@@ -12,6 +12,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
         return 0
     }
     if args[0] == "metadata" { return dispatch_metadata(args)? }
+    if args[0] == "export" {
+        if args.len() != 3 || args[1] != "--database" || args[2].is_empty() {
+            return report(2, "usage: journal export --database PATH")?
+        }
+        provide { std.sys.SystemFs, std.sys.Clock.Live } { return export_posts(args[2])? }
+    }
     if args == ["api", "schema"] {
         let contract = posts_schema() ?? return report(1, "Unsupported API shape")?
         std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(contract)}\n")?

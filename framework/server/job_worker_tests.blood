@@ -112,3 +112,28 @@ test "lowering a worker's budget parks a retry that would otherwise remain ready
         assert reset.id == id && reset.attempts == 1
     }
 }
+
+test "bounded cleanup parks both exhausted states and still claims eligible work" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+        install_test_jobs()?
+        let kinds = test_job_kinds()
+        let _ = enqueue(kinds, test_job())?
+        let expired = claim_job("default", 100)? ?? fail sql.Error.NotFound
+        let _ = enqueue(kinds, vamp_web.record_job("PublishPost", 43))?
+        let live = claim_job("default", 101)? ?? fail sql.Error.NotFound
+        sql.tx_write(|mut tx: sql.Tx| -> () {
+            for _i in 0..64u64 {
+                let _ = tx.exec(sql"INSERT INTO vamp_jobs (kind, version, payload, queue, scheduled_at, due_at, attempts)
+                    VALUES ('PublishPost', 1, '{}', 'default', 0, 0, 1)")?
+            }
+        })?
+        let target = enqueue(kinds, vamp_web.record_job("PublishPost", 44))?
+        let won = claim_job("default", 160, attempts: 1)? ?? fail sql.Error.NotFound
+        assert won.id == target
+        assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE last_error_code = 'attempts_exhausted'".scalar<i64>()? == 63
+        assert sql"SELECT last_error_code FROM vamp_jobs WHERE id = ${expired.id}".scalar<str>()? == "lease_expired"
+        assert finish_job(live, .Complete, 160)?
+        assert claim_job("default", 160, attempts: 1)? is .None
+        assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE state = 'parked'".scalar<i64>()? == 65
+    }
+}

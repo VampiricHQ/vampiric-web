@@ -1,0 +1,55 @@
+namespace connected
+
+// Activity and rendering surface can arrive or leave in either order.
+// Back is consumed only when returning from a still-visible detail.
+pub struct AndroidActivity {
+    feed: MobileFeed = MobileFeed {}
+    resumed: bool = false
+    surface: bool = false
+    detail: Option<i64> = .None
+}
+
+@derive(Copy)
+pub enum AndroidEvent { Resume, Pause, SurfaceCreated, SurfaceDestroyed }
+
+pub fn AndroidActivity.event(mut activity: AndroidActivity, event: AndroidEvent) -> Option<PollTicket> {
+    match event {
+        .Resume => activity.resumed = true,
+        .Pause => activity.resumed = false,
+        .SurfaceCreated => activity.surface = true,
+        .SurfaceDestroyed => activity.surface = false,
+    }
+    if activity.resumed && activity.surface {
+        activity.feed.resume()
+        return .None
+    }
+    activity.detail = .None
+    activity.feed.background()
+}
+
+pub fn AndroidActivity.open(mut activity: AndroidActivity, id: i64) {
+    if story_wire.find_story(activity.feed.visible(), id) is .Some { activity.detail = .Some(id) }
+}
+
+pub fn AndroidActivity.accept(mut activity: AndroidActivity, ticket: PollTicket, status: u16, body: str) -> bool {
+    if !activity.feed.accept(ticket, status, body) { return false }
+    if activity.detail is .Some(id) && story_wire.find_story(activity.feed.visible(), id) is .None {
+        activity.detail = .None
+    }
+    true
+}
+
+pub fn AndroidActivity.back(mut activity: AndroidActivity) -> bool {
+    let id = activity.detail ?? return false
+    activity.detail = .None
+    story_wire.find_story(activity.feed.visible(), id) is .Some
+}
+
+pub fn AndroidActivity.draw(mut activity: AndroidActivity) -> str {
+    let rows = activity.feed.visible()
+    if activity.detail is .Some(id) {
+        if story_wire.find_story(rows, id) is .Some(i) { return story_wire.story_titles([rows[i].clone()]) }
+        activity.detail = .None
+    }
+    story_wire.story_titles(rows)
+}

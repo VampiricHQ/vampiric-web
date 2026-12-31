@@ -29,9 +29,6 @@ priv fn checked_time(now: i64) fails { sql.Error } {
     if now < 0 || now > 9223372036854772207 { fail .Usage }
 }
 
-@derive(sql.Row)
-priv struct SpentJob { id: i64, state: str }
-
 /// The conditional update and its claim commit before any handler runs. Polling is authoritative.
 pub fn claim_job(queue: str, now: i64, policy: vamp_web.WorkerPolicy = .{}) -> Option<JobLease>
     needs { sql.Db, std.sys.Random } fails { sql.Error } {
@@ -41,25 +38,26 @@ pub fn claim_job(queue: str, now: i64, policy: vamp_web.WorkerPolicy = .{}) -> O
     let expiry = now + policy.lease_seconds
     let limit = policy.attempts
     let claimed = sql.tx_write(|mut tx: sql.Tx| -> Option<ClaimedJob> {
-        // A lower budget also applies to previously queued retries. Leave live claims alone.
-        let spent = tx.query_as<SpentJob>(sql"SELECT id, state FROM vamp_jobs WHERE queue = $queue AND attempts >= $limit
-            AND (state = 'ready' OR (state = 'running' AND lease_expires_at <= $now)) ORDER BY id LIMIT 64")?
-        for row in spent {
-            let code = if row.state == "running" { "lease_expired" } else { "attempts_exhausted" }
-            let _ = tx.exec(sql"UPDATE vamp_jobs SET state = 'parked', last_error_code = $code,
-                lease_token = NULL, lease_expires_at = NULL
-                WHERE id = ${row.id} AND queue = $queue AND attempts >= $limit AND state = ${row.state}
-                AND (state = 'ready' OR lease_expires_at <= $now)")?
+        // Hemocortex has no subqueries. Bound the cleanup and recheck every candidate at write time.
+        let spent = sql"queue = $queue AND attempts >= $limit"
+        let expired = sql"state = 'running' AND lease_expires_at <= $now"
+        let exhausted = tx.query_as<QueueId>(sql"SELECT id FROM vamp_jobs WHERE $spent
+            AND (state = 'ready' OR ($expired)) ORDER BY id LIMIT 64")?
+        if !exhausted.is_empty() {
+            let ids: Vec<i64> = []
+            for row in exhausted { ids.push(row.id) }
+            let batch = sql.in_list(sql.ident("id"), ids)
+            let _ = tx.exec(sql"UPDATE vamp_jobs SET state = 'parked', last_error_code = 'lease_expired',
+                lease_token = NULL, lease_expires_at = NULL WHERE $batch AND $spent AND $expired")?
+            let _ = tx.exec(sql"UPDATE vamp_jobs SET state = 'parked', last_error_code = 'attempts_exhausted',
+                lease_token = NULL, lease_expires_at = NULL WHERE $batch AND $spent AND state = 'ready'")?
         }
-        // Separate selection keeps the claim portable to engines without subqueries.
-        // The guarded update still decides which worker owns a concurrent claim.
-        let id = tx.scalar_opt<i64>(sql"SELECT id FROM vamp_jobs WHERE queue = $queue AND attempts < $limit AND
-            ((state = 'ready' AND due_at <= $now) OR (state = 'running' AND lease_expires_at <= $now))
-            ORDER BY due_at, id LIMIT 1")? ?? return .None
+        let available = sql"queue = $queue AND attempts < $limit AND ((state = 'ready' AND due_at <= $now) OR ($expired))"
+        let candidate = tx.scalar_opt<i64>(sql"SELECT id FROM vamp_jobs WHERE $available ORDER BY due_at, id LIMIT 1")?
+        let id = candidate ?? return .None
         tx.returning_opt<ClaimedJob>(sql"UPDATE vamp_jobs SET state = 'running', attempts = attempts + 1,
             lease_token = $token, lease_expires_at = $expiry
-            WHERE id = $id AND queue = $queue AND attempts < $limit AND
-                ((state = 'ready' AND due_at <= $now) OR (state = 'running' AND lease_expires_at <= $now))
+            WHERE id = $id AND $available
             RETURNING id, kind, version, payload, queue, attempts")?
     })?
     let row = claimed ?? return .None

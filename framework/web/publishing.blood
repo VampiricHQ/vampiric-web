@@ -1,0 +1,212 @@
+namespace vamp_web
+
+/// The mount changes public URLs only. The site directory is always portable.
+pub struct SiteMount { priv origin: str, priv prefix: str }
+
+@derive(Eq, Show)
+pub struct PublicationError {
+    pub reason: str
+    pub file: str = ""
+    pub view: str = ""
+}
+
+pub fn SiteMount.new(origin: str, mount: str = "/") -> SiteMount fails { PublicationError } {
+    let invalid = PublicationError { reason: "expected a canonical HTTPS origin" }
+    let parsed = std.url.parse(origin) ?? fail invalid
+    if parsed.scheme != "https" || parsed.host.is_empty() || !parsed.userinfo.is_empty() ||
+        parsed.path != "/" || parsed.query is .Some || parsed.fragment is .Some || parsed.text != "$origin/" {
+        fail invalid
+    }
+    if mount != "/" {
+        let bad = PublicationError { reason: "expected a directory mount", file: mount.clone() }
+        let path = mount.strip_prefix("/") ?? fail bad
+        let dirs = path.strip_suffix("/") ?? fail bad
+        if mount.len() > 512 { fail bad }
+        for part in dirs.split("/") { if !static_slug(part) { fail bad } }
+    }
+    SiteMount { origin: origin.clone(), prefix: (mount.strip_suffix("/") ?? "").clone() }
+}
+
+priv fn public_file(file: str) -> bool {
+    if file.is_empty() || file.len() > 1024 { return false }
+    for part in file.split("/") {
+        if part.is_empty() || part.len() > 255 || part.starts_with(".") { return false }
+        for i in 0..part.len() {
+            let c = part.byte(i)
+            if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' && c != '.' { return false }
+        }
+    }
+    true
+}
+
+pub fn SiteMount.url(site: SiteMount, path: str) -> str fails { PublicationError } {
+    let bad = PublicationError { reason: "expected an absolute local site path", file: path.clone() }
+    if path != "/" {
+        let name = path.strip_prefix("/") ?? fail bad
+        if !public_file(name.strip_suffix("/") ?? name) { fail bad }
+    }
+    "${site.prefix}$path"
+}
+
+pub fn SiteMount.canonical(site: SiteMount, path: str) -> str fails { PublicationError } {
+    "${site.origin}${site.url(path)?}"
+}
+
+@derive(std.Json, Eq)
+pub struct AssetUse {
+    pub file: str
+    pub deferred: bool = false
+    @std.Json(omit_empty) pub reason: str = ""
+}
+
+/// View declarations refer to staged files, never to arbitrary disk paths.
+@derive(std.Json, Eq)
+pub struct PageUse {
+    pub path: str
+    pub view: str
+    pub html_bytes: u64
+    pub indexed: bool = true
+    pub references: Vec<AssetUse> = []
+    pub budget: Option<u64> = .None
+}
+
+@derive(std.Json, Eq)
+pub struct PublicationAsset { pub file: str, pub bytes: u64, pub digest: str }
+
+@derive(std.Json, Eq, Copy)
+pub struct PageBytes {
+    pub html: u64 = 0
+    pub css: u64 = 0
+    pub media: u64 = 0
+    pub host: u64 = 0
+    pub wasm: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct PageReport {
+    pub url: str
+    pub file: str
+    pub view: str
+    pub eager: PageBytes
+    pub deferred: PageBytes
+    pub references: Vec<AssetUse>
+}
+
+priv fn publication_pages(pages: [PageUse]) -> Vec<StaticPage> fails { PublicationError } {
+    let routes: Vec<NamedRoute> = []
+    for i in 0..pages.len() {
+        let page = pages[i]
+        routes.push(named_route(i.to_u32() + 1, .{ method: "GET", pattern: page.path.clone(),
+            name: "page_$i", handler: "render", origin: page.view.clone() }))
+    }
+    try { static_pages(routes)? } catch {
+        RouteIssue { reason, second, .. } => fail PublicationError { reason, view: second },
+    }
+}
+
+priv fn add_bytes(mut sizes: PageBytes, asset: PublicationAsset) {
+    let path = asset.file
+    if path.ends_with(".css") { sizes.css += asset.bytes }
+    else if path.ends_with(".wasm") { sizes.wasm += asset.bytes }
+    else if path.ends_with(".js") || path.ends_with(".mjs") { sizes.host += asset.bytes }
+    else { sizes.media += asset.bytes }
+}
+
+/// Count eager references first so a shared lazy asset cannot hide startup cost.
+pub fn publication_report(site: SiteMount, pages: [PageUse], assets: [PublicationAsset])
+    -> Vec<PageReport> fails { PublicationError } {
+    let outputs = publication_pages(pages)?
+    let by_path = Map.with_capacity<str, u64>(assets.len())
+    for i in 0..assets.len() {
+        let asset = assets[i]
+        if !public_file(asset.file) || asset.digest.is_empty() || by_path.put(asset.file.clone(), i) != i {
+            fail PublicationError { reason: "invalid or duplicate asset", file: asset.file.clone() }
+        }
+    }
+    let reports: Vec<PageReport> = []
+    for i in 0..pages.len() {
+        let page = pages[i]
+        let output = outputs[i]
+        let eager = PageBytes { html: page.html_bytes }
+        let deferred = PageBytes {}
+        let budget = page.budget ?? 18_446_744_073_709_551_615u64
+        if eager.html > budget {
+            fail PublicationError { reason: "HTML exceeds page budget", file: output.file.clone(), view: page.view.clone() }
+        }
+        let remaining = budget - eager.html
+        let seen = Set.new<str>()
+        for lazy in [false, true] {
+            for item in page.references {
+                if item.deferred != lazy { continue }
+                let idx = by_path.get(item.file) ?? fail PublicationError {
+                    reason: "missing asset", file: item.file.clone(), view: page.view.clone(),
+                }
+                let asset = assets[idx]
+                if !seen.insert(asset.digest.clone()) { continue }
+                if lazy {
+                    add_bytes(mut deferred, asset)
+                } else {
+                    if asset.bytes > remaining {
+                        fail PublicationError { reason: "asset exceeds page budget", file: asset.file.clone(), view: page.view.clone() }
+                    }
+                    remaining -= asset.bytes
+                    add_bytes(mut eager, asset)
+                }
+            }
+        }
+        reports.push(PageReport { url: site.url(output.url)?, file: output.file.clone(),
+            view: page.view.clone(), eager, deferred, references: page.references.clone() })
+    }
+    reports
+}
+
+@derive(std.Json, Copy)
+pub struct Discovery {
+    pub sitemap: bool = false
+    pub robots: bool = false
+    pub headers: bool = false
+}
+
+/// An optional contract between a directory exporter and the CLI. The file
+/// stays beside the staging root and never enters the deployed directory.
+@derive(std.Json)
+pub struct PublicationPlan {
+    pub version: u8 = 1
+    pub origin: str
+    pub mount: str = "/"
+    pub pages: Vec<PageUse>
+    pub discovery: Discovery = .{}
+}
+
+pub struct PublicationFile { pub file: str, pub content: str }
+
+/// Only public routes belong in pages. A non-indexed route can still be opened.
+pub fn publication_files(site: SiteMount, pages: [PageUse], occupied: [str], options: Discovery)
+    -> Vec<PublicationFile> fails { PublicationError } {
+    let files: Vec<PublicationFile> = []
+    if options.sitemap {
+        let routes = publication_pages(pages)?
+        let xml = "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n"
+        for i in 0..routes.len() {
+            if !pages[i].indexed || routes[i].file == "404.html" { continue }
+            let canonical = site.canonical(routes[i].url)?
+            xml.push("<url><loc>$canonical</loc></url>\n")
+        }
+        xml.push("</urlset>\n")
+        files.push(.{ file: "sitemap.xml", content: xml })
+    }
+    if options.robots {
+        let content = "User-agent: *\nAllow: ${site.prefix}/\n"
+        if options.sitemap { content.push("Sitemap: ${site.canonical("/sitemap.xml")?}\n") }
+        files.push(.{ file: "robots.txt", content })
+    }
+    if options.headers {
+        files.push(.{ file: "_headers", content: "${site.prefix}/*\n  X-Content-Type-Options: nosniff\n" })
+    }
+    for file in files {
+        for path in occupied {
+            if path == file.file { fail PublicationError { reason: "file already owned by app", file: file.file.clone() } }
+        }
+    }
+    files
+}

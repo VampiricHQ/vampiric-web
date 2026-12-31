@@ -1,0 +1,94 @@
+namespace vamp_web
+
+pub struct ExportKey {
+    pub route_id: u32
+    pub keys: Vec<PathKey>
+    pub origin: str
+}
+
+@derive(Eq)
+pub struct ExportPage {
+    pub route_id: u32
+    pub keys: Vec<PathKey>
+    /// The exact request path. Static hosts may redirect it to page.url.
+    pub path: str
+    pub page: StaticPage
+}
+
+priv fn exportable(route: NamedRoute) -> bool {
+    route.access == .Public && route.info.method == "GET" && !route.info.editor &&
+        (route.info.output.is_empty() || route.info.output == "html") &&
+        route.id > 0 && !route.info.name.trim().is_empty()
+}
+
+priv fn expand_page(routes: [NamedRoute], index: u64, keys: [PathKey], origin: str,
+                    mut files: Map<str, str>, mut pages: Vec<ExportPage>) fails { RouteIssue } {
+    let route = routes[index]
+    let path = route.path(keys) ?? fail RouteIssue {
+        first: route.info.origin.clone(), second: origin.clone(), index, reason: "invalid export keys",
+    }
+    if pages.len() >= 4_294_967_295 { fail static_issue(route, index, "too many export pages") }
+    let fixed = route.clone()
+    fixed.kinds = []
+    fixed.id = pages.len().to_u32() + 1
+    fixed.info.pattern = path.clone()
+    fixed.info.origin = origin.clone()
+    let page = static_page(fixed, index)?
+    if (try files.get(page.file)) is .Ok(previous) {
+        fail RouteIssue { first: previous, second: origin.clone(), index, reason: "duplicate static output ${page.file}" }
+    }
+    // A static host can serve the same file at all three spellings. Never
+    // let a parameter value such as "new" take over a protected fixed GET.
+    for other in routes {
+        if other.id == route.id || other.export { continue }
+        if other.info.method != "GET" && other.info.method != "HEAD" { continue }
+        let bare = page.url.strip_suffix("/") ?? page.url
+        for alias in [bare.clone(), page.url.clone(), "/${page.file}"] {
+            if (try other.parameters(alias)) is .Ok {
+                fail RouteIssue { first: other.info.origin.clone(), second: origin.clone(), index,
+                                  reason: "static output shadows request route $alias" }
+            }
+        }
+    }
+    let _ = files.put(page.file.clone(), origin.clone())
+    pages.push(ExportPage { route_id: route.id, keys: keys.to_vec(), path, page })
+}
+
+/// Fixed public pages appear once. Dynamic pages appear only for the supplied
+/// public projection. Record order within a route is the caller's stable order.
+pub fn export_pages(routes: [NamedRoute], records: [ExportKey]) -> Vec<ExportPage> fails { RouteIssue } {
+    validate_routes(routes)?
+    let indices = Map.with_capacity<u32, u64>(routes.len())
+    let groups: Vec<Vec<u64>> = []
+    for i in 0..routes.len() {
+        let route = routes[i]
+        if route.export && !exportable(route) { fail static_issue(route, i, "export requires an explicitly public HTML GET") }
+        let _ = indices.put(route.id, i)
+        groups.push([])
+    }
+    for j in 0..records.len() {
+        let record = records[j]
+        let i = indices.get(record.route_id) ?? fail RouteIssue {
+            first: record.origin.clone(), second: record.origin.clone(), index: j, reason: "unknown export route",
+        }
+        if !routes[i].export || routes[i].kinds.is_empty() {
+            fail RouteIssue { first: routes[i].info.origin.clone(), second: record.origin.clone(), index: i,
+                              reason: "keys require an exported parameter route" }
+        }
+        groups[i].push(j)
+    }
+    let pages: Vec<ExportPage> = []
+    let files = Map.with_capacity<str, str>(records.len() + routes.len())
+    for i in 0..routes.len() {
+        let route = routes[i]
+        if !route.export { continue }
+        if route.kinds.is_empty() {
+            expand_page(routes, i, [], route.info.origin, mut files, mut pages)?
+        } else {
+            for j in groups[i] {
+                expand_page(routes, i, records[j].keys, records[j].origin, mut files, mut pages)?
+            }
+        }
+    }
+    pages
+}

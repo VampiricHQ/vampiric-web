@@ -1,0 +1,128 @@
+namespace vamp_test
+
+priv fn open_article(port: u16, path: str) -> http.HttpStream
+    needs { http.HostLookup, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
+    let req = http.ClientRequest.get("http://127.0.0.1:$port$path")
+        .with_timeout(.{ headers_ms: 3_000, idle_ms: 3_000, total_ms: 8_000 })
+    http.HttpStream.open(req, .{ allow_http: true, allow_private_ips: true, max_body_bytes: .Some(12_000_000) })?
+}
+
+priv fn first_article(mut stream: http.HttpStream) -> str
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.r#test.Asserts }
+    fails { http.ClientError, std.Malformed } {
+    assert stream.status() == 200
+    assert stream.header("Transfer-Encoding") == .Some("chunked")
+    assert stream.header("Content-Type") == .Some("text/html; charset=utf-8")
+    assert stream.header("Cache-Control") == .Some("no-store")
+    let first = std.bytes.Bytes.new()
+    while first.len() < 4096 {
+        let chunk = stream.next_chunk()? ?? break
+        first.push_bytes(chunk)
+        if (first.to_str() ?? "").contains("</article>") { break }
+    }
+    let text = first.to_str()?
+    assert text.contains("<title>First frost · Journal</title>") && text.contains("Ice &amp; snow")
+    assert text.ends_with("</article>")
+    text
+}
+
+@derive(Copy, std.Json)
+priv struct PageMetrics {
+    active: u64,
+    peak_bytes: u64,
+    workers: u64,
+    stopped: u64,
+    expired: u64,
+    sections: u64,
+    throttled: bool,
+}
+
+priv fn page_metrics(port: u16) -> PageMetrics
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, std.json.Bad } {
+    std.json.decode<PageMetrics>(fetch(port, "/state", 200)?)?
+}
+
+priv fn wait_for_pages(port: u16, active: u64, throttled: bool = false) -> PageMetrics
+    needs { http.Client, std.r#test.Asserts, std.sys.Clock } fails { http.ClientError, std.json.Bad } {
+    let deadline = http.read_deadline(std.sys.Clock.now(), 2000)
+    loop {
+        let metrics = page_metrics(port)?
+        if metrics.active == active && metrics.workers == active && (!throttled || metrics.throttled) {
+            return metrics
+        }
+        if std.sys.Clock.now() >= deadline { std.r#test.fail_msg("page producer did not reach the expected state") }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+@timeout(ms: 900_000)
+test "a delayed section flushes after the public article without blocking another request" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), http.TlsNone } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("stream_page")?
+        build_example("http_bench.stream.main", bin, "v05-page-probe")?
+        let cmd = std.sys.command(bin)
+        cmd.timeout_ns = 30_000_000_000
+        let child = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+        defer child.abort()
+        let port = ready_port(mut child)?
+        let expected = fetch(port, "/buffered", 200)?
+        assert expected.contains("Related &lt;stories&gt;")
+        assert fetch(port, "/posts/2", 404)? == fetch(port, "/missing", 404)?
+        assert !fetch(port, "/bad-layout", 500)?.contains("article")
+        let url = "http://127.0.0.1:$port/posts/1"
+        let head = http.Client.head(url)?
+        assert head.status == 200 && head.headers.get("Transfer-Encoding") is .None
+        assert head.headers.get("Content-Length") == .Some("${expected.len()}")
+        let conditional = http.ClientRequest.get(url).with_header("If-None-Match", "\"other\"")?
+        let response = http.Client.execute(conditional)?
+        assert response.headers.get("Transfer-Encoding") is .None && response.text()? == expected
+        assert page_metrics(port)?.peak_bytes == 0
+        let start = std.sys.Clock.now()
+        let article = open_article(port, "/posts/1")?
+        defer article.close()
+        let first = first_article(mut article)?
+        let first_ns = std.sys.Clock.now() - start
+        assert fetch(port, "/buffered", 200)? == expected
+        let held = wait_for_pages(port, 1)?
+        assert held.peak_bytes == first.len()
+        assert !fetch(port, "/held", 503)?.contains("<article>")
+        let release = http.ClientRequest.post("http://127.0.0.1:$port/release").with_timeout(.{ total_ms: 3_000 })
+        assert http.Client.execute(release)?.status == 204
+        first.push(article.read_all_text()?)
+        assert first == expected
+        let _ = wait_for_pages(port, 0)?
+        let late = fetch(port, "/error", 200)?
+        assert late.contains("</article><p role=\"status\">This section is unavailable.</p></main>")
+        assert late.ends_with("</html>") && late.count("</html>") == 1
+        assert fetch(port, "/timeout", 200)? == late
+        assert wait_for_pages(port, 0)?.expired == 1
+        let detached = open_article(port, "/held")?
+        defer detached.close()
+        let _ = first_article(mut detached)?
+        let _ = wait_for_pages(port, 1)?
+        detached.abort()
+        assert wait_for_pages(port, 0)?.stopped == 1
+        let slow = open_article(port, "/slow")?
+        defer slow.close()
+        // Leave this response unread until the producer has queued large
+        // sections. A normal GET must still finish while it is throttled.
+        let busy = wait_for_pages(port, 1, true)?
+        assert busy.peak_bytes >= 32_768 && busy.peak_bytes <= 65_536 && busy.sections < 256
+        assert fetch(port, "/buffered", 200)? == expected
+        let large = slow.read_all_text()?
+        assert large.count("<p>") == 256 && large.ends_with("</html>")
+        let final = wait_for_pages(port, 0)?
+        assert final.peak_bytes <= 65_536 && final.expired == 1 && final.sections == 256
+        std.sys.Stdio.write_out("article_ns=$first_ns first_bytes=${held.peak_bytes} peak_bytes=${final.peak_bytes} active=${final.active} outstanding=${final.workers}\n")?
+        let draining = open_article(port, "/held")?
+        defer draining.close()
+        let _ = first_article(mut draining)?
+        let _ = wait_for_pages(port, 1)?
+        stop(mut child)?
+        assert draining.read_all_text()?.contains("This section is unavailable.")
+    }
+}

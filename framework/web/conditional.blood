@@ -108,10 +108,15 @@ priv fn http_date(raw: str, now: std.time.Timestamp) -> Option<std.time.Timestam
     .Some(at)
 }
 
+/// A representation with no reliable timestamp only has an entity tag.
+pub fn PublicValidators.matches(value: PublicValidators, tags: str) -> bool {
+    weak_match(tags, value.etag)
+}
+
 /// For GET and HEAD only. Even a malformed If-None-Match takes precedence
 /// over If-Modified-Since. Dates have second precision.
 pub fn PublicValidators.unchanged(value: PublicValidators, none_match: Option<str>, since: Option<str>, now: std.time.Timestamp) -> bool {
-    if none_match is .Some(tags) { return weak_match(tags, value.etag) }
+    if none_match is .Some(tags) { return value.matches(tags) }
     let changed = value.modified ?? return false
     let supplied = http_date(since ?? return false, now) ?? return false
     let seconds = changed.ns / 1_000_000_000

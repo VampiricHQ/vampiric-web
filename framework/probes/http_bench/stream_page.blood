@@ -1,0 +1,198 @@
+namespace http_bench.stream
+
+// Public article with one delayed section. The control routes and gate live
+// only in this isolated loopback executable, never in a generated application.
+priv const ARTICLE: u32 = 1
+priv const BUFFERED: u32 = 2
+priv const RELEASE: u32 = 3
+priv const STATE: u32 = 4
+priv const LATE_ERROR: u32 = 5
+priv const SLOW: u32 = 6
+priv const TIMEOUT: u32 = 7
+priv const HOLD: u32 = 8
+priv const BAD_LAYOUT: u32 = 9
+
+@derive(Copy)
+priv struct RenderJob { id: http.ConnId, route: u32 }
+
+@derive(Copy, std.Json)
+priv struct Metrics {
+    active: u64,
+    peak_bytes: u64,
+    workers: u64,
+    stopped: u64,
+    expired: u64,
+    sections: u64,
+    throttled: bool,
+}
+
+priv shareable service Activity {
+    fn begin()
+    fn end()
+    fn cancel()
+    fn expire()
+    fn wrote()
+    fn throttle()
+    fn release()
+    fn released() -> bool
+    fn metrics(counts: vamp_server.PageCounts) -> Metrics
+}
+
+priv layer Tracking: Activity {
+    let active: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let stopped: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let expired: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let sections: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let paused: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    let gate: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    fn begin() { let _ = active.fetch_add(1, .AcqRel) }
+    fn end() { let _ = active.fetch_sub(1, .AcqRel) }
+    fn cancel() { let _ = stopped.fetch_add(1, .AcqRel) }
+    fn expire() { let _ = expired.fetch_add(1, .AcqRel) }
+    fn wrote() { let _ = sections.fetch_add(1, .AcqRel) }
+    fn throttle() { paused.notify_all() }
+    fn release() { gate.notify_all() }
+    fn released() -> bool { gate.is_set() }
+    fn metrics(counts: vamp_server.PageCounts) -> Metrics {
+        Metrics {
+            active: counts.active, peak_bytes: counts.peak_bytes, workers: active.load(.Acquire),
+            stopped: stopped.load(.Acquire), expired: expired.load(.Acquire), sections: sections.load(.Acquire),
+            throttled: paused.is_set(),
+        }
+    }
+}
+
+priv fn article() -> html.Html {
+    let title = "Ice & snow"
+    html"<article><h1>$title</h1></article>"
+}
+
+priv fn related() -> html.Html {
+    let text = "Related <stories>"
+    html"<section><h2>$text</h2></section>"
+}
+
+priv fn buffered_article() -> http.Outcome {
+    let first = article()
+    let rest = related()
+    let page = vamp_web.page_layout("First frost", "Journal", html"$first$rest")
+        ?? return .Reply(http.Response.status(500))
+    .Reply(http.Response.html(200, move page))
+}
+
+priv layer Reading(queue: std.sync.Channel<RenderJob>): http.Exchange
+    needs { vamp_server.PageStreams, Activity } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Get, "/posts/{id}", ARTICLE)?
+        router.add(.Get, "/buffered", BUFFERED)?
+        router.add(.Post, "/release", RELEASE)?
+        router.add(.Get, "/state", STATE)?
+        router.add(.Get, "/error", LATE_ERROR)?
+        router.add(.Get, "/slow", SLOW)?
+        router.add(.Get, "/timeout", TIMEOUT)?
+        router.add(.Get, "/held", HOLD)?
+        router.add(.Get, "/bad-layout", BAD_LAYOUT)?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id == STATE {
+            return .Reply(http.Response.json(200, Activity.metrics(vamp_server.PageStreams.counts())))
+        }
+        if meta.route_id == RELEASE {
+            Activity.release()
+            return .Reply(http.Response.status(204))
+        }
+        // This public projection contains record 1 only. Resolve access
+        // before creating any article bytes or admitting a producer.
+        if meta.route_id == http.NO_ROUTE || (meta.route_id == ARTICLE && req.param(0) != .Some("1")) {
+            return .Reply(http.Response.status(404))
+        }
+        let head = vamp_server.page_stream_head(req, 200, meta.route_id == BUFFERED) ?? return buffered_article()
+        let css = if meta.route_id == BAD_LAYOUT { "//invalid" } else { "/assets/vamp.css" }
+        let page = vamp_web.stream_page("First frost", "Journal", article(), stylesheet: css)
+            ?? return .Reply(http.Response.status(500))
+        if !vamp_server.PageStreams.start(meta.conn_id, move page) { return .Reply(http.Response.status(503)) }
+        let job = RenderJob { id: meta.conn_id, route: meta.route_id }
+        if queue.try_send(job) is .Err(_) {
+            vamp_server.PageStreams.cancel(meta.conn_id)
+            return .Reply(http.Response.status(503))
+        }
+        .Pull { head, flight: http.FlightId.new(meta.conn_id.raw()) }
+    }
+
+    fn pull(meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        if meta.conn_id.raw() != flight.raw() { return .Abort }
+        vamp_server.PageStreams.pull(meta.conn_id, mut out)
+    }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        vamp_server.PageStreams.cancel(meta.conn_id)
+    }
+}
+
+priv fn render_section(job: RenderJob) needs { vamp_server.PageStreams, Activity, std.sys.Clock } {
+    Activity.begin()
+    defer Activity.end()
+    let deadline = http.read_deadline(std.sys.Clock.now(), if job.route == TIMEOUT { 100 } else { 6_000 })
+    let count = if job.route == SLOW { 256u64 } else { 1u64 }
+    let part = if job.route == SLOW {
+        let text = "s".repeat(32_768)
+        html"<p>$text</p>"
+    } else { related() }
+    let section = vamp_web.PageSection { body: move part }
+    for index in 0..count {
+        let pause = http.read_deadline(std.sys.Clock.now(), 40)
+        loop {
+            let state = vamp_server.PageStreams.state(job.id)
+            if state == .Closed { Activity.cancel(); return }
+            if std.sys.Clock.now() >= deadline {
+                Activity.expire()
+                vamp_server.PageStreams.finish(job.id, true)
+                return
+            }
+            let held = job.route == HOLD || job.route == TIMEOUT || (job.route == ARTICLE && !Activity.released())
+            if state == .Ready && !held { break }
+            if job.route == SLOW && index >= 8 && state == .Busy && std.sys.Clock.now() >= pause {
+                Activity.throttle()
+            }
+            std.sys.Clock.sleep(std.time.millis(1))
+        }
+        if job.route == LATE_ERROR || (try vamp_server.PageStreams.append(job.id, section)) is .Err(_) {
+            vamp_server.PageStreams.finish(job.id, true)
+            return
+        }
+        if job.route == SLOW { Activity.wrote() }
+    }
+    vamp_server.PageStreams.finish(job.id, false)
+}
+
+priv fn renderer(queue: std.sync.Channel<RenderJob>) needs { vamp_server.PageStreams, Activity, std.sys.Clock } {
+    loop { render_section(queue.recv() ?? return) }
+}
+
+priv layer Runtime = {
+    std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+    std.tasks.PoolTasks
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, http.RouteConflict } {
+    provide { Runtime, Tracking, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer { let _ = try signals.close() }
+        let (server, handle) = vamp_server.bind(.{ drain_ms: 200 })?
+        defer handle.release()
+        let queue = std.sync.Channel.new<RenderJob>(1)
+        defer queue.release()
+        provide { vamp_server.PageStreams.Local(handle, 1), Reading(queue) } {
+            scope {
+                let worker = fork { renderer(queue) }
+                defer std.tasks.Task.join_ok(move worker)
+                defer queue.close()
+                vamp_server.serve(move server, signals)?
+            }
+            let metrics = Activity.metrics(vamp_server.PageStreams.counts())
+            if metrics.active > 0 || metrics.workers > 0 { return 1 }
+        }
+    }
+    0
+}

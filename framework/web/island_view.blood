@@ -1,0 +1,114 @@
+namespace vamp_web
+
+@derive(Copy, Eq, Show)
+pub enum IslandSchedule { Immediate, Visible, Idle, Interaction, Explicit }
+
+priv fn island_trigger(schedule: IslandSchedule) -> str {
+    match schedule {
+        .Immediate => "load", .Visible => "visible", .Idle => "idle",
+        .Interaction => "interact", .Explicit => "manual",
+    }
+}
+
+/// Use one collector per document. Empty pages request no enhancement.
+pub struct IslandPage {
+    priv keys: Vec<str> = []
+    priv urls: Vec<str> = []
+    priv uses: Vec<AssetUse> = []
+    priv manual: Vec<str> = []
+    priv triggers: Vec<str> = []
+    priv prefix: str = ""
+}
+
+pub fn IslandPage.new() -> IslandPage { IslandPage {} }
+pub fn IslandPage.at(site: SiteMount) -> IslandPage { IslandPage { prefix: site.prefix.clone() } }
+pub fn IslandPage.modules(page: IslandPage) -> [str] { page.urls }
+pub fn IslandPage.needs_host(page: IslandPage) -> bool { !page.urls.is_empty() }
+pub fn IslandPage.references(page: IslandPage) -> Vec<AssetUse> { page.uses.clone() }
+
+pub fn IslandPage.host(page: IslandPage) -> html.Html fails { html.Error } {
+    if !page.needs_host() { return html.Html.empty() }
+    for target in page.manual {
+        if !page.triggers.contains(target) { fail html.Error.InvalidAttr { name: "missing trigger for $target" } }
+    }
+    let src = html.Url.parse_local("${page.prefix}/assets/${island_host_file()}")?
+    html.strict"<script type=\"module\" src=\"$src\"></script>"?
+}
+
+/// The closed view shape creates both targets in the same form. There is no
+/// raw HTML slot where a nested root or another target could be introduced.
+priv fn island_form(binding: IslandBinding, key: str, wire: str, url: str, view: IslandView,
+                    prefix: str, schedule: IslandSchedule)
+    -> html.Html fails { html.Error } {
+    let action = html.Url.parse_local("$prefix${view.action}")?
+    let source = binding.source
+    let attrs = html.Attrs.new().data("vamp-key", key)
+    if !url.is_empty() {
+        attrs = attrs.data("bw-island", island_label(binding.name, key))
+            .data("bw-entry", binding.name).data("bw-on", island_trigger(schedule)).data("bw-state", wire)
+            .data("bw-src", url)
+    }
+    let output = html.strict"""
+        <output aria-live="polite" data-vamp-local="${binding.output}" data-b="2">${view.hint}</output>
+        """?
+    let control = match view.value {
+        .Text(text) => html.strict"""
+            <span $attrs><label>${view.label}<input name="$source" data-vamp-local="$source" data-b="1" value="$text"></label>$output</span>
+            <button type="submit">${view.submit}</button>
+            """?,
+        .Toggle(pressed) => {
+            let next = if pressed { "0" } else { "1" }
+            let state = if pressed { "true" } else { "false" }
+            // The DOM host queues early clicks inside its root until the
+            // download settles. Only the optional local button belongs there.
+            let toggle = if url.is_empty() { html.Html.empty() } else {
+                html.strict"""
+                    <button type="button" data-vamp-local="$source" data-b="1"
+                      aria-pressed="$state">${view.submit}</button>
+                    """?
+            }
+            html.strict"""
+                <span $attrs>$toggle$output</span>
+                <button type="submit" name="$source" value="$next">${view.label}</button>
+                """?
+        },
+    }
+    html.strict"""
+        <form method="get" action="$action" aria-label="${view.label}">
+          $control
+        </form>
+        """?
+}
+
+pub fn IslandPage.render<S>(mut page: IslandPage, manifest: IslandManifest,
+                            move component: IslandComponent<S>, key: str, value: IslandValue,
+                            schedule: IslandSchedule = .Immediate)
+    -> html.Html fails { IslandIssue } {
+    let binding = component.binding.clone()
+    let wire = island_input(binding, value)?
+    if !island_key(key) { fail island_issue(binding, .Name) }
+    if page.keys.contains(key) { fail island_issue(binding, .Duplicate) }
+    if page.keys.len() >= 256 { fail island_issue(binding, .Limit) }
+    // The upstream host replays button clicks only. Never promise that
+    // typing or a form submit can wake a sleeping input listener.
+    if schedule == .Interaction && binding.event != .Click { fail island_issue(binding, .Schedule) }
+    let link = if manifest.files().is_empty() { "" } else { manifest.url(binding) ?? fail island_issue(binding, .Module) }
+    let url = if link.is_empty() { "" } else { "${page.prefix}$link" }
+    let root = mount_island(move component, wire)?
+    let view = root.current()?
+    let form = island_form(binding, key, wire, url, view, page.prefix, schedule) ?? fail island_issue(binding, .View)
+    page.keys.push(key.clone())
+    if !url.is_empty() {
+        if page.urls.is_empty() {
+            page.uses.push(AssetUse { file: "assets/${island_host_file()}", reason: "Blood DOM host" })
+        }
+        if !page.urls.contains(url) { page.urls.push(url.clone()) }
+        if schedule == .Explicit { page.manual.push(island_label(binding.name, key)) }
+        if schedule != .Explicit && view.activate is .Some(target) {
+            page.triggers.push(island_label(target.name, target.key))
+        }
+        page.uses.push(AssetUse { file: link[1..].clone(), deferred: schedule != .Immediate,
+            reason: "${binding.name}/$key ($schedule) from ${binding.owner_view}" })
+    }
+    form
+}

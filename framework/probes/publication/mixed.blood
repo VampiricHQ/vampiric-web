@@ -1,0 +1,70 @@
+namespace field_notes
+
+// Register exactly the enumerated files and the declared request routes.
+// An authorization or lookup failure always terminates dispatch.
+priv layer MixedApp(root: str, pair: vamp_web.MixedBundle, at: i64): http.App needs { sql.Db, std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        for i in 0..pair.files.len() { b.add(.Get, pair.files[i].url, 100 + i.to_u32())? }
+        for route in mixed_routes(pair.delivery == "live") {
+            if !route.export { b.add(.Get, route.info.pattern, route.id)? }
+        }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        if req.route_id >= 100 {
+            let item = pair.files[(req.route_id - 100).to_u64()]
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/public/${item.file}", 16_777_216)
+                ?? return http.Response.status(503)
+            if std.enc.hex_32(std.crypto.sha256(bytes.view_of())) != item.digest { return http.Response.status(503) }
+            let mime = if item.file.ends_with(".css") { "text/css" }
+                else if item.file.ends_with(".svg") { "image/svg+xml" } else { vamp_web.HTML_CONTENT_TYPE }
+            return http.Response.text(200, bytes.to_str() ?? return http.Response.status(503)).with_content_type(mime)
+        }
+        let id = vamp_web.positive_id(req.param(0) ?? "")
+        if req.route_id == PREVIEW {
+            let post = permitted_preview(req.header("Cookie") ?? "", id ?? 0, at)
+            let response = if post is .Some(record) {
+                http.Response.html(200, show(publication_routes(), record))
+            } else { http.Response.status(404) }
+            return response.with_header("Cache-Control", "private, no-store")
+        }
+        if req.route_id != ARTICLE || id is .None { return http.Response.status(404) }
+        let posts = visible_posts(at, id) ?? return http.Response.status(503)
+        if posts.is_empty() { return http.Response.status(404) }
+        http.Response.html(200, show(publication_routes(), posts[0])).with_header("Cache-Control", "no-store")
+    }
+}
+
+pub fn mixed_entry() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock,
+    std.sys.Signals, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
+    fails { std.sys.IoError, sql.Error, vamp_web.RouteIssue, http.RouteConflict } {
+    let args = std.os.args()
+    if args.len() < 2 { return 2 }
+    {
+        let binary = std.sys.Fs.resolve("/proc/self/exe")?
+        if args[0] == "package" {
+            if args.len() != 5 || !std.sys.Fs.exists(args[1])? || (args[4] != "static" && args[4] != "live") { return 2 }
+            let at = args[2].parse_i64() ?? return 2
+            provide { sql.sqlite.Open(args[1], .{}) } { package_pair(args[3], at, args[4] == "live", binary)? }
+            return 0
+        }
+        let pair = vamp_web.read_mixed_bundle(args[1])?
+        if pair.server != vamp_web.mixed_digest(binary)? || (pair.delivery != "static" && pair.delivery != "live") { return 2 }
+        if args[0] == "inspect" && args.len() == 2 {
+            std.sys.Stdio.write_out("${inspection(pair)}\n")?
+            return 0
+        }
+        if args[0] != "serve" || args.len() != 4 || !std.sys.Fs.exists(args[2])? { return 2 }
+        let at = args[3].parse_i64() ?? return 2
+        provide { sql.sqlite.Open(args[2], .{}), MixedApp(args[1], pair, at), http.Exchange.FromApp,
+                  http.Ticker.None, http.SseHub.None, http.PipeLane.None, http.WorkerLane.None } {
+            let signals = std.sys.Signals.open([.Int, .Term])?
+            defer { let _ = try signals.close() }
+            let (server, handle) = vamp_server.bind(.{})?
+            defer handle.release()
+            vamp_server.serve(move server, signals)?
+        }
+    }
+    0
+}

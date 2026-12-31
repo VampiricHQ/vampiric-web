@@ -1,0 +1,120 @@
+namespace blood_reader
+
+priv fn positive(segment: str) -> Option<i64> {
+    if segment.starts_with("+") { return .None }
+    let id = std.text.parse_i64(segment) ?? return .None
+    if id > 0 { .Some(id) } else { .None }
+}
+
+// Match the Field Notes probe's SQLite projection, predicates and order.
+@derive(sql.Row)
+priv struct Post { id: i64, title: str, body: str }
+
+priv fn visible_posts(at: i64, id: Option<i64>) -> Vec<Post> needs { sql.Db } fails { sql.Error } {
+    let scope = sql.where_all([
+        sql"published = TRUE",
+        sql"(publish_at IS NULL OR publish_at <= $at)",
+        sql.opt(id, |key| sql.eq(sql.ident("id"), key)),
+    ])
+    sql"SELECT id, title, body FROM posts $scope ORDER BY id".query_as<Post>()?
+}
+
+priv const COVER_PATH: str = "/media/frost.svg"
+priv const CSS_PATH: str = "/assets/notes.css"
+priv const CSS: str = "body{max-width:42rem;margin:auto}img{max-width:100%}"
+priv const IMAGE: str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 90"><path fill="aliceblue" d="M0 90L90 20 130 60 190 5 300 90Z"/></svg>"#
+
+priv fn detail(post: Post) -> http.Response {
+    let canonical = "https://journal.example/posts/${post.id}/"
+    let head = web.Head { title: post.title, canonical, styles: [CSS_PATH] }
+    web.http.page(head, .Static) { v =>
+        v.main { v =>
+            v.el("article") { v =>
+                v.h1 { v => v.text(post.title) }
+                v.el("img") { v =>
+                    v.attr("src", COVER_PATH)
+                    v.attr("alt", "Snowy peaks")
+                }
+                v.p { v => v.text(post.body) }
+            }
+            v.link("/") { v => v.text("All notes") }
+        }
+    }
+}
+
+priv fn archive(posts: [Post]) -> http.Response {
+    let head = web.Head { title: "Field Notes", canonical: "https://journal.example/", styles: [CSS_PATH] }
+    web.http.page(head, .Static) { v =>
+        v.main { v =>
+            v.h1 { v => v.text("Field Notes") }
+            v.ul { v =>
+                for post in posts {
+                    v.li { v => v.link("/posts/${post.id}/") { v => v.text(post.title) } }
+                }
+            }
+        }
+    }
+}
+
+priv layer Reader(at: i64): http.App needs { sql.Db } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 1)?
+        b.add(.Get, "/posts/{id}/", 2)?
+        b.add(.Get, COVER_PATH, 3)?
+        b.add(.Get, CSS_PATH, 4)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        if req.route_id == 3 { return http.Response.text(200, IMAGE.clone()).with_content_type("image/svg+xml") }
+        if req.route_id == 4 { return http.Response.text(200, CSS.clone()).with_content_type("text/css") }
+        let id: Option<i64> = if req.route_id == 2 {
+            .Some(positive(req.param(0) ?? "") ?? return http.Response.status(404))
+        } else { .None }
+        let posts = visible_posts(at, id) ?? return http.Response.status(503)
+        if id is .Some && posts.is_empty() { return http.Response.status(404) }
+        if id is .Some { detail(posts[0]) } else { archive(posts) }
+    }
+}
+
+priv fn announce(handle: http.ServerHandle) -> bool needs { std.sys.Stdio } {
+    while !handle.is_ready() {
+        if handle.wait_timeout(1_000_000) || handle.is_stopping() { return true }
+    }
+    let port = handle.port()
+    let sent: Option<()> = try std.sys.Stdio.write_out_no_sigpipe("{\"event\":\"ready\",\"port\":$port}\n")
+    if sent is .Some { return true }
+    handle.shutdown()
+    false
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, sql.Error, http.RouteConflict } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() != 3 || args[0] != "serve" || !std.sys.Fs.exists(args[1])? { return 2 }
+        let at = args[2].parse_i64() ?? return 2
+        provide {
+            sql.sqlite.Open(args[1], .{}), Reader(at), http.Exchange.FromApp, http.Ticker.None,
+            http.SseHub.None, http.PipeLane.None, http.WorkerLane.None,
+        } {
+            let signals = std.sys.Signals.open([.Int, .Term])?
+            defer { let _ = try signals.close() }
+            let (server, handle) = http.BoundServer.bind(.{
+                addr: http.LOOPBACK, port: 0, max_conns: 256, drain_ms: 5000,
+                config: .{ max_body: 1_048_576, idle_ms: 15_000, read_progress_ms: 15_000, write_ms: 15_000 },
+            })?
+            defer handle.release()
+            scope {
+                let notice = fork { announce(handle) }
+                try { server.run_on_signals(signals)? } catch {
+                    err => {
+                        let _ = std.tasks.Task.join_ok(move notice)
+                        fail err
+                    },
+                }
+                if !std.tasks.Task.join_ok(move notice) { fail std.sys.io(.Invalid, "readiness") }
+            }
+        }
+        0
+    }
+}

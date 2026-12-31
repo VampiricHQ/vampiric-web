@@ -1,0 +1,163 @@
+namespace paired_reader
+
+@derive(Copy, Eq, Show)
+priv enum Rejected { Ready, Stop, Client, Status, ContentType, Encoding, Draft, Missing, Archive, Detail, Asset, Sample, Csv, SQLite }
+
+@derive(std.Json)
+priv struct Ready { event: str, port: u16 }
+
+priv fn ready(mut child: std.sys.IoChild) -> u16 fails { std.sys.IoError, Rejected } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 256 {
+        if child.read_stdout_within(mut bytes, 5_000_000_000)? == 0 { break }
+        if bytes.view_of()[bytes.len() - 1] == 10 { break }
+    }
+    let event = std.json.decode_bytes<Ready>(bytes.view_of()) ?? fail Rejected.Ready
+    if event.event != "ready" || event.port == 0 { fail .Ready }
+    event.port
+}
+
+priv fn rss(pid: u32) -> str needs { std.sys.Fs } {
+    if !std.os.linux() { return "unavailable" }
+    let status = std.sys.Fs.read_text("/proc/$pid/status") ?? return "unavailable"
+    for line in status.lines() {
+        if (try line.strip_prefix("VmRSS:")) is .Ok(value) {
+            if (try value.trim().split_once(" ")) is .Ok(parts) && parts.after.trim() == "kB" {
+                return parts.before.clone()
+            }
+        }
+    }
+    "unavailable"
+}
+
+priv const REQUESTS: u64 = 300
+priv const HEADER: str = "trial,order,app,requests,body_bytes,elapsed_ns,requests_per_second,p50_ns,p95_ns,text_p50_ns,text_p95_ns,rss_kib"
+
+// The server sends a buffered response. Observe when the read loop first has
+// the whole article sentence and when it has consumed the full HTTP body.
+priv fn visit(port: u16, expected: str) -> (u64, u64)
+    needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Rejected } {
+    let req = http.ClientRequest.get("http://127.0.0.1:$port/posts/1/").with_timeout(.{ total_ms: 5000 })
+    let start = std.sys.Clock.now()
+    let stream = http.HttpStream.open(req, .{ allow_http: true, allow_private_ips: true, max_body_bytes: .Some(65_536) })
+        ?? fail Rejected.Client
+    defer stream.close()
+    if stream.status() != 200 { fail .Status }
+    if !(stream.header("Content-Type") ?? "").starts_with("text/html") { fail .ContentType }
+    if (stream.header("Content-Encoding") ?? "identity") != "identity" { fail .Encoding }
+    let first = 0u64
+    let body = std.bytes.Bytes.new()
+    loop {
+        let part = stream.next_chunk() ?? fail Rejected.Client
+        let bytes = part ?? break
+        body.push_bytes(bytes)
+        if first == 0 && (body.to_str() ?? "").contains("A &lt;cold&gt; morning") {
+            first = std.sys.Clock.now() - start
+        }
+    }
+    let duration = std.sys.Clock.now() - start
+    if first == 0 || (body.to_str() ?? "") != expected { fail .Sample }
+    (first, duration)
+}
+
+priv fn measure(port: u16, expected: str) -> str
+    needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Rejected } {
+    if expected.is_empty() { fail .Sample }
+    for _ in 0..20 { let _ = visit(port, expected)? }
+    let times = Vec.new<u64>()
+    let text = Vec.new<u64>()
+    let start = std.sys.Clock.now()
+    for _ in 0..REQUESTS {
+        let (first, end) = visit(port, expected)?
+        text.push(first)
+        times.push(end)
+    }
+    let elapsed = std.sys.Clock.now() - start
+    if elapsed == 0 || times.len() != REQUESTS { fail .Sample }
+    times.sort()
+    text.sort()
+    let p50 = median(times)
+    let p95 = times[(REQUESTS * 95 + 99) / 100 - 1]
+    let rate = REQUESTS * 1_000_000_000 / elapsed
+    let text_p95 = text[(REQUESTS * 95 + 99) / 100 - 1]
+    "$REQUESTS,${std.bytes.of_str(expected).len()},$elapsed,$rate,$p50,$p95,${median(text)},$text_p95"
+}
+
+priv fn run(base: str, program: str, fixture: Vec<u8>, at: i64) -> str
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, http.Client,
+            http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll }
+    fails { std.sys.IoError, Rejected } {
+    let temp = std.r#test.TempDir.new()?
+    defer temp.close_quiet()
+    let db = temp.join("notes.sqlite3")?
+    std.sys.Fs.write(db, fixture)?
+    let cmd = std.sys.command("$base/$program-server")
+    cmd.args = ["serve", db.clone(), "$at"]
+    cmd.timeout_ns = 60_000_000_000
+    let child = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit,
+        own_group: true, reset_sigpipe: true })?
+    defer child.abort()
+    let port = ready(mut child)?
+    let expected = verify(port, true, at == 43200)?
+    let result = ""
+    if at == 43200 {
+        let metrics = measure(port, expected)?
+        result = "$metrics,${rss(child.pid())}"
+        withdraw(db) ?? fail Rejected.SQLite
+        let _ = verify(port, false, true)?
+    }
+    std.sys.Process.kill(child.pid().to_u64(), std.os.SIGTERM) ?? fail Rejected.Stop
+    if child.wait_within(6_000_000_000)? != .Some(.Code(0)) { fail .Stop }
+    result
+}
+
+priv fn compare(base: str, trials: u64) -> str
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, http.Client,
+            http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll }
+    fails { std.sys.IoError, Rejected } {
+    let temp = std.r#test.TempDir.new()?
+    defer temp.close_quiet()
+    let db = temp.join("fixture.sqlite3")?
+    seed(db) ?? fail Rejected.SQLite
+    let fixture = std.sys.Fs.read(db)?
+    let csv = "$HEADER\n"
+    for app in ["vamp", "web"] {
+        let _ = run(base, app, fixture, 43199)?
+        let _ = run(base, app, fixture, 43200)?
+    }
+    for trial in 1u64..(trials + 1) {
+        for order in 1u64..3u64 {
+            let app = if (trial + order) % 2 == 0 { "vamp" } else { "web" }
+            let metrics = run(base, app, fixture, 43200)?
+            csv.push("$trial,$order,$app,$metrics\n")
+        }
+    }
+    csv
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 2 {
+        std.sys.Stdio.eprintln("usage: paired-reader PREPARED_DIRECTORY TRIALS | --summary CSV")
+        return 2
+    }
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Random.Live,
+              std.sys.TlsRoots.Live, http.DnsLookup, http.TlsNone,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        try {
+            if args[0] == "--summary" {
+                let csv = std.sys.Fs.read_text(args[1]) ?? fail Rejected.Csv
+                std.sys.Stdio.write_out(summary(csv)?)?
+                return 0
+            }
+            let trials = std.text.parse_u64(args[1]) ?? return 2
+            if trials == 0 || trials > 100 { return 2 }
+            std.sys.Stdio.write_out(compare(std.sys.Fs.resolve(args[0])?, trials)?)?
+            0
+        } catch {
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("I/O failed at $path. Timing omitted."); 1 },
+            issue => { std.sys.Stdio.eprintln("Reader benchmark rejected $issue. Timing omitted."); 1 },
+        }
+    }
+}

@@ -1,0 +1,247 @@
+namespace story_visits
+
+// Only the connection controls and counters below are fixture-specific.
+// The browser owns links and forms until a compatible shell is ready.
+@derive(std.Json)
+priv struct Correction { target: str, revision: str, message: str }
+
+@derive(Copy, Eq)
+priv enum Request { Timer, Signal, Fresh, Delayed }
+
+priv struct View {
+    pages: Vec<vamp_client.WarmPage>
+    selected: u64
+    mounted: bool = false
+    active: bool = false
+    owner: u64 = 0
+    serial: u32 = 20
+    current: u32 = 0
+    validation: u32 = 0
+    waiting: Request = .Timer
+    cursor: i64 = -1
+    reads: vamp_client.IslandRegion
+    handlers: u64 = 0
+    cancelled: u64 = 0
+    delayed: u32 = 0
+    delayed_owner: u64 = 0
+    deferred: str = ""
+}
+
+priv fn counts(view: View, mut f: island_dom.Frame) {
+    let active = if view.active { 1u64 } else { 0u64 }
+    f.text(11, "owner ${view.owner} subscriptions $active handlers ${view.handlers} cancelled ${view.cancelled}")
+}
+
+priv fn cancel(mut view: View, mut f: island_dom.Frame) {
+    if view.current != 0 && view.waiting != .Timer {
+        f.command(29, view.current, "")
+        view.cancelled += 1
+    }
+    view.current = 0
+}
+
+priv fn retire(mut view: View, mut f: island_dom.Frame) {
+    cancel(mut view, mut f)
+    if view.validation != 0 { f.command(29, view.validation, ""); view.validation = 0 }
+    if view.active { let _ = view.reads.stop() }
+    view.active = false
+    view.deferred = ""
+    view.cursor = -1
+    f.text(2, "")
+    f.text(8, "")
+}
+
+priv fn request(mut view: View, mut f: island_dom.Frame, kind: Request, reconnect: bool = false) {
+    if !view.active { return }
+    let section = if view.selected == 0 { "field" } else { "city" }
+    view.serial += 1
+    view.current = view.serial
+    view.waiting = kind
+    match kind {
+        .Timer => f.command(2, view.current, if reconnect { "400" } else { "150" }),
+        .Signal => f.command(28, view.current, "POST\n/signal/$section\n\n${view.cursor}"),
+        .Fresh | .Delayed => {
+            if !view.reads.begin(reconnect) { return }
+            let route = if kind == .Delayed { "delayed" } else { "projection" }
+            f.command(28, view.current, "POST\n/$route/$section\n\n")
+        },
+    }
+}
+
+priv fn enter(mut view: View, mut f: island_dom.Frame, index: u64, push: bool) {
+    retire(mut view, mut f)
+    view.selected = index
+    view.owner += 1
+    view.active = true
+    view.reads = vamp_client.IslandRegion.mount(view.owner)
+    let page = view.pages[index]
+    f.text(1, page.title)
+    f.text(3, "Loading")
+    if push { f.command(4, 0, page.path) }
+    f.command(14, 0, page.title)
+    if push {
+        f.command(20, 0, "#reader\n2")
+        f.command(15, 0, "y:0")
+    }
+    request(mut view, mut f, .Fresh)
+    counts(view, mut f)
+}
+
+priv fn out_of_scope(mut view: View, mut f: island_dom.Frame) {
+    retire(mut view, mut f)
+    for slot in [4u8,5,6,7,9,10,12] {
+        let kind = if slot == 7 { 3u8 } else { 1u8 }
+        f.ops.push_bytes([10, slot, kind])
+    }
+    view.handlers = 0
+    f.ops.push_bytes([15, 14])
+    f.string("value")
+    f.string("")
+    f.text(3, "Signed out")
+    counts(view, mut f)
+}
+
+priv fn receive(mut view: View, mut f: island_dom.Frame, status: u16, body: str) {
+    let fresh = std.json.decode<story_wire.Snapshot>(body) ?? {
+        let _ = view.reads.finish(view.owner, 0, [])
+        f.text(3, "Retrying")
+        request(mut view, mut f, .Timer, true)
+        return
+    }
+    let keys: Vec<(i64, u64)> = []
+    let titles: Vec<str> = []
+    for row in fresh.rows {
+        keys.push((row.id, row.revision.to_u64()))
+        titles.push(row.title.clone())
+    }
+    let change = view.reads.finish(view.owner, status, keys)
+    if change == .Clear || change == .Reload { out_of_scope(mut view, mut f); return }
+    if change == .Render || change == .Keep {
+        if change == .Render || view.cursor < 0 {
+            f.text(2, if titles.is_empty() { "No stories" } else { std.text.join(titles, " · ") })
+        }
+        view.cursor = fresh.cursor
+        f.text(3, "Live · ${view.cursor}")
+    }
+    request(mut view, mut f, .Timer)
+}
+
+@export("bw_open_entry")
+pub fn bw_open_entry(entry: [u8], input: [u8]) -> u64 {
+    if input.len() > 4096 || (std.bytes.to_str(entry) ?? "") != "visits" { return 0 }
+    let seed = (std.bytes.to_str(input) ?? "").split_once("\n") ?? return 0
+    let pages = std.json.decode<Vec<vamp_client.WarmPage>>(seed.after) ?? return 0
+    if pages.len() != 3 || pages[0].path != "/visits/field" || pages[1].path != "/visits/city" { return 0 }
+    let selected = if seed.before == "field" { 0u64 } else { 1u64 }
+    std.hot.box_new(View { pages, selected, reads: vamp_client.IslandRegion.mount(0) })
+}
+
+@export("bw_mount")
+pub fn bw_mount(handle: u64, mut out: [u8]) -> u32 {
+    let view = std.hot.try_box_take<View>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move view) }
+    if view.mounted { return 0 }
+    view.mounted = true
+    let f = island_dom.Frame.new()
+    for id in 1u8..15u8 { f.ops.push_bytes([13, id]) }
+    for slot in [4u8,5,6,7,9,10,12] {
+        let kind = if slot == 7 { 3u8 } else { 1u8 }
+        f.ops.push_bytes([9, slot, kind, slot])
+        view.handlers += 1
+    }
+    f.command(22, 1, "popstate")
+    let index = view.selected
+    enter(mut view, mut f, index, false)
+    f.write(mut out)
+}
+
+@export("bw_resume")
+pub fn bw_resume(handle: u64, mut out: [u8]) -> u32 { bw_mount(handle, mut out) }
+
+@export("bw_event")
+pub fn bw_event(handle: u64, slot: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let view = std.hot.try_box_take<View>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move view) }
+    let data = std.bytes.to_str(payload) ?? return 0
+    if !view.active || data.len() > 1024 { return 0 }
+    let f = island_dom.Frame.new()
+    if slot >= 4 && slot <= 6 {
+        let index = (slot - 4).to_u64()
+        if !view.pages[view.selected].accepts(view.pages[index], data != "0,0") { return 0 }
+        f.ops.push_byte(25)
+        enter(mut view, mut f, index, true)
+    } else if slot == 10 {
+        out_of_scope(mut view, mut f)
+    } else if slot == 7 && data.starts_with("title=") && !data.contains("&") {
+        f.ops.push_byte(25)
+        if view.validation != 0 { f.command(29, view.validation, "") }
+        view.serial += 1
+        view.validation = view.serial
+        f.command(28, view.serial, "POST\n/validate\nVamp-Frame: editor\nContent-Type: application/x-www-form-urlencoded\n\n$data")
+    } else if slot == 9 || slot == 12 {
+        f.ops.push_byte(25)
+        cancel(mut view, mut f)
+        let _ = view.reads.stop()
+        view.reads = vamp_client.IslandRegion.mount(view.owner)
+        request(mut view, mut f, if slot == 12 { .Delayed } else { .Fresh })
+        counts(view, mut f)
+    }
+    f.write(mut out)
+}
+
+@export("bw_notify")
+pub fn bw_notify(handle: u64, kind: u32, token: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let view = std.hot.try_box_take<View>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move view) }
+    if !view.active || payload.len() > 8192 { return 0 }
+    let f = island_dom.Frame.new()
+    let text = std.bytes.to_str(payload) ?? ""
+    if token == 1 && kind == 9 {
+        for index in 0..2u64 {
+            if view.pages[index].path == text { enter(mut view, mut f, index, false); break }
+        }
+    } else if token == view.delayed && kind == 2 {
+        view.delayed = 0
+        if view.owner != view.delayed_owner { f.text(13, "Retired callback discarded") }
+        else {
+            let saved = std.mem.replace(mut view.deferred, "")
+            receive(mut view, mut f, 200, saved)
+            f.text(13, "Delayed refresh complete")
+        }
+    } else if token == view.current && kind == 2 && view.waiting == .Timer {
+        request(mut view, mut f, .Signal)
+    } else if token == view.current || token == view.validation {
+        let validation = token == view.validation
+        if validation { view.validation = 0 } else { view.current = 0 }
+        let status = if (try text.split_once("\n")) is .Ok(line) { (line.before.parse_u64() ?? 0).to_u16() } else { 0u16 }
+        let body = if (try text.split_once("\n")) is .Ok(line) { line.after.clone() } else { "" }
+        if status == 401 || status == 403 { out_of_scope(mut view, mut f) }
+        else if validation {
+            let correction = std.json.decode<Correction>(body) ?? return 0
+            let selection = vamp_client.FrameSelection {
+                action: "/validate", target: "editor", revision: correction.revision, returned: correction.target,
+            }
+            if (status == 422 || status == 200) && view.pages[view.selected].validation_frame(selection) {
+                f.text(8, correction.message)
+                if status == 422 { f.command(20, 0, "#title\n1") }
+            }
+        } else if view.waiting == .Signal {
+            if status == 200 && body == "refresh" { request(mut view, mut f, .Fresh) }
+            else if status == 204 { f.text(3, "Live · ${view.cursor}"); request(mut view, mut f, .Timer) }
+            else { f.text(3, "Retrying"); view.cursor = -1; request(mut view, mut f, .Timer, true) }
+        } else {
+            if view.waiting == .Delayed && status == 200 {
+                view.serial += 1
+                view.delayed = view.serial
+                view.delayed_owner = view.owner
+                view.deferred = body
+                f.command(2, view.delayed, "1500")
+                f.text(13, "Callback pending")
+            } else { receive(mut view, mut f, status, body) }
+        }
+    }
+    f.write(mut out)
+}
+
+@export("bw_close")
+pub fn bw_close(handle: u64) { std.hot.box_drop<View>(handle) }

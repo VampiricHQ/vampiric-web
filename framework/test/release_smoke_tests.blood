@@ -63,6 +63,8 @@ test "move a full release, boot with no compiler and keep it running across an i
         let payload = tmp.join("moved")?
         std.sys.Fs.rename("$root/$folder", payload)?
         let release = std.json.decode<ShippedApp>(std.sys.Fs.read_text("$payload/release.json")?)?
+        let manifest = std.json.encode(release)
+        assert !manifest.contains("dev_reload") && !manifest.contains("VAMP_DEV_SESSION") && !manifest.contains("vamp-edit")
         assert release.app == "garden" && release.blood == "0.0.24" && release.schema == 1
         assert release.files.len() == 3 && std.sys.Fs.list(payload)?.len() == 3
         let css = ""
@@ -97,6 +99,8 @@ test "move a full release, boot with no compiler and keep it running across an i
         let _ = fetch(port, "/up", 200)?
         let _ = fetch(port, "/ready", 200)?
         let _ = fetch(port, "/editor/posts/new", 404)?
+        let _ = fetch(port, "/__vamp/reload", 404)?
+        let _ = fetch(port, "/assets/dev_reload.js", 404)?
         let style = fetch(port, css, 200)?
         std.sys.Fs.remove("$root/public/assets/vamp.css")?
         let missing = app_invoke(bin, root, ["build", "--release", "--json"])?

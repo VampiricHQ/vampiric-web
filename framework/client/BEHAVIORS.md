@@ -6,6 +6,10 @@ and [native tests](behavior_native_tests.blood). The v1 Wasm exports are
 unchanged. The [native adapter](../../tools/webkit/extension/behavior.blood)
 provides DOM and timer effects in the dedicated Linux WebKitGTK host.
 
+For independent controls on fixed pages in ordinary Chromium, see the
+[Wasm island starter](../web/ISLANDS.md). It shares the interaction
+registry with behaviors and uses a separate module interface.
+
 `title_feedback()` declares an input action on the local `title` field
 and a text output named `feedback`. Its default delay is 80 ms.
 The hint and the Wasm title export call the same bounded decision,
