@@ -15,6 +15,16 @@ For roadmap edits, keep each ID stable and declare direct prerequisites. Give ea
 
 Use fictional posts. Keep [proposed Web workflows](roadmap/CLI.md) separate from [commands people can run today](https://github.com/VampiricHQ/cli#readme).
 
+## Document an extension
+
+Add a tested package to the [extension directory](https://vampiric.dev/ecosystem/#contribute) with a catalog entry in [vampiric.dev](https://github.com/VampiricHQ/vampiric.dev/tree/main/site/ecosystem). To include a usage guide, write `GUIDE.md` in the root of your public `vamp_NAME` repository. Show what the extension adds, a working example and how to verify it. The site supplies the title and install commands.
+
+Push the guide and copy its full commit ID with `git rev-parse HEAD`. In the **vampiric.dev** checkout, add the catalog entry first, then run `blood run tools/extension_guide.blood -- NAME COMMIT` from the repository root. Use the short name without `vamp_`. Paste the printed `guide` field into the entry and include the downloaded Markdown in the same website pull request. Repeat the import to publish changes.
+
+See the [format and review instructions](https://github.com/VampiricHQ/vampiric.dev/blob/main/site/ecosystem/README.md#import-a-markdown-guide) and compare [Vampiric Image’s source](https://github.com/VampiricHQ/vamp_image/blob/main/GUIDE.md) with its [published guide](https://vampiric.dev/ecosystem/image/#guide).
+
+## Run framework tests
+
 For a broad native framework test run, the [optional Blood launcher](tools/native_suite/README.md)
 builds Night Journal once per invocation. Generated app tests use an installed
 `vamp` on `PATH` or the executable specified by `VAMP_CLI`. From `tools/native_suite/`, run
