@@ -20,7 +20,7 @@ priv fn interactive_edit(path: str, edits: [(str, str)]) needs { std.sys.Fs, std
 
 priv fn interactive_views(root: str) needs { std.sys.Fs, std.r#test.Asserts }
     fails { std.sys.IoError, std.Malformed } {
-    let path = "$root/app/views/posts.blood"
+    let path = "$root/app/pages/posts.blood"
     let document = r#"priv fn post_document(body: html.Html) -> http.Response needs { vamp_web.AssetUrls } {
     let page = vamp_web.page_layout("Post", "journal", body, vamp_web.stylesheet_url()) ?? return http.Response.status(500)
     http.Response.html(200, move page)
@@ -58,7 +58,7 @@ priv fn interactive_views(root: str) needs { std.sys.Fs, std.r#test.Asserts }
 priv fn interactive_policy(root: str) needs { std.sys.Fs, std.r#test.Asserts }
     fails { std.sys.IoError, std.Malformed } {
     bind_title_rule(root)?
-    interactive_edit("$root/app/models/post.blood", [
+    interactive_edit("$root/app/data/post.blood", [
         ("sql\"1 = 0\"", "sql\"published = 1\""),
         (r#"UPDATE \"posts\" SET "#, r#"UPDATE \"posts\" SET published = 0, "#),
         ("input.title.trim().is_empty()", "journal_rules.check_title(input.title) is .Blank"),
@@ -79,7 +79,7 @@ priv fn interactive_policy(root: str) needs { std.sys.Fs, std.r#test.Asserts }
             }
             return posts_form(id, values, local.token, field, req.header("Vamp-Frame"), published)
         }"#
-    interactive_edit("$root/app/controllers/posts.blood", [
+    interactive_edit("$root/app/actions/posts.blood", [
         (editing, "${interactive_fragment("transition")?}$editing"),
         (r#"posts_form(id, values, local.token, "")"#, r#"posts_form(id, values, local.token, "", req.header("Vamp-Frame"), row.published)"#),
         ("PostError.Blank(field) => return posts_form(id, values, local.token, field)", rejected),

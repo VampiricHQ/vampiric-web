@@ -2,18 +2,18 @@
 
 **Proposed app contract.** This is the experience to build. The development CLI supports [discovery](https://github.com/VampiricHQ/cli/blob/main/README.md). The [implementation cards](09-agents.md) describe how to make each example true.
 
-A maintainer sees `GET /posts/42` in a bug report. Before opening an editor they can predict the controller, model, view and test. An agent can ask for the same four locations and one check. Neither needs the chat that created the app.
+When a visitor opens `/posts/42`, a route chooses an **action**. The action asks the **data** code for the post. If the reader can see it, the action returns an HTML **page** or JSON. For developers familiar with MVC, actions live in controllers, data rules live in models, and pages are views.
 
 ## Predict the file from the name
 
 | I want to change… | First place to edit for Post | Convention |
 | --- | --- | --- |
 | Which URLs exist | `config/routes.blood` | Method, path, handler and name in one registration |
-| Which records exist for readers | `app/models/post.blood` → `visible_posts` | Singular record, one scoped query for list and detail |
+| Which records exist for readers | `app/data/post.blood` → `visible_posts` | Singular record, one scoped query for list and detail |
 | Who may perform a protected operation | `app/policies/post.blood` | Add only for actor-specific permissions. Delegate from one place |
-| How a request becomes a response | `app/controllers/posts.blood` → `show` | Plural controller, named action, typed input |
-| Which actions return JSON | `app/controllers/posts.blood` | Declare JSON output on the controller route. Share the model scope with HTML and map only public fields |
-| What the reader sees | `app/views/posts.blood` → `show` | Typed HTML, no query or policy decision |
+| How a request becomes a response | `app/actions/posts.blood` → `show` | Plural controller, named action, typed input |
+| Which actions return JSON | `app/actions/posts.blood` | Declare JSON output on the controller route. Share the model scope with HTML and map only public fields |
+| What the reader sees | `app/pages/posts.blood` → `show` | Typed HTML, no query or policy decision |
 | What happens while typing | `app/behaviors/title_feedback.blood` | Local interaction bound to a form. The server checks the same rule on save |
 | A column on an existing table | `db/migrate/002_add_summary_to_posts.blood` | Next unused ID in this example. Register in `db/migrations.blood` |
 | What must remain true | `test/posts_tests.blood` | One discoverable resource suite first. Separate a worker or transport suite when needed |
@@ -39,16 +39,16 @@ Proposed terminal transcript, with illustrative positions. These are design fixt
 ```text
 $ vamp context --route 'GET /posts/42'
 posts.show   GET /posts/{id}
-handler      app/controllers/posts.blood:19  show
-reader rule  app/models/post.blood:12        visible_posts
-view         app/views/posts.blood:27        show
+handler      app/actions/posts.blood:19  show
+reader rule  app/data/post.blood:12        visible_posts
+view         app/pages/posts.blood:27        show
 also uses    posts.index
 check        vamp test test/posts_tests.blood
 
 $ vamp test test/posts_tests.blood
 VAMP_REQUEST_STATUS  GET /posts/42  expected 404  got 200
 test/posts_tests.blood:31  draft is missing by ID
-handler  app/controllers/posts.blood:19  show
+handler  app/actions/posts.blood:19  show
 next     vamp context --route 'GET /posts/42'
 ```
 
@@ -77,8 +77,8 @@ Keep the initial guide small enough to read on every task. Fill in only commands
 ```text
 This is a Vampiric Web app. Write code and tests in Blood. Use vamp from the app root.
 Find one resource with vamp context NAME or vamp context --route 'GET /posts/42'.
-Routes live in config/routes.blood. Edit a reader rule in app/models/<singular>.blood.
-Actions and typed views use app/controllers/<plural>.blood and app/views/<plural>.blood.
+Routes live in config/routes.blood. Edit a reader rule in app/data/<singular>.blood.
+Actions and typed views use app/actions/<plural>.blood and app/pages/<plural>.blood.
 Keep access rules out of templates. Bind request fields explicitly.
 Add a new migration for existing data. Never edit an applied migration.
 Preview generators with --dry-run --json. Generated source belongs to this app.

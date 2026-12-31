@@ -39,7 +39,7 @@ Use `owner_scope` to constrain a private query before loading records. Use `perm
 
 - Check `config/routes/sessions.blood` for the five form endpoints. Do not add endpoints for absent adapters.
 - The generator disables the separate demo editor in server startup and route discovery. Ordinary visitor routes keep their own reader rules. Review these rules before exposing any content. The reversible guard is tracked in the authentication receipt. Before migrating, preview removal with `vamp destroy authentication Identity --dry-run --json`.
-- `app/controllers/sessions.blood` validates browser input before the identity provider runs. Configure the expected authority independently of the request. Keep HTTPS cookie settings for HTTPS.
+- `app/actions/sessions.blood` validates browser input before the identity provider runs. Configure the expected authority independently of the request. Keep HTTPS cookie settings for HTTPS.
 - `app/policies/private.blood` starts closed. Authorize only the operations each model supports. Call `private_owner(handle, .Read)` first and add the returned owner ID to the bound SQL predicate alongside the requested row ID. Return the same missing response for a denied or absent record.
 - Use a separate decision for writing, downloading an attachment, subscribing, executing a command and delivering queued content. Recheck the session, active identity and current permissions immediately before the protected operation. Never cache a previous grant. Keep public readers independent.
 - Follow the two-owner and revocation examples in `test/sessions_tests.blood`. Add equivalent tests for every new private path and adapter.

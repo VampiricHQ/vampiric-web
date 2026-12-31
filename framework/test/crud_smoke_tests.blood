@@ -15,12 +15,12 @@ test "an owned scaffold exercises HTML and JSON writes in a fresh authenticated 
         let preview = args.clone()
         preview.push("--dry-run")
         let plan = scaffold_ok(bin, root, preview)?
-        assert !std.sys.Fs.exists("$root/app/models/note.blood")?
+        assert !std.sys.Fs.exists("$root/app/data/note.blood")?
         assert plan == scaffold_ok(bin, root, args)?
         assert scaffold_ok(bin, root, args)?.contains("unchanged")
         let _ = scaffold_ok(bin, root, ["generate", "controller", "Note", "--output", "json"])?
         assert !std.sys.Fs.exists("$root/app/api")?
-        let controller = "$root/app/controllers/notes.blood"
+        let controller = "$root/app/actions/notes.blood"
         let code = std.sys.Fs.read_text(controller)?
         assert code.contains("fn notes_show(") && code.contains("fn notes_json(")
         let _ = scaffold_ok(bin, root, ["db", "prepare"])?
@@ -36,7 +36,7 @@ test "an owned scaffold exercises HTML and JSON writes in a fresh authenticated 
         let schema = scaffold_ok(bin, root, ["api", "schema", "--json"])?
         assert schema.contains("lock_version") && schema.contains("DELETE") && !schema.contains("owner_id")
         let api = scaffold_ok(bin, root, ["context", "--route", "PATCH /api/v1/notes/1", "--json"])?
-        assert api.contains("app/controllers/notes.blood") && api.contains("test/notes_api_tests.blood")
+        assert api.contains("app/actions/notes.blood") && api.contains("test/notes_api_tests.blood")
         // A controller can change its public URL without changing the output or private write policy.
         std.sys.write_text(controller, code.replace("/api/v1/notes", "/catalog"))?
         let moved = scaffold_ok(bin, root, ["api", "schema"])?

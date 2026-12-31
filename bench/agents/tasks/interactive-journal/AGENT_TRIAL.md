@@ -83,7 +83,7 @@ priv fn page_title_feedback_hint(value: str) -> bool { journal_rules.check_title
 
 | Scope | Durable changes |
 | --- | --- |
-| Page scaffold | `.vamp/generators/scaffold-page.json`, `app/controllers/pages.blood`, `app/models/page.blood`, `app/views/pages.blood`, `config/routes.blood`, `config/routes/pages.blood`, `db/migrate/002_create_pages.blood`, `db/migrations.blood`, `test/fixtures/pages_tests.blood`, `test/fixtures/registry_tests.blood`, `test/pages_tests.blood` |
+| Page scaffold | `.vamp/generators/scaffold-page.json`, `app/actions/pages.blood`, `app/data/page.blood`, `app/pages/pages.blood`, `config/routes.blood`, `config/routes/pages.blood`, `db/migrate/002_create_pages.blood`, `db/migrations.blood`, `test/fixtures/pages_tests.blood`, `test/fixtures/registry_tests.blood`, `test/pages_tests.blood` |
 | Page behavior | `.vamp/generators/behavior-page_title_feedback.json`, `app/behaviors/page_title_feedback.blood`, `config/behaviors.blood`, `test/page_title_feedback_tests.blood` |
 
 The final diff contained 444 added lines across those files. The audit

@@ -8,7 +8,7 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 **Requires** G06
 
-**Files** `framework/web/{view,forms,view_tests}.blood`, `framework/vamp/templates/components/`, `framework/journal/app/views/{layout,posts,pages}.blood`, `framework/journal/test/posts_tests.blood`.
+**Files** `framework/web/{view,forms,view_tests}.blood`, `framework/vamp/templates/components/`, `framework/journal/app/pages/{layout,posts,pages}.blood`, `framework/journal/test/posts_tests.blood`.
 
 1. Record the current Post and Page response assertions before refactoring. Extract one layout function accepting typed title and rendered content, plus a list item partial and a reusable field error component. Keep model access out of templates. Pass values and formatted labels explicitly.
 2. Use the [Blood HTML package](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/html/README.md) to distinguish text, URLs and rendered markup. Only typed renderer results can fill a markup slot. Refuse malformed templates. Never concatenate form input into HTML.
@@ -17,7 +17,7 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 **Verify** Run `blood test web/view_tests.blood journal/test/posts_tests.blood`, then generate two scaffolds, enable the local editor and run `vamp test`. Check invalid form values round-trip once without double escaping. Verify keyboard access and label association in the rendered form.
 
-**Stop** Keep simple views in `app/views/posts.blood`. Add a shared partial only when at least two call sites use it.
+**Stop** Keep simple views in `app/pages/posts.blood`. Add a shared partial only when at least two call sites use it.
 
 ## W02 Fingerprint assets and enhance HTML navigation
 
@@ -25,7 +25,7 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 **Requires** W01 S07
 
-**Files** `framework/vamp/{commands,assets,assets_tests}.blood`, `framework/web/assets.blood`, `framework/journal/app/assets/`, `framework/journal/app/views/layout.blood`, `framework/journal/test/navigation_tests.blood`.
+**Files** `framework/vamp/{commands,assets,assets_tests}.blood`, `framework/web/assets.blood`, `framework/journal/app/assets/`, `framework/journal/app/pages/layout.blood`, `framework/journal/test/navigation_tests.blood`.
 
 1. Register `assets build` and `assets clean`. Read declared static images, fonts and presentation assets from `app/assets/`, refusing traversal and symlinks. Use content-based filenames and a sorted logical-name manifest. Build into a fresh staging directory. Publish the manifest last. Clean only files owned by expired manifests.
 2. Resolve helper URLs through the manifest. Serve fingerprinted assets with correct content type and immutable caching. During development prefer current source. Test two builds and a single-file change. Keep normal links, redirects and form submissions working with HTML alone.
@@ -42,7 +42,7 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 **Requires** G08 C05
 
-**Files** `framework/web/{api,api_tests}.blood`, `framework/journal/app/controllers/posts.blood`, `framework/journal/test/posts_api_tests.blood` and the [CLI generators](https://github.com/VampiricHQ/cli/tree/main/generate).
+**Files** `framework/web/{api,api_tests}.blood`, `framework/journal/app/actions/posts.blood`, `framework/journal/test/posts_api_tests.blood` and the [CLI generators](https://github.com/VampiricHQ/cli/tree/main/generate).
 
 1. Create a public Post representation containing only fields a reader may see. Define one versioned service for list and detail under `/api/v1/posts`. Implement it with the J01 query. Keep separate input and output types. Test that adding an internal model field leaves the response unchanged.
 2. Use [http.Api, std.Json and Loopback](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/README.md#http11-server) to derive typed routes and a Blood client. Mount JSON and HTML actions in one controller. Identify API routes by their declared JSON output independently of the URL.
@@ -94,7 +94,7 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 **Requires** W01
 
-**Files** `framework/web/{locale,locale_tests}.blood`, `framework/journal/config/locales/`, `framework/journal/app/views/posts.blood`, `framework/vamp/commands.blood`.
+**Files** `framework/web/{locale,locale_tests}.blood`, `framework/journal/config/locales/`, `framework/journal/app/pages/posts.blood`, `framework/vamp/commands.blood`.
 
 1. Define a request-local locale provider with explicit selection, allowlisted language negotiation and default locale. Add catalogs for two locales with a label, validation message, plural count and date format. Use stable keys and typed substitutions.
 2. Keep stored timestamps in UTC. Convert only at presentation and explicitly interpret user-entered civil times. Use a maintained timezone and locale data provider. Report unsupported zones, ambiguous and nonexistent local times. Offer UTC only if there is no suitable provider.
@@ -127,7 +127,7 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 **Requires** A01 D01 G06
 
-**Files** `framework/vamp/generate/authentication.blood`, `framework/vamp/commands.blood`, `framework/web/{identity,policy,policy_tests}.blood`, generated `app/policies/`, `app/controllers/sessions.blood`, `test/sessions_tests.blood`.
+**Files** `framework/vamp/generate/authentication.blood`, `framework/vamp/commands.blood`, `framework/web/{identity,policy,policy_tests}.blood`, generated `app/policies/`, `app/actions/sessions.blood`, `test/sessions_tests.blood`.
 
 1. Register `vamp generate authentication` with a plan for identities, sessions, migrations, routes, controllers, forms and tests. Start with a fake identity provider enabled only for test. Use the same G03 receipts as other features.
 2. Implement login through a provider interface, session rotation on success, logout and revocation. For real authentication require an established identity service or maintained password and recovery library. Use generic failure responses, bounded attempts and expiring single-use recovery flows. No own password storage scheme.

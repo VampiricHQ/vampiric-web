@@ -20,7 +20,7 @@ Model tests use a fixed UTC clock and a fresh in-memory SQLite database. The mig
 
 ## Reader and editor operations
 
-[Post](app/models/post.blood) holds the row. A `Draft` accepts only title and body. Saving with `save_draft(.None, draft)` creates a private post. Saving with `save_draft(.Some(id), draft)` returns an existing post to drafts. A blank title raises `DraftError.BlankTitle` before a write. Use `publish_post(id)` or `withdraw_post(id)` for explicit visibility changes.
+[Post](app/data/post.blood) holds the row. A `Draft` accepts only title and body. Saving with `save_draft(.None, draft)` creates a private post. Saving with `save_draft(.Some(id), draft)` returns an existing post to drafts. A blank title raises `DraftError.BlankTitle` before a write. Use `publish_post(id)` or `withdraw_post(id)` for explicit visibility changes.
 
 Use `visible_posts(.None)` for the reader list and `visible_posts(.Some(id))` for one reader lookup. Both exclude drafts. A hidden post and an unknown ID produce the same empty result. Only the editor uses `post_for_editor(id)`. It and the single-record writes report `sql.Error.NotFound` for an unknown ID.
 
@@ -28,7 +28,7 @@ The [shared title rule](../journal_rules/title.blood) checks for a blank title w
 
 ## Reader requests
 
-[Routes](config/routes.blood) dispatch `GET /posts` and `GET /posts/{id}` to the [posts controller](app/controllers/posts.blood). It applies the same reader scope to both pages. The [views](app/views/posts.blood) render escaped HTML and link to the local stylesheet at `/assets/vamp.css`.
+[Routes](config/routes.blood) dispatch `GET /posts` and `GET /posts/{id}` to the [posts controller](app/actions/posts.blood). It applies the same reader scope to both pages. The [views](app/pages/posts.blood) render escaped HTML and link to the local stylesheet at `/assets/vamp.css`.
 
 Run `blood test journal/test/posts_tests.blood` from `framework/`. These tests use Blood's in-process HTTP dispatcher. They check the actual reader pages and headers without opening a socket.
 
@@ -189,7 +189,7 @@ Both formats use the same publication scope and read queue.
 The list is ordered by ID. A hidden or withdrawn post returns the same
 `404 {"error":"not_found"}` as an unknown ID.
 
-The [Posts controller](app/controllers/posts.blood) declares the output
+The [Posts controller](app/actions/posts.blood) declares the output
 for each reader route in `posts_routes()`. Its JSON routes form the API.
 The same app serves both formats. The route output selects the response
 and body limit, and only JSON routes enter the exported schema.

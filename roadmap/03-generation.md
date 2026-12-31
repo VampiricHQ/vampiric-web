@@ -86,9 +86,9 @@ These are future checks. Run framework tests from `framework/`. Build the CLI th
    | Generator | Example target | Responsibility |
    | --- | --- | --- |
    | `migration` | `db/migrate/001_create_posts.blood` | Schema change and entry in `db/migrations.blood` |
-   | `model` | `app/models/post.blood` | Typed fields, validation and reader query |
-   | `controller` | `app/controllers/posts.blood` | Typed operations calling the model |
-   | `view` | `app/views/posts.blood` | Escaped HTML functions |
+   | `model` | `app/data/post.blood` | Typed fields, validation and reader query |
+   | `controller` | `app/actions/posts.blood` | Typed operations calling the model |
+   | `view` | `app/pages/posts.blood` | Escaped HTML functions |
    | `route` | `config/routes.blood` | Unique method, path and handler registrations |
    | `helper` | `app/helpers/posts.blood` | Pure presentation helper |
    | `test` | `test/posts_tests.blood` | Discoverable focused tests |
@@ -114,7 +114,7 @@ These are future checks. Run framework tests from `framework/`. Build the CLI th
 1. Build `resource` as one plan for the migration, model, typed controller operations, fixture and tests. Keep it private until the app registers routes. Test the same fields against a second resource. Share the parsed spec and planning functions across components.
 2. Build `scaffold` by adding typed forms and views, reader route registration, local editor wiring and request tests to that plan. Merge the test contributions into one `test/posts_tests.blood` before conflict checking. Apply once. Never shell out to nested generators.
 3. Bind only declared writable fields. Start with required user-supplied inputs. Exclude IDs and defaulted fields unless explicitly allowed by the app. Preserve invalid input, escape output, display validation errors beside fields and redirect after a successful save. Match the hand-built journal's local editor boundary. Keep reader lookups inside one model query that initially returns no rows, including for an existing ID.
-4. Print the exact editable model function and focused test command in the result. A Boolean default affects storage only. In a separate acceptance fixture, explicitly edit `app/models/post.blood` to allow published rows in `visible_posts(optional_id)`. Add separate publish and withdraw actions and tests as in J03. Keep a second fixture with a different rule.
+4. Print the exact editable model function and focused test command in the result. A Boolean default affects storage only. In a separate acceptance fixture, explicitly edit `app/data/post.blood` to allow published rows in `visible_posts(optional_id)`. Add separate publish and withdraw actions and tests as in J03. Keep a second fixture with a different rule.
 
 **Verify** In separate clean apps compare `vamp generate resource Post title:str` with `vamp generate scaffold Post title:str body:str published:bool=false --dry-run --json`. Only the scaffold plans views and route changes. Apply the scaffold, run `vamp db migrate` and `vamp test test/posts_tests.blood`. Before the policy edit, even a true flag yields an empty list and a missing detail response. After the edit, test draft, publish and withdraw on both URLs. Assert hidden text never reaches the reader.
 

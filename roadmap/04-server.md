@@ -76,7 +76,7 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 
 **Requires** S03 J04
 
-**Files** `framework/web/events.blood`, `framework/journal/app/models/post.blood`, `framework/journal/test/events_tests.blood`
+**Files** `framework/web/events.blood`, `framework/journal/app/data/post.blood`, `framework/journal/test/events_tests.blood`
 
 1. Define a small event service with a recording test layer and a disabled layer. Give it one public invalidation for the posts collection. Its wire payload is the constant `refresh`. Exclude record IDs, titles, draft counts and editor metadata.
 2. Inside the write transaction, compare the reader-visible projection before and after the change using J01's shared visibility rule. Return a changed flag to the transaction owner. An absent projection on both sides means no event.
@@ -108,7 +108,7 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 
 **Requires** S06
 
-**Files** `framework/journal/app/views/posts.blood`, `framework/web/stream_client.blood`, `framework/journal/test/posts_live_tests.blood`
+**Files** `framework/journal/app/pages/posts.blood`, `framework/web/stream_client.blood`, `framework/journal/test/posts_live_tests.blood`
 
 1. Mark a stable reader region in list and detail HTML. Include an ordinary refresh link to the current reader URL. Keep every reader and editor action usable through HTML alone.
 2. Write a Blood client using [http.HttpStream](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/README.md#http11-client) against the S06 listener. On open, reconnect and `posts_changed`, fetch the reader URL afresh. Treat a genuine detail 404 as a removal and clear the withdrawn title and body. Never request an editor URL.

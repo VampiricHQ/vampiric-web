@@ -100,7 +100,7 @@ Open `/posts` or `/pages` in a running journal. With `--editor`, add a post at `
 
 All model operations need `sql.Db` and may return `sql.Error`. Save operations also report `DraftError.BlankTitle` or `PageError.BlankTitle`. Archiving needs `std.sys.Clock` and stores UTC nanoseconds. The editor loads drafts with `post_for_editor(id: i64) -> Post`. Archived pages no longer open in the editor.
 
-For future template tests, compare the [routes](journal/config/routes.blood), [editor checks](journal/app/controllers/editor.blood) and [shared HTML](journal/app/views/journal.blood). Both resources use a bound optional ID, typed row decoding, the same form limits and an escaped error beside the rejected field. Names, keys, typed inputs and route registrations vary predictably. Keep the publication predicate in [Post](journal/app/models/post.blood) and the archive predicate in [Page](journal/app/models/page.blood). A generator cannot infer either rule from column types.
+For future template tests, compare the [routes](journal/config/routes.blood), [editor checks](journal/app/actions/editor.blood) and [shared HTML](journal/app/pages/journal.blood). Both resources use a bound optional ID, typed row decoding, the same form limits and an escaped error beside the rejected field. Names, keys, typed inputs and route registrations vary predictably. Keep the publication predicate in [Post](journal/app/data/post.blood) and the archive predicate in [Page](journal/app/data/page.blood). A generator cannot infer either rule from column types.
 
 Run `blood test journal/test/pages_tests.blood journal/test/posts_tests.blood` for both route sets and `blood test journal/test/migrations_tests.blood` for the on-disk upgrade from the first version.
 

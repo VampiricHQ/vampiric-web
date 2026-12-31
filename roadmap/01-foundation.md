@@ -36,7 +36,7 @@ These completed briefs describe the initial workspace. For current builds, use t
 
 **Requires** F01
 
-**Files** Under `framework/journal/` add `db/migrate/001_create_posts.blood`, `db/migrations.blood`, `app/models/post.blood`, `test/post_model_tests.blood`. Update its manifest, workspace grants and lock.
+**Files** Under `framework/journal/` add `db/migrate/001_create_posts.blood`, `db/migrations.blood`, `app/data/post.blood`, `test/post_model_tests.blood`. Update its manifest, workspace grants and lock.
 
 1. Inspect [SQL tables and migrations](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/sql/README.md) and [SQLite providers](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/sql/sqlite/README.md). Use `blood pkg add sql` and `blood pkg add sql.sqlite` from the member to obtain the matching dependency and grant lines. Put grants in the workspace, reconcile duplicates and lock. Check actual names with `blood show sql.Migration sql.sqlite.Memory sql.Db`.
 2. Write a test helper that supplies a fixed UTC clock and fresh `sql.sqlite.Memory` per test, runs the app's ordered migration list and disposes both on return. Test migration twice. Expect one applied version then zero.
@@ -110,7 +110,7 @@ These completed briefs describe the initial workspace. For current builds, use t
 
 **Requires** J04
 
-**Files** In `framework/journal/` add `app/models/page.blood`, `app/{controllers,views}/pages.blood`, `db/migrate/002_create_pages.blood`, `test/pages_tests.blood`, update the migration registry and routes. Extend `framework/README.md`.
+**Files** In `framework/journal/` add `app/data/page.blood`, `app/{controllers,views}/pages.blood`, `db/migrate/002_create_pages.blood`, `test/pages_tests.blood`, update the migration registry and routes. Extend `framework/README.md`.
 
 1. Add Page with id, title, body and nullable `archived_at`. Require a title. A page is readable immediately until archived. Include no published field. Register migration 2 without touching migration 1.
 2. Implement `GET /pages`, `GET /pages/{id}`, local create/edit and archive using the Post wiring as a reference. Reuse form decoding, defaults, typed errors, response helpers and test setup. Put the single visible page query in the Page model.

@@ -69,9 +69,9 @@ The first page shows two Orchard events. Follow **More events** for the third. T
 | Responsibility | File |
 | --- | --- |
 | Map the index, detail and calendar routes | [config/routes/events.blood](config/routes/events.blood) |
-| Select the active organization and restrict every reader to public events | [app/models/event.blood](app/models/event.blood) |
-| Decode `public_events_page` and export one UTC event | [app/controllers/events.blood](app/controllers/events.blood) |
-| Render the list, next link and detail | [app/views/events.blood](app/views/events.blood) |
+| Select the active organization and restrict every reader to public events | [app/data/event.blood](app/data/event.blood) |
+| Decode `public_events_page` and export one UTC event | [app/actions/events.blood](app/actions/events.blood) |
+| Render the list, next link and detail | [app/pages/events.blood](app/pages/events.blood) |
 | Inspect tenant and slug uniqueness and the public event index | [db/migrate/003_create_events.blood](db/migrate/003_create_events.blood) |
 
 The reader includes kept, published events with a publication timestamp, public visibility and an end strictly after the current time. It includes an event already in progress. The sample applies this same rule to list, detail and calendar downloads. For apps with past events, cancellations or member access, keep those paths on Rails until their separate policies have tests. The sample stores fixed-width UTC seconds. The seeded events expire in May 2030. Only the two exact hosts are accepted. The sample omits custom domains, private previews, ticket sales and named-zone calendars.
@@ -83,9 +83,9 @@ The controller verifies the exact bytes, a service reads the session ID and the 
 | Responsibility | File or command |
 | --- | --- |
 | Inspect the new endpoint | `vamp routes` shows `POST /webhooks/stripe` registered in `config/routes.blood` |
-| Check the signature and return status | [app/controllers/webhooks/stripe.blood](app/controllers/webhooks/stripe.blood) |
+| Check the signature and return status | [app/actions/webhooks/stripe.blood](app/actions/webhooks/stripe.blood) |
 | Decode the verified snapshot | [app/services/commerce/receive_checkout.blood](app/services/commerce/receive_checkout.blood) |
-| Match the account and session, deduplicate events and queue work | [app/models/checkout.blood](app/models/checkout.blood) |
+| Match the account and session, deduplicate events and queue work | [app/data/checkout.blood](app/data/checkout.blood) |
 | Review local IDs, tenant binding and unique keys | [db/migrate/002_create_checkouts.blood](db/migrate/002_create_checkouts.blood) |
 | Run the local effect in a leased job | `app/jobs/reconcile_checkout.blood` in the generated application |
 | Test replay, rollback and the two-tenant boundary | [test/stripe_tests.blood](test/stripe_tests.blood) |

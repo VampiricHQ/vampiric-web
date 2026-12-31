@@ -12,7 +12,7 @@ priv fn scaffold_ok(bin: str, root: str, args: [str]) -> str
 }
 
 priv fn opt_in_policy(root: str) needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
-    let model = "$root/app/models/post.blood"
+    let model = "$root/app/data/post.blood"
     let post = std.sys.Fs.read_text(model)?
     let open = post.replace("sql\"1 = 0\"", "sql\"published = 1\"")
     assert open != post
@@ -23,14 +23,14 @@ priv fn opt_in_policy(root: str) needs { std.sys.Fs, std.r#test.Asserts } fails 
     let end = "        ],\n"
     assert routing.count(end) == 1
     std.sys.write_text(routes, routing.replace(end, "${scaffold_fixture("endpoints")?}$end"))?
-    let controller = "$root/app/controllers/posts.blood"
+    let controller = "$root/app/actions/posts.blood"
     let actions = std.sys.Fs.read_text(controller)?
     let marker = "    if action == \"posts_new\""
     assert actions.count(marker) == 1
     std.sys.write_text(controller, actions.replace(marker, "${scaffold_fixture("transition")?}$marker"))?
     let test_path = "$root/test/posts_tests.blood"
     std.sys.write_text(test_path, scaffold_fixture("published")?)?
-    let pages = "$root/app/models/page.blood"
+    let pages = "$root/app/data/page.blood"
     let source = std.sys.Fs.read_text(pages)?
     std.sys.write_text(pages, source.replace("sql\"1 = 0\"", "sql\"active = 1\""))?
     std.sys.write_text("$root/test/pages_tests.blood", scaffold_fixture("pages")?)?
@@ -50,16 +50,16 @@ test "a new scaffold stays closed until the app defines two different reader pol
         let preview = commands.clone()
         preview.push("--dry-run")
         let planned = scaffold_ok(bin, root, preview)?
-        assert planned.contains("app/models/post.blood") && planned.contains("visible_posts")
+        assert planned.contains("app/data/post.blood") && planned.contains("visible_posts")
         assert planned.contains("vamp test test/posts_tests.blood")
-        assert !std.sys.Fs.exists("$root/app/models/post.blood")?
+        assert !std.sys.Fs.exists("$root/app/data/post.blood")?
         assert planned == scaffold_ok(bin, root, commands)?
         let _ = scaffold_ok(bin, root, ["generate", "scaffold", "Page", "heading:str", "rank:i64", "active:bool"])?
         let _ = scaffold_ok(bin, root, ["db", "migrate"])?
         let closed = "$root/test/closed_tests.blood"
         std.sys.write_text(closed, scaffold_fixture("closed")?)?
         // The same mistake found in the unbriefed maintainer exercise. An editor lookup leaks drafts.
-        let controller = "$root/app/controllers/posts.blood"
+        let controller = "$root/app/actions/posts.blood"
         let before_edit = std.sys.Fs.read_text(controller)?
         let wrong = before_edit.replace("let rows = visible_posts(.Some(id))?", "let rows = [post_for_editor(id)?]")
         assert wrong != before_edit
@@ -78,7 +78,7 @@ test "a new scaffold stays closed until the app defines two different reader pol
         let _ = scaffold_ok(bin, root, ["check"])?
         let _ = scaffold_ok(bin, root, ["lint"])?
         let _ = scaffold_ok(bin, root, ["test"])?
-        let model = "$root/app/models/post.blood"
+        let model = "$root/app/data/post.blood"
         let before = std.sys.Fs.read_text(model)?
         assert app_invoke(bin, root, commands)?.status == .Code(3)
         assert std.sys.Fs.read_text(model)? == before

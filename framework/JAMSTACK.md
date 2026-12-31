@@ -48,8 +48,8 @@ After stopping Studio, use `vamp build --release` to read the closed default fil
 ## Trace the publication
 
 1. The CLI selects `config/static.blood` and runs the compiled exporter in a staging directory. It passes an explicit source in `VAMP_DATABASE`.
-2. `app/models/publication.blood` reads published rows and their image links under a read-only snapshot. It batches article text and loads one image at a time. The application defines publication policy. Adding another table to Studio does not expose it.
-3. `app/views/publication.blood` uses the [static planner](web/STATIC.md) for the index, archive and article pages. User text is escaped. An image shared by several articles produces one digest-named file under `dist/media/`.
+2. `app/data/publication.blood` reads published rows and their image links under a read-only snapshot. It batches article text and loads one image at a time. The application defines publication policy. Adding another table to Studio does not expose it.
+3. `app/pages/publication.blood` uses the [static planner](web/STATIC.md) for the index, archive and article pages. User text is escaped. An image shared by several articles produces one digest-named file under `dist/media/`.
 4. Review `dist/` and deploy its contents together, including the generated CSS and any public scripts. For an existing Cloudflare Worker, use its configured name and preview the deployment with `cf deploy dist --dry-run`. Keep the old release available until the new URLs and assets pass HTTP checks.
 
 The model resembles Gatsby’s build-time data layer. A native Blood program performs the query and rendering. The [252-page build comparison](web/STATIC_BENCHMARK.md#whole-builds) measures first builds, unchanged builds and a one-post edit. The separate route-planning test isolates validation costs. For your own site, record page count, data size and compiler cache state.

@@ -21,13 +21,13 @@ vamp api schema --json
 The record name and plural are configurable. The initial owned shape takes two required
 strings, `title` followed by `body`. The migration adds an indexed owner foreign key, a
 positive lock version and a publication flag. The generation receipt records `--owned`.
-The HTML and JSON actions share `app/controllers/notes.blood`. Other scaffolds
+The HTML and JSON actions share `app/actions/notes.blood`. Other scaffolds
 keep their local editor and expose only read actions as JSON. Generating
 authentication disables the demo editor throughout the application.
 
 ## Follow one write
 
-1. Read `config/routes/notes.blood` and `app/controllers/notes.blood`. New and edit
+1. Read `config/routes/notes.blood` and `app/actions/notes.blood`. New and edit
    require a session with write access. A GET cannot submit a mutation.
 2. Connect the same reviewed session store, identity provider and trusted authority as
    `sessions_handle` in `notes_private`. Replace the default denial with an application
@@ -37,7 +37,7 @@ authentication disables the demo editor throughout the application.
    includes `lock_version` and can use a POST override. The controller verifies the
    session before resolving PATCH, PUT or DELETE. Both transports call `notes_policy`
    with the final operation. It obtains the owner through `private_owner`.
-4. `change_note` in `app/models/note.blood` checks ownership and the submitted version
+4. `change_note` in `app/data/note.blood` checks ownership and the submitted version
    in the write transaction. A stale form returns 409 with the submitted text escaped
    and its original version intact. An ordinary save cannot change publication or
    ownership. A successful form write redirects with 303.

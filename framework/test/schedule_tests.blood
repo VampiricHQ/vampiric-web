@@ -17,7 +17,7 @@ priv fn add_schedule(root: str) needs { std.sys.Fs, std.r#test.Asserts }
     std.sys.write_text("$root/db/migrate/003_add_publish_at.blood", schedule_fixture("migration")?)?
     let end = "        // vamp:end migrations"
     change_once("$root/db/migrations.blood", end, "        add_publish_at_003(),\n$end")?
-    let model = "$root/app/models/post.blood"
+    let model = "$root/app/data/post.blood"
     let initial = std.sys.Fs.read_text(model)?
     let start = initial.split_once("priv fn visible_posts_scope")?
     let rest = start.after.split_once("priv fn count_visible_posts")?.after
@@ -35,7 +35,7 @@ priv fn add_schedule(root: str) needs { std.sys.Fs, std.r#test.Asserts }
         } else { result.push(declaration) }
     }
     std.sys.write_text(model, result.replace("SET published = 1 WHERE", "SET published = 1, publish_at = NULL WHERE"))?
-    let controller = "$root/app/controllers/posts.blood"
+    let controller = "$root/app/actions/posts.blood"
     let route = "$root/config/routes/posts.blood"
     for file in [controller.clone(), route.clone(), "$root/test/fixtures/posts_tests.blood"] {
         let prior = std.sys.Fs.read_text(file)?
@@ -49,7 +49,7 @@ priv fn add_schedule(root: str) needs { std.sys.Fs, std.r#test.Asserts }
     change_once(route, "migration_path(create_posts_001())", "migration_path(create_posts_001()), migration_path(add_publish_at_003())")?
     let transition = "    if action == \"posts_publish\" || action == \"posts_withdraw\" {"
     change_once(controller, transition, "${schedule_fixture("editor")?}$transition")?
-    let view = "$root/app/views/posts.blood"
+    let view = "$root/app/pages/posts.blood"
     let form = "    let form = html"
     change_once(view, form, "${schedule_fixture("form")?}$form")?
     change_once(view, "        </form>\n        \"\"\"", "        </form>\n        $$publication\n        \"\"\"")?
@@ -74,7 +74,7 @@ test "scheduled publication preserves old data and detects an exclusive noon pre
         let _ = scaffold_ok(bin, root, ["db", "migrate", "--environment", "test"])?
         let _ = scaffold_ok(bin, root, ["lint"])?
         let _ = scaffold_ok(bin, root, ["test"])?
-        let model = "$root/app/models/post.blood"
+        let model = "$root/app/data/post.blood"
         change_once(model, "publish_at <=", "publish_at <")?
         let mutation = app_invoke(bin, root, ["test", "test/schedule_tests.blood", "--verbose", "--json"])?
         std.r#test.assert_eq(mutation.stdout, mutation.status, .Code(1))

@@ -48,8 +48,8 @@ database port printed by Studio. Alternatively stop Studio first and run
 `vamp build --release`. Only one process can own the embedded file.
 
 The directory exporter in `config/static.blood` reads one consistent
-snapshot. Edit the query in `app/models/publication.blood` and the HTML
-and CSS in `app/views/publication.blood`. Inspect `dist/index.html`,
+snapshot. Edit the query in `app/data/publication.blood` and the HTML
+and CSS in `app/pages/publication.blood`. Inspect `dist/index.html`,
 `dist/posts/index.html`, `dist/posts/first-frost/index.html` and
 `dist/assets/vamp.css`. The exporter combines `public/assets/vamp.css`
 with the publication styles and writes the images referenced by published
@@ -100,7 +100,7 @@ vamp new field_notes --static --no-wasm --local "$web"
 cd field_notes
 ```
 
-The starter already builds from `app/views/pages.blood`. For direct control
+The starter already builds from `app/pages/pages.blood`. For direct control
 over files, replace `config/static.blood` in this new example with the
 following exporter. Keep the namespace and the directory marker intact.
 

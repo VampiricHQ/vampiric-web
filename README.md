@@ -4,11 +4,23 @@
 
 **The agentic-first web framework.**
 
-Vampiric Web is an open-source web framework written in [Blood](https://blood-lang.org/). It gives developers and coding agents a shared layout for routes, models, views and tests. Start with [Night Journal](framework/journal/) to see how a single publishing rule can protect both a post list and a detail page.
+Vampiric Web is an open-source web framework written in [Blood](https://blood-lang.org/). Start with [Night Journal](framework/journal/) to see how a single publishing rule can protect both a post list and a detail page.
+
+> [!WARNING]
+> **Vampiric Web is in alpha. Expect breaking changes, even between patch releases.**
+> Version 0.0.5 renames three application folders. Upgrading the CLI leaves your files in place. Before generating more code, move the folders below and update paths in your routes, tests and CSS. See the [project guide](https://vampiric.dev/docs/structure/) for a walkthrough.
+
+| What you want to change | Folder in 0.0.5 | Previous folder |
+| --- | --- | --- |
+| What visitors see on a page | `app/pages` | `app/views` |
+| What happens when someone opens a link or submits a form | `app/actions` | `app/controllers` |
+| Which records the app can read or save | `app/data` | `app/models` |
+
+Routes in `config/routes.blood` connect URLs to actions. An action can return an HTML page or JSON. Both can use the same data rules.
 
 [Website](https://vampiric.dev/) · [Documentation](https://vampiric.dev/docs/) · [Try Night Journal](https://vampiric.dev/demo/) · [Website source](https://github.com/VampiricHQ/vampiric.dev/tree/main/site)
 
-**Status · Experimental.** The first 94 [roadmap](ROADMAP.md) tasks are verified on Linux x86-64 with Blood 0.0.24. [Subscriptions, SQLite sync and mobile delivery](roadmap/12-connected-apps.md) remain experimental. Blood itself is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.24). Use fictional data locally and keep the [recorded support boundaries](roadmap/PROGRESS.md) in mind.
+The first 94 [roadmap](ROADMAP.md) tasks are verified on Linux x86-64 with Blood 0.0.24. [Subscriptions, SQLite sync and mobile delivery](roadmap/12-connected-apps.md) remain experimental. Blood itself is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.24). Use fictional data locally and keep the [recorded support boundaries](roadmap/PROGRESS.md) in mind.
 
 ## Create a Web app
 

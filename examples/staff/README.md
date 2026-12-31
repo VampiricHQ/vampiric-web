@@ -40,10 +40,10 @@ The [patch](register.patch) adds a route registration, a handler and migration 0
 | --- | --- |
 | Match the four routes under `/admin/events` | [config/routes/events.blood](config/routes/events.blood) |
 | Resolve the actor and reload their role | [app/policies/event.blood](app/policies/event.blood) |
-| Bind the permission scope before lookup and update | [app/models/event.blood](app/models/event.blood) |
+| Bind the permission scope before lookup and update | [app/data/event.blood](app/data/event.blood) |
 | Declare the writable title and project per-record permissions | [app/admin/events.blood](app/admin/events.blood) |
-| Verify form credentials, bind fields and handle conflicts | [app/controllers/admin/events.blood](app/controllers/admin/events.blood) |
-| Render navigation and the editor | [app/views/admin/events.blood](app/views/admin/events.blood) |
+| Verify form credentials, bind fields and handle conflicts | [app/actions/admin/events.blood](app/actions/admin/events.blood) |
+| Render navigation and the editor | [app/pages/admin/events.blood](app/pages/admin/events.blood) |
 | Check tenant separation, revoked access and stale edits | [test/admin_events_tests.blood](test/admin_events_tests.blood) |
 | Verify a bcrypt sign-in, claim one TOTP counter in SQLite and invalidate a grant after reset | [test/mfa_tests.blood](test/mfa_tests.blood) |
 

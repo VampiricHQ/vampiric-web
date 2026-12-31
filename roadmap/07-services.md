@@ -74,7 +74,7 @@ Build one card at a time. Paths start at the repository root. Run `vamp` example
 
 **Files** `framework/web/mail.blood`, `framework/web/mail_tests.blood`, `framework/vamp/mail.blood`, `framework/vamp/commands.blood`
 
-1. Register `mailer` and `mail preview`. Generate `app/mailers/digest.blood`, paired escaped HTML and plain text views under `app/views/digest/`, a fictional weekly preview and `test/digest_mailer_tests.blood`.
+1. Register `mailer` and `mail preview`. Generate `app/mailers/digest.blood`, paired escaped HTML and plain text views under `app/pages/digest/`, a fictional weekly preview and `test/digest_mailer_tests.blood`.
 2. Render a typed envelope and both bodies independently of delivery. Reject invalid addresses and multiline header values. Route previews to a local renderer and tests to a recording provider.
 3. Implement immediate and queued delivery using the same [mailer](https://guides.rubyonrails.org/action_mailer_basics.html). For queued messages recheck recipient consent and resource visibility at send time. Use a maintained delivery client with explicit timeouts and provider error classification.
 

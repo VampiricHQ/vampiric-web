@@ -25,10 +25,10 @@ override takes the wizard defaults. Explicit modes keep their own defaults.
 | Starting point | Edit first | What `vamp build --release` produces |
 | --- | --- | --- |
 | `vamp new journal --yes` | [Studio](JAMSTACK.md) and `clients/browser/main.blood` | Static blog with the Blood browser module |
-| `vamp new field_notes --static --no-wasm` | `app/views/pages.blood`, `config/static.blood` | Public files in `dist/` |
-| `vamp new myblog --static --hemocortex` | `app/models/publication.blood`, `app/views/publication.blood` | Static blog with published articles, covers and ordered galleries |
+| `vamp new field_notes --static --no-wasm` | `app/pages/pages.blood`, `config/static.blood` | Public files in `dist/` |
+| `vamp new myblog --static --hemocortex` | `app/data/publication.blood`, `app/pages/publication.blood` | Static blog with published articles, covers and ordered galleries |
 | `vamp new garden --full-stack --no-wasm` | `config/routes.blood` and a generated resource | Server bundle with assets |
-| `vamp new catalog --api --hemocortex` | `app/models/post.blood`, `app/controllers/posts.blood` after generating Post | Hemocortex server bundle without the HTML views or editor |
+| `vamp new catalog --api --hemocortex` | `app/data/post.blood`, `app/actions/posts.blood` after generating Post | Hemocortex server bundle without the HTML views or editor |
 
 Use a static build when all readers should receive the same published
 snapshot. Serve requests when the answer depends on the current user,
@@ -74,7 +74,7 @@ inside `dist/`. Keep the authoring database and private services separate.
 
 A controller route that returns JSON is an API endpoint. In a full-stack
 app with a Post scaffold, run `vamp generate controller Post --output json`
-to add JSON actions alongside the HTML actions in `app/controllers/posts.blood`.
+to add JSON actions alongside the HTML actions in `app/actions/posts.blood`.
 Both run under the same `vamp server` and share the model's visibility rule.
 
 For a new app that only serves JSON, start with the slim SQLite preset.
@@ -121,8 +121,8 @@ Use `vamp context --route 'GET /api/v1/posts/9'` to find one request path.
 | Responsibility | Generated Post example |
 | --- | --- |
 | Registered routes | `config/routes.blood` registers the Post controller's routes and dispatches requests |
-| Controller actions | `app/controllers/posts.blood` declares the JSON routes, `PostsApi`, its reader and the public representation |
-| Access rule | `visible_posts_scope` in `app/models/post.blood` controls list, count and detail |
+| Controller actions | `app/actions/posts.blood` declares the JSON routes, `PostsApi`, its reader and the public representation |
+| Access rule | `visible_posts_scope` in `app/data/post.blood` controls list, count and detail |
 | Database changes | `db/migrate/001_create_posts.blood` and `db/migrations.blood` |
 | Tests | `test/posts_tests.blood`, `test/posts_api_tests.blood` |
 
@@ -182,7 +182,7 @@ Use `has_posts()?`, `post_exists(id)?` or `find_post(id)?` for the current reade
 The first two return booleans. The third returns an optional Post, as do
 `first_post()?` and `last_post()?` in ID order. All five respect `visible_posts_scope`.
 
-In `app/models/comment.blood`, the generator adds functions for both records.
+In `app/data/comment.blood`, the generator adds functions for both records.
 `comment_parent_post(comment)?` checks both reader scopes. A hidden link yields `.NotFound`.
 Use `post_has_comments(post)?`, `post_comments_count(post)?` or `post_comments(post, 20, 0)?`
 for one parent. Use `posts_with_comments` with trusted predicates for a page
@@ -221,7 +221,7 @@ vamp db studio
 
 New Hemocortex projects open `tmp/development.hcx` by default. For
 concurrent access, pass the same Studio address to preparation and serving.
-In this profile the HTML and JSON actions live in `app/controllers/posts.blood`
+In this profile the HTML and JSON actions live in `app/actions/posts.blood`
 and the JSON record lives in `shared/posts.blood`. Both readers use the same
 model scope. To opt into publication, test the access rule first. Use
 `sql"published = TRUE"` in place of `sql"1 = 0"` for this example.

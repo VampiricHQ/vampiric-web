@@ -3,7 +3,7 @@ namespace vamp_web
 test "one handled failure has only catalog metadata, trace context and bounded child spans" {
     let logs = std.sync.Channel.new<Completion>(2)
     defer logs.release()
-    let catalog: Vec<TraceRoute> = [TraceRoute { id: 3, pattern: "/posts/{id}", operation: "posts_show", source: "app/controllers/posts.blood" }]
+    let catalog: Vec<TraceRoute> = [TraceRoute { id: 3, pattern: "/posts/{id}", operation: "posts_show", source: "app/actions/posts.blood" }]
     provide { Instrumentation.Recording(logs, catalog) } {
         let key = RequestKey { slot: 0, id: 31 }
         let trace = std.log.SpanContext.parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
@@ -20,7 +20,7 @@ test "one handled failure has only catalog metadata, trace context and bounded c
         }
         assert row.request_id == 31 && row.method == "GET" && row.route == "/posts/{id}"
         assert row.status == 503 && row.elapsed_ns == 112 && row.error == "unavailable"
-        assert row.operation == "posts_show" && row.source == "app/controllers/posts.blood"
+        assert row.operation == "posts_show" && row.source == "app/actions/posts.blood"
         assert row.trace_id == "4bf92f3577b34da6a3ce929d0e0e4736" && row.parent_id == "00f067aa0ba902b7"
         assert row.spans.len() == 3
         assert row.spans[0] == Span { operation: "worker_wait", parent_id: 31, elapsed_ns: 25 }

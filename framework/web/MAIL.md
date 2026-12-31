@@ -22,8 +22,8 @@ to find the planner and its focused tests.
 | Change | File |
 | --- | --- |
 | Current consent and issue visibility | `app/mailers/digest.blood` |
-| HTML body | `app/views/digest/weekly_html.blood` |
-| Plain text | `app/views/digest/weekly_text.blood` |
+| HTML body | `app/pages/digest/weekly_html.blood` |
+| Plain text | `app/pages/digest/weekly_text.blood` |
 | Registry and fictional preview binding | `config/mail.blood` |
 | Job binding | `config/jobs.blood` |
 | Rollback, revoked consent, hidden content, replay and transient failure | `test/digest_mailer_tests.blood` |

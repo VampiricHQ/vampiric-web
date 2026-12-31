@@ -1,6 +1,6 @@
 # Models, queries and database operations
 
-Keep the editable rules in `app/models/`. Build on Blood's [SQL layers](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/sql/README.md) and the existing migration registry. These are planned checks. Paths start at the repository root. Run Blood checks from `framework/`, and run `vamp` against a disposable generated app unless specified. Use fictional data. Repeat `blood check && blood test` after each card.
+Keep the editable rules in `app/data/`. Build on Blood's [SQL layers](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/sql/README.md) and the existing migration registry. These are planned checks. Paths start at the repository root. Run Blood checks from `framework/`, and run `vamp` against a disposable generated app unless specified. Use fictional data. Repeat `blood check && blood test` after each card.
 
 ## D01 Share typed queries, validation and transactions
 
@@ -8,7 +8,7 @@ Keep the editable rules in `app/models/`. Build on Blood's [SQL layers](https://
 
 **Requires** G06 S05
 
-**Files** `framework/web/{model,query,transaction,model_tests,transaction_tests}.blood`, `framework/journal/app/models/{post,page}.blood`, `framework/vamp/templates/components/`
+**Files** `framework/web/{model,query,transaction,model_tests,transaction_tests}.blood`, `framework/journal/app/data/{post,page}.blood`, `framework/vamp/templates/components/`
 
 1. Run the hand-written Post and Page tests before extraction. Keep three types separate for stored rows, writable fields and field errors. Use `sql.Row` for decoding. Make normalization and validation callable without a database so forms can reuse them. Test presence, length and a cross-field rule.
 2. Build typed query functions around `sql.where_all`, `sql.opt`, bound values, allowlisted sort fields and a capped page size with a stable key tie-breaker. Compose count, list and optional single-row lookup from the same scope. Preserve each model's reader predicate and G06's closed default. Keep raw SQL fragments out of request parameters.

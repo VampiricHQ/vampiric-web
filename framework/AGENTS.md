@@ -14,7 +14,7 @@ Build in `tmp/bin/`. Run the new binary from an isolated app directory and remov
 
 Use ASCII PascalCase for models like BlogPost and lowercase snake case for fields.
 Explicit plural overrides such as people for Person apply to the whole resource.
-For BlogPost edit `app/models/blog_post.blood`, then `app/controllers/blog_posts.blood`.
-Expect `app/views/blog_posts.blood`, `test/blog_posts_tests.blood` and `/blog_posts`.
+For BlogPost edit `app/data/blog_post.blood`, then `app/actions/blog_posts.blood`.
+Expect `app/pages/blog_posts.blood`, `test/blog_posts_tests.blood` and `/blog_posts`.
 Use `vamp docs TOPIC` or `vamp docs --search TERM` for local command examples.
 Keep CLI commands, generators, templates and release packaging in the CLI repository.

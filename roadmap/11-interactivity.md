@@ -22,7 +22,7 @@ Blood renders ordinary HTML elements styled by Tailwind and daisyUI. The same UR
 
 **Requires** J01
 
-**Files** `framework/workspace.blood`, `framework/journal_rules/{package,title,title_tests}.blood`, `framework/journal/package.blood`, `framework/journal/app/models/post.blood`, `framework/journal/test/post_model_tests.blood`.
+**Files** `framework/workspace.blood`, `framework/journal_rules/{package,title,title_tests}.blood`, `framework/journal/package.blood`, `framework/journal/app/data/post.blood`, `framework/journal/test/post_model_tests.blood`.
 
 1. Pin the existing behavior of `save_draft` with cases for empty text, spaces, a newline, accented text and a title with surrounding spaces. Verify a rejected edit preserves the existing row.
 2. Add a small app-owned library member `journal_rules` with `caps: []`. Move just the trimmed-empty decision into a pure function returning a typed outcome. Preserve the submitted text. The model maps the result to its existing `DraftError.BlankTitle` before writing.
@@ -116,7 +116,7 @@ Journal's [reader tests](../framework/journal/test/visit_tests.blood) verify a s
 
 **Requires** H05
 
-**Files** `framework/client/{visit,visit_tests}.blood`, `framework/journal/app/views/layout.blood`, `framework/test/browser/visit_tests.blood`.
+**Files** `framework/client/{visit,visit_tests}.blood`, `framework/journal/app/pages/layout.blood`, `framework/test/browser/visit_tests.blood`.
 
 1. Extend W02's navigation decisions with a pure state machine for [Drive-style visits](https://turbo.hotwired.dev/handbook/drive). Give each visit a sequence number and an outcome of native navigation, fetch, commit or discard. Use typed effects for fetch, history, focus and scroll so tests can provide deterministic versions.
 2. Opt in ordinary same-origin GET links only. Preserve downloads, other targets, modified clicks, fragment links, external destinations and an explicit opt-out. Until H03 proves the necessary bindings, leave every click to the browser.
@@ -133,7 +133,7 @@ Journal's [reader tests](../framework/journal/test/visit_tests.blood) verify a s
 
 **Requires** H04 H06
 
-**Files** `framework/client/{forms,forms_tests}.blood`, `framework/journal/app/views/posts.blood`, `framework/test/browser/frame_form_tests.blood`.
+**Files** `framework/client/{forms,forms_tests}.blood`, `framework/journal/app/pages/posts.blood`, `framework/test/browser/frame_form_tests.blood`.
 
 1. Turn the local editor's Edit link into an opt-in frame navigation. Use the clicked link's declared target. Accept exactly one matching region in the returned document. Leave surrounding rows, draft inputs and unrelated focus intact. Support a full-page escape for following a new story.
 2. Submit the existing form action with its clicked submitter, allowed fields and anti-forgery token. Preserve the distinction between save, publish and withdraw. Disable repeat submits while pending, set `aria-busy`, and restore controls on every outcome. Let unsupported encodings use native submission.
@@ -150,7 +150,7 @@ Journal's [reader tests](../framework/journal/test/visit_tests.blood) verify a s
 
 **Requires** H07 S07 D01
 
-**Files** `framework/client/{reconcile,reconcile_tests}.blood`, `framework/web/events.blood`, `framework/journal/app/views/posts.blood`, `framework/test/browser/live_posts_tests.blood`.
+**Files** `framework/client/{reconcile,reconcile_tests}.blood`, `framework/web/events.blood`, `framework/journal/app/pages/posts.blood`, `framework/test/browser/live_posts_tests.blood`.
 
 1. Reuse S05–S07's constant after-commit invalidation, one SSE subscription per tab and bounded reconnect logic. Coalesce bursts. Fetch the current authorized HTML for each affected reader region. The event carries no row IDs, markup or permission decisions.
 2. Derive typed [stream operations](https://turbo.hotwired.dev/handbook/streams) from the old and new ordered keys. Start with append, prepend, replace, remove and full refresh. Require unique keys. Use a fresh whole-region response on ambiguity. Apply the same reconciliation to successful form responses and later refreshes without duplicating a row.
@@ -167,7 +167,7 @@ Journal's [reader tests](../framework/journal/test/visit_tests.blood) verify a s
 
 **Requires** H05 H04
 
-**Files** `framework/client/{behavior,behavior_tests}.blood`, `framework/journal/app/behaviors/title_feedback.blood`, `framework/journal/app/views/posts.blood`, `framework/test/browser/behavior_tests.blood`.
+**Files** `framework/client/{behavior,behavior_tests}.blood`, `framework/journal/app/behaviors/title_feedback.blood`, `framework/journal/app/pages/posts.blood`, `framework/test/browser/behavior_tests.blood`.
 
 1. Model a small [Stimulus-style lifecycle](https://stimulus.hotwired.dev/reference/lifecycle-callbacks). Declare each behavior's name, local targets, typed values, permitted events and actions once in Blood. Derive binding metadata or use explicit checked tables. Reject missing targets, duplicate keys and incompatible action signatures with the editable view location.
 2. Attach `data-vamp-behavior="title_feedback"` to the existing form. Bind its title input and a nearby live output through typed view helpers. Use the H01 rule in Wasm for a timely hint. Keep the real input, label and daisyUI classes in the view. Never block the server submission on a hint.

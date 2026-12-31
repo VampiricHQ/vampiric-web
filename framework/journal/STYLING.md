@@ -2,7 +2,7 @@
 
 Blood renders the views. Readers load one local [stylesheet](public/assets/vamp.css) at `/assets/vamp.css`. The checked-in file works offline. Only maintainers changing styles need the build tools.
 
-The [CSS entry point](app/assets/vamp.css) uses Tailwind CSS 4 and daisyUI 5. It scans only the Blood views. Keep complete utility names in the markup so [Tailwind can detect them](https://tailwindcss.com/docs/detecting-classes-in-source-files). Use daisyUI semantic colors and component classes for the default light and system dark themes. A new app can reuse this entry point with its own `app/views/` and rebuild after generating views.
+The [CSS entry point](app/assets/vamp.css) uses Tailwind CSS 4 and daisyUI 5. It scans only the Blood views. Keep complete utility names in the markup so [Tailwind can detect them](https://tailwindcss.com/docs/detecting-classes-in-source-files). Use daisyUI semantic colors and component classes for the default light and system dark themes. A new app can reuse this entry point with its own `app/pages/` and rebuild after generating views.
 
 The [daisyUI include list](https://daisyui.com/docs/config/#include) keeps the bundle small. When a view needs another component, add its module name to the list before rebuilding.
 
@@ -14,7 +14,7 @@ From `framework/journal/`, follow the [standalone build](https://daisyui.com/doc
 build=$(mktemp -d)
 mkdir "$build/assets"
 cp app/assets/vamp.css "$build/assets/"
-cp -R app/views "$build/views"
+cp -R app/pages "$build/pages"
 curl -fsSL https://github.com/tailwindlabs/tailwindcss/releases/download/v4.3.5/tailwindcss-linux-x64 -o "$build/tailwindcss"
 curl -fsSL https://github.com/saadeghi/daisyui/releases/download/v5.8.3/daisyui.mjs -o "$build/assets/daisyui.mjs"
 echo "e47695cee3f0d90623a91f3939b08bdee610eb5ad99340adff9d4145b284d6cc  $build/tailwindcss" | sha256sum --check

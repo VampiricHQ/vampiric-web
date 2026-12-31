@@ -27,16 +27,16 @@ test "only affected tests run until a shared change forces full coverage" {
         fixture_git(root, ["init", "-q"])?
         fixture_git(root, ["add", "."])?
         fixture_git(root, ["commit", "-qm", "fixture"])?
-        let model = "$root/app/models/post.blood"
+        let model = "$root/app/data/post.blood"
         let original = std.sys.Fs.read_text(model)?
         std.sys.write_text(model, "$original\n// staged Post edit\n")?
-        fixture_git(root, ["add", "app/models/post.blood"])?
+        fixture_git(root, ["add", "app/data/post.blood"])?
         let args: Vec<str> = ["test", "--changed", "--list", "--json"]
         let post = scaffold_ok(bin, root, args)?
         assert post.contains("test/posts_tests.blood") && !post.contains("Page") && !post.contains("pages_tests")
         let route = scaffold_ok(bin, root, ["test", "--route", "GET /posts/42", "--json"])?
         assert route.contains("route for Post") && !route.contains("pages_tests")
-        let controller = "$root/app/controllers/posts.blood"
+        let controller = "$root/app/actions/posts.blood"
         let before = std.sys.Fs.read_text(controller)?
         let broken = before.replace("let rows = visible_posts(.Some(id))?", "let rows = [post_for_editor(id)?]")
         assert broken != before
@@ -45,17 +45,17 @@ test "only affected tests run until a shared change forces full coverage" {
         std.sys.write_text(extra, "namespace dispatches\ntest \"independent untracked case\" { assert true }\n")?
         let combined = scaffold_ok(bin, root, args)?
         assert combined.contains("fresh_tests.blood") && combined.contains("independent untracked case")
-        assert combined.contains("app/controllers/posts.blood") && combined.contains("app/models/post.blood")
+        assert combined.contains("app/actions/posts.blood") && combined.contains("app/data/post.blood")
         for selection in [["test", "--changed", "--json"].to_vec(), ["test", "--json"].to_vec()] {
             let failed = app_invoke(bin, root, selection)?
             std.r#test.assert_eq(failed.stdout, failed.status, .Code(1))
             assert failed.stdout.contains("GET /posts/1 expected 404, got 200")
         }
         std.sys.write_text(controller, before)?
-        std.sys.write_text("$root/app/views/shared layout.txt", "html fixture")?
+        std.sys.write_text("$root/app/pages/shared layout.txt", "html fixture")?
         let shared = scaffold_ok(bin, root, args)?
         assert shared.contains("shared layout.txt") && shared.contains("fallback") && shared.contains("Page")
-        std.sys.Fs.remove("$root/app/views/shared layout.txt")?
+        std.sys.Fs.remove("$root/app/pages/shared layout.txt")?
         let workspace = "$root/workspace.blood"
         let pin = std.sys.Fs.read_text(workspace)?
         std.sys.write_text(workspace, "$pin\n// toolchain reviewed\n")?
@@ -64,7 +64,7 @@ test "only affected tests run until a shared change forces full coverage" {
         std.sys.write_text(workspace, pin)?
         std.sys.Fs.remove(model)?
         let deleted = app_invoke(bin, root, args)?
-        assert deleted.status != .Code(0) && deleted.stdout.contains("fallback") && deleted.stdout.contains("app/models/post.blood")
+        assert deleted.status != .Code(0) && deleted.stdout.contains("fallback") && deleted.stdout.contains("app/data/post.blood")
         std.sys.write_text(model, original)?
         let _ = scaffold_ok(bin, root, ["test", "--changed"])?
     }

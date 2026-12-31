@@ -32,7 +32,7 @@ opens the system share sheet so you can choose a destination. Only the reviewed
 prompt text is passed to the share sheet. The text area also supports manual
 selection. The page makes no external requests and runs no suggested command.
 For example, a failing Post detail page can point to the reader in
-`app/models/post.blood` and suggest the following checks.
+`app/data/post.blood` and suggest the following checks.
 
 ```sh
 vamp context Post

@@ -24,9 +24,9 @@ missing post.
 The agent selected a date with a fixed noon UTC time, stored nullable
 nanoseconds and cleared the schedule on withdrawal. It edited eight files.
 
-- `app/models/post.blood` owns the single time and publication predicate
+- `app/data/post.blood` owns the single time and publication predicate
   in `visible_posts_scope`. Count, index and detail share that scope.
-- `app/controllers/posts.blood`, `app/views/posts.blood` and
+- `app/actions/posts.blood`, `app/pages/posts.blood` and
   `config/routes/posts.blood` handle input, rendering and the clock.
 - `db/migrate/003_schedule_posts.blood` and `db/migrations.blood` add
   the column without changing an earlier migration.

@@ -11,7 +11,7 @@
 Use Blood tooling for this project. Skip RubyMine and JetBrains integrations here.
 Work from `framework/` for compiler queries. Ask one focused question first.
 
-- Find a path with `bfd -e blood '^post' journal`. Read a range with `bbat --style=plain --color=never --line-range 18:25 journal/app/models/post.blood`.
+- Find a path with `bfd -e blood '^post' journal`. Read a range with `bbat --style=plain --color=never --line-range 18:25 journal/app/data/post.blood`.
 - Locate a definition with `bgrep -j1 -nF 'fn visible_posts(' journal/app`. Drop the `fn ` prefix when you actually need every occurrence. Limit the path before expanding scope.
 - Check semantics with `blood show journal.visible_posts --sig` or `blood show journal.visible_posts --callers`. Use `blood map 'journal.*' --sig` for unfamiliar modules.
 - Filter a machine response with `bjq`. Prefer a precise file, symbol and focused test over pasting entire listings or logs.

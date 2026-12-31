@@ -34,7 +34,7 @@ For a manual install without a starter, `vamp docs stripe` shows the exact comma
 | [vamp_archive](https://github.com/VampiricHQ/vamp_archive/tree/v0.0.1) | Small in-memory ZIP files of UTF-8 documents | Redact exports before packaging. Gate every download. |
 | [vamp_throttle](https://github.com/VampiricHQ/vamp_throttle/tree/v0.0.1) | Shared SQLite request counters by policy, tenant and opaque subject | Install the counter migration, enforce before sensitive actions and schedule pruning. |
 | [vamp_markdown](https://github.com/VampiricHQ/vamp_markdown/tree/v0.0.1) | Markdown guides, tables, headings, lists and restricted links | Render to typed HTML in a view. Raw markup becomes escaped text and images retain only their labels. |
-| [vamp_seo](https://github.com/VampiricHQ/vamp_seo/tree/v0.0.1) | Canonical links, social previews, XML sitemaps and robots.txt | Set the origin in `app/views/vamp_seo.blood`. Embed `extension_seo_head` once per page and include only public URLs in the sitemap. Static and server-rendered pages share the same helpers. |
+| [vamp_seo](https://github.com/VampiricHQ/vamp_seo/tree/v0.0.1) | Canonical links, social previews, XML sitemaps and robots.txt | Set the origin in `app/pages/vamp_seo.blood`. Embed `extension_seo_head` once per page and include only public URLs in the sitemap. Static and server-rendered pages share the same helpers. |
 | [vamp_llm](https://github.com/VampiricHQ/vamp_llm/tree/v0.0.2) | Text chat with OpenAI Chat Completions, Anthropic Messages, compatible gateways or local Ollama | [Try the generated service offline](#try-chat-offline). Keep endpoints, models and credentials under server control. |
 
 ## Try chat offline

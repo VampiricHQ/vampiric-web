@@ -15,7 +15,7 @@ These work items make [the conventions](CONVENTIONS.md) executable. Treat the tw
 3. Test that adding a resource changes no existing name. Test two equal plurals, case-folded path collisions and plural overrides. Point G01 at this function. Keep derivable names out of handwritten configuration.
 4. Write a short framework contributor guide mapping `web/`, `vamp/`, `journal/`, tests and their commands. Distinguish future cards from available commands. Explain which checks to run after changing a helper, a template or command output. Keep this guide below 40 lines.
 
-**Verify** `cd framework && blood test vamp/names_tests.blood && blood check`. Review the three expected file lists without running the formatter. Post must resolve to `app/models/post.blood`, `app/controllers/posts.blood`, `app/views/posts.blood` and `test/posts_tests.blood`.
+**Verify** `cd framework && blood test vamp/names_tests.blood && blood check`. Review the three expected file lists without running the formatter. Post must resolve to `app/data/post.blood`, `app/actions/posts.blood`, `app/pages/posts.blood` and `test/posts_tests.blood`.
 
 **Stop** No language model, runtime directory walk, extra app schema, new pluralization dependency or automatic rewrite of guide files.
 

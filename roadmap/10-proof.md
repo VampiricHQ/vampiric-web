@@ -25,7 +25,7 @@ Use [Night Journal](../DESIGN.md) and the [benchmark rules](../BENCHMARKS.md). R
 
 **Requires** T01 S07
 
-**Files** `framework/test/cases/schedule/`, `framework/test/schedule_tests.blood`, generated `db/migrate/`, `app/models/post.blood`, `app/views/posts.blood`, `test/posts_tests.blood`. Keep the original starter fixture unchanged.
+**Files** `framework/test/cases/schedule/`, `framework/test/schedule_tests.blood`, generated `db/migrate/`, `app/data/post.blood`, `app/pages/posts.blood`, `test/posts_tests.blood`. Keep the original starter fixture unchanged.
 
 1. Give a fresh maintainer the green journal from T01 and the instruction “Let an author publish a post at noon UTC. A withdrawal takes effect immediately.” Withhold prior chat and reference solution. Keep reference expectations in the external harness.
 2. Build a known-good fixture by adding a forward migration for nullable publication time. Preserve prior behavior when absent. Bind one clock reading to the reader scope per request. Use one predicate for both URLs, including a boundary test exactly at noon. Edit the local form and allowlist explicitly.

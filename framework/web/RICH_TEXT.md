@@ -11,7 +11,7 @@ vamp db migrate
 vamp test test/post_body_rich_text_tests.blood
 ```
 
-The CLI creates `app/models/post_body.blood`,
+The CLI creates `app/data/post_body.blood`,
 `app/helpers/post_body.blood` and a focused test. Additional fields share
 a separate document table. Identify a receipt by model and field, for
 example `vamp destroy rich_text Post body --dry-run`. A pending migration
