@@ -7,6 +7,36 @@ asset, visibility check, process exit or expected change count fails.
 
 ## Results on 31 December 2026
 
+### [Shared layout and direct stage writes](optimized.csv)
+
+We generated a new static Hemocortex starter from [Web b7dc248](https://github.com/VampiricHQ/web/commit/b7dc248fe42cfadc5c7f5873be63ee2a8cf82c19) and [CLI 1fc98fa](https://github.com/VampiricHQ/cli/commit/1fc98fa5c354d2ce2b6c6ef67aa46f479725ffef).
+The driver, fixture and Blood Web executable match the confirmation run.
+Times show the median and range in milliseconds across 48 alternating
+pairs. The last column counts pairs with a lower Vampiric time.
+
+| Whole export | Vampiric | Blood Web | Files changed | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| First export | 5.24 (3.31–7.89) | 6.52 (4.37–11.97) | 255 | 42/48 |
+| Unchanged | 7.61 (5.21–8.65) | 8.79 (6.31–10.45) | 0 | 43/48 |
+| One body edit | 7.64 (4.73–10.41) | 8.67 (6.22–10.48) | 1 | 43/48 |
+| Withdraw newest | 7.61 (5.46–10.60) | 8.61 (6.00–10.61) | 3 | 38/48 |
+
+Both programs still render every page. The generated view builds the
+typed layout fragments once per export and escapes each article separately.
+In a newly created article directory it opens the file exclusively at mode
+0600 before umask, then checks both write and close. Existing pages retain
+atomic replacement and their previous mode. A new staged page no longer
+requires a file and directory sync. The stage is disposable and the result
+does not measure power-loss durability. Blood Web also stages pages without
+a per-page disk sync.
+
+Before timing, we compared the 255 initial files with the earlier Vampiric
+exporter. Every byte matched. We also checked a repeat export in place with
+a changed file mode. Separately, a missing image stopped `vamp build` and
+left the previous publication intact.
+
+### Earlier runs
+
 Each cell gives median elapsed milliseconds and the observed range over
 12 alternating pairs. The blocks are separate runs. Compare columns
 within each block. The Blood Web adapter and its inputs stayed fixed.
@@ -32,7 +62,7 @@ within each block. The Blood Web adapter and its inputs stayed fixed.
 | One body edit | 11.56 (9.35–18.88) | 9.45 (8.31–11.84) | 1 |
 | Withdraw newest | 12.15 (10.13–18.41) | 10.14 (8.35–15.35) | 3 |
 
-Blood Web had the lower median in all four cases in each run. The ranges
+Blood Web had the lower median in all four cases in these earlier runs. The ranges
 overlap. In particular, an unchanged result means zero differences in
 content. Both exporters still render every page on each pass.
 
@@ -119,7 +149,8 @@ timings. The summary command also reads the checked-in CSVs.
 cd field_notes
 BLOOD_JOBS=2 blood build --release --frozen field_notes.site.feed.main -o "$case_dir/publish"
 cd "$case_dir"
-taskset -c 0-3 ./paired-export "$case_dir" 12 > observed.csv
+taskset -c 0-3 ./paired-export "$case_dir" 48 > observed.csv
+./paired-export --summary "$root/bench/blood_web/optimized.csv"
 ./paired-export --summary observed.csv
 ./paired-export --summary "$root/bench/blood_web/confirmation.csv"
 ./paired-export --summary "$root/bench/blood_web/checkout.csv"
@@ -152,6 +183,10 @@ hashes.
 
 | Artifact | SHA-256 |
 | --- | --- |
+| Optimized CLI 0.0.18 | `93b8417c0e1b57739f77be992cc032cea9de54d7119877256919a16fc88acaad` |
+| Optimized exporter | `bfb7a5db377cabd77928fd0ac45cce9e6579e1a9ab799983d659fcdd11a64a59` |
+| Optimized `app/pages/publication.blood` | `dfc47b7d5125b9c131ceeb1b96b49de5d8d177882f46236cc38d8c237649dbc7` |
+| Optimized `app/data/publication_feed.blood` | `013564340ab35064d9ec38c70e18cf940c5a3bcad0a428dc9bcd5b6b909450d8` |
 | Local CLI 0.0.18 | `6d2745e50806763eabb7d2e91e7d27695c43b2cf32185e6c4613a8f9033b369b` |
 | Local exporter 0.0.18 | `64721b5a62898fda04de8d9acca2ff94254c9b4c2ff826bdf5cb4e4b590e5f5a` |
 | Earlier local CLI 0.0.8 | `40bb3ff775d2ab372211597a79cd8ef132c3e011161f8eb356d9a72acbfa9a3a` |

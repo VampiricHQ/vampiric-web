@@ -7,7 +7,36 @@ equivalent page with `web.http.page` in static HTML mode, querying
 SQLite on each request. Both use the same projection, visibility
 predicates, ordering, public routes and publication time.
 
-## 31 December 2026
+## 31 December 2026 · Reusing prepared statements
+
+Field Notes now asks SQLite to reuse a prepared statement for each of two
+fixed query shapes, archive and detail. Every read still executes the query
+and binds the current time and optional ID. With the default preparation
+policy, the optional identifier marks the detail query as dynamic. We ran
+the Blood Web adapter both ways to isolate the effect of that choice.
+[The adapter tests](upstream/main_tests.blood) check equal SQL and bound
+values and exercise publication and withdrawal under both policies.
+
+Each comparison used 48 alternating pairs. Compare the two applications
+within a run. The last two columns give the median full-response latency
+across trials. All 57,600 timed responses passed.
+
+| Run | Application | Requests/s | p50 | p95 |
+| --- | --- | ---: | ---: | ---: |
+| [Both prepared](prepared.csv) | Vampiric | 9,719 | 96.92 µs | 151.00 µs |
+| Both prepared | Blood Web | 10,054 | 90.85 µs | 137.80 µs |
+| [Adapter default](optimized.csv) | Vampiric | 9,773 | 96.35 µs | 156.46 µs |
+| Adapter default | Blood Web | 8,020 | 112.95 µs | 189.95 µs |
+
+With preparation matched, Blood Web had higher throughput in 28 of 48
+pairs. Vampiric was 3.3% behind on median throughput. Against the default
+adapter, Vampiric led in 40 of 48 pairs. These are measurements of two
+applications on a busy shared machine. The choice of SQL policy can change
+which application comes first. The article remained 386 bytes for Vampiric
+and 450 for Blood Web. See the [export experiment](../README.md) for
+the separate file-based workload.
+
+## Earlier runs on 31 December 2026
 
 [Confirmation trials](confirmation.csv) · [Static export experiment](../README.md)
 
@@ -59,7 +88,7 @@ view from the database, HTTP stack, compiler or connection setup.
    URL and image, plus identical CSS and SVG content. Verify a draft and
    an unknown ID return the same 404 body. Differences in document wrappers
    and HTTP headers, including Blood Web's security headers, are preserved.
-3. Discard the preflight and run twelve pairs at 43,200. Alternate which
+3. Discard the preflight and run the requested pairs at 43,200. Alternate which
    server starts first. Run one at a time and repeat the page checks. Warm
    up with 20 detail requests, then time 300 sequential fresh connections
    per process. Check 200, HTML, identity encoding and the full approved
@@ -105,15 +134,27 @@ blood check --frozen
 blood lint --frozen
 blood test --frozen
 BLOOD_JOBS=2 blood build --release --frozen paired_reader.main -o "$case_dir/paired-reader"
-taskset -c 0-3 "$case_dir/paired-reader" "$case_dir" 12 > "$case_dir/observed.csv"
+taskset -c 0-3 "$case_dir/paired-reader" "$case_dir" 48 > "$case_dir/observed.csv"
 "$case_dir/paired-reader" --summary "$case_dir/observed.csv"
+
+# Change only the adapter's statement preparation policy.
+prepared_dir=$(mktemp -d)
+cp "$case_dir/vamp-server" "$prepared_dir/"
+(cd upstream && BLOOD_JOBS=2 "$upstream_blood" build --release --frozen blood_reader.prepared.main -o "$prepared_dir/web-server")
+taskset -c 0-3 "$case_dir/paired-reader" "$prepared_dir" 48 > "$prepared_dir/observed.csv"
+"$case_dir/paired-reader" --summary "$prepared_dir/observed.csv"
+"$case_dir/paired-reader" --summary prepared.csv
+"$case_dir/paired-reader" --summary optimized.csv
 "$case_dir/paired-reader" --summary confirmation.csv
 "$case_dir/paired-reader" --summary checkout.csv
 ```
 
 | Native artifact used here | SHA-256 |
 | --- | --- |
+| Field Notes with prepared reads | `eadb68fc7a60fa484689435c69b0da1d990f9830eca03d584abb9932d955b985` |
+| Blood Web adapter with automatic preparation | `f8f1210979bf4f99603b9e3af7affec01a49e02a0b517d2931dd60b1a075c387` |
+| Blood Web adapter with explicit preparation | `f4c40cb3d90e65fb4063577c4cbd9b1fbf4aa46cbf92c3d0a5b257616662ed5c` |
 | Confirmation Field Notes | `8d5315b8d127389fdf682f568c24620047032e3aa1aa9cf1afb401ed5e3b70a2` |
 | Field Notes | `08b71c075b41ac0368160efec9e7adddc21b8fa77c487aa1aba97dba1ba773fc` |
-| Blood Web | `84890e39f395ebd5026be48ad681267cce8ea69bf3fd5e27744cfa819b516d50` |
+| Earlier Blood Web adapter | `84890e39f395ebd5026be48ad681267cce8ea69bf3fd5e27744cfa819b516d50` |
 | Driver | `0fda225ab97edc16c7c6ebae66d2cb2b56f3e0f4886d202246ad13a06735ec29` |

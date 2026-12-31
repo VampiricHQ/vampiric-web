@@ -2,6 +2,13 @@
 
 The [verified checklist](../ROADMAP.md#verified-work) covers **111 of 112 tasks**. The [remaining work](../ROADMAP.md#work-remaining) lists partial results and blockers. Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
 
+## December 31, 2026 · Publication stability and speed
+
+- **Complete** — The generated Hemocortex starter and the CLI renderer reuse typed layout fragments within each export. Fresh files use exclusive creation and checked writes and closes. A failed image check preserved the prior site. All 255 files in the public fixture matched the previous renderer byte for byte.
+- **Complete** — Field Notes and Journal reuse statements for bounded sets of query shapes. Tests cover fresh IDs, clock values, pagination, draft visibility, archiving and withdrawal. Frozen check and lint passed. All 470 native core cases passed with PostgreSQL, SQLite sessions and the image worker enabled.
+- **Measured** — The [paired results](../BENCHMARKS.md#blood-web-comparison) include 48 pairs per comparison, the Blood Web adapter's default policy and a second run with both readers using prepared statements. All 57,600 timed responses passed.
+- **Coming soon** — R04 remains deferred. Installed iOS and Android launches and recovery still need verification. The count remains 111 of 112.
+
 ## December 31, 2026 · Release and client verification
 
 The live mobile reader update passed frozen check and lint from a clean

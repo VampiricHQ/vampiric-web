@@ -19,20 +19,21 @@ Use Night Journal as the shared application. Build the app, benchmark harness an
 
 ### Blood Web comparison
 
-**December 31, 2026.** We repeated the [252-page export](bench/blood_web/README.md) and [SQLite reader](bench/blood_web/server/README.md) on [Web 630ccf3](https://github.com/VampiricHQ/web/commit/630ccf324b35be7085d0e6c90dfcfe94bbfb032c) with [CLI 5ebe9fa](https://github.com/VampiricHQ/cli/commit/5ebe9fa0a43c1c8a4408496569c2f552fd2704a4). Each experiment ran 12 alternating pairs. Blood Web had a lower median time in all four full-export cases and a higher median single-client request rate. Vampiric sent 386 bytes of HTML per article against 450. Both passed draft, scheduled visibility where applicable, withdrawal and file or response checks. All 7,200 measured reader responses passed.
-
-The [raw exports](bench/blood_web/confirmation.csv) measure precompiled programs, including staging and replacement. Both render all pages on every pass. The [raw reader trials](bench/blood_web/server/confirmation.csv) use fresh loopback connections, one at a time, with buffered identity responses. The development build uses Blood 0.0.24. [Blood Web at 6c5bf35](https://github.com/anomalyco/blood-web/tree/6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa) uses Blood 0.0.28. The compilers, asset validation and HTML wrappers differ.
+**December 31, 2026.** We measured [Web b7dc248](https://github.com/VampiricHQ/web/commit/b7dc248fe42cfadc5c7f5873be63ee2a8cf82c19) and [CLI 1fc98fa](https://github.com/VampiricHQ/cli/commit/1fc98fa5c354d2ce2b6c6ef67aa46f479725ffef) against [Blood Web 6c5bf35](https://github.com/anomalyco/blood-web/tree/6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa). The full [252-page export](bench/blood_web/README.md) and the [SQLite reader](bench/blood_web/server/README.md) each ran 48 alternating pairs per comparison. The shared Linux host was also running development builds. Compare the two applications within a row. Their compilers (Blood 0.0.24 and 0.0.28 respectively), image checks and HTML wrappers differ.
 
 | Median per trial | Vampiric 0.0.18 development | Blood Web v4 |
 | --- | ---: | ---: |
-| First export | 8.74 ms | 7.49 ms |
-| Unchanged full export | 11.90 ms | 9.72 ms |
-| One edited body, full export | 11.50 ms | 9.59 ms |
-| Withdraw newest, full export | 11.76 ms | 9.53 ms |
-| Single-client reads per second | 8,442 | 8,833 |
-| Full response p95 | 140.33 µs | 142.82 µs |
+| First export | 5.24 ms | 6.52 ms |
+| Unchanged | 7.61 ms | 8.79 ms |
+| One body edit | 7.64 ms | 8.67 ms |
+| Withdraw newest | 7.61 ms | 8.61 ms |
+| Both prepared, reads per second | 9,719 | 10,054 |
+| Both prepared, full response p95 | 151.00 µs | 137.80 µs |
+| Blood Web adapter default, reads per second | 9,773 | 8,020 |
 
-Blood Web also led [full exports](bench/blood_web/checkout.csv) and [throughput](bench/blood_web/server/checkout.csv) in the first development run. The p95 ranking reversed between runs. Both ran on a shared host with concurrent builds, so the latency difference is inconclusive.
+The [raw exports](bench/blood_web/optimized.csv) include process startup, staging, promotion and old-tree removal. Both precompiled applications render every page. Vampiric reused the shared layout within each export and created new article files directly in the stage. It had lower medians in all four cases. [Earlier runs](bench/blood_web/confirmation.csv) favored Blood Web.
+
+The reader opens one loopback connection at a time. [With prepared statements on both sides](bench/blood_web/server/prepared.csv), Blood Web led on throughput in 28 of 48 pairs. [With the adapter’s default SQL policy](bench/blood_web/server/optimized.csv), Vampiric led in 40. Every read executed the public query. All 57,600 measured responses passed across both runs. Both readers observed withdrawal on a running server. The HTML bodies were 386 and 450 bytes respectively. This workload cannot establish concurrent capacity or a general framework ranking.
 
 The [incremental fixture](framework/test/static_rebuild_tests.blood) independently checks zero renders on an unchanged build and one for a body edit. [Streaming](framework/server/STREAMING.md), [compression](framework/server/ENCODING.md) and [browser requests](framework/web/ISLANDS.md) have their own checks. None contributed to the paired timings.
 

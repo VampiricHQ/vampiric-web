@@ -10,7 +10,7 @@
 
 | Task | Implemented | Next check or blocker |
 | --- | --- | --- |
-| [R04](framework/probes/connected/MOBILE.md) | Two Blood UI readers, seven callbacks per target, cancellable HTTP and a live comparison with Chromium | Connect [platform hosts](framework/probes/connected/clients/ABI.md#missing-platform-work) to polling and lifecycle events, then verify installed launches and recovery on both platforms |
+| [R04](framework/probes/connected/MOBILE.md) · [Coming soon](https://vampiric.dev/roadmap/#mobile) | Two Blood UI readers, seven callbacks per target, cancellable HTTP and a live comparison with Chromium | Connect [platform hosts](framework/probes/connected/clients/ABI.md#missing-platform-work) to polling and lifecycle events, then verify installed launches and recovery on both platforms |
 
 Completed briefs preserve the original build steps and file paths. For a path like `framework/vamp/commands.blood`, look for [`commands.blood`](https://github.com/VampiricHQ/cli/blob/main/commands.blood) at the CLI repository root. Follow the [current CLI build instructions](https://github.com/VampiricHQ/cli#build-from-source) to work on those commands.
 
