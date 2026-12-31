@@ -1,0 +1,28 @@
+namespace paired_reader
+
+test "the article contract checks escaped text, exact links and absence of private data" {
+    let path = "/posts/1/"
+    let title = "Frost &amp; ice"
+    let text = "<article><p>A &lt;cold&gt; morning</p></article><a href=\"/\">All notes</a>"
+    let head = "<title>$title</title><link href=\"https://journal.example$path\"><link href=\"/assets/notes.css\">"
+    let page = "$head<main>$text</main>"
+    let expected = Page { url: path, title, content: text }
+    assert valid_html(page, expected)
+    assert valid_html(page.replace("</article><", "</article>\n<"), expected)
+    for bad in [page.replace("&lt;cold&gt;", "<cold>"), page.replace("posts/1", "posts/2"),
+                page.replace("&amp;", "&"), "$page<script>", "$page<a href=\"/extra/\">more</a>",
+                "$page SECRET DRAFT", "$page PRIVATE BODY", "$page<main>"] {
+        assert !valid_html(bad, expected)
+    }
+}
+
+test "replay refuses incomplete pairs, impossible rates and reversed article timings" {
+    let data = "$HEADER\n1,1,vamp,$REQUESTS,500,30000000,10000,98000,110000,97000,109000,9900\n1,2,web,$REQUESTS,600,37500000,8000,120000,145000,119000,143000,unavailable\n"
+    assert summary(data)?.contains("vamp,1,500,10000,98000,110000,97000,109000,9900")
+    assert summary(data)?.contains("web,1,600,8000,120000,145000,119000,143000,unavailable")
+    for bad in [data.replace("1,2,web", "1,1,web"), data.replace("8000,", "9000,"),
+                data.replace("97000", "99000"), data.replace("109000", "50000"), "$data$data"] {
+        assert (try summary(bad)) is .Err
+    }
+    assert median([4, 5, 11, 14]) == 8 && median([3, 6, 9]) == 6
+}

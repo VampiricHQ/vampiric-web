@@ -1,0 +1,66 @@
+namespace vamp_web
+
+priv fn rebuild_input() -> PageInputs {
+    PageInputs { record: "a private revision identifier", listing: "none", boundary: "visible",
+        layout: "1", locale: "en", media: "none", assets: "none" }
+}
+
+priv fn tiny_plan() -> PublicationPlan {
+    PublicationPlan { origin: "https://orchard.example", pages: [
+        .{ path: "/", view: "index", html_bytes: 0 },
+        .{ path: "/a/", view: "detail", html_bytes: 0 },
+    ] }
+}
+
+priv fn tiny_context(stage: str, prior: Option<RebuildReport>, toolchain: str = "0.0.24")
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$stage/site")?
+    let context = RebuildContext { renderer: "renderer", toolchain: toolchain.clone(),
+        root: "/first/site", previous: prior.clone() }
+    std.sys.write_text("$stage/rebuild-context.json", std.json.encode(context))?
+}
+
+test "a hit skips the renderer and unknown inputs or an inconsistent manifest force a clean rebuild" {
+    provide { std.sys.MemFs } {
+        tiny_context("/first", .None)?
+        let plan = tiny_plan()
+        let known = [Option.Some(rebuild_input()), Option.Some(rebuild_input())]
+        let before = rebuild_publication("/first/site", mut plan, known, |i| html"<p>$i</p>")?
+        assert before.valid() && !std.json.encode(before).contains("private revision")
+        let prior = Option.Some(before.clone())
+        tiny_context("/next", prior)?
+        let called = 0u64
+        let after = rebuild_publication("/next/site", mut plan, known, |i| {
+            called += 1
+            html"<p>$i</p>"
+        })?
+        assert called == 0 && after.pages[0].reused && after.pages[1].reused
+        tiny_context("/partial", prior)?
+        let partial = rebuild_publication("/partial/site", mut plan, [.Some(rebuild_input()), .None], |i| html"<p>$i</p>")?
+        assert !partial.pages[0].reused && !partial.pages[1].reused
+        assert partial.pages[0].reason == "unknown dependencies"
+        tiny_context("/changed", prior, "changed")?
+        let newer = rebuild_publication("/changed/site", mut plan, known, |i| html"<p>$i</p>")?
+        assert newer.pages[1].reason == "toolchain changed" && !newer.pages[0].reused
+        before.pages[0].file = "outside.html"
+        assert !before.valid()
+        tiny_context("/damaged", .Some(before))?
+        let damaged = rebuild_publication("/damaged/site", mut plan, known, |i| html"<p>$i</p>")?
+        assert damaged.pages[0].reason == "invalid prior publication" && !damaged.pages[1].reused
+    }
+}
+
+test "a rebuild validates every output before rendering and refuses to overwrite staged files" {
+    provide { std.sys.MemFs } {
+        let plan = tiny_plan()
+        tiny_context("/current", .None)?
+        plan.pages[1].path = "/../private"
+        let bad: Option<RebuildReport> = try rebuild_publication("/current/site", mut plan, [], |i| html"<p>$i</p>")
+        assert bad is .None && !std.sys.Fs.exists("/current/site/index.html")?
+        plan.pages[1].path = "/a/"
+        std.sys.write_text("/current/site/index.html", "already staged")?
+        let duplicate: Option<RebuildReport> = try rebuild_publication("/current/site", mut plan, [], |i| html"<p>$i</p>")
+        assert duplicate is .None
+        assert std.sys.Fs.read_text("/current/site/index.html")? == "already staged"
+    }
+}

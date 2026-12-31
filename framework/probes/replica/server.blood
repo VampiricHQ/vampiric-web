@@ -1,0 +1,130 @@
+namespace story_replica
+
+// The authority and each replica use distinct database connections and
+// schemas. The fixture receives the actor from a trusted session boundary.
+@derive(Copy, Eq, std.Json)
+priv struct Scope { actor: i64, tenant: i64 }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Transfer { schema: i64, scope: Scope, cursor: i64, batch: story_wire.Batch }
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct Edit {
+    scope: Scope
+    operation: str
+    id: i64
+    base: i64
+    title: str
+    remove: bool = false
+}
+
+priv fn valid_edit(edit: Edit) -> bool {
+    if edit.operation.is_empty() || edit.operation.len() > 64 || edit.id <= 0 || edit.base <= 0 { return false }
+    for i in 0..edit.operation.len() {
+        let c = edit.operation.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' { return false }
+    }
+    if edit.remove { return edit.title.is_empty() }
+    story_wire.displayable(.{ id: edit.id, revision: edit.base, title: edit.title.clone() })
+}
+
+@derive(Copy, Eq)
+priv enum Decision { Accepted(i64), Conflict, Denied }
+
+@derive(sql.Row)
+priv struct PublicStory { id: i64, revision: i64, title: str }
+
+priv fn seed_authority() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"CREATE TABLE membership(actor INTEGER PRIMARY KEY NOT NULL, tenant INTEGER NOT NULL)".exec()?
+    let _ = sql"CREATE TABLE stories(tenant INTEGER NOT NULL, id INTEGER NOT NULL, revision INTEGER NOT NULL,
+        title TEXT NOT NULL, notes TEXT, published INTEGER NOT NULL, PRIMARY KEY(tenant,id))".exec()?
+    let _ = sql"CREATE TABLE accepted(tenant INTEGER NOT NULL, actor INTEGER NOT NULL, op TEXT NOT NULL,
+        proposal TEXT NOT NULL, cursor INTEGER NOT NULL, PRIMARY KEY(tenant,actor,op))".exec()?
+    let _ = sql"CREATE TABLE log(tenant INTEGER NOT NULL, cursor INTEGER NOT NULL, event TEXT NOT NULL,
+        PRIMARY KEY(tenant,cursor))".exec()?
+    let _ = sql"INSERT INTO membership VALUES(1,10),(2,10),(3,20)".exec()?
+    let _ = sql"INSERT INTO stories VALUES (10,1,1,'Ridge','private notes',1),
+        (10,2,1,'Lake','private notes',1),(10,3,1,'Draft','private notes',0),
+        (20,1,1,'Harbour','private notes',1)".exec()?
+}
+
+priv fn authenticated(actor: i64) -> Scope needs { sql.Db } fails { sql.Error } {
+    let tenant = sql"SELECT tenant FROM membership WHERE actor=$actor".scalar<i64>()?
+    Scope { actor, tenant }
+}
+
+priv fn public_window(tenant: i64) -> story_wire.Snapshot needs { sql.Db } fails { sql.Error } {
+    let cursor = sql"SELECT coalesce(max(cursor),0) FROM log WHERE tenant=$tenant".scalar<i64>()?
+    let rows: Vec<story_wire.Story> = []
+    let visible = sql"SELECT id,revision,title FROM stories WHERE tenant=$tenant AND published=1 ORDER BY id DESC LIMIT 2".query_as<PublicStory>()?
+    for row in move visible { rows.push(.{ id: row.id, revision: row.revision, title: row.title }) }
+    story_wire.Snapshot { cursor, rows }
+}
+
+priv fn download(actor: i64, cursor: i64 = -1) -> Transfer needs { sql.Db } fails { sql.Error } {
+    sql.tx(|mut tx: sql.Tx| -> Transfer {
+        provide { sql.InTx(tx.id()) } {
+            let scope = authenticated(actor)?
+            let fresh = public_window(scope.tenant)?
+            let end = fresh.cursor
+            let batch = story_wire.Batch {}
+            if cursor >= 0 && cursor <= end && end - cursor <= 3 {
+                let next = cursor
+                while next < end {
+                    next += 1
+                    let event = sql"SELECT event FROM log WHERE tenant=${scope.tenant} AND cursor=$next".scalar<str>()?
+                    batch.deltas.push(std.json.decode<story_wire.Delta>(event) ?? fail sql.Error.Usage)
+                }
+            } else { batch.snapshot = .Some(fresh) }
+            Transfer { schema: 1, scope, cursor: end, batch }
+        }
+    })?
+}
+
+priv fn accept_edit(actor: i64, edit: Edit) -> Decision needs { sql.Db } fails { sql.Error } {
+    // Authority precedes both the original mutation and the duplicate lookup.
+    let scope = try { authenticated(actor)? } catch {
+        sql.Error.NotFound => return .Denied,
+        _ => ?,
+    }
+    // A proposal belongs to the account and tenant that queued it. Never
+    // retarget it after a sign-in or a change of membership.
+    if edit.scope != scope || !valid_edit(edit) { return .Denied }
+    let tenant = scope.tenant
+    let proposal = std.json.encode(edit)
+    let previous = try sql"SELECT proposal FROM accepted WHERE tenant=$tenant AND actor=$actor AND op=${edit.operation}".scalar<str>()
+    match previous {
+        .Ok(text) => {
+            if proposal != text { return .Denied }
+            let cursor = sql"SELECT cursor FROM accepted WHERE tenant=$tenant AND actor=$actor AND op=${edit.operation}".scalar<i64>()?
+            return .Accepted(cursor)
+        },
+        .Err(.NotFound) => {},
+        .Err(error) => fail error,
+    }
+    let before = public_window(tenant)?
+    let index = story_wire.find_story(before.rows, edit.id) ?? return .Denied
+    if before.rows[index].revision != edit.base { return .Conflict }
+    if edit.remove {
+        let _ = sql"UPDATE stories SET published=0, revision=revision+1 WHERE tenant=$tenant AND id=${edit.id}".exec()?
+    } else {
+        let _ = sql"UPDATE stories SET title=${edit.title}, revision=revision+1 WHERE tenant=$tenant AND id=${edit.id}".exec()?
+    }
+    let after = public_window(tenant)?
+    after.cursor += 1
+    let cursor = after.cursor
+    let event = std.json.encode(story_wire.changes(before, after))
+    let _ = sql"INSERT INTO log VALUES($tenant,$cursor,$event)".exec()?
+    let expired = cursor - 3
+    let _ = sql"DELETE FROM log WHERE tenant=$tenant AND cursor<=$expired".exec()?
+    let _ = sql"INSERT INTO accepted VALUES($tenant,$actor,${edit.operation},$proposal,$cursor)".exec()?
+    .Accepted(cursor)
+}
+
+priv fn submit(actor: i64, edit: Edit) -> Decision needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> Decision {
+        provide { sql.InTx(tx.id()) } { accept_edit(actor, edit)? }
+    })?
+}

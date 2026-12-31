@@ -1,0 +1,101 @@
+namespace connected
+
+priv const LOGIN: u32 = 5
+priv const PAGE: u32 = 6
+priv const LOGOUT: u32 = 7
+priv const HOST: u32 = 8
+priv const WASM: u32 = 9
+priv const SYNC: u32 = 10
+
+priv struct BrowserFiles { host: Vec<u8> = [], wasm: Vec<u8> = [] }
+
+priv fn browser_files(args: [str]) -> BrowserFiles needs { std.sys.Fs } fails { std.sys.IoError } {
+    if args.is_empty() { return BrowserFiles {} }
+    if args.len() != 2 { fail std.sys.io(.Invalid, "expected host and module") }
+    let host = std.sys.Fs.read_regular_bounded_nofollow(args[0], 65_536)?
+    if std.enc.hex_str(std.crypto.sha256(host.view_of())) != vamp_web.ISLAND_HOST_DIGEST {
+        fail std.sys.io(.Invalid, "unexpected Blood Web DOM host")
+    }
+    let module = std.sys.Fs.read_regular_bounded_nofollow(args[1], vamp_web.MAX_ASSET_BYTES)?
+    let _ = vamp_web.fingerprint(vamp_web.CLIENT_ASSET, module.view_of()) ?? fail std.sys.io(.Invalid, "expected Wasm")
+    BrowserFiles { host: host.into_vec(), wasm: module.into_vec() }
+}
+
+priv fn fixture_page(tenant: i64) -> http.Response needs { sql.Db } {
+    let view = snapshot(tenant, .Field) ?? return http.Response.status(500)
+    let label = story_wire.story_titles(view.rows)
+    let page = html"""
+        <!doctype html><html lang="en"><head><title>Field notes</title>
+        <link rel="icon" href="data:,"><script type="module" src="/dom.js"></script></head>
+        <body><main><h1>Field notes</h1>
+        <section data-bw-island="stories" data-bw-entry="stories" data-bw-on="load" data-bw-src="/stories.wasm">
+        <p id="titles" data-b="1">$label</p><output id="status" data-b="2">Snapshot</output>
+        <form method="post" action="/logout"><button type="submit" data-b="3" id="logout">Sign out</button></form>
+        </section>
+        <a id="reader" href="/reader">Read again</a>
+        <form method="get" action="/reader"><button type="submit" id="refresh">Refresh</button></form>
+        </main></body></html>
+        """
+    http.Response.html(200, move page).with_header("Cache-Control", "no-store")
+        .with_header("Content-Security-Policy", "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src data:; form-action 'self'; base-uri 'none'")
+}
+
+// The pinned host exposes finite fetch and abort operations. Reuse the
+// private stream's typed snapshots and deltas over bounded same-origin POSTs.
+priv fn sync_stories(tenant: i64, cursor: i64) -> story_wire.Batch needs { sql.Db } fails { sql.Error } {
+    let fresh = snapshot(tenant, .Field)?
+    if cursor == fresh.cursor { return story_wire.Batch {} }
+    if cursor >= 0 && cursor < fresh.cursor {
+        let old = try sql"SELECT projection FROM history WHERE tenant=$tenant AND section='field' AND cursor=$cursor".scalar<str>()
+        if old is .Ok(text) && (try std.json.decode<Vec<story_wire.Story>>(text)) is .Ok(rows) {
+            let prior = story_wire.Snapshot { cursor, rows }
+            let deltas: Vec<story_wire.Delta> = []
+            while prior.cursor < fresh.cursor {
+                let .Advance(next) = next_window(tenant, .Field, prior.cursor)? else { break }
+                deltas.push(story_wire.changes(prior, next))
+                prior = next
+            }
+            if prior.cursor == fresh.cursor {
+                // The probe deliberately redelivers a single update once.
+                if deltas.len() == 1 { deltas.push(deltas[0].clone()) }
+                return story_wire.Batch { deltas }
+            }
+        }
+    }
+    story_wire.Batch { snapshot: .Some(fresh) }
+}
+
+priv fn browser_route(req: http.Request, files: BrowserFiles, host: str) -> http.Response
+    needs { sql.Db, Directory, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy } {
+    if !req.query().is_empty() || req.header("Host") != .Some(host.clone()) { return http.Response.status(400) }
+    if req.route_id == HOST { return http.Response.bytes(200, files.host.clone()).with_content_type("text/javascript") }
+    if req.route_id == WASM { return http.Response.bytes(200, files.wasm.clone()).with_content_type("application/wasm") }
+    if req.route_id == LOGIN || req.route_id == OPEN_VISIT {
+        let account = req.param(0) ?? ""
+        if account != "a" && account != "b" && account != "c" { return http.Response.status(403) }
+        let handle = std.text.repeat(account, 32)
+        let path = if req.route_id == LOGIN { "/reader" } else { "/visits/field" }
+        return http.Response.empty(303).with_header("Location", path)
+            .with_header("Set-Cookie", "vamp_session=$handle; HttpOnly; Path=/; SameSite=Strict")
+    }
+    let cookie = vamp_web.session_handle(req.header("Cookie") ?? "") ?? return http.Response.status(403)
+    let handle = cookie ?? return http.Response.status(403)
+    let actor = vamp_web.owner_scope(handle, .Read) ?? return http.Response.status(403)
+    let tenant = Directory.tenant(actor) ?? return http.Response.status(403)
+    if req.route_id == PAGE { return fixture_page(tenant) }
+    if req.route_id == VISIT { return visit_response(host, tenant, req.param(0) ?? "") }
+    if req.header("Origin") != .Some("http://$host") { return http.Response.status(403) }
+    if req.route_id == LOGOUT {
+        Directory.sign_out(actor)
+        return http.Response.html(200, html"<main><p id=\"signed-out\">Signed out</p></main>")
+            .with_header("Set-Cookie", "vamp_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")
+    }
+    let channel = vamp_web.channel_open(handle) ?? return http.Response.status(403)
+    if !channel.authorize(.Subscribe) || !channel.delivery() { return http.Response.status(403) }
+    if req.route_id >= SIGNAL { return visit_data(req, tenant) }
+    if req.body_bytes().len() > 20 { return http.Response.status(400) }
+    let cursor = (std.bytes.to_str(req.body_bytes()) ?? "").parse_i64() ?? return http.Response.status(400)
+    if cursor < -1 { return http.Response.status(400) }
+    let batch = sync_stories(tenant, cursor) ?? return http.Response.status(500)
+    http.Response.json(200, batch)
+}

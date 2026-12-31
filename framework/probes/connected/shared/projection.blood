@@ -1,0 +1,58 @@
+namespace story_wire
+
+pub const FIELD_SYNC: str = "/sync/stories/field"
+
+/// Protocol v1 only publishes Stories. Sorting is descending by stable ID.
+@derive(std.Json, Eq)
+pub struct Story { pub id: i64, pub revision: i64, pub title: str }
+
+/// The v1 list displays one line per story. Keep the wire title intact
+/// for revision comparisons, then trim surrounding spaces on display.
+pub fn displayable(row: Story) -> bool {
+    row.id > 0 && row.revision > 0 && row.title.len() <= 256 && !row.title.trim().is_empty() &&
+        !row.title.contains("\n") && !row.title.contains("\r") && !row.title.contains("\0")
+}
+
+pub fn story_titles(rows: [Story]) -> str {
+    let titles: Vec<str> = []
+    for row in rows {
+        if !displayable(row) { return "" }
+        titles.push(row.title.trim().clone())
+    }
+    std.text.join(titles, " · ")
+}
+
+@derive(std.Json, Eq)
+pub struct Snapshot { pub cursor: i64, pub rows: Vec<Story> }
+
+@derive(std.Json)
+pub struct Delta {
+    pub cursor: i64
+    pub added: Vec<Story> = []
+    pub changed: Vec<Story> = []
+    pub removed: Vec<i64> = []
+}
+
+@derive(std.Json)
+pub struct Batch {
+    pub snapshot: Option<Snapshot> = .None
+    pub deltas: Vec<Delta> = []
+}
+
+pub fn find_story(rows: [Story], id: i64) -> Option<u64> {
+    for i in 0..rows.len() { if rows[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn changes(before: Snapshot, after: Snapshot) -> Delta {
+    let delta = Delta { cursor: after.cursor }
+    for row in after.rows {
+        if find_story(before.rows, row.id) is .Some(i) {
+            if before.rows[i] != row { delta.changed.push(row.clone()) }
+        } else { delta.added.push(row.clone()) }
+    }
+    for row in before.rows {
+        if find_story(after.rows, row.id) is .None { delta.removed.push(row.id) }
+    }
+    delta
+}

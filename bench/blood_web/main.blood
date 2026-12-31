@@ -1,0 +1,135 @@
+namespace paired_export
+
+priv const HEADER: str = "trial,scenario,first,pages,files,changed_files,vamp_bytes,blood_web_bytes,vamp_ns,blood_web_ns"
+
+priv struct Sample {
+    ns: u64
+    bytes: u64 = 0
+    changed: u64 = 0
+    files: Map<str, str> = Map.new<str, str>()
+}
+
+priv fn count_files(root: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let count = 0u64
+    for entry in std.sys.Fs.list(root)? {
+        let path = "$root/${entry.name}"
+        if entry.kind == .Dir { count += count_files(path)? }
+        else if entry.kind == .File { count += 1 }
+        else { fail std.sys.io(.Invalid, path) }
+    }
+    count
+}
+
+// A missing or unexpected file invalidates a run. Check complete output
+// before releasing any timing data.
+priv fn verify(dir: str, elapsed: u64, pages: Map<str, Page>, style: str, previous: Map<str, str>) -> Sample
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let paths = pages.keys()
+    paths.push("assets/vamp.css")
+    paths.push("media/$IDENTITY.png")
+    paths.push("media/$PROJECT.png")
+    if count_files(dir)? != paths.len() { fail std.sys.io(.Invalid, "wrong output count in $dir") }
+    let result = Sample { ns: elapsed }
+    for path in paths {
+        let name = "$dir/$path"
+        let bytes = std.sys.Fs.read(name)?
+        let hash = digest(bytes)
+        if pages.lookup(path) is .Some(expected) {
+            let content = std.sys.Fs.read_text(name) ?? fail std.sys.io(.Invalid, name)
+            if !valid_page(content, expected) { fail std.sys.io(.Invalid, name) }
+        } else if path == "assets/vamp.css" {
+            if hash != style { fail std.sys.io(.Invalid, name) }
+        } else if path != "media/$hash.png" { fail std.sys.io(.Invalid, name) }
+        result.bytes += bytes.len()
+        if previous.lookup(path) != .Some(hash.clone()) { result.changed += 1 }
+        result.files.insert(path.clone(), hash)
+    }
+    for key in previous.keys() {
+        if !result.files.contains(key) { result.changed += 1 }
+    }
+    result
+}
+
+// Both standalone native exporters receive a fresh staging tree. Include
+// process startup, rendering, file writes, promotion and old-tree removal.
+priv fn export_site(base: str, root: str, tool: str, prior: bool) -> u64
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let stage = "$root/stage"
+    let output = "$root/$tool"
+    let command = std.sys.command("$base/$tool")
+    command.cwd = root.clone()
+    command.args = [stage.clone()]
+    command.env = .Some(["VAMP_FEED=stories.json"])
+    command.timeout_ns = 60_000_000_000
+    let start = std.sys.Clock.now()
+    std.sys.Fs.create_dir(stage)?
+    let result = std.sys.Process.run_status(command)?
+    if result.status != .Code(0) { fail std.sys.io(.Invalid, "$tool failed: ${result.stderr} ${result.stdout}") }
+    if prior { std.sys.Fs.rename(output, "$root/old")? }
+    std.sys.Fs.rename(stage, output)?
+    if prior { std.sys.Fs.remove_tree("$root/old")? }
+    std.sys.Clock.now() - start
+}
+
+priv fn trial(base: str, number: u64) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let temp = std.r#test.TempDir.new()?
+    defer temp.close_quiet()
+    let root = temp.path()
+    let style = prepare(base, root)?
+    let samples = ""
+    let a = Sample { ns: 0 }
+    let b = Sample { ns: 0 }
+    for (step, scenario) in [(0u64, "first"), (1u64, "unchanged"), (2u64, "edit"), (3u64, "withdraw")] {
+        let rows = stories(scenario)
+        let pages = expected_pages(rows)
+        let feed = std.json.encode(rows)
+        std.sys.write_text("$root/stories.json", feed)?
+        let first = (number + step) % 2 == 1
+        let left = if first { "publish" } else { "build-web" }
+        let right = if first { "build-web" } else { "publish" }
+        let one = export_site(base, root, left, step > 0)?
+        if std.sys.Fs.read("$root/stories.json")? != std.bytes.of_str(feed) { fail std.sys.io(.Invalid, "mutated input") }
+        let two = export_site(base, root, right, step > 0)?
+        if std.sys.Fs.read("$root/stories.json")? != std.bytes.of_str(feed) { fail std.sys.io(.Invalid, "mutated input") }
+        a = verify("$root/publish", if first { one } else { two }, pages, style, a.files)?
+        b = verify("$root/build-web", if first { two } else { one }, pages, style, b.files)?
+        let changes = match step { 0 => 255u64, 1 => 0u64, 2 => 1u64, _ => 3u64 }
+        if a.changed != changes || b.changed != changes { fail std.sys.io(.Invalid, "wrong changes after $scenario") }
+        let order = if first { "vamp" } else { "blood_web" }
+        samples.push("$number,$scenario,$order,${pages.len()},${a.files.len()},$changes,${a.bytes},${b.bytes},${a.ns},${b.ns}\n")
+    }
+    samples
+}
+
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 2 {
+        std.sys.Stdio.eprintln("usage: paired-export PREPARED_DIRECTORY TRIALS | --summary CSV")
+        return 2
+    }
+    if args[0] == "--summary" {
+        let csv = std.sys.Fs.read_text(args[1]) ?? fail std.sys.io(.Invalid, args[1])
+        std.sys.Stdio.write_out(summary(csv)?)?
+        return 0
+    }
+    let base = std.sys.Fs.resolve(args[0])?
+    let n = std.text.parse_u64(args[1]) ?? return 2
+    if n == 0 || n > 100 { return 2 }
+    // A complete untimed preflight catches a broken baseline and warms both binaries.
+    let _ = trial(base, 0)?
+    let out = "$HEADER\n"
+    for number in 1u64..(n + 1) { out.push(trial(base, number)?) }
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    try { run()? } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("Export benchmark failed at $path. Timing omitted.")
+            1
+        },
+    }
+}

@@ -38,7 +38,9 @@ priv fn page_visible_pages(id: Option<i64>, window: vamp_web.ReaderWindow) -> Ve
         .Label => sql"ORDER BY title, id",
         .LabelDesc => sql"ORDER BY title DESC, id",
     }
-    sql"SELECT id, title, body, archived_at FROM pages $scope $order LIMIT ${window.limit} OFFSET ${window.offset}".query_as<Page>()?
+    // Two scopes and four fixed orders bound the statement cache to eight shapes.
+    sql"SELECT id, title, body, archived_at FROM pages $scope $order LIMIT ${window.limit} OFFSET ${window.offset}"
+        .with_prepare(.Always).query_as<Page>()?
 }
 
 priv fn visible_pages(id: Option<i64>) -> Vec<Page> needs { sql.Db } fails { sql.Error } {

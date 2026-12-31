@@ -1,0 +1,28 @@
+namespace vamp_browser
+
+test "development control is restricted to a ChromeDriver session on IPv4 loopback" {
+    let session = "http://127.0.0.1:9000/session/0123456789abcdef0123456789abcdef"
+    assert local_driver(session)
+    for bad in [session.replace("127.0.0.1", "example.org"), session.replace("9000", "0"),
+                session.replace("9000", "8080/extra"), "$session/more", "$session?query"] {
+        assert !local_driver(bad)
+    }
+}
+
+test "state restoration only accepts one versioned public text filter" {
+    let hash = "a".repeat(64)
+    let markup = """
+        <span data-vamp-key="$DEV_VERSION" data-bw-island="filter" data-bw-entry="filter" data-bw-on="load" data-bw-state="{}" data-bw-src="/assets/vamp-$hash.wasm">$DEV_QUERY</span>
+        """
+    assert filter_fragment(markup, "filter") == .Some(markup.clone())
+    for bad in [markup.replace("<input ", "<input type=\"password\" "), markup.replace("<input ", "<input type=\"number\" "),
+                markup.replace(DEV_VERSION, "public_filter_v2"), "$markup$markup",
+                markup.replace("entry=\"filter\"", "entry=\"other\""), markup.replace(hash, "../elsewhere"),
+                markup.replace("</span>", "<input type=\"hidden\"></span>")] {
+        assert filter_fragment(bad, "filter") is .None
+    }
+    assert public_query("field notes")
+    assert !public_query("one\ntwo") && !public_query("a".repeat(129))
+    assert public_css("<link rel=\"stylesheet\" href=\"/assets/app.css\">") == .Some("/assets/app.css")
+    assert public_css("<link rel=\"stylesheet\" href=\"/assets/../../other.css\">") is .None
+}

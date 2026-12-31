@@ -38,7 +38,9 @@ priv fn page_visible_posts(id: Option<i64>, window: vamp_web.ReaderWindow) -> Ve
         .Label => sql"ORDER BY title, id",
         .LabelDesc => sql"ORDER BY title DESC, id",
     }
-    sql"SELECT id, title, body, published FROM posts $scope $order LIMIT ${window.limit} OFFSET ${window.offset}".query_as<Post>()?
+    // Two scopes and four fixed orders bound the statement cache to eight shapes.
+    sql"SELECT id, title, body, published FROM posts $scope $order LIMIT ${window.limit} OFFSET ${window.offset}"
+        .with_prepare(.Always).query_as<Post>()?
 }
 
 priv fn visible_posts(id: Option<i64>) -> Vec<Post> needs { sql.Db } fails { sql.Error } {

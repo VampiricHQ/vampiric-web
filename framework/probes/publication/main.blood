@@ -1,0 +1,28 @@
+namespace field_notes
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, sql.Error, http.RouteConflict, vamp_web.RouteIssue } {
+    let args = std.os.args()
+    if args.len() < 3 { return 2 }
+    let at = args[2].parse_i64() ?? return 2
+    let site = publication_routes()
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        if !std.sys.Fs.exists(args[1])? { return 2 }
+        provide { sql.sqlite.Open(args[1], .{}) } {
+            if args[0] == "export" && args.len() == 4 {
+                export_site(site, at, args[3])?
+            } else if args[0] == "serve" && args.len() == 3 {
+                provide { std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Net.Live, std.sys.Poll.Live,
+                          std.tasks.PoolTasks, Reader(site, at), http.Exchange.FromApp, http.Ticker.None,
+                          http.SseHub.None, http.PipeLane.None, http.WorkerLane.None } {
+                    let signals = std.sys.Signals.open([.Int, .Term])?
+                    defer { let _ = try signals.close() }
+                    let (server, handle) = vamp_server.bind(.{})?
+                    defer handle.release()
+                    vamp_server.serve(move server, signals)?
+                }
+            } else { return 2 }
+        }
+    }
+    0
+}

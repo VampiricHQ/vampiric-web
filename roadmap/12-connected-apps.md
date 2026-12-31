@@ -6,6 +6,8 @@ The model comes from [Meteor publications and subscriptions](https://guide.meteo
 
 ## R01 Publish a named, authorized collection
 
+- [x] The [single-collection probe](../framework/probes/connected/README.md) passed snapshot, replay, two-tenant isolation, expiry, revocation and cleanup checks on loopback. It uses fixture accounts and a single process.
+
 **Requires** S12 A02 D01
 
 **Files** Extend the [server channels](04-server.md#s10-prototype-authorized-websocket-channels), the public types in a generated app's `shared/` and the app's model scope. Keep the first proof in `framework/probes/` with independent tests in `framework/test/`.
@@ -19,6 +21,8 @@ The model comes from [Meteor publications and subscriptions](https://guide.meteo
 **Stop** Keep the experiment to one collection. Never accept a query or field list from a client. Preserve the existing HTML invalidation path while the protocol is experimental.
 
 ## R02 Reconcile subscriptions in a Blood WebAssembly client
+
+- [x] [Two Chromium profiles](../framework/test/browser/connected_tests.blood) exercised the [in-memory reader](../framework/probes/connected/README.md#ordinary-chromium-with-blood-wasm). The ordinary browser polls over same-origin HTTP. The dedicated stream test covers SSE separately.
 
 **Requires** R01 H11 W03
 
@@ -34,6 +38,8 @@ The model comes from [Meteor publications and subscriptions](https://guide.meteo
 
 ## R03 Test SQLite as an offline replica
 
+- [x] [Two native replicas](../framework/probes/replica/README.md) passed replay, conflict, quota, revocation and recovery checks. Chromium verified clearing across tabs. A [dedicated WebKit worker](../tools/webkit/README.md#test-sqlite-in-a-dedicated-worker) exported a public SQLite image that survived a reload in the Cache API. No persistent SQLite VFS was available. Ordinary browser readers retain the in-memory fallback.
+
 **Requires** R02 D04
 
 **Files** A new isolated Blood probe under `framework/probes/`, its public schema and replay fixtures, and browser storage tests in `tools/webkit/`.
@@ -48,6 +54,8 @@ The model comes from [Meteor publications and subscriptions](https://guide.meteo
 **Stop** Keep persistent sync opt-in. Start with public data because a disconnected client cannot learn about a revocation immediately. Never distribute the application database or apply client changesets directly to it. Local query speed alone cannot establish synchronization correctness.
 
 ## R04 Deliver the same reader on iOS and Android
+
+- [ ] The [iOS and Android targets](../framework/probes/connected/MOBILE.md) use the shared reader over separate HTTP requests. Two clean Linux builds matched byte for byte, and the [live test](../framework/probes/connected/live_mobile_tests.blood) compared both surfaces with Chromium and the API on one service. All seven callbacks per library passed a separate driver test. The [native hosts](../framework/probes/connected/clients/ABI.md#missing-platform-work) still need polling and lifecycle integration, an iOS Simulator build with Xcode, and an Android SDK, NDK and emulator or device.
 
 **Requires** R02
 

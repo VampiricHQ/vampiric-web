@@ -27,7 +27,7 @@ priv fn allowed(url: str) -> bool {
         let id = key.parse_i64() ?? return false
         return id > 0 && key == "$id"
     }
-    path == "vamp-host" || path == "vamp-unavailable" || path == "vamp-behaviors" ||
+    path == "vamp-host" || path == "vamp-unavailable" || path == "vamp-behaviors" || path == "vamp-sqlite" ||
         path == "editor/posts/1" || path == "editor/posts/1/publish" || path == "editor/posts/1/withdraw" ||
         path == "posts" || path == "editor/posts/new" || path == "editor/posts" || path == "editor/posts/1/edit" ||
         (path.starts_with("check?title=") && !path.contains("&") && !path.contains("#"))
@@ -50,6 +50,15 @@ priv extern service Gtk {
     fn unref(obj: u64) = "g_object_unref"
     fn connect(object: u64, signal: std.ffi.CStr, cb: std.ffi.CFn<u64>, data: u64, destroy: u64, flags: i32) -> u64 = "g_signal_connect_data"
     fn context() -> u64 = "webkit_web_context_new_ephemeral"
+    fn disk_context() -> u64 = "webkit_web_context_new"
+    fn ephemeral(context: u64) -> i32 = "webkit_web_context_is_ephemeral"
+    fn settings(view: u64) -> u64 = "webkit_web_view_get_settings"
+    fn features() -> u64 = "webkit_settings_get_all_features"
+    fn count(list: u64) -> u64 = "webkit_feature_list_get_length"
+    fn feature(list: u64, index: u64) -> u64 = "webkit_feature_list_get"
+    fn identifier(feature: u64) -> std.ffi.CStr = "webkit_feature_get_identifier"
+    fn release(list: u64) = "webkit_feature_list_unref"
+    fn enable(settings: u64, feature: u64, flag: i32) = "webkit_settings_set_feature_enabled"
     fn context_type() -> u64 = "webkit_web_context_get_type"
     fn view_type() -> u64 = "webkit_web_view_get_type"
     fn enable_automation(context: u64, enabled: i32) = "webkit_web_context_set_automation_allowed"
@@ -111,6 +120,19 @@ priv fn create(_session: u64, context: u64) -> u64 needs { Gtk } {
     defer Gtk.clear(mut properties.controlled)
     Gtk.set_boolean(mut properties.controlled, 1)
     let view = Gtk.create_type(Gtk.view_type(), 2, names, properties)
+    if Gtk.ephemeral(context) == 0 {
+        let list = Gtk.features()
+        defer Gtk.release(list)
+        let settings = Gtk.settings(view)
+        for i in 0..Gtk.count(list) {
+            let feature = Gtk.feature(list, i)
+            let name = Gtk.identifier(feature).to_str() ?? continue
+            if name == "StorageAPI" || name == "StorageAPIEstimate" || name == "FileSystem" ||
+                name == "FileSystemHandleSerialization" || name == "FileSystemWritableStream" {
+                Gtk.enable(settings, feature, 1)
+            }
+        }
+    }
     let root = Gtk.window(0)
     let _ = Gtk.connect(view, c"close", Gtk.close_view_cb(), root, 0, 0)
     let _ = Gtk.connect(view, c"decide-policy", Gtk.decide_cb(), 0, 0, 0)
@@ -135,7 +157,15 @@ pub fn main() -> u8 needs { std.sys.Env } {
         if !dir.starts_with("/") || dir == "/" { return 2 }
         let path = std.ffi.CStr.from_str(dir) ?? return 3
         if Gtk.init(0, 0) == 0 { return 4 }
-        let context = Gtk.context()
+        // Only the worker experiment may write a profile, inside its disposable home.
+        let disk = std.sys.Env.var("VAMP_WEBKIT_STORAGE") == .Some("1")
+        if disk {
+            let home = std.sys.Env.var("HOME") ?? return 2
+            if !home.starts_with("/tmp/.vamp-sqlite.blood-tmp-") || home.contains("..") || dir != "$home/modules" ||
+                std.sys.Env.var("XDG_DATA_HOME") != .Some("$home/data") ||
+                std.sys.Env.var("XDG_CACHE_HOME") != .Some("$home/cache") { return 2 }
+        }
+        let context = if disk { Gtk.disk_context() } else { Gtk.context() }
         defer Gtk.unref(context)
         Gtk.enable_sandbox(context, 1)
         Gtk.extensions(context, path)

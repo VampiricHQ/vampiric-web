@@ -1,0 +1,223 @@
+namespace vamp_test
+
+// Anomaly's unmodified, MIT-licensed slots host from blood-web at 6c5bf35.
+// The optional local dependency is never fetched or trusted by filename.
+priv const SLOTS_DIGEST: str = "ef6401a54adf0da4f8442ad5863f9544f1d43fc3cb96b4a313bb0bf00592715e"
+priv const ISLAND_HOST: u32 = 20
+priv const MISSING_MODULE: u32 = 21
+priv const OLD_MODULE: u32 = 22
+priv const ISLAND_POLICY: str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src data:; form-action 'self'; base-uri 'none'"
+
+priv fn island_page(module: str) -> str {
+    let toggle = r#"<button type="button" hidden>Remove form</button>"#
+    let form = r#"<form method="get" action="/check"><label>Title<input name="title"></label><output>Ready</output><button type="submit">Check title</button></form>"#
+    let root = "data-bw-island=\"title-v1\" data-bw-src=\"/$module\""
+    """
+        <!doctype html>
+        <html lang="en"><head><meta charset="utf-8"><title>Title hints</title>
+        <link rel="icon" href="data:,"><script type="module" src="/host.js"></script></head>
+        <body><main>
+        <section aria-label="First editor" id="one" $root>$toggle$form</section>
+        <section aria-label="Second editor" id="two" $root>$toggle$form</section>
+        </main></body></html>
+        """
+}
+
+priv layer IslandFixture(host: Vec<u8>, current: Vec<u8>, old: Vec<u8>, requests: std.sync.Channel<u32>): http.Exchange {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add_with_plan(.Get, "/", VISIT, .Discard)?
+        router.add_with_plan(.Get, "/host.js", ISLAND_HOST, .Discard)?
+        router.add_with_plan(.Get, "/title.wasm", MODULE, .Discard)?
+        router.add_with_plan(.Get, "/missing.wasm", MISSING_MODULE, .Discard)?
+        router.add_with_plan(.Get, "/old.wasm", OLD_MODULE, .Discard)?
+        router.add_with_plan(.Get, "/check", SUBMIT, .Discard)?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if requests.try_send(meta.route_id) is .Err(_) { return .Reply(http.Response.status(503)) }
+        let query = std.bytes.to_str(req.query()) ?? return .Reply(http.Response.status(400))
+        let result = match meta.route_id {
+            VISIT => {
+                let file = match query {
+                    "missing" => "missing.wasm",
+                    "old" => "old.wasm",
+                    _ => "title.wasm",
+                }
+                http.Response.text(200, island_page(file)).with_content_type("text/html; charset=utf-8")
+                    .with_header("Content-Security-Policy", ISLAND_POLICY)
+            },
+            ISLAND_HOST => http.Response.bytes(200, host.clone()).with_content_type("text/javascript"),
+            MODULE => http.Response.bytes(200, current.clone()).with_content_type("application/wasm"),
+            OLD_MODULE => http.Response.bytes(200, old.clone()).with_content_type("application/wasm"),
+            MISSING_MODULE => http.Response.status(404),
+            SUBMIT => {
+                let pairs = http.parse_query_pairs(query) ?? return .Reply(http.Response.status(400))
+                if pairs.len() != 1 || pairs[0].0 != "title" || journal_rules.check_title(pairs[0].1) is .Blank {
+                    return .Reply(http.Response.status(422))
+                }
+                let saved = r#"<link rel="icon" href="data:,"><p id="accepted">Saved.</p>"#
+                http.Response.text(200, saved).with_content_type("text/html")
+            },
+            _ => http.Response.status(404),
+        }
+        .Reply(result.with_header("Cache-Control", "no-store"))
+    }
+}
+
+priv fn island_hint(session: str, root: str, hint: str, calls: u32)
+    needs { http.Client } fails { http.ClientError, vamp_browser.BrowserError } {
+    let output = vamp_browser.element(session, "$root output")?
+    let actual = vamp_browser.webdriver("GET", "$session/element/$output/text")?
+    let form = vamp_browser.element(session, "$root form")?
+    let count = vamp_browser.webdriver("GET", "$session/element/$form/attribute/data-calls")?
+    let expected = if calls == 0 { std.json.Value.Null } else { std.json.Value.Str("$calls") }
+    if actual != .Str(hint.clone()) || count != expected {
+        fail vamp_browser.BrowserError.Unexpected("$root expected $hint ($calls), got ${std.json.encode(actual)} (${std.json.encode(count)})")
+    }
+}
+
+priv fn exercise_island(session: str)
+    needs { http.Client } fails { http.ClientError, vamp_browser.BrowserError } {
+    for root in ["#one", "#two"] {
+        let _ = vamp_browser.element(session, "$root[data-bw-hydrated]")?
+        island_hint(session, root, "Ready", 0)?
+    }
+    behavior_input_key(session, "#one input", " ")?
+    island_hint(session, "#one", "Enter a title.", 1)?
+    island_hint(session, "#two", "Ready", 0)?
+    behavior_input_key(session, "#two input", "é")?
+    island_hint(session, "#two", "Title accepted.", 1)?
+    island_hint(session, "#one", "Enter a title.", 1)?
+
+    let toggle = vamp_browser.element(session, "#one > button")?
+    let other = vamp_browser.element(session, "#two input")?
+    for _cycle in 0..3 {
+        let before = vamp_browser.element(session, "#one input")?
+        let _ = vamp_browser.webdriver("POST", "$session/element/$toggle/click")?
+        let state = vamp_browser.webdriver("GET", "$session/element/$toggle/text")?
+        let retired = vamp_browser.webdriver("POST", "$session/elements", "{\"using\":\"css selector\",\"value\":\"#one form\"}")?
+        if state != .Str("Mount form") || !retired.is_array() || retired.len() != 0 {
+            fail vamp_browser.BrowserError.Unexpected("removed form still present")
+        }
+        let _ = vamp_browser.webdriver("POST", "$session/element/$toggle/click")?
+        if before == vamp_browser.element(session, "#one input")? || other != vamp_browser.element(session, "#two input")? {
+            fail vamp_browser.BrowserError.Unexpected("wrong editor replaced")
+        }
+        island_hint(session, "#one", "Ready", 0)?
+        behavior_input_key(session, "#one input", " ")?
+        island_hint(session, "#one", "Enter a title.", 1)?
+        island_hint(session, "#two", "Title accepted.", 1)?
+    }
+    behavior_input_key(session, "#one input", "A")?
+    island_hint(session, "#one", "Title accepted.", 2)?
+}
+
+priv fn island_journey(session: str, port: u16, requests: std.sync.Channel<u32>)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    for page in ["live", "missing", "old", "blocked"] {
+        if page == "blocked" {
+            let _ = vamp_browser.webdriver("POST", "$session/goog/cdp/execute", r#"{"cmd":"Network.enable","params":{}}"#)?
+            let block = r#"{"cmd":"Network.setBlockedURLs","params":{"urls":["*/host.js"]}}"#
+            let _ = vamp_browser.webdriver("POST", "$session/goog/cdp/execute", block)?
+        }
+        let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"http://127.0.0.1:$port/?$page\"}")?
+        if page == "live" {
+            exercise_island(session)?
+        } else {
+            if page != "blocked" {
+                let message = if page == "old" { "missing bw_call export" } else { "WASM fetch failed: HTTP 404" }
+                let start = std.sys.Clock.now()
+                loop {
+                    let log = vamp_browser.webdriver("POST", "$session/se/log", r#"{"type":"browser"}"#)?
+                    if std.json.encode(log).contains(message) { break }
+                    if std.sys.Clock.now() - start > 3_000_000_000 {
+                        fail vamp_browser.BrowserError.Unexpected("missing host diagnostic for $page")
+                    }
+                    std.sys.Clock.sleep(std.time.millis(20))
+                }
+            }
+            behavior_input_key(session, "#one input", "A")?
+            behavior_input_key(session, "#two input", " ")?
+            island_hint(session, "#one", "Ready", 0)?
+            island_hint(session, "#two", "Ready", 0)?
+        }
+        let expected: Vec<u32> = match page {
+            "blocked" => [VISIT],
+            "missing" => [VISIT, ISLAND_HOST, MISSING_MODULE],
+            "old" => [VISIT, ISLAND_HOST, OLD_MODULE],
+            _ => [VISIT, ISLAND_HOST, MODULE],
+        }
+        if !saw_only(requests, expected) { fail vamp_browser.BrowserError.Unexpected("unexpected requests before submit on $page") }
+        let submit = vamp_browser.element(session, "#one form button")?
+        vamp_browser.navigate(session, "$session/element/$submit/click")?
+        let _ = vamp_browser.element(session, "#accepted")?
+        if !saw_only(requests, [SUBMIT]) { fail vamp_browser.BrowserError.Unexpected("expected one native submit on $page") }
+    }
+}
+
+@timeout(ms: 240_000)
+test "stock Chromium adopts two independent Blood forms and preserves native submit without enhancement" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup, std.tasks.PoolTasks,
+        http.WorkerLane.None, http.Ticker.None, http.PipeLane.None, http.SseHub.None,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        let path = std.sys.Env.var("VAMP_ISLAND_HOST") ?? ""
+        if path.is_empty() { std.r#test.skip("supply the pinned blood-boot-slots-pure.min.js through VAMP_ISLAND_HOST") }
+        let host = std.sys.Fs.read_regular_bounded_nofollow(path, 18468)?.into_vec()
+        std.r#test.assert_eq("wrong Blood Web slots host", std.enc.hex_str(std.crypto.sha256(host)), SLOTS_DIGEST)
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? ""
+        let driver_path = std.sys.which("chromedriver", .BinaryOnly) ?? ""
+        if browser.is_empty() || driver_path.is_empty() {
+            std.r#test.fail_msg("VAMP_ISLAND_HOST needs chromium and matching chromedriver on PATH")
+        }
+        let temp = std.r#test.TempDir.new_in("/tmp", "vamp-island")?
+        defer temp.close_quiet()
+        let module = temp.join("title.wasm")?
+        let legacy = temp.join("legacy.wasm")?
+        for (entry, file) in [("journal_island.bw_call", module.clone()), ("vamp_client.main", legacy.clone())] {
+            let _ = wasm_command("blood", [
+                "build", entry.clone(), "--slot", "island-host", "--frozen",
+                "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--opt", "z", "--lto", "full", "-o", file.clone(),
+            ])?
+        }
+        let current = std.sys.Fs.read(module)?
+        let old = std.sys.Fs.read(legacy)?
+        std.sys.Stdio.eprintln("island host_bytes=${host.len()} wasm_bytes=${current.len()}")
+        let (driver, endpoint) = vamp_browser.start_driver(driver_path, temp.path())?
+        defer driver.abort()
+        let session = vamp_browser.open_session(endpoint, browser, temp.join("profile")?, .Scripts)?
+        let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
+        defer handle.release()
+        let port = handle.port()
+        let requests = std.sync.Channel.new<u32>(16)
+        defer requests.release()
+        let observed = provide { IslandFixture(host, current, old, requests) } {
+            scope {
+                let client = fork {
+                    defer handle.shutdown()
+                    try {
+                        island_journey(session, port, requests)?
+                        HostResult.Observed
+                    } catch {
+                        vamp_browser.BrowserError.Startup => HostResult.Failed("Chromium startup failed"),
+                        vamp_browser.BrowserError.Unexpected(reason) => HostResult.Failed(reason),
+                        vamp_browser.BrowserError.Request(reason) => HostResult.Failed(reason),
+                        err => HostResult.Failed("Failed HTTP exchange $err"),
+                    }
+                }
+                try { server.run()? } catch {
+                    err => {
+                        let _ = std.tasks.Task.join_ok(move client)
+                        fail err
+                    },
+                }
+                std.tasks.Task.join_ok(move client)
+            }
+        }
+        let _ = vamp_browser.webdriver("DELETE", session)?
+        if observed is .Failed(reason) { std.r#test.fail_msg(reason) }
+    }
+}

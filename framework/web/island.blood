@@ -1,0 +1,159 @@
+namespace vamp_web
+
+/// Application registrations live beside existing editor behaviors. Each v1
+/// root owns one local control and one live output. Neither uses document IDs.
+@derive(std.Json, Copy, Eq)
+pub enum IslandEventKind { Input, Click }
+
+@derive(std.Json, Eq)
+pub struct IslandBinding {
+    pub name: str
+    pub module: str
+    pub owner_view: str
+    pub source: str
+    pub output: str
+    pub event: IslandEventKind
+    pub version: u32 = 1
+}
+
+@derive(Copy, Eq, Show)
+pub enum IslandProblem { Name, Version, View, Target, Input, Event, Duplicate, Module, Limit, Schedule }
+
+@derive(Eq, Show)
+pub struct IslandIssue { pub problem: IslandProblem, pub path: str }
+
+priv fn island_key(key: str) -> bool {
+    if key.is_empty() || key.len() > 64 { return false }
+    for i in 0..key.len() {
+        let c = key.byte(i)
+        if c >= 'a' && c <= 'z' { continue }
+        if i == 0 || (c != '_' && !std.text.is_ascii_digit(c)) { return false }
+    }
+    true
+}
+
+priv fn island_issue(binding: IslandBinding, problem: IslandProblem) -> IslandIssue {
+    let path = if island_key(binding.name) { "app/interactions/${binding.name}.blood" } else { "config/interactions.blood" }
+    IslandIssue { problem, path }
+}
+
+pub fn check_island(binding: IslandBinding) fails { IslandIssue } {
+    if !island_key(binding.name) || !island_key(binding.module) { fail island_issue(binding, .Name) }
+    if binding.version != 1 { fail island_issue(binding, .Version) }
+    let invalid = island_issue(binding, .View)
+    let page = binding.owner_view.strip_prefix("app/pages/") ?? fail invalid
+    if !island_key(page.strip_suffix(".blood") ?? fail invalid) { fail invalid }
+    if !island_key(binding.source) || !island_key(binding.output) || binding.source == binding.output {
+        fail island_issue(binding, .Target)
+    }
+}
+
+/// Only the initial public control value crosses the wire. Component state,
+/// handler results, models and request context have no serialization path.
+@derive(std.Json, Eq)
+pub enum IslandValue { Text(str), Toggle(bool) }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct IslandInput { name: str, version: u32, value: IslandValue }
+
+pub enum IslandEvent { Input(str), Click }
+
+@derive(Eq)
+pub struct IslandTarget { pub name: str, pub key: str }
+
+priv fn island_label(name: str, key: str) -> str { "$name/$key (app/interactions/$name.blood)" }
+
+@derive(Eq)
+pub struct IslandView {
+    pub action: str
+    pub label: str
+    pub submit: str
+    pub value: IslandValue
+    pub hint: str
+    pub activate: Option<IslandTarget> = .None
+}
+
+pub struct IslandComponent<S> {
+    pub binding: IslandBinding
+    pub init: fn(move IslandValue) -> S
+    pub on: fn(mut S, move IslandEvent) -> ()
+    pub view: fn(S) -> IslandView
+}
+
+pub struct IslandRoot<S> {
+    priv component: IslandComponent<S>
+    priv state: S
+}
+
+priv fn island_text(text: str) -> bool {
+    // A single-line HTML input strips CR and LF. Refuse values that would
+    // silently change during initial parsing or at the first input event.
+    text.len() <= 1024 && !text.contains("\n") && !text.contains("\r") && !text.contains("\0")
+}
+
+priv fn check_control(binding: IslandBinding, value: IslandValue) fails { IslandIssue } {
+    match value {
+        .Text(text) => {
+            if binding.event != .Input || !island_text(text) { fail island_issue(binding, .Input) }
+        },
+        .Toggle(_) => { if binding.event != .Click { fail island_issue(binding, .Input) } },
+    }
+}
+
+pub fn island_input(binding: IslandBinding, value: IslandValue) -> str fails { IslandIssue } {
+    check_island(binding)?
+    check_control(binding, value)?
+    std.json.encode(IslandInput { name: binding.name.clone(), version: binding.version, value: value.clone() })
+}
+
+priv fn island_view<S>(component: IslandComponent<S>, state: S) -> IslandView fails { IslandIssue } {
+    let draw = component.view
+    let view = draw(state).clone()
+    let invalid = island_issue(component.binding, .View)
+    let _ = html.Url.parse_local(view.action) ?? fail invalid
+    if view.label.trim().is_empty() || view.submit.trim().is_empty() { fail invalid }
+    if view.activate is .Some(target) {
+        if component.binding.event != .Click || !island_key(target.name) || !island_key(target.key) { fail invalid }
+    }
+    check_control(component.binding, view.value)?
+    view
+}
+
+/// SSR and the deterministic event adapter both initialize through this decoder.
+pub fn mount_island<S>(move component: IslandComponent<S>, wire: str) -> IslandRoot<S> fails { IslandIssue } {
+    let binding = component.binding
+    check_island(binding)?
+    let invalid = island_issue(binding, .Input)
+    if wire.len() > 8192 { fail island_issue(binding, .Limit) }
+    let props = std.json.decode<IslandInput>(wire) ?? fail invalid
+    if props.version != binding.version { fail island_issue(binding, .Version) }
+    if props.name != binding.name || std.json.encode(props) != wire { fail invalid }
+    check_control(binding, props.value)?
+    let init = component.init
+    let state = init(props.value.clone())
+    if island_view(component, state)?.value != props.value { fail invalid }
+    IslandRoot { component, state }
+}
+
+pub fn IslandRoot.current<S>(root: IslandRoot<S>) -> IslandView fails { IslandIssue } {
+    island_view(root.component, root.state)?
+}
+
+/// Invalid targets, events and proposed views leave the root unchanged.
+pub fn IslandRoot.send<S: std.Clone>(mut root: IslandRoot<S>, target: str, event: IslandEvent) -> IslandView fails { IslandIssue } {
+    let binding = root.component.binding
+    if target != binding.source { fail island_issue(binding, .Target) }
+    match event {
+        .Input(text) => {
+            if binding.event != .Input || !island_text(text) { fail island_issue(binding, .Event) }
+        },
+        .Click => { if binding.event != .Click { fail island_issue(binding, .Event) } },
+    }
+    let on = root.component.on
+    let state = root.state.clone()
+    on(mut state, event.clone())
+    let view = island_view(root.component, state)?
+    root.state = state
+    view
+}

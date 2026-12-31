@@ -1,0 +1,276 @@
+namespace connected
+
+// Real loopback requests from each reader. The service owns the database
+// and membership, and the caller owns the short-lived transport session.
+priv fn mobile_request(port: u16, ticket: story_wire.PollTicket) -> story_transport.Reply
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    let source = std.tasks.CancelSource.new()
+    defer source.close()
+    story_transport.sync(port, "b", ticket, source.token())
+}
+
+priv fn live_control(port: u16, action: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { vamp_browser.BrowserError } {
+    let response = story_transport.command(port, "a", "/control/$action", true)
+    if response.status != 204 { fail vamp_browser.BrowserError.Unexpected("$action returned ${response.status}") }
+}
+
+priv fn visible_in_browser(session: str, status: str, titles: str)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    if session.is_empty() { return }
+    let label = vamp_browser.element(session, "#status")?
+    let list = vamp_browser.element(session, "#titles")?
+    let until = http.read_deadline(std.sys.Clock.now(), 5_000)
+    loop {
+        let current = vamp_browser.webdriver("GET", "$session/element/$label/text")?
+        let actual = vamp_browser.webdriver("GET", "$session/element/$list/text")?
+        if current == .Str(status.clone()) && actual == .Str(titles.clone()) { return }
+        if std.sys.Clock.now() >= until {
+            fail vamp_browser.BrowserError.Unexpected("browser expected $status / $titles, got ${std.json.encode(current)} / ${std.json.encode(actual)}")
+        }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+}
+
+priv fn compare_live(port: u16, session: str, mut ios: story_ios.Screen, mut android: story_android.Screen,
+                     cursor: i64, titles: str)
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
+    fails { http.ClientError, vamp_browser.BrowserError } {
+    let result = story_transport.command(port, "b", "/read/stories/field", false)
+    let fresh = std.json.decode<story_wire.Snapshot>(result.body) ?? fail vamp_browser.BrowserError.Unexpected("invalid read")
+    if result.status != 200 || fresh.cursor != cursor || story_wire.story_titles(fresh.rows) != titles ||
+       ios.feed.count() != 1 || android.feed.count() != 1 || ios.feed.visible() != fresh.rows ||
+       android.feed.visible() != fresh.rows || ios.feed.cursor() != cursor || android.feed.cursor() != cursor ||
+       ios.feed.titles() != titles || android.feed.titles() != titles || !ios.has("titles") || android.has("detail") {
+        fail vamp_browser.BrowserError.Unexpected("readers did not converge on $cursor / $titles")
+    }
+    for row in fresh.rows {
+        if !android.has("story_${row.id}") { fail vamp_browser.BrowserError.Unexpected("missing Android row ${row.id}") }
+    }
+    visible_in_browser(session, "Live · $cursor · 1 subscription", titles)?
+}
+
+priv fn fetch_both(port: u16, mut ios: story_ios.Screen, mut android: story_android.Screen,
+                   previous: i64, expected: u16 = 200)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { vamp_browser.BrowserError } {
+    let scene = ios.feed.pending() ?? ios.feed.poll() ?? fail vamp_browser.BrowserError.Unexpected("missing iOS request")
+    let activity = android.feed.pending() ?? android.feed.poll() ?? fail vamp_browser.BrowserError.Unexpected("missing Android request")
+    if scene.cursor != previous || activity.cursor != previous {
+        fail vamp_browser.BrowserError.Unexpected("expected cursor $previous before polling")
+    }
+    let a = mobile_request(port, scene)
+    let b = mobile_request(port, activity)
+    if a.cancelled || b.cancelled || a.status != expected || b.status != expected ||
+       !ios.accept(scene, a.status, a.body) || !android.accept(activity, b.status, b.body) {
+        fail vamp_browser.BrowserError.Unexpected("poll expected $expected, got iOS ${a.status}, Android ${b.status}")
+    }
+}
+
+// Both workers must finish via the cancellation token while the server
+// still holds their response bodies. Never feed a cancelled reply to a view.
+priv fn held_count(port: u16, expected: str) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    let until = http.read_deadline(std.sys.Clock.now(), 1200)
+    loop {
+        let check = story_transport.command(port, "a", "/fixture/held", false)
+        if check.status == 200 && check.body == expected { return true }
+        if std.sys.Clock.now() >= until { return false }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
+priv fn cancel_mobile_polls(port: u16)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { vamp_browser.BrowserError } {
+    let scene = story_ios.open_reader()
+    let activity = story_android.open_reader()
+    defer { let _ = story_ios.close_reader(scene) }
+    defer { let _ = story_android.close_reader(activity) }
+    if !story_ios.activate(scene) || !story_android.activate(activity) { fail vamp_browser.BrowserError.Startup }
+    let one = story_ios.poll(scene) ?? fail vamp_browser.BrowserError.Startup
+    let two = story_android.poll(activity) ?? fail vamp_browser.BrowserError.Startup
+    let ios = std.tasks.CancelSource.new()
+    let android = std.tasks.CancelSource.new()
+    defer ios.close()
+    defer android.close()
+    let a = ios.token()
+    let b = android.token()
+    live_control(port, "hold")?
+    let cancelled = scope {
+        let left = fork { story_transport.sync(port, "b", one, a) }
+        let right = fork { story_transport.sync(port, "c", two, b) }
+        let received = held_count(port, "2")
+        let first = story_ios.suspend(scene)
+        let second = story_android.suspend(activity)
+        ios.cancel()
+        android.cancel()
+        let x = std.tasks.Task.join_ok(move left)
+        let y = std.tasks.Task.join_ok(move right)
+        received && first == .Some(one) && second == .Some(two) &&
+            x.cancelled && y.cancelled && x.body.is_empty() && y.body.is_empty()
+    }
+    live_control(port, "resume")?
+    if !cancelled || !held_count(port, "0") || story_ios.poll(scene) is .Some || story_android.poll(activity) is .Some {
+        fail vamp_browser.BrowserError.Unexpected("suspension did not cancel two outstanding HTTP reads")
+    }
+    if !story_ios.activate(scene) || !story_android.activate(activity) {
+        fail vamp_browser.BrowserError.Unexpected("could not reactivate the hosts")
+    }
+    let fresh = story_ios.poll(scene) ?? fail vamp_browser.BrowserError.Startup
+    let retry = story_android.poll(activity) ?? fail vamp_browser.BrowserError.Startup
+    let local = mobile_request(port, fresh)
+    let guest = std.tasks.CancelSource.new()
+    defer guest.close()
+    let remote = story_transport.sync(port, "c", retry, guest.token())
+    if fresh.cursor != -1 || retry.cursor != -1 || story_ios.accept(scene, one, 403, "") ||
+       story_android.accept(activity, two, 403, "") || !story_ios.accept(scene, fresh, local.status, local.body) ||
+       !story_android.accept(activity, retry, remote.status, remote.body) ||
+       story_ios.titles(scene) != "Lake · Ridge" || story_android.titles(activity) != "Harbour" {
+        fail vamp_browser.BrowserError.Unexpected("reactivated callbacks mixed tenants or accepted a stale denial")
+    }
+    let _ = story_ios.sign_out(scene)
+    let _ = story_android.sign_out(activity)
+    if !story_ios.titles(scene).is_empty() || !story_android.titles(activity).is_empty() ||
+       story_ios.activate(scene) || story_android.activate(activity) {
+        fail vamp_browser.BrowserError.Unexpected("host sign-out retained a session")
+    }
+}
+
+priv fn live_journey(port: u16, session: str)
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
+    fails { http.ClientError, vamp_browser.BrowserError } {
+    cancel_mobile_polls(port)?
+    let ios = story_ios.Screen.new()
+    let android = story_android.Screen.new()
+    ios.viewport(1)
+    android.viewport(1)
+    ios.became_active()
+    let _ = android.event(.Resume)
+    let _ = android.event(.SurfaceCreated)
+    if !session.is_empty() {
+        let login = "{\"url\":\"http://127.0.0.1:$port/fixture/login/b\"}"
+        let _ = vamp_browser.webdriver("POST", "$session/url", login)?
+    }
+    fetch_both(port, mut ios, mut android, -1)?
+    compare_live(port, session, mut ios, mut android, 0, "Lake · Ridge")?
+    live_control(port, "publish")?
+    fetch_both(port, mut ios, mut android, 0)?
+    compare_live(port, session, mut ios, mut android, 1, "Snow · Lake")?
+    if !android.tap_story(3, 100) { fail vamp_browser.BrowserError.Unexpected("detail did not open") }
+
+    // Two complete replies arrive after their original views have gone.
+    live_control(port, "edit")?
+    let scene = ios.feed.poll() ?? fail vamp_browser.BrowserError.Startup
+    let activity = android.feed.poll() ?? fail vamp_browser.BrowserError.Startup
+    let a = mobile_request(port, scene)
+    let b = mobile_request(port, activity)
+    if a.status != 200 || b.status != 200 || !a.body.contains("Fresh snow") || !b.body.contains("Fresh snow") ||
+       ios.resigned_active() != .Some(scene) || android.event(.Pause) != .Some(activity) ||
+       ios.has("titles") || android.has("detail") || ios.feed.count() != 0 || android.feed.count() != 0 {
+        fail vamp_browser.BrowserError.Unexpected("suspension retained a view or in-flight request")
+    }
+    live_control(port, "withdraw")?
+    ios.became_active()
+    let _ = android.event(.Resume)
+    fetch_both(port, mut ios, mut android, -1)?
+    if ios.accept(scene, a.status, a.body) || android.accept(activity, b.status, b.body) || android.has("story_3") {
+        fail vamp_browser.BrowserError.Unexpected("a late response restored the withdrawn story")
+    }
+    compare_live(port, session, mut ios, mut android, 3, "Lake · Ridge")?
+
+    live_control(port, "offline")?
+    fetch_both(port, mut ios, mut android, 3, 0)?
+    if !ios.has("offline") || !android.has("retry") || !ios.feed.titles().is_empty() || !android.feed.titles().is_empty() {
+        fail vamp_browser.BrowserError.Unexpected("a disconnected reader did not clear and offer retry")
+    }
+    visible_in_browser(session, "Retrying", "")?
+    live_control(port, "publish")?
+    live_control(port, "online")?
+    if ios.tap_refresh(200) is .None || android.tap_retry(200) is .None {
+        fail vamp_browser.BrowserError.Unexpected("the Retry button did not request a read")
+    }
+    fetch_both(port, mut ios, mut android, -1)?
+    compare_live(port, session, mut ios, mut android, 4, "Snow · Lake")?
+
+    let logout = story_transport.command(port, "b", "/logout", true)
+    if logout.status != 200 { fail vamp_browser.BrowserError.Unexpected("logout failed") }
+    fetch_both(port, mut ios, mut android, 4, 403)?
+    if ios.has("titles") || android.has("story_3") || ios.feed.poll() is .Some || android.feed.poll() is .Some ||
+       ios.feed.count() != 0 || android.feed.count() != 0 ||
+       story_transport.command(port, "b", "/read/stories/field", false).status != 403 {
+        fail vamp_browser.BrowserError.Unexpected("sign-out did not stop all readers")
+    }
+    visible_in_browser(session, "Signed out", "")?
+}
+
+priv fn run_mobile_service(session: str, files: BrowserFiles) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio, http.Client }
+    fails { std.sys.IoError, sql.Error, http.RouteConflict } {
+    provide { sql.sqlite.Memory, FixtureSessions, Accounts, Membership, Readers,
+              http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+        seed()?
+        let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, tick_ms: .Some(50), drain_ms: 200 })?
+        defer handle.release()
+        let port = handle.port()
+        let error = provide { Stories("127.0.0.1:$port", files, true) } {
+            scope {
+                let client = fork {
+                    defer handle.shutdown()
+                    try {
+                        live_journey(port, session)?
+                        ""
+                    } catch {
+                        vamp_browser.BrowserError.Startup => "reader startup failed",
+                        vamp_browser.BrowserError.Unexpected(reason) => reason,
+                        vamp_browser.BrowserError.Request(reason) => reason,
+                        err => "HTTP exchange failed $err",
+                    }
+                }
+                try { server.run()? } catch {
+                    err => {
+                        let _ = std.tasks.Task.join_ok(move client)
+                        fail err
+                    },
+                }
+                std.tasks.Task.join_ok(move client)
+            }
+        }
+        if error.is_empty() {
+            let browser = !session.is_empty()
+            std.sys.Stdio.write_out("ios=true android=true chromium=$browser cursors=0,1,3,4 offline=cleared logout=403\n")?
+        }
+        error
+    }
+}
+
+@timeout(ms: 240_000)
+test "two mobile readers and optional Chromium recover together over the same live HTTP service" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks,
+              std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let source = std.sys.Env.var("VAMP_BLOOD_WEB") ?? ""
+        // Report mismatches after closing the driver and its disposable profile.
+        let error = if source.is_empty() {
+            run_mobile_service("", .{})?
+        } else {
+            let temp = std.r#test.TempDir.new_in("/tmp", "mobile-live")?
+            defer temp.close_quiet()
+            let module = temp.join("stories.wasm")?
+            let compile = std.sys.command("blood")
+            compile.args = ["build", "story_browser.bw_open_entry", "--slot", "r04-wasm", "--frozen",
+                "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--opt", "z", "--lto", "full", "-o", module.clone()]
+            compile.timeout_ns = 150_000_000_000
+            let built = std.sys.Process.run_status(compile)?
+            std.r#test.assert_eq(built.stderr, built.status, .Code(0))
+            let files = browser_files(["$source/js/blood-dom.min.js", module.clone()])?
+            let browser = std.sys.which("chromium", .BinaryOnly) ?? fail std.NotFound {}
+            let driver = std.sys.which("chromedriver", .BinaryOnly) ?? fail std.NotFound {}
+            let (child, endpoint) = vamp_browser.start_driver(driver, temp.path())?
+            defer child.abort()
+            let session = vamp_browser.open_session(endpoint, browser, temp.join("profile")?, .Scripts)?
+            defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", session) }
+            run_mobile_service(session, files)?
+        }
+        if !error.is_empty() { std.r#test.fail_msg(error) }
+    }
+}

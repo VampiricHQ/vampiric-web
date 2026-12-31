@@ -4,7 +4,7 @@
 
 Use Blood 0.0.24 and Clang 16 or later. Work from this directory. You can [build Night Journal](#build-night-journal) directly with Blood. The workspace pin and package lock travel with the checkout.
 
-[Vamp CLI 0.0.17](https://github.com/VampiricHQ/cli/releases/tag/v0.0.17) bundles the matching Web and Server packages. [Install the CLI](https://vampiric.dev/cli/#install) or [build it from source](https://github.com/VampiricHQ/cli#build-from-source) and put `vamp` on your `PATH`. Verify the installed version with `vamp version`.
+This development checkout requires [Vamp CLI built from matching 0.0.18 sources](https://github.com/VampiricHQ/cli#build-from-source). Set `VAMP_CLI` to the resulting executable for integration tests. [Vamp CLI 0.0.17](https://github.com/VampiricHQ/cli/releases/tag/v0.0.17) bundles the previous public release. Verify the installed version with `vamp version`.
 
 Coming from Rails? Start with `vamp docs rails` and the generated app's README.
 Use `vamp add permissions --dry-run` to preview an extension. See the
@@ -17,6 +17,8 @@ Use `vamp docs toolkit` for the development loop and
 - `web/` provides the framework library `vamp_web`.
 - [Page metadata and audits](web/SEO.md) shows how to set titles, descriptions and social cards from public records and check the resulting HTML.
 - [Static site generation](web/STATIC.md) plans canonical pages from named GET routes and renders a deployable `dist/` with Vamp CLI.
+- [Mixed releases](APPLICATIONS.md#add-the-preview-to-a-public-only-app) keep the public archive on disk while serving previews and optional article details from the same app.
+- [Optional islands](web/ISLANDS.md) let a page request its own Wasm controls. [Development reload](browser/DEVELOPMENT.md) keeps a compatible public search field in a local Chromium session.
 - `server/` provides the server runtime. [Night Journal](journal/) uses both packages.
 - [`live/`](live/README.md) provides authorized, read-only live pages for ordinary browsers.
 - `test/` provides `vamp_test`, an independent harness with fictional Night Journal fixtures. It never imports the application.
@@ -35,6 +37,17 @@ The browser, Wasm and PostgreSQL checks need extra tools. The [keyboard test](te
 Run these native suites from the framework root. They use the installed
 `vamp` on `PATH`. To test a particular build, set
 `VAMP_CLI=/absolute/path/to/vamp`. Each suite removes the app it creates.
+
+The generated desktop tests and [connected mobile readers](probes/connected/MOBILE.md) compile Blood UI. If Blood
+refuses a Clang header outside the external package root, check
+`clang -print-resource-dir`. On Linux with a user-installed Clang ahead of
+the distribution compiler, run the tests with the pinned Blood directory
+and the distribution tools first on `PATH`. For example, with a standard
+Blood installation and Clang under `/usr/bin`, use
+
+```sh
+PATH="$HOME/.blood/toolchains/v0.0.24:/usr/bin:$PATH" blood test --frozen --engine native test/native_reader_tests.blood test/mobile_reader_tests.blood
+```
 
 ```sh
 blood test --engine native test/acceptance_tests.blood

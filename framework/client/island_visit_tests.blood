@@ -1,0 +1,32 @@
+namespace vamp_client
+
+test "only a warm inert visit advances and each owner retires exactly once" {
+    let page = WarmPage {
+        origin: "http://127.0.0.1:4100", path: "/visits/field", main: "reader",
+        revision: "v1", status: 200, media: "text/html", title: "Field notes",
+    }
+    let next = page.clone()
+    next.path = "/visits/city"
+    assert page.accepts(next, false) && !page.accepts(next, true)
+    next.revision = "v2"
+    assert !page.accepts(next, false)
+    next.revision = "v1"
+    next.media = "text/plain"
+    assert !page.accepts(next, false)
+    let frame = FrameSelection { action: "/validate", target: "editor", revision: "v1", returned: "editor" }
+    assert page.validation_frame(frame)
+    frame.returned = "reader"
+    assert !page.validation_frame(frame)
+    let prior = IslandRegion.mount(1)
+    assert prior.begin(false) && prior.stop() && !prior.stop()
+    assert prior.finish(1, 200, [(1, 1)]) == .Ignore
+    let fresh = IslandRegion.mount(2)
+    assert fresh.begin(false)
+    assert fresh.finish(1, 200, [(1, 2)]) == .Ignore
+    assert fresh.finish(2, 200, [(1, 1)]) == .Render
+    assert fresh.begin(true)
+    assert fresh.finish(2, 200, [(1, 1)]) == .Keep
+    assert fresh.begin(false)
+    assert fresh.finish(2, 403, []) == .Clear
+    assert fresh.stop()
+}

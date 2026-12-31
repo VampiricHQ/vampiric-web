@@ -13,6 +13,7 @@ priv fn check_commands(bin: str, path: str)
     needs { std.sys.Process, std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError } {
     let invalid: Vec<Vec<str>> = [
         ["start"],
+        ["export", "--database"],
         ["server", "--database"],
         ["db", "migrate", "--database", ""],
         ["db", "migrate", "--database", path.clone(), "--editor"],
@@ -34,6 +35,9 @@ priv fn check_commands(bin: str, path: str)
     assert missing.stderr.contains("db migrate")
     assert !std.sys.Fs.exists(path)?
 
+    let export = journal_command(bin, ["export", "--database", path.clone()])
+    let unavailable = std.sys.Process.run_status(export)?
+    assert unavailable.status == .Code(1) && unavailable.stdout.is_empty() && !std.sys.Fs.exists(path)?
     let migrate = journal_command(bin, ["db", "migrate", "--database", path.clone()])
     let first = std.sys.Process.run_status(migrate)?
     std.r#test.assert_eq(first.stderr, first.status, .Code(0))
@@ -41,6 +45,9 @@ priv fn check_commands(bin: str, path: str)
     let again = std.sys.Process.run_status(migrate)?
     assert again.status == .Code(0)
     assert again.stdout == "{\"applied\":0}\n"
+    let edition = std.sys.Process.run_status(export)?
+    std.r#test.assert_eq(edition.stderr, edition.status, .Code(0))
+    assert edition.stdout.contains("\"file\":\"posts/index.html\"") && !edition.stdout.contains("/editor/")
 }
 
 @derive(std.Json)

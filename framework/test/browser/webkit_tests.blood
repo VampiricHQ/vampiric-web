@@ -24,7 +24,7 @@ priv fn webkit_build(entry: str, output: str, library: bool, slot: str = "host-p
     std.r#test.assert_eq("build $entry ${result.stderr}", result.status, .Code(0))
 }
 
-priv fn start_webkit_driver(driver: str, home: str, extension: str) -> (std.sys.IoChild, str)
+priv fn start_webkit_driver(driver: str, home: str, extension: str, storage: bool = false) -> (std.sys.IoChild, str)
     needs { std.sys.Env, std.sys.Net, std.sys.Process } fails { std.sys.IoError } {
     let (reservation, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0 })?
     let port = handle.port()
@@ -36,6 +36,11 @@ priv fn start_webkit_driver(driver: str, home: str, extension: str) -> (std.sys.
     let env: Vec<str> = ["HOME=$home", "TMPDIR=$home", "XDG_RUNTIME_DIR=$home", "GDK_BACKEND=x11",
         "WEBKIT_DISABLE_DMABUF_RENDERER=1", "LIBGL_ALWAYS_SOFTWARE=1", "GIO_USE_VFS=local",
         "GTK_USE_PORTAL=0", "VAMP_WEBKIT_EXTENSION_DIR=$extension"]
+    if storage {
+        env.push("XDG_DATA_HOME=$home/data")
+        env.push("XDG_CACHE_HOME=$home/cache")
+        env.push("VAMP_WEBKIT_STORAGE=1")
+    }
     for key in ["PATH", "LD_LIBRARY_PATH", "DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "LANG"] {
         if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
     }

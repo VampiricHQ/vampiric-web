@@ -1,0 +1,33 @@
+namespace field_notes
+
+/// The caller supplies a fresh, nonexistent staging directory. Capture all
+/// visible fields in a single ordered SELECT before touching the filesystem.
+priv fn export_site(site: Site, at: i64, root: str)
+    needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError, vamp_web.RouteIssue } {
+    let posts = visible_posts(at, .None)?
+    let keys: Vec<vamp_web.ExportKey> = []
+    let positions = Map.with_capacity<i64, u64>(posts.len())
+    for i in 0..posts.len() {
+        let id = posts[i].id
+        let _ = positions.put(id, i)
+        keys.push(.{ route_id: site.article.id, keys: [.Id(id)], origin: "posts/$id" })
+    }
+    let pages = vamp_web.export_pages([site.archive.clone(), site.article.clone()], keys)?
+    std.sys.Fs.create_dir(root)?
+    for item in pages {
+        let page = if item.route_id == site.archive.id {
+            index(site, posts)
+        } else {
+            let .Id(id) = item.keys[0] else { fail sql.Error.Usage }
+            let i = positions.get(id) ?? fail sql.Error.Usage
+            show(site, posts[i])
+        }
+        let file = "$root/${item.page.file}"
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? root)?
+        std.sys.write_text(file, page.as_str())?
+    }
+    std.sys.Fs.create_dir("$root/media")?
+    std.sys.Fs.create_dir("$root/assets")?
+    std.sys.write_text("$root$COVER_PATH", IMAGE)?
+    std.sys.write_text("$root$CSS_PATH", CSS)?
+}

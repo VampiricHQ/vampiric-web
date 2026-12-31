@@ -20,6 +20,18 @@ vamp server --editor
 
 A new scaffold denies reader access by default. Use the returned model location to write the reader rule and explicit publish action. Confirm the behavior through both URLs. A default value is a storage choice, never permission to publish.
 
+## Development commands for 0.0.18
+
+Use the [matching CLI and Web sources](https://github.com/VampiricHQ/cli#build-from-source) with Blood 0.0.24. The public 0.0.17 installer predates these additions.
+
+| Run from the indicated location | What it exercises |
+| --- | --- |
+| `vamp new soundings --static --islands` or `vamp new soundings --full-stack --islands` in an empty parent directory | Choose one [island starter](../framework/web/ISLANDS.md). Supply the pinned host through `VAMP_BLOOD_WEB` before building. |
+| `vamp build --release` in a [mixed application](../framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview) | Package the public directory and native server together. Use `vamp preview` for the static subset. |
+| `vamp dev --port 3000` in a full-stack app | The opt-in [ChromeDriver adapter](../framework/browser/DEVELOPMENT.md) can restore a compatible filter after a development restart. |
+
+Static and server apps do not need a browser dependency to use ordinary HTML. The [encoding guide](../framework/server/ENCODING.md) explains compressed asset delivery.
+
 ## Discovery and operation
 
 Every item below starts with `vamp`. Commands are grouped here for lookup. The implementation uses one registry.

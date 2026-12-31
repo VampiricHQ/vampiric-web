@@ -1,0 +1,24 @@
+namespace vamp_server
+
+// Optional assets can fail independently. Only the pinned host and a
+// validated manifest of SHA-256 names are eligible for this separate route.
+priv fn load_islands(root: str, mut bundle: AssetBundle, mut total: u64) needs { std.sys.Fs } {
+    let path = "public/assets/islands.json"
+    if !(asset_exists(root, path) ?? false) { return }
+    let text = load_manifest_text(root, path) ?? return
+    let manifest = vamp_web.read_island_manifest(text) ?? return
+    let file = vamp_web.island_host_file()
+    let host = load_bytes(root, "public/assets/$file") ?? return
+    if std.enc.hex_str(std.crypto.sha256(host.view_of())) != vamp_web.ISLAND_HOST_DIGEST ||
+       total + host.len() + manifest.bytes() > vamp_web.MAX_BUNDLE_BYTES { return }
+    total += host.len()
+    bundle.files.push(StaticFile { file, bytes: host.into_vec() })
+    for name in manifest.files() {
+        let bytes = load_bytes(root, "public/assets/$name") ?? continue
+        let actual = vamp_web.fingerprint(vamp_web.CLIENT_ASSET, bytes.view_of()) ?? continue
+        if actual.file != name || total + bytes.len() > vamp_web.MAX_BUNDLE_BYTES { continue }
+        total += bytes.len()
+        bundle.files.push(StaticFile { file: name.clone(), bytes: bytes.into_vec() })
+    }
+    bundle.islands = move manifest
+}

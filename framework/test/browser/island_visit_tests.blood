@@ -1,0 +1,211 @@
+namespace vamp_test
+
+priv fn warm_click(session: str, selector: str)
+    needs { http.Client } fails { http.ClientError, vamp_browser.BrowserError } {
+    let id = vamp_browser.element(session, selector)?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$id/click")?
+}
+
+priv fn modified_visit(session: str)
+    needs { http.Client, std.sys.Clock, std.r#test.Asserts } fails { http.ClientError, vamp_browser.BrowserError } {
+    let current = vamp_browser.webdriver("GET", "$session/window")?
+    let city = vamp_browser.webdriver("POST", "$session/element", r##"{"using":"css selector","value":"#city"}"##)?
+    let ctrl = r#"\uE009"#
+    let actions = """
+        {"actions":[
+          {"type":"key","id":"modifier","actions":[
+            {"type":"keyDown","value":"$ctrl"},{"type":"pause"},{"type":"pause"},{"type":"keyUp","value":"$ctrl"}]},
+          {"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[
+            {"type":"pointerMove","duration":0,"origin":${std.json.encode(city)},"x":0,"y":0},
+            {"type":"pointerDown","button":0},{"type":"pointerUp","button":0},{"type":"pause"}]}
+        ]}
+        """
+    let _ = vamp_browser.webdriver("POST", "$session/actions", actions)?
+    let start = std.sys.Clock.now()
+    loop {
+        let tabs = vamp_browser.webdriver("GET", "$session/window/handles")?
+        if tabs.len() == 2 {
+            for i in 0..tabs.len() {
+                let handle = tabs.at(i) ?? continue
+                if handle == current { continue }
+                let _ = vamp_browser.webdriver("POST", "$session/window", "{\"handle\":${std.json.encode(handle)}}")?
+                story_text(session, "h1", "City notes")?
+                let _ = vamp_browser.webdriver("DELETE", "$session/window")?
+            }
+            let _ = vamp_browser.webdriver("POST", "$session/window", "{\"handle\":${std.json.encode(current)}}")?
+            return
+        }
+        if std.sys.Clock.now() - start > 2_000_000_000 { std.r#test.fail_msg("modified click must open a separate native tab") }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
+priv fn visit_scroll(session: str) -> u64
+    needs { http.Client } fails { http.ClientError, vamp_browser.BrowserError } {
+    let metrics = island_cdp(session, "Page.getLayoutMetrics")?
+    let viewport = metrics.get("cssLayoutViewport") ?? return 0
+    let y = viewport.get("pageY") ?? return 0
+    y.as_u64() ?? 0
+}
+
+priv fn visit_owners(session: str, owner: u64, active: bool = true) -> u64
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, vamp_browser.BrowserError } {
+    let id = vamp_browser.element(session, "#counts")?
+    let text = vamp_browser.webdriver("GET", "$session/element/$id/text")?
+    let counts = text.as_str() ?? ""
+    let expected = if active { "subscriptions 1 handlers 7" } else { "subscriptions 0 handlers 0" }
+    let prefix = "owner $owner $expected cancelled "
+    std.r#test.assert_eq("reader ownership $counts", counts.starts_with(prefix), true)
+    (counts.strip_prefix(prefix) ?? "").parse_u64() ?? 0
+}
+
+priv fn outstanding_visits(port: u16, number: u64)
+    needs { http.Client, std.sys.Clock, std.r#test.Asserts } fails { http.ClientError } {
+    let deadline = http.read_deadline(std.sys.Clock.now(), 2500)
+    while std.sys.Clock.now() < deadline {
+        if fetch(port, "/fixture/held", 200)? == "$number" { return }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    std.r#test.fail_msg("expected $number pending reads")
+}
+
+priv fn verify_visit(session: str, title: str, rows: str, cursor: i64)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    story_text(session, "h1", title)?
+    story_text(session, "#status", "Live · $cursor")?
+    story_text(session, "#titles", rows)?
+}
+
+@timeout(ms: 900_000)
+test "warm island visits retire previous owners while public invalidation always fetches fresh authorized stories" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+              std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let source = std.sys.Env.var("VAMP_BLOOD_WEB") ?? ""
+        if source.is_empty() { std.r#test.skip("set VAMP_BLOOD_WEB to the pinned Blood Web checkout") }
+        let host = "$source/js/blood-dom.min.js"
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? ""
+        let driver = std.sys.which("chromedriver", .BinaryOnly) ?? ""
+        assert !browser.is_empty() && !driver.is_empty()
+        let temp = std.r#test.TempDir.new_in("/tmp", "story-visits")?
+        defer temp.close_quiet()
+        let module = temp.join("visits.wasm")?
+        let bin = temp.join("connected")?
+        build_example("connected.main", bin, "i06-visits")?
+        let compile = std.sys.command("blood")
+        compile.args = ["build", "story_visits.bw_open_entry", "--slot", "i06-wasm", "--frozen",
+            "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--opt", "z", "--lto", "full", "-o", module.clone()]
+        compile.timeout_ns = 600_000_000_000
+        let built = std.sys.Process.run_status(compile)?
+        std.r#test.assert_eq(built.stderr, built.status, .Code(0))
+        let cmd = std.sys.command(bin)
+        cmd.args = [host.clone(), module.clone()]
+        cmd.timeout_ns = 90_000_000_000
+        let child = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+        defer child.abort()
+        let port = ready_port(mut child)?
+        let base = "http://127.0.0.1:$port"
+        let (one, endpoint) = vamp_browser.start_driver(driver, temp.path())?
+        defer one.abort()
+        let a = vamp_browser.open_session(endpoint, browser, temp.join("profile-a")?, .Scripts)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", a) }
+        let (two, second) = vamp_browser.start_driver(driver, temp.path())?
+        defer two.abort()
+        let b = vamp_browser.open_session(second, browser, temp.join("profile-b")?, .Scripts)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", b) }
+        story_visit(a, base, "/fixture/visits/a")?
+        story_visit(b, base, "/fixture/visits/b")?
+        for session in [a.clone(), b.clone()] {
+            verify_visit(session, "Field notes", "Lake · Ridge", 0)?
+            let _ = visit_owners(session, 1)?
+        }
+        let root = vamp_browser.element(a, "html")?
+        let input = vamp_browser.element(a, "#title")?
+        modified_visit(a)?
+        assert vamp_browser.element(a, "html")? == root
+        let _ = visit_owners(a, 1)?
+        behavior_input_key(a, "#title", "   ")?
+        warm_click(a, "#check")?
+        story_text(a, "#error", "Enter a title")?
+        assert vamp_browser.element_id(vamp_browser.webdriver("GET", "$a/element/active")?)? == input
+        behavior_input_key(a, "#title", "Keep me")?
+        let _ = island_cdp(a, "Input.dispatchMouseEvent", r#"{"type":"mouseWheel","x":32,"y":180,"deltaX":0,"deltaY":120}"#)?
+        let deadline = http.read_deadline(std.sys.Clock.now(), 1000)
+        let scroll = visit_scroll(a)?
+        while scroll == 0 && std.sys.Clock.now() < deadline { scroll = visit_scroll(a)? }
+        assert scroll > 0
+        change_story(port, "publish")?
+        let signal = stories_request(port, "a", "/signal/field", true)?.with_text_body("0")
+        assert http.Client.execute(signal)?.text()? == "refresh"
+        for session in [a.clone(), b.clone()] { verify_visit(session, "Field notes", "Snow · Lake", 1)? }
+        assert vamp_browser.element_id(vamp_browser.webdriver("GET", "$a/element/active")?)? == input
+        assert vamp_browser.webdriver("GET", "$a/element/$input/property/value")? == .Str("   Keep me")
+        assert visit_scroll(a)? == scroll
+        block_story_requests(b, ["*/signal/field"])?
+        story_text(b, "#status", "Retrying")?
+        warm_click(a, "#slow")?
+        story_text(a, "#late", "Callback pending")?
+        change_story(port, "withdraw")?
+        warm_click(a, "#field")?
+        verify_visit(a, "Field notes", "Lake · Ridge", 2)?
+        story_text(a, "#late", "Retired callback discarded")?
+        verify_visit(a, "Field notes", "Lake · Ridge", 2)?
+        let _ = visit_owners(a, 2)?
+        block_story_requests(b, [])?
+        verify_visit(b, "Field notes", "Lake · Ridge", 2)?
+        change_story(port, "hold")?
+        warm_click(a, "#slow")?
+        outstanding_visits(port, 1)?
+        warm_click(a, "#city")?
+        verify_visit(a, "City notes", "No stories", 0)?
+        assert visit_owners(a, 3)? >= 1
+        outstanding_visits(port, 0)?
+        change_story(port, "resume")?
+        let _ = vamp_browser.webdriver("POST", "$a/back")?
+        verify_visit(a, "Field notes", "Lake · Ridge", 2)?
+        let _ = visit_owners(a, 4)?
+        let _ = vamp_browser.webdriver("POST", "$a/forward")?
+        verify_visit(a, "City notes", "No stories", 0)?
+        let _ = visit_owners(a, 5)?
+        assert vamp_browser.element(a, "html")? == root && vamp_browser.element(a, "#title")? == input
+        assert vamp_browser.webdriver("GET", "$a/element/$input/property/value")? == .Str("   Keep me")
+        warm_click(a, "#field")?
+        verify_visit(a, "Field notes", "Lake · Ridge", 2)?
+        let _ = visit_owners(a, 6)?
+        behavior_input_key(b, "#title", "A local draft")?
+        let draft = vamp_browser.element(b, "#title")?
+        change_story(port, "revoke")?
+        story_text(b, "#status", "Signed out")?
+        story_text(b, "#titles", "")?
+        assert vamp_browser.webdriver("GET", "$b/element/$draft/property/value")? == .Str("")
+        let _ = visit_owners(b, 1, false)?
+        story_click(a, "#plain")?
+        story_text(a, "body", "Ordinary text reader")?
+        // Retire a whole document with its module still in flight. The link
+        // must work before the first island listener exists.
+        change_story(port, "hold")?
+        story_visit(a, base, "/visits/field")?
+        outstanding_visits(port, 1)?
+        story_click(a, "#plain")?
+        outstanding_visits(port, 0)?
+        change_story(port, "resume")?
+        story_text(a, "body", "Ordinary text reader")?
+        block_story_requests(a, ["*/stories.wasm"])?
+        story_visit(a, base, "/visits/field")?
+        story_text(a, "#status", "Snapshot")?
+        story_click(a, "#city")?
+        story_text(a, "#titles", "No stories")?
+        story_click(a, "#field")?
+        story_click(a, "#again")?
+        story_text(a, "#titles", "Lake · Ridge")?
+        story_click(a, "#check")?
+        story_text(a, "#error", "Enter a title")?
+        story_click(a, "#return")?
+        story_click(a, "#logout")?
+        story_text(a, "#signed-out", "Signed out")?
+        assert http.Client.execute(stories_request(port, "a", "/read/stories/field")?)?.status == 403
+        std.sys.Stdio.write_out("profiles=2 warm_owners=6 active=1 handlers=7 revoked_active=0 revoked_handlers=0 pending=0\n")?
+        stop(mut child)?
+    }
+}

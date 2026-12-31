@@ -1,8 +1,8 @@
 # Set page metadata and check the result
 
-Use [Vamp CLI 0.0.13](https://github.com/VampiricHQ/cli/releases/tag/v0.0.13)
-or later. Web 0.0.13 adds the optional head argument to `vamp_web.page_layout`.
-For older apps, preview the runtime changes with `vamp web update --dry-run`.
+Use a Vamp CLI build that lists `vamp seo audit` in `vamp commands` and
+`--no-seo` in `vamp help new`. Use the matching Web source for the optional
+head slot in `vamp_web.page_layout`.
 
 New HTML applications include [vamp_seo](https://github.com/VampiricHQ/vamp_seo/tree/v0.0.1)
 and an editable adapter in `app/pages/vamp_seo.blood`. JSON-only projects

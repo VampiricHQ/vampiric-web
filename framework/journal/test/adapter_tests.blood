@@ -10,8 +10,11 @@ priv fn exercise_journal() needs { sql.Db, std.sys.Clock, std.r#test.Asserts } f
     let page = save_page(.None, PageInput { title: "Journal", body: "Read me" })?
     assert page.id == 1 && page.archived_at is .None
     assert visible_pages(.None)? == [page.clone()]
+    assert visible_pages(.Some(page.id))? == [page.clone()]
+    assert visible_pages(.Some(page.id + 1))?.is_empty()
     let archived = archive_page(page.id)?
     assert archived.archived_at is .Some(_) && count_visible_pages()? == 0
+    assert visible_pages(.Some(page.id))?.is_empty()
     let draft = Draft { title: "Winter's end", body: "Bound $$1 price" }
     let first = save_draft(.None, draft)?
     assert first.id == 1 && !first.published && visible_posts(.None)?.is_empty()
@@ -22,8 +25,13 @@ priv fn exercise_journal() needs { sql.Db, std.sys.Clock, std.r#test.Asserts } f
         nested_edits([.Publish(42), .Publish(first.id)], false)?
         assert Observed.sent() == 1 && Observed.visible() && Observed.valid()
         assert count_visible_posts()? == 2 && visible_posts(.None)?[0].id == first.id
+        assert visible_posts(.Some(42))?[0].id == 42
+        assert visible_posts(.Some(first.id))?[0].id == first.id
+        assert page_visible_posts(.None, .{ order: .IdDesc, limit: 1 })?[0].id == 42
+        assert page_visible_posts(.None, .{ order: .IdDesc, limit: 1, offset: 1 })?[0].id == first.id
         let _ = write_post(.SavePost { id: .Some(first.id), draft: draft.clone() })?
         assert Observed.sent() == 2 && count_visible_posts()? == 1
+        assert visible_posts(.Some(first.id))?.is_empty()
         assert !post_for_editor(first.id)?.published
     }
 }

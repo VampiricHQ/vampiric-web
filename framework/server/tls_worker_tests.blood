@@ -1,0 +1,156 @@
+namespace vamp_server
+
+priv layer SecureRoute: http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_with_plan(.Get, "/work", 1, .Worker {})?
+        b.add(.Get, "/events", 2)?
+    }
+    fn handle(_meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(http.Response.status(500))
+    }
+}
+
+priv layer SecureWorker: http.WorkerHandler needs { http.SseHub } {
+    fn handle(_meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if !publish_refresh("posts") { return .Reply(http.Response.status(503)) }
+        .Reply(http.Response.text(200, "worker"))
+    }
+}
+
+priv layer SecureRuntime = {
+    std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+    std.sys.Stdio.Capture, std.tasks.PoolTasks, http.Ticker.None, http.PipeLane.None,
+    std.sys.Random.Live, std.sys.MemFs
+}
+
+@timeout(ms: 20_000)
+test "invalid TLS identities close the worker listener without a readiness notice" {
+    provide { SecureRuntime, SecureRoute, http.SseHub.None, SecureWorker } {
+        let _ = install_test_identity()?
+        let other = temporary_key()?
+        defer std.crypto.Wipe.wipe_in_place(mut other)
+        let unrelated = tls.p256_pkcs8_pem(other)?
+        defer std.crypto.Wipe.wipe_in_place(mut unrelated)
+        std.sys.Fs.write("/other.pem", unrelated)?
+        std.sys.write_text("/invalid.pem", "malformed")?
+        std.sys.Fs.symlink("/key.pem", "/linked.pem")?
+        std.sys.Fs.make_dir_all("/large")?
+        for (path, count) in [("/chain.pem", 262_144u64), ("/key.pem", 65_536u64)] {
+            let large = std.sys.Fs.read(path)?
+            defer std.crypto.Wipe.wipe_in_place(mut large)
+            large.push_bytes(Vec.filled(count, 10u8))
+            std.sys.Fs.write("/large$path", large)?
+        }
+        let signals = std.sys.Signals.open([.Usr1])?
+        defer { let _ = try signals.close() }
+        for (chain, key) in [("/missing.pem", "/key.pem"), ("/chain.pem", "/missing.pem"),
+                             ("/invalid.pem", "/key.pem"), ("/chain.pem", "/invalid.pem"),
+                             ("/chain.pem", "/other.pem"), ("/chain.pem", "/linked.pem"),
+                             ("/large/chain.pem", "/key.pem"), ("/chain.pem", "/large/key.pem")] {
+            let pool = http.WorkerPool.new(.{ workers: 1, offload: .{ max_in_flight: 2 } })?
+            defer pool.release()
+            let (server, handle) = bind(.{})?
+            defer handle.release()
+            let result: Option<()> = try serve_tls_workers(move server, signals, pool, chain, key)
+            assert result is .None
+            assert handle.is_done() && !handle.is_ready()
+        }
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+// Ephemeral test authority and leaf live only in MemFs. The client's root
+// store and DNS answers are scoped to the test and never reach the host.
+priv layer SecureDns: std.sys.Dns {
+    fn resolve(_host: str) -> Vec<str> fails { std.sys.DnsError } { ["127.0.0.1"] }
+}
+
+priv fn temporary_key() -> [u8; 32] needs { std.sys.Random } fails { std.os.Errno } {
+    let bytes = std.sys.Random.bytes(32)?
+    defer std.crypto.Wipe.wipe_in_place(mut bytes)
+    let key: [u8; 32] = [0; 32]
+    for i in 0..32 { key[i] = bytes[i] }
+    key
+}
+
+priv fn install_test_identity() -> Vec<u8> needs { std.sys.Random, std.sys.Fs, std.sys.Clock }
+    fails { tls.CertWriteError, std.os.Errno, std.sys.IoError, std.Overflow } {
+    let now = std.sys.Clock.wall()
+    let validity = tls.CertValidity {
+        not_before: std.time.add(now, std.time.seconds(-60))?,
+        not_after: std.time.add(now, std.time.seconds(600))?,
+    }
+    let ca = temporary_key()?
+    defer std.crypto.Wipe.wipe_in_place(mut ca)
+    let key = temporary_key()?
+    defer std.crypto.Wipe.wipe_in_place(mut key)
+    let root = tls.cert_ca_p256(.{ common_name: "Loopback test authority", key: ca, serial: [1; 16], validity })?
+    let leaf = tls.cert_leaf_p256("worker.test", validity, root, ca, key, [2; 16])?
+    let pem = tls.p256_pkcs8_pem(key)?
+    defer std.crypto.Wipe.wipe_in_place(mut pem)
+    std.sys.Fs.write("/key.pem", pem)?
+    let chain = std.bytes.Bytes.new()
+    chain.push_bytes(tls.cert_pem(leaf))
+    chain.push_bytes(tls.cert_pem(root))
+    std.sys.Fs.write("/chain.pem", chain.into_vec())?
+    root
+}
+
+priv fn request_secure_worker(handle: http.ServerHandle) -> bool
+    needs { std.sys.Clock, std.sys.Stdio.CaptureControl, http.Client } {
+    defer handle.shutdown()
+    let deadline = http.read_deadline(std.sys.Clock.now(), 4_000)
+    while std.sys.Stdio.Capture.stdout_bytes().is_empty() {
+        if handle.wait_timeout(1_000_000) || std.sys.Clock.now() >= deadline { return false }
+    }
+    if !handle.is_ready() { return false }
+    let url = "worker.test:${handle.port()}/work"
+    let plain = http.ClientRequest.get("http://$url").with_timeout(.{ total_ms: 2_000 })
+    if (try http.Client.execute(plain)) is .Ok(_) { return false }
+    let events = http.ClientRequest.get("https://worker.test:${handle.port()}/events").with_timeout(.{ total_ms: 7_000 })
+    let opened = http.Client.open(events) ?? return false
+    let (status, _, body) = opened.into_parts()
+    defer { let _ = try http.Client.close_body(move body) }
+    if status != 200 { return false }
+    let request = http.ClientRequest.get("https://$url").with_timeout(.{ total_ms: 5_000 })
+    let response = http.Client.execute(request) ?? return false
+    if response.status != 200 || (response.text() ?? "") != "worker" { return false }
+    let parser = http.SseParser.new()
+    loop {
+        let chunk = http.Client.read_body(mut body, 512) ?? return false
+        let at = 0u64
+        let frame = parser.step(chunk.data, mut at) ?? return false
+        if frame is .Some(event) { return event.event == "posts_changed" && event.data == "refresh" }
+        if chunk.done { return false }
+    }
+}
+
+@timeout(ms: 20_000)
+test "HTTPS workers publish to the same stream hub, reject plaintext and announce the resolved limits" {
+    provide { SecureRuntime, SecureRoute, SecureDns, std.sys.TlsRoots.Test, http.DnsLookup,
+              http.SseHub.Memory(.{ max_topics: 2, max_topics_per_conn: 1, max_pending_per_conn: 4 }),
+              StreamStats.Memory, Stream(2, "posts", .{}), SecureWorker,
+              http.Client.Reactor(.{ allow_http: true, allow_private_ips: true }) } {
+        std.sys.TlsRoots.Test.set_der([install_test_identity()?])
+        let signals = std.sys.Signals.open([.Usr2])?
+        defer { let _ = try signals.close() }
+        let pool = http.WorkerPool.new(.{ workers: 1, offload: .{ max_in_flight: 2 } })?
+        defer pool.release()
+        let (server, handle) = bind(.{})?
+        defer handle.release()
+        let limits = vamp_web.ServerLimits { max_in_flight: 2, sse: true }
+        let line = std.json.encode(vamp_web.server_ready(handle.port(), .Some(limits)))
+        scope {
+            let driver = fork { request_secure_worker(handle) }
+            let served: Option<()> = try serve_tls_workers(move server, signals, pool, "/chain.pem", "/key.pem", .Some(limits))
+            let passed = std.tasks.Task.join_ok(move driver)
+            assert served is .Some(())
+            assert passed
+        }
+        assert pool.in_flight() == 0 && handle.is_done() && !handle.is_ready()
+        assert http.SseHub.subscriber_count("posts") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "$line\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}

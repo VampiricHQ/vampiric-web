@@ -1,0 +1,72 @@
+namespace vamp_web
+
+/// A compressed digest belongs to one active identity fingerprint. Its
+/// storage name is private and is never used as the URL of an asset.
+@derive(std.Json, Eq)
+pub struct GzipAsset { pub file: str, pub digest: str }
+
+pub fn GzipAsset.path(item: GzipAsset) -> str { "vamp-${item.digest}.gz" }
+
+pub fn GzipAsset.valid(item: GzipAsset, encoded: [u8], original: [u8]) -> bool {
+    if std.enc.hex_str(std.crypto.sha256(encoded)) != item.digest { return false }
+    let decoded = std.compress.gzip.decompress(encoded, original.len()) ?? return false
+    decoded == original
+}
+
+priv fn validate_variants(items: [GzipAsset], owned: Vec<str>) fails { AssetError } {
+    if items.len() > owned.len() { fail .Manifest }
+    let seen: Vec<str> = []
+    for item in items {
+        if !owned.contains(item.file) || seen.contains(item.file) || item.digest.len() != 64 { fail .Manifest }
+        for i in 0..item.digest.len() {
+            let b = item.digest.byte(i)
+            if !std.text.is_ascii_digit(b) && !(b >= 'a' && b <= 'f') { fail .Manifest }
+        }
+        seen.push(item.file.clone())
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ContentCoding { Identity, Gzip }
+
+// RFC 9110 qvalues are decimal thousandths. A malformed weight cannot
+// turn an excluded coding into an acceptable one.
+priv fn coding_weight(token: str) -> i64 {
+    let parameter = token.split_once(";") ?? return 1000
+    let pair = parameter.after.split_once("=") ?? return 0
+    if !pair.before.trim().eq_ignore_ascii_case("q") { return 0 }
+    let value = pair.after.trim()
+    if value.is_empty() || value.len() > 5 { return 0 }
+    let whole = value.byte(0)
+    if whole != '0' && whole != '1' { return 0 }
+    if value.len() > 1 && value.byte(1) != '.' { return 0 }
+    let fraction = 0i64
+    let unit = 100i64
+    for i in 2..value.len() {
+        let digit = value.byte(i)
+        if !std.text.is_ascii_digit(digit) { return 0 }
+        fraction += (digit - '0').to_i64() * unit
+        unit /= 10
+    }
+    if whole == '0' { return fraction }
+    if fraction == 0 { 1000 } else { 0 }
+}
+
+/// Explicit codings override wildcard weights. Prefer a named encoding
+/// over implicit identity. A duplicate field cannot undo an explicit veto.
+pub fn select_encoding(accepted: str, available: bool) -> Option<ContentCoding> {
+    let gzip = -1i64
+    let identity = -1i64
+    let wildcard = -1i64
+    for field in accepted.split(",") {
+        let coding = if (try field.split_once(";")) is .Ok(pair) { pair.before.trim().clone() } else { field.trim().clone() }
+        let q = coding_weight(field)
+        if coding.eq_ignore_ascii_case("gzip") && (gzip < 0 || q < gzip) { gzip = q }
+        if coding.eq_ignore_ascii_case("identity") && (identity < 0 || q < identity) { identity = q }
+        if coding == "*" && (wildcard < 0 || q < wildcard) { wildcard = q }
+    }
+    if gzip < 0 { gzip = wildcard }
+    if available && gzip > 0 && gzip >= identity { return .Some(.Gzip) }
+    if identity > 0 || (identity < 0 && wildcard != 0) { return .Some(.Identity) }
+    .None
+}

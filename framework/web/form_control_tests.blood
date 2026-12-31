@@ -54,3 +54,23 @@ test "checkboxes submit true, unchecked absence binds false and storage defaults
     assert token.as_str().contains("name=\"field[token]\"")
     assert token.as_str().contains("for=\"token\"") && token.as_str().contains("id=\"token\"")
 }
+
+test "a dynamic select preserves the current option, escapes choices and handles the empty value" {
+    let field = select_input("category", [("", "Choose"), ("a\"b", "Rain & <snow>")], "a\"b")
+    let markup = field.as_str()
+    assert markup.contains("<select name=\"category\">") && markup.ends_with("</option></select>")
+    assert markup.count("<option ") == 2 && markup.count("selected=") == 1
+    assert markup.contains("<option value=\"\">Choose</option>")
+    assert markup.contains("value=\"a&quot;b\" selected=\"selected\">Rain &amp; &lt;snow&gt;")
+    let blank = select_input("region", [("", "None"), ("north", "North")], "")
+    assert blank.as_str().contains("selected=\"selected\">None")
+}
+
+test "required selects preserve the empty prompt and leave optional markup unchanged" {
+    let choices = [("", "Choose"), ("north", "North & east")]
+    let options = "<option value=\"\" selected=\"selected\">Choose</option><option value=\"north\">North &amp; east</option>"
+    let optional = "<select name=\"region\">$options</select>"
+    assert select_input("region", choices, "").as_str() == optional
+    assert select_input("region", choices, "", false).as_str() == optional
+    assert select_input("region", choices, "", true).as_str() == "<select name=\"region\" required>$options</select>"
+}

@@ -37,6 +37,7 @@ priv fn fixture_path(url: str) -> Option<str> {
         "vamp-host" => .Some("/journal.wasm"),
         "vamp-unavailable" => .Some("/blocked.wasm"),
         "vamp-behaviors" => .Some("behaviors"),
+        "vamp-sqlite" => .Some("sqlite"),
         "editor/posts/new" | "editor/posts" | "editor/posts/1/edit" => .Some("editor"),
         _ => .None,
     }
@@ -181,7 +182,7 @@ priv fn ready(value: u64, tag: u64) needs { Dom, WasmApi, Page, Network, Behavio
 }
 
 @c_fn("vamp_hook_load")
-priv fn load(page: u64, world: u64) needs { Dom, WasmApi, Page, Network, Reader, EditorApi } {
+priv fn load(page: u64, world: u64) needs { Dom, WasmApi, Page, Network, Reader, EditorApi, SqliteProbe } {
     let uri = Dom.uri(page) ?? return
     let path = fixture_path(uri.to_str() ?? return) ?? return
     let frame = Dom.frame(page)
@@ -189,6 +190,7 @@ priv fn load(page: u64, world: u64) needs { Dom, WasmApi, Page, Network, Reader,
     let ctx = Dom.context(frame, world)
     if ctx == 0 { return }
     defer WasmApi.unref(ctx)
+    if path == "sqlite" { bind_sqlite(ctx); return }
     if path == "reader" { bind_editor(ctx); bind_reader(ctx); return }
     let editor = path == "editor" || path == "behaviors"
     if !editor {
@@ -233,13 +235,14 @@ priv fn created(_extension: u64, page: u64, _tag: u64) needs { Dom } {
 
 @export("webkit_web_extension_initialize")
 pub fn main(extension: u64) {
-    provide { Dom, WasmApi, Page, Network, Reader, BehaviorApi, EditorApi } {
+    provide { Dom, WasmApi, Page, Network, Reader, BehaviorApi, EditorApi, SqliteProbe } {
         // Root the native callbacks referenced through @c_symbol.
         if false {
             created(0, 0, 0); release_world(0, 0); load(0, 0); ready(0, 0)
             unavailable(0, 0); input(0, 0); toggle(0, 0)
             page_ops_roots()
             network_roots()
+            sqlite_roots()
             reader_roots()
             live_roots()
             editor_roots()

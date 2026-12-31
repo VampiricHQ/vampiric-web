@@ -1,0 +1,33 @@
+namespace filter_demo
+
+priv struct Filter { calls: u64 = 0 }
+
+@export("bw_open_entry")
+pub fn bw_open_entry(entry: [u8], _input: [u8]) -> u64 {
+    if (std.bytes.to_str(entry) ?? "") != "filter" { return 0 }
+    std.hot.box_new(Filter {})
+}
+
+@export("bw_mount")
+pub fn bw_mount(_handle: u64, mut out: [u8]) -> u32 {
+    let frame = island_dom.Frame.new()
+    frame.ops.push_bytes([13, 1, 13, 2, 9, 1, 2, 1])
+    frame.write(mut out)
+}
+
+@export("bw_resume")
+pub fn bw_resume(handle: u64, mut out: [u8]) -> u32 { bw_mount(handle, mut out) }
+
+@export("bw_event")
+pub fn bw_event(handle: u64, slot: u32, _payload: [u8], mut out: [u8]) -> u32 {
+    if slot != 1 { return 0 }
+    let .Some(filter) = std.hot.try_box_take<Filter>(handle) else { return 0 }
+    defer { let _ = std.hot.try_box_put(handle, move filter) }
+    filter.calls += 1
+    let frame = island_dom.Frame.new()
+    frame.text(2, "Filter ${filter.calls}")
+    frame.write(mut out)
+}
+
+@export("bw_close")
+pub fn bw_close(handle: u64) { std.hot.box_drop<Filter>(handle) }

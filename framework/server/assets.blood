@@ -1,9 +1,10 @@
 namespace vamp_server
 
-priv struct StaticFile { file: str, bytes: Vec<u8> }
+priv struct StaticFile { file: str, bytes: Vec<u8>, gzip: Vec<u8> = [], gzip_tag: str = "" }
 
 pub struct AssetBundle {
     pub manifest: vamp_web.AssetManifest = .{}
+    pub islands: vamp_web.IslandManifest = vamp_web.IslandManifest.empty()
     pub stylesheet: str = ""
     priv files: Vec<StaticFile> = []
     priv development: bool = false
@@ -81,18 +82,51 @@ pub fn load_assets(root: str, development: bool) -> AssetBundle needs { std.sys.
         total += bytes.len()
         if total > vamp_web.MAX_BUNDLE_BYTES { fail std.sys.io(.Invalid, path) }
         active.push(actual.clone())
-        bundle.files.push(StaticFile { file: actual.file, bytes: bytes.view_of().to_vec() })
+        let item = StaticFile { file: actual.file, bytes: bytes.view_of().to_vec() }
+        for variant in bundle.manifest.gzip {
+            if variant.file != item.file { continue }
+            let compressed = "public/assets/${variant.path()}"
+            let encoded = load_bytes(root, compressed)?
+            total += encoded.len()
+            if total > vamp_web.MAX_BUNDLE_BYTES || !variant.valid(encoded.view_of(), item.bytes) {
+                fail std.sys.io(.Invalid, compressed)
+            }
+            item.gzip = encoded.view_of().to_vec()
+            item.gzip_tag = "\"gzip-${variant.digest}\""
+        }
+        bundle.files.push(item)
     }
     bundle.manifest.entries = move active
+    load_islands(root, mut bundle, mut total)
     bundle
 }
 
 pub fn asset_response(bundle: AssetBundle, file: str) -> http.Response {
+    selected_asset(bundle, file, "", "")
+}
+
+/// Use on the fingerprint GET route, after resolving application access.
+pub fn asset_request(bundle: AssetBundle, file: str, req: http.Request) -> http.Response {
+    selected_asset(bundle, file, combined_header(req, "Accept-Encoding"), combined_header(req, "If-None-Match"))
+}
+
+priv fn selected_asset(bundle: AssetBundle, file: str, accepted: str, tags: str) -> http.Response {
     for item in bundle.files {
         if item.file != file { continue }
-        let media = vamp_web.asset_type(file) ?? return http.Response.status(404)
+        let media = if file == vamp_web.island_host_file() { "text/javascript" }
+            else { vamp_web.asset_type(file) ?? return http.Response.status(404) }
         let cache = if bundle.development { "no-store" } else { "public, max-age=31536000, immutable" }
-        return http.Response.bytes(200, item.bytes.clone()).with_header("Content-Type", media)
+        let coding = vamp_web.select_encoding(accepted, !item.gzip.is_empty()) ?? return encoding_refused()
+        let tag = if coding == .Gzip { item.gzip_tag.clone() } else { "\"${item.file}\"" }
+        let validators = vamp_web.PublicValidators { etag: tag }
+        let response = if validators.matches(tags) {
+            http.Response.empty(304)
+        } else {
+            let bytes = if coding == .Gzip { item.gzip.clone() } else { item.bytes.clone() }
+            http.Response.bytes(200, move bytes).with_header("Content-Type", media)
+        }
+        if coding == .Gzip { response = response.with_header("Content-Encoding", "gzip") }
+        return response.with_header("ETag", validators.etag).with_header("Vary", "Accept-Encoding")
             .with_header("Cache-Control", cache).with_header("X-Content-Type-Options", "nosniff")
     }
     http.Response.status(404)

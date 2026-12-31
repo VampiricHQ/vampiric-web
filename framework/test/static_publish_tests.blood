@@ -1,0 +1,109 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct EditionReport {
+    coverage: str
+    pages: Vec<vamp_web.PageReport>
+}
+
+priv fn browser_files(events: std.json.Value, origin: str) -> Vec<str> {
+    let files: Vec<str> = []
+    if !events.is_array() { return files }
+    for i in 0..events.len() {
+        let row = events.at(i) ?? continue
+        let raw = row.get("message") ?? continue
+        let envelope = std.json.Value.parse(raw.as_str() ?? "") ?? continue
+        let event = envelope.get("message") ?? continue
+        if (event.get("method") ?? continue) != .Str("Network.requestWillBeSent") { continue }
+        let params = event.get("params") ?? continue
+        let request = params.get("request") ?? continue
+        let address = request.get("url") ?? continue
+        let url = address.as_str() ?? continue
+        if url.starts_with("http") { files.push((url.strip_prefix(origin) ?? url).clone()) }
+    }
+    files.sort_by { a, b => a.cmp(b) }
+    files
+}
+
+priv fn crawl_publication(bin: str, root: str, mount: str, session: str)
+    needs { std.sys.Process, std.sys.Fs, http.Client, std.r#test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, std.Malformed, http.ClientError, std.os.Errno, vamp_browser.BrowserError } {
+    let cmd = std.sys.command(bin)
+    cmd.cwd = root.clone()
+    cmd.args = ["preview", "--port", "0", "--mount", mount.clone(), "--json"]
+    let child = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Inherit, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+    defer child.abort()
+    let bytes = std.bytes.Bytes.new()
+    let _ = child.read_stderr_within(mut bytes, 10_000_000_000)?
+    let ready = std.json.decode_bytes<Ready>(bytes.view_of())?
+    assert ready.event == "ready" && ready.port != 0
+    let port = ready.port
+    let origin = "http://127.0.0.1:$port"
+    let report = std.json.decode<EditionReport>(std.sys.Fs.read_text("$root/tmp/static-report.json")?)?
+    assert report.coverage == "declared" && report.pages.len() == 3
+    let css = fetch(port, "${mount}assets/site.css", 200)?
+    let image = fetch(port, "${mount}media/cover.svg", 200)?
+    assert css.contains("../media/cover.svg") && image.contains("<svg")
+    let map = fetch(port, "${mount}sitemap.xml", 200)?
+    assert map.contains("https://almanac.example${mount}note/") && !map.contains("404.html")
+    assert fetch(port, "${mount}robots.txt", 200)?.contains("https://almanac.example${mount}sitemap.xml")
+    let _ = fetch(port, "${mount}missing/", 404)?
+    let _ = fetch(port, "${mount}static-report.json", 404)?
+    if mount != "/" { let _ = fetch(port, "/", 404)? }
+    for page in report.pages {
+        let html = fetch(port, page.url, 200)?
+        assert html == std.sys.Fs.read_text("$root/dist/${page.file}")?
+        assert html.contains("href=\"https://almanac.example${page.url}\"") && html.contains("href=\"${mount}note/\"")
+        assert !html.contains("config/static.blood")
+        assert page.view == "config/static.blood" && page.eager.html == html.len()
+        assert page.eager.css == css.len() && page.eager.media == image.len()
+        assert page.eager.host == 0 && page.eager.wasm == 0
+        if !session.is_empty() {
+            let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$origin${page.url}\"}")?
+            let _ = vamp_browser.element(session, "main img")?
+            let events = vamp_browser.webdriver("POST", "$session/se/log", r#"{"type":"performance"}"#)?
+            let expected = [page.url.clone(), "${mount}assets/site.css", "${mount}media/cover.svg"]
+            expected.sort_by { a, b => a.cmp(b) }
+            assert browser_files(events, origin) == expected
+        }
+    }
+    stop(mut child)?
+}
+
+@timeout(ms: 900000)
+test "generated directory publications mount at root and subpath and keep the last verified edition on failures" {
+    provide { PublicationTest, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        stage_cli(bin)?
+        let web = std.sys.Fs.resolve("web")?
+        let created = app_invoke(bin, temp.path(), ["new", "almanac", "--static", "--no-wasm", "--no-seo", "--local", web.clone(), "--json"])?
+        std.r#test.assert_eq(created.stdout, created.status, .Code(0))
+        let root = temp.join("almanac")?
+        std.sys.write_text("$root/config/static.blood", std.sys.Fs.read_text("test/fixtures/publication/static.blood.in")?)?
+        for (mode, mount) in [("root", "/"), ("mounted", "/journal/")] {
+            std.sys.write_text("$root/config/mode", mode)?
+            let build = app_invoke(bin, root, ["build", "--json"])?
+            std.r#test.assert_eq(build.stdout, build.status, .Code(0))
+            if std.sys.which("chromium", .BinaryOnly) is .Some(browser) && std.sys.which("chromedriver", .BinaryOnly) is .Some(path) {
+                let (driver, endpoint) = vamp_browser.start_driver(path, temp.path())?
+                defer driver.abort()
+                let session = vamp_browser.open_session(endpoint, browser, temp.join("profile-$mode")?, .Measure)?
+                defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", session) }
+                crawl_publication(bin, root, mount, session)?
+            } else { crawl_publication(bin, root, mount, "")? }
+        }
+        let previous = std.sys.Fs.read_text("$root/dist/index.html")?
+        let original = std.sys.Fs.read_text("$root/tmp/static-report.json")?
+        for (mode, reason) in [("missing", "missing asset"), ("budget", "exceeds page budget"), ("broken", "lost.svg")] {
+            std.sys.write_text("$root/config/mode", mode)?
+            let failure = app_invoke(bin, root, ["build", "--json"])?
+            std.r#test.assert_eq(failure.stdout, failure.status, .Code(1))
+            std.r#test.assert_eq(failure.stdout, failure.stdout.contains(reason), true)
+            assert std.sys.Fs.read_text("$root/dist/index.html")? == previous
+            assert std.sys.Fs.read_text("$root/tmp/static-report.json")? == original
+            assert !std.sys.Fs.exists("$root/tmp/vamp-static")?
+        }
+    }
+}

@@ -1,0 +1,99 @@
+namespace bureau
+
+// This loopback-only harness lives in a disposable Note scaffold. All
+// form and JSON writes run through its original generated controller.
+priv layer DemoOwner: vamp_web.AccessPolicy {
+    fn allows(actor: u64, owner: u64, operation: vamp_web.Access) -> bool {
+        actor == owner && operation == .Write
+    }
+}
+
+priv fn inline_form(visit: vamp_web.SessionVisit) -> http.Response
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy } {
+    let owner = notes_policy(visit.handle, .Update) ?? return http.Response.status(403)
+    let note = owned_note(owner, 1) ?? return http.Response.status(404)
+    let cookie = vamp_web.session_cookie(visit.handle, .{ secure: false }) ?? return http.Response.status(403)
+    let wire = std.json.encode(note)
+    let page = html"""
+        <!doctype html><html lang="en"><head><title>Inline Note</title>
+        <link rel="icon" href="data:,"><script type="module" src="/host.js"></script></head>
+        <body><main><h1>Edit title</h1>
+        <section data-bw-island="note-1" data-bw-on="load" data-bw-entry="note" data-bw-state="$wire" data-bw-src="/notes.wasm">
+        <p>Current title <span data-b="7" id="current">${note.title}</span></p>
+        <form data-b="1" method="post" action="/notes/1">
+        <input type="hidden" name="token" value="${visit.form_token}">
+        <input type="hidden" name="_method" value="PATCH">
+        <input data-b="5" type="hidden" name="lock_version" value="${note.lock_version}">
+        <input data-b="6" type="hidden" name="body" value="${note.body}">
+        <label>Title<input data-b="2" id="title" name="title" value="${note.title}" maxlength="256" aria-describedby="status"></label>
+        <button id="save" type="submit">Save</button>
+        <output data-b="3" id="status" aria-live="polite">Ready.</output>
+        <button hidden data-b="4" id="review" type="button">Keep my edit</button>
+        </form></section></main></body></html>
+        """
+    http.Response.html(200, move page).with_header("Set-Cookie", cookie)
+        .with_header("Content-Security-Policy", "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src data:; form-action 'self'; base-uri 'none'")
+}
+
+priv layer InlineDemo(host: str, visit: vamp_web.SessionVisit, script: Vec<u8>, wasm: Vec<u8>): http.App
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy } {
+    fn routes(mut r: http.RouterBuilder) fails { http.RouteConflict } {
+        r.add(.Get, "/", 1)?
+        r.add(.Get, "/host.js", 2)?
+        r.add(.Get, "/notes.wasm", 3)?
+        r.add(.Get, "/owner/notes/{id}", 4)?
+        r.add(.Patch, "/api/v1/notes/{id}", 5)?
+        r.add(.Post, "/notes/{id}", 6)?
+        r.add(.Get, "/notes/{id}/edit", 7)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        if req.route_id == 2 { return http.Response.bytes(200, script.clone()).with_content_type("text/javascript") }
+        if req.route_id == 3 { return http.Response.bytes(200, wasm.clone()).with_content_type("application/wasm") }
+        if req.route_id == 1 { return inline_form(visit).with_header("Cache-Control", "no-store") }
+        if req.route_id == 4 {
+            let denied = http.Response.status(403).with_header("Cache-Control", "no-store")
+            let input = vamp_server.session_input(req, host, false) ?? return denied
+            let session = vamp_web.session_handle(input.cookie) ?? return denied
+            let owner = notes_policy(session ?? return denied, .Update) ?? return denied
+            let id = vamp_web.positive_id(req.param(0) ?? "") ?? return denied
+            let note = owned_note(owner, id) ?? return denied
+            return http.Response.json(200, note).with_header("Cache-Control", "no-store")
+        }
+        let result = provide { vamp_web.AssetUrls.Empty, vamp_web.Events.Disabled } {
+            notes_write(req, req.route_id == 5, host, false)
+        }
+        // Drop a successful application's response body at the transport
+        // boundary. The browser must establish what actually committed.
+        if req.route_id == 5 && result.status == 200 &&
+            (std.bytes.to_str(req.body_bytes()) ?? "").contains("Interrupted") {
+            return http.Response.status(502).with_header("Cache-Control", "no-store")
+        }
+        result
+    }
+}
+
+pub fn inline_main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process,
+    std.sys.Signals, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
+    fails { sql.Error, std.sys.IoError, http.RouteConflict } {
+    provide { sql.sqlite.Memory, FixtureClock, FixtureTokens, FixtureIdentities,
+              vamp_web.Sessions.Memory(.{ secure: false }), vamp_web.Attempts.Window(20, 60_000), DemoOwner,
+              http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+        let _ = sql.migrate(migrations())?
+        let _ = sql"INSERT INTO identities (id, active) VALUES (1, TRUE)".exec()?
+        let _ = sql"INSERT INTO notes (id, owner_id, title, body) VALUES (1,1,'Morning','Body')".exec()?
+        let blank = vamp_web.Sessions.create() ?? return 1
+        let visit = vamp_web.sign_in(blank.handle, "Lee", "test-proof") ?? return 1
+        let host = std.sys.Fs.read_regular_bounded_nofollow(std.os.args()[0], 41106)?
+        if std.enc.hex_str(std.crypto.sha256(host.view_of())) != vamp_web.ISLAND_HOST_DIGEST { return 1 }
+        let module = std.sys.Fs.read("notes.wasm")?
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer { let _ = try signals.close() }
+        let (server, handle) = vamp_server.bind(.{})?
+        defer handle.release()
+        provide { InlineDemo("127.0.0.1:${handle.port()}", visit, host.into_vec(), module), http.Exchange.FromApp } {
+            vamp_server.serve(move server, signals)?
+        }
+    }
+    0
+}

@@ -1,0 +1,47 @@
+namespace field_notes
+
+priv const ARCHIVE: u32 = 1
+priv const ARTICLE: u32 = 2
+priv const COVER: u32 = 3
+priv const STYLES: u32 = 4
+
+priv struct Site {
+    archive: vamp_web.NamedRoute
+    article: vamp_web.NamedRoute
+}
+
+priv fn publication_routes() -> Site {
+    let index = vamp_web.named_route(ARCHIVE, .{
+        method: "GET", pattern: "/", name: "posts", handler: "index", origin: "config/routes.blood",
+    })
+    let show = vamp_web.named_route(ARTICLE, .{
+        method: "GET", pattern: "/posts/{id}/", name: "post", handler: "show", origin: "config/routes.blood",
+    })
+    index.access = .Public
+    index.export = true
+    show.access = .Public
+    show.export = true
+    Site { archive: index, article: show }
+}
+
+priv layer Reader(site: Site, at: i64): http.App needs { sql.Db } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, site.archive.info.pattern, site.archive.id)?
+        b.add(.Get, site.article.info.pattern, site.article.id)?
+        b.add(.Get, COVER_PATH, COVER)?
+        b.add(.Get, CSS_PATH, STYLES)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        if req.route_id == COVER { return http.Response.text(200, IMAGE.clone()).with_content_type("image/svg+xml") }
+        if req.route_id == STYLES { return http.Response.text(200, CSS.clone()).with_content_type("text/css") }
+        let id: Option<i64> = if req.route_id == ARTICLE {
+            .Some(vamp_web.positive_id(req.param(0) ?? "") ?? return http.Response.status(404))
+        } else { .None }
+        let rows = visible_posts(at, id) ?? return http.Response.status(503)
+        if id is .Some && rows.is_empty() { return http.Response.status(404) }
+        let page = if id is .Some { show(site, rows[0]) } else { index(site, rows) }
+        http.Response.html(200, move page)
+    }
+}

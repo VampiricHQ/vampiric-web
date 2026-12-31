@@ -1,0 +1,52 @@
+namespace almanac.site
+
+// vamp:static directory
+priv const STYLE: str = "main{background-image:url('../media/cover.svg')}"
+priv const COVER: str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#
+
+priv fn publish(out: str, mode: str) needs { std.sys.Fs }
+    fails { std.sys.IoError, vamp_web.PublicationError } {
+    let mount = if mode == "root" { "/" } else { "/journal/" }
+    let origin = "https://almanac.example"
+    let urls = vamp_web.SiteMount.new(origin, mount)?
+    let plan = vamp_web.PublicationPlan { origin, mount, pages: [],
+        discovery: .{ sitemap: true, robots: true, headers: true } }
+    let css = urls.url("/assets/site.css")?
+    let image = urls.url("/media/cover.svg")?
+    let home = urls.url("/")?
+    let note = urls.url("/note/")?
+    for (path, file) in [("/", "index.html"), ("/note/", "note/index.html"), ("/404.html", "404.html")] {
+        let canonical = urls.canonical(path)?
+        let title = if path == "/404.html" { "Missing" } else { "Almanac" }
+        let page = html"""
+            <!doctype html>
+            <html lang="en"><head><title>$title</title><link rel="icon" href="data:,">
+            <link rel="canonical" href="$canonical"><link rel="stylesheet" href="$css"></head>
+            <body><main><h1>$title</h1><img src="$image" alt="Cover">
+            <a href="$home">Home</a><a href="$note">Next</a></main></body></html>
+            """
+        std.sys.Fs.make_dir_all(std.path.parent("$out/$file") ?? out)?
+        std.sys.write_text("$out/$file", page.as_str())?
+        plan.pages.push(.{ path: path.clone(), html_bytes: page.as_str().len(), view: "config/static.blood",
+            references: [.{ file: "assets/site.css" }, .{ file: "media/cover.svg" }],
+            budget: .Some(if mode == "budget" { 1 } else { 4096 }) })
+    }
+    std.sys.Fs.make_dir_all("$out/assets")?
+    let style = if mode == "broken" { STYLE.replace("cover.svg", "lost.svg") } else { STYLE.clone() }
+    std.sys.write_text("$out/assets/site.css", style)?
+    if mode != "missing" {
+        std.sys.Fs.make_dir_all("$out/media")?
+        std.sys.write_text("$out/media/cover.svg", COVER)?
+    }
+    let stage = std.path.parent(out) ?? out
+    std.sys.write_text("$stage/publication.json", std.json.encode(plan))?
+}
+
+pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, std.Malformed, vamp_web.PublicationError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    provide { std.sys.SystemFs } {
+        publish(args[0], std.sys.Fs.read_text("config/mode")?)?
+    }
+    0
+}

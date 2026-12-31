@@ -1,0 +1,88 @@
+namespace story_ios
+
+@derive(Copy, Eq)
+priv enum Tap { Refresh }
+
+/// Keep host handles outside the reader. Losing scene activity cancels
+/// the current read and discards the entire layout before the next frame.
+pub struct Screen {
+    pub feed: story_wire.MobileFeed = story_wire.MobileFeed.new()
+    priv surface: ui.ios.Surface<Tap>
+    priv resize: Option<ui.engine.HostEvent> = .None
+}
+
+pub fn Screen.new() -> Screen { Screen { surface: ui.ios.Surface.new<Tap>(512, .Dark) } }
+
+pub fn Screen.became_active(mut screen: Screen) {
+    let entering = screen.feed.phase() == .Stopped
+    screen.feed.resume()
+    if screen.feed.phase() == .Stopped { return }
+    if entering && screen.resize is .Some(size) { let _ = screen.input(size) }
+    screen.surface.window.invalidate()
+}
+
+pub fn Screen.resigned_active(mut screen: Screen) -> Option<story_wire.PollTicket> {
+    screen.surface = ui.ios.Surface.new<Tap>(512, .Dark)
+    screen.feed.background()
+}
+
+pub fn Screen.sign_out(mut screen: Screen) -> Option<story_wire.PollTicket> {
+    screen.surface = ui.ios.Surface.new<Tap>(512, .Dark)
+    screen.feed.sign_out()
+}
+
+pub fn Screen.disconnected(mut screen: Screen) -> Option<story_wire.PollTicket> {
+    screen.surface.window.invalidate()
+    screen.feed.disconnected()
+}
+
+pub fn Screen.accept(mut screen: Screen, ticket: story_wire.PollTicket, status: u16, body: str) -> bool {
+    if !screen.feed.accept(ticket, status, body) { return false }
+    if screen.feed.phase() == .Stopped { screen.surface = ui.ios.Surface.new<Tap>(512, .Dark) }
+    else { screen.surface.window.invalidate() }
+    true
+}
+
+priv fn draw(feed: story_wire.MobileFeed, mut view: ui.View<Tap>) {
+    if feed.phase() == .Stopped { return }
+    let text = view.style(ui.Style { color: .Some(ui.Theme.dark().text) })
+    view.col("field", ui.Box { h: .Fill, gap: 16.0 }) { mut view =>
+        view.text("heading", "Field notes", text)
+        match feed.phase() {
+            .Subscribing => view.text("pending", "Connecting…", text),
+            .Retry => view.text("offline", "Connection lost.", text),
+            .Ready => {
+                if feed.visible().is_empty() { view.text("empty", "No stories yet.", text) }
+                else { view.text("titles", feed.titles(), text) }
+            },
+            .Stopped => (),
+        }
+        view.button("refresh", if feed.phase() == .Retry { "Retry" } else { "Refresh" }, .Refresh)
+    }
+}
+
+priv fn on(mut feed: story_wire.MobileFeed, move _tap: Tap, move commands: ui.Cmds<Tap>) -> ui.Cmds<Tap> {
+    let _ = feed.poll()
+    move commands
+}
+
+pub fn Screen.input(mut screen: Screen, event: ui.engine.HostEvent) -> Option<story_wire.PollTicket> {
+    // A scene can be sized before becoming active and can return from
+    // suspension without another resize. Retain no layout or input capture.
+    if event.kind == ui.engine.EV_RESIZE { screen.resize = .Some(event) }
+    if screen.feed.phase() == .Stopped { return .None }
+    let prior = screen.feed.pending()
+    ui.ios.route_with(mut screen.surface.window, mut screen.feed, event, draw, on)
+    if prior is .None { screen.feed.pending() } else { .None }
+}
+
+pub fn Screen.requests(screen: Screen) -> u32 {
+    if screen.feed.phase() == .Stopped { return 0 }
+    screen.surface.requests(0, false)
+}
+
+pub fn Screen.frame(mut screen: Screen, handle: u64) -> u32 needs { ui.WindowHost } {
+    if screen.feed.phase() == .Stopped || handle == 0 { return 0 }
+    screen.surface.frame_with(screen.feed, handle, draw)
+    screen.requests()
+}

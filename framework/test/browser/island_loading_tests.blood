@@ -1,0 +1,94 @@
+namespace vamp_test
+
+@timeout(ms: 2_400_000)
+test "the same static and server pages only request modules when their controls need them" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        try { check_island_builds(true)? } catch {
+            vamp_browser.BrowserError.Request(reason) | vamp_browser.BrowserError.Unexpected(reason) =>
+                std.r#test.fail_msg(reason),
+            _ => ?,
+        }
+    }
+}
+
+priv fn island_loading(session: str, origin: str, mode: str)
+    needs { http.Client, std.sys.Clock, std.sys.Stdio }
+    fails { http.ClientError, vamp_browser.BrowserError } {
+    let _ = island_cdp(session, "Network.enable")?
+    let _ = vamp_browser.webdriver("POST", "$session/se/log", r#"{"type":"performance"}"#)?
+    for page in ["", "browse", "archive", "search", "compare"] {
+        let slash = if mode == "static" && !page.is_empty() { "/" } else { "" }
+        let _ = island_cdp(session, "Network.clearBrowserCache")?
+        for cache in ["cold", "warm"] {
+            let started = std.sys.Clock.now()
+            let url = "$origin/$page$slash"
+            let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$url\"}")?
+            if page.is_empty() {
+                let _ = vamp_browser.element(session, "h1")?
+            } else if page == "browse" {
+                let summary = vamp_browser.element(session, "details summary")?
+                let _ = vamp_browser.webdriver("POST", "$session/element/$summary/click")?
+                let _ = vamp_browser.element(session, "details[open]")?
+            } else if page == "archive" {
+                let _ = vamp_browser.element(session, "[data-vamp-key='primary'][data-bw-hydrated]")?
+                let _ = vamp_browser.element(session, "[data-vamp-key='summary'][data-bw-hydrated]")?
+            } else if page == "search" {
+                let _ = vamp_browser.element(session, "[data-vamp-key='summary'][data-bw-hydrated]")?
+                if !island_attribute(session, "[data-vamp-key='search']", "data-bw-hydrated")?.is_empty() {
+                    fail vamp_browser.BrowserError.Unexpected("a closed disclosure loaded the filter")
+                }
+            }
+            let initial = vamp_browser.island_traffic(session, origin)?
+            let scripts: u64 = if page.is_empty() || page == "browse" { 0 } else { 1 }
+            let modules: u64 = if page == "archive" { 2 } else if page == "search" { 1 } else { 0 }
+            if initial.scripts != scripts || initial.modules != modules {
+                fail vamp_browser.BrowserError.Unexpected("unexpected initial assets on $url: ${std.json.encode(initial)}")
+            }
+            if page == "compare" {
+                // Keyboard activation avoids a pointerenter prefetch. Each
+                // button click must reach the handler exactly once.
+                let button = "[data-vamp-key='summary'] button"
+                behavior_input_key(session, button, " ")?
+                live_text(session, "[data-vamp-key='summary'] output", "2 entries")?
+                let _ = vamp_browser.element(session, "[data-vamp-key='requested'][data-bw-hydrated]")?
+            } else if page == "search" {
+                let summary = vamp_browser.element(session, "details summary")?
+                let _ = vamp_browser.webdriver("POST", "$session/element/$summary/click")?
+                let _ = vamp_browser.element(session, "[data-vamp-key='search'][data-bw-hydrated]")?
+            }
+            if scripts == 1 {
+                behavior_input_key(session, "input[name='query']", "about")?
+                live_text(session, "output[data-vamp-local='matches']", "About the journal")?
+            }
+            let elapsed = (std.sys.Clock.now() - started) / 1_000_000
+            let later = vamp_browser.island_traffic(session, origin)?
+            if later.scripts != 0 || (scripts == 1 && later.modules + modules != 2) ||
+               (scripts == 0 && later.modules != 0) {
+                fail vamp_browser.BrowserError.Unexpected("unexpected activation assets on $url: ${std.json.encode(later)}")
+            }
+            std.sys.Stdio.eprintln("$mode /$page $cache observed_ms=$elapsed initial=${std.json.encode(initial)} later=${std.json.encode(later)}")
+        }
+    }
+    // Remove a trigger while the request is in flight. Its late reply
+    // must not issue a second request on behalf of the manual sibling.
+    let suffix = if mode == "static" { "/" } else { "" }
+    let _ = island_cdp(session, "Network.setCacheDisabled", r#"{"cacheDisabled":true}"#)?
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$origin/compare$suffix\"}")?
+    let doc = island_cdp(session, "DOM.getDocument")?.get("root") ?? fail vamp_browser.BrowserError.Startup
+    let root = doc.get("nodeId") ?? fail vamp_browser.BrowserError.Startup
+    let trigger = island_node(session, root, "[data-vamp-key='summary']")?
+    let slow = r#"{"offline":false,"latency":600,"downloadThroughput":-1,"uploadThroughput":-1}"#
+    let _ = island_cdp(session, "Network.emulateNetworkConditions", slow)?
+    behavior_input_key(session, "[data-vamp-key='summary'] button", " ")?
+    let _ = island_cdp(session, "DOM.removeNode", "{\"nodeId\":$trigger}")?
+    std.sys.Clock.sleep(std.time.millis(1100))
+    let traffic = vamp_browser.island_traffic(session, origin)?
+    if traffic.modules != 1 || !island_attribute(session, "[data-vamp-key='requested']", "data-bw-hydrated")?.is_empty() {
+        fail vamp_browser.BrowserError.Unexpected("late activation survived removal")
+    }
+}

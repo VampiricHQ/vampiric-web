@@ -1,0 +1,260 @@
+namespace vamp_web
+
+priv fn archive_filter_island() -> IslandBinding {
+    IslandBinding {
+        name: "archive_filter", module: "archive", owner_view: "app/pages/posts.blood",
+        source: "query", output: "matches", event: .Input, version: 1,
+    }
+}
+
+priv fn filter_init(move value: IslandValue) -> str {
+    if value is .Text(query) { query.clone() } else { "" }
+}
+
+priv fn filter_event(mut query: str, move event: IslandEvent) {
+    if event is .Input(text) { query = text.clone() }
+}
+
+priv fn filter_view(query: str) -> IslandView {
+    let matches = 0u64
+    for title in ["Red moon", "Full moon", "Daybreak"] {
+        if title.contains(query) { matches += 1 }
+    }
+    IslandView { action: "/posts", label: "Search posts", submit: "Search",
+        value: .Text(query.clone()), hint: "Results for $query: $matches" }
+}
+
+priv fn archive_filter() -> IslandComponent<str> {
+    IslandComponent { binding: archive_filter_island(), init: filter_init, on: filter_event, view: filter_view }
+}
+
+priv fn compact_island() -> IslandBinding {
+    IslandBinding {
+        name: "compact", module: "layout", owner_view: "app/pages/posts.blood",
+        source: "compact", output: "summary", event: .Click,
+    }
+}
+
+priv fn compact_init(move value: IslandValue) -> bool {
+    if value is .Toggle(pressed) { pressed } else { false }
+}
+
+priv fn compact_event(mut pressed: bool, move event: IslandEvent) {
+    if event is .Click { pressed = !pressed }
+}
+
+priv fn compact_view(pressed: bool) -> IslandView {
+    IslandView { action: "/posts", label: "Archive layout", submit: "Compact view",
+        value: .Toggle(pressed), hint: if pressed { "Titles only" } else { "With summaries" } }
+}
+
+priv fn compact_component() -> IslandComponent<bool> {
+    IslandComponent { binding: compact_island(), init: compact_init, on: compact_event, view: compact_view }
+}
+
+// Stand in for the builder's ABI check, with two exact fixtures. I01 builds
+// and validates a real module separately using the external Wasm toolchain.
+priv fn fixture_module(name: str, marker: u8 = 1) -> IslandModule {
+    IslandModule { name: name.clone(), bytes: [0, 97, 115, 109, 1, 0, 0, 0, 0, 2, 1, marker] }
+}
+
+priv fn fixture_abi(bytes: [u8]) -> bool {
+    bytes.len() == 12 && (bytes[11] == 1 || bytes[11] == 2)
+}
+
+priv fn archive_plan() -> IslandManifest fails { IslandIssue } {
+    plan_islands([archive_filter_island(), compact_island()],
+        [fixture_module("archive"), fixture_module("layout", 2)], fixture_abi)?
+}
+
+test "one public input drives a native form and an independent instance of each event handler" {
+    let plan = archive_plan()?
+    let page = IslandPage.new()
+    assert !page.needs_host() && page.modules().is_empty()
+    assert page.host()?.as_str().is_empty()
+    let first = IslandPage.render(mut page, plan, archive_filter(), "top", .Text("moon"))?
+    let second = IslandPage.render(mut page, plan, archive_filter(), "bottom", .Text("Day"))?
+    assert page.needs_host() && page.modules().len() == 1
+    assert page.host()?.as_str().contains(island_host_file())
+    let control = IslandPage.render(mut page, plan, compact_component(), "display", .Toggle(false))?
+    assert page.modules().len() == 2
+    for form in [first.as_str(), second.as_str()] {
+        assert form.count("data-vamp-local=\"query\"") == 1
+        assert form.count("data-vamp-local=\"matches\"") == 1
+        assert form.contains("<label>Search posts<input") && form.contains("aria-live=\"polite\"")
+        assert form.contains("method=\"get\" action=\"/posts\"")
+        assert form.contains("data-bw-src=\"/assets/vamp-") && !form.contains("<script")
+    }
+    assert control.as_str().contains("aria-pressed=\"false\"") && control.as_str().contains("value=\"1\"")
+    assert control.as_str().contains("<button type=\"button\"")
+    assert control.as_str().contains("<button type=\"submit\" name=\"compact\"")
+    let binding = archive_filter_island()
+    let top = mount_island(archive_filter(), island_input(binding, .Text("moon"))?)?
+    let bottom = mount_island(archive_filter(), island_input(binding, .Text("Day"))?)?
+    let compact = mount_island(compact_component(), island_input(compact_island(), .Toggle(false))?)?
+    assert first.as_str().contains(top.current()?.hint) && second.as_str().contains(bottom.current()?.hint)
+    assert control.as_str().contains(compact.current()?.hint)
+    assert IslandRoot.send(mut top, "query", .Input("Red"))?.hint == "Results for Red: 1"
+    assert bottom.current()?.value == .Text("Day")
+    assert IslandRoot.send(mut bottom, "query", .Input("moon"))?.hint == "Results for moon: 2"
+    assert IslandRoot.send(mut compact, "compact", .Click)?.hint == "Titles only"
+    assert top.current()?.value == .Text("Red")
+    assert (try IslandPage.render(mut page, plan, archive_filter(), "top", .Text(""))) is .Err(issue)
+        && issue.problem == .Duplicate
+}
+
+test "the public payload and the label, input and output stay inert" {
+    let query = "\" autofocus onfocus=\"run()\"><script>alert(1)</script>&é"
+    let page = IslandPage.new()
+    let form = IslandPage.render(mut page, archive_plan()?, archive_filter(), "filter", .Text(query.clone()))?
+    let source = form.as_str()
+    assert !source.contains("<script") && !source.contains("\" autofocus")
+    assert !source.contains("app/pages/") && source.contains("&lt;script&gt;")
+    assert source.contains("data-bw-state=") && source.contains("&amp;é")
+    let wire = island_input(archive_filter_island(), .Text(query.clone()))?
+    assert !wire.contains("app/") && !wire.contains("Full moon")
+    let root = mount_island(archive_filter(), wire)?
+    assert root.current()?.value == .Text(query.clone())
+}
+
+test "reject extra fields, stale names or versions, malformed JSON and the wrong input type" {
+    let binding = archive_filter_island()
+    let wire = island_input(binding, .Text("moon"))?
+    let stale = wire.replace("\"version\":1", "\"version\":0")
+    assert stale != wire
+    assert (try mount_island(archive_filter(), stale)) is .Err(problem) && problem.problem == .Version
+    let wrong = wire.replace("archive_filter", "compact")
+    let extra = wire.replace("{", "{\"session\":\"private\",")
+    let duplicate = wire.replace("{", "{\"version\":1,")
+    for bad in ["{", "null", "[]", wrong, extra, duplicate, std.text.repeat(" ", 8193)] {
+        assert (try mount_island(archive_filter(), bad)) is .Err(_)
+    }
+    assert (try island_input(binding, .Toggle(true))) is .Err(_)
+    for bad in ["two\nlines", "return\r", "null\0", std.text.repeat("é", 513)] {
+        assert (try island_input(binding, .Text(bad.clone()))) is .Err(_)
+    }
+    let root = mount_island(archive_filter(), wire)?
+    assert (try IslandRoot.send(mut root, "absent", .Input("wrong"))) is .Err(_)
+    assert (try IslandRoot.send(mut root, "query", .Click)) is .Err(_)
+    assert (try IslandRoot.send(mut root, "query", .Input(std.text.repeat("x", 1025)))) is .Err(_)
+    assert root.current()?.value == .Text("moon")
+}
+
+test "a stale registration, missing local target or malformed view cannot claim a key or asset" {
+    let page = IslandPage.new()
+    let plan = archive_plan()?
+    let filter = archive_filter()
+    filter.binding.output = ""
+    assert (try check_island(filter.binding)) is .Err(issue) && issue.problem == .Target
+        && issue.path == "app/interactions/archive_filter.blood"
+    filter.binding.output = "query"
+    assert (try check_island(filter.binding)) is .Err(_)
+    filter.binding.output = "other"
+    assert (try IslandPage.render(mut page, plan, move filter, "top", .Text(""))) is .Err(_)
+    let bad = archive_filter()
+    bad.binding.name = "../private"
+    assert (try check_island(bad.binding)) is .Err(invalid) && invalid.path == "config/interactions.blood"
+    let wrong = archive_filter()
+    wrong.binding.owner_view = "app/pages/../private.blood"
+    assert (try check_island(wrong.binding)) is .Err(_)
+    let obsolete = archive_filter()
+    obsolete.binding.version = 2
+    assert (try check_island(obsolete.binding)) is .Err(_)
+    let outside = archive_filter()
+    outside.view = { query =>
+        let form = filter_view(query)
+        form.action = "//external.example"
+        form
+    }
+    assert (try IslandPage.render(mut page, plan, move outside, "top", .Text(""))) is .Err(_)
+    assert !page.needs_host()
+    let _ = IslandPage.render(mut page, plan, archive_filter(), "top", .Text(""))?
+    assert page.modules().len() == 1
+}
+
+test "the island manifest is deterministic, checked, versioned, deduplicated and separate from v1" {
+    let registrations = [archive_filter_island(), compact_island()]
+    let plan = plan_islands(registrations, [fixture_module("archive"), fixture_module("layout")], fixture_abi)?
+    let reversed = plan_islands([compact_island(), archive_filter_island()],
+        [fixture_module("layout"), fixture_module("archive")], fixture_abi)?
+    assert plan.json().starts_with("{\"version\":1,") && reversed.json() == plan.json()
+    assert plan.bytes() == 12 && plan.files().len() == 1
+    assert plan.url(archive_filter_island()) == plan.url(compact_island())
+    let entry = fingerprint(CLIENT_ASSET, fixture_module("archive").bytes)?
+    assert plan.files()[0] == entry.file
+    assert (try asset_source(entry.file)) is .Err(_)
+    assert (try asset_source("archive.wasm")) is .Err(_)
+    let v1 = AssetManifest { entries: [entry.clone()] }
+    assert v1.url(CLIENT_ASSET) == plan.url(archive_filter_island())
+    assert (try read_asset_manifest(plan.json())) is .Err(_)
+    assert (try plan_islands(registrations, [fixture_module("archive")], fixture_abi)) is .Err(missing)
+        && missing.path == "app/interactions/compact.blood"
+    let only = [archive_filter_island()]
+    assert (try plan_islands(only, [fixture_module("archive", 3)], fixture_abi)) is .Err(abi)
+        && abi.problem == .Module && abi.path == "app/interactions/archive_filter.blood"
+    let broken = fixture_module("archive")
+    broken.bytes[1] = 0
+    assert (try plan_islands(only, [broken], fixture_abi)) is .Err(_)
+    assert (try plan_islands(only, [fixture_module("archive"), fixture_module("unused")], fixture_abi)) is .Err(_)
+    assert (try plan_islands(only, [fixture_module("archive"), fixture_module("archive")], fixture_abi)) is .Err(_)
+    assert (try plan_islands([archive_filter_island(), archive_filter_island()], [], fixture_abi)) is .Err(_)
+}
+
+test "a plain page needs no host and a published plan only supplies checked local names" {
+    let page = IslandPage.new()
+    let form = IslandPage.render(mut page, IslandManifest.empty(), archive_filter(), "top", .Text("moon"))?
+    assert form.as_str().contains("Results for moon: 2") && !form.as_str().contains("data-bw-src")
+    assert page.host()?.as_str().is_empty()
+    let plan = archive_plan()?
+    let wire = plan.json()
+    let loaded = read_island_manifest(wire)?
+    assert loaded.url(compact_island()) == plan.url(compact_island())
+    assert (try read_island_manifest(wire.replace("vamp-", "../../../"))) is .Err(_)
+    assert (try read_island_manifest(wire.replace("\"version\":1", "\"version\":0"))) is .Err(_)
+    assert (try read_island_manifest(wire.replace("app/pages/posts.blood", "private"))) is .Err(_)
+    assert (try asset_source(island_host_file())) is .Err(_)
+}
+
+test "mounted schedules declare eager and deferred copies and budget by digest" {
+    let site = SiteMount.new("https://journal.example", "/notes/")?
+    let plan = archive_plan()?
+    let page = IslandPage.at(site)
+    let lazy = IslandPage.render(mut page, plan, archive_filter(), "deferred", .Text(""), .Visible)?
+    let eager = IslandPage.render(mut page, plan, archive_filter(), "top", .Text(""))?
+    let idle = IslandPage.render(mut page, plan, compact_component(), "summary", .Toggle(false), .Idle)?
+    assert lazy.as_str().contains("data-bw-on=\"visible\"") && idle.as_str().contains("data-bw-on=\"idle\"")
+    assert eager.as_str().contains("data-bw-src=\"/notes/assets/") && eager.as_str().contains("action=\"/notes/posts\"")
+    assert page.host()?.as_str().contains("src=\"/notes/assets/")
+    assert page.modules().len() == 2
+    let use = PageUse { path: "/archive", view: "app/pages/posts.blood", html_bytes: 100,
+        references: page.references(), budget: .Some(151) }
+    assert use.references.len() == 4 && use.references[1].reason.contains("archive_filter/deferred")
+    let assets = [
+        PublicationAsset { file: use.references[0].file.clone(), bytes: 41, digest: "dom" },
+        PublicationAsset { file: use.references[1].file.clone(), bytes: 10, digest: "filter" },
+        PublicationAsset { file: use.references[3].file.clone(), bytes: 20, digest: "layout" },
+    ]
+    let report = publication_report(site, [use.clone()], assets)?
+    assert report[0].eager.wasm == 10 && report[0].eager.host == 41 && report[0].deferred.wasm == 20
+    use.budget = .Some(150)
+    assert (try publication_report(site, [use], assets)) is .Err(_)
+}
+
+test "an explicit root requires a trigger and interaction replay is limited to clicks" {
+    let plan = archive_plan()?
+    let page = IslandPage.new()
+    assert (try IslandPage.render(mut page, plan, archive_filter(), "search", .Text(""), .Interaction)) is .Err(issue)
+        && issue.problem == .Schedule
+    let filter = IslandPage.render(mut page, plan, archive_filter(), "search", .Text(""), .Explicit)?
+    assert filter.as_str().contains("data-bw-on=\"manual\"")
+    assert (try page.host()) is .Err(_)
+    let trigger = compact_component()
+    trigger.view = { pressed =>
+        let view = compact_view(pressed)
+        view.activate = .Some(IslandTarget { name: "archive_filter", key: "search" })
+        view
+    }
+    let button = IslandPage.render(mut page, plan, move trigger, "compact", .Toggle(false), .Interaction)?
+    assert button.as_str().contains("data-bw-on=\"interact\"")
+    assert page.host()?.as_str().contains(island_host_file())
+}

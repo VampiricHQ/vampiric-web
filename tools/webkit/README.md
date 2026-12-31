@@ -1,7 +1,7 @@
 # Blood host for the WebKitGTK browser probe
 
 Run this test on Linux x86-64 with Blood 0.0.24. It needs GTK 3,
-WebKitGTK 4.1, JavaScriptCoreGTK 4.1 and their development libraries,
+WebKitGTK 4.1 (2.42 or later), JavaScriptCoreGTK 4.1 and their development libraries,
 `WebKitWebDriver`, Xvfb, `xvfb-run`, `xauth`, `dbus-run-session` and
 the [Wasm linker](../../framework/probes/wasm/README.md). Keep the normal
 native linker on PATH. Set `BLOOD_WASM_LD` to the absolute path of
@@ -214,3 +214,67 @@ republished story loses the old form and token. A soft visit replaces
 one subscription. Two departures reduce the count to zero while both
 WebDriver sessions are still open. This test needs the dedicated Linux
 host. Ordinary web pages retain their Refresh links.
+
+## Test SQLite in a dedicated worker
+
+The [worker experiment](../../framework/test/browser/sqlite_worker_tests.blood)
+uses the unmodified [SQLite Wasm 3.55.0 archive](https://sqlite.org/2026/sqlite-wasm-3550000.zip).
+Download the archive separately and check the SHA3-256 digest before extracting it.
+
+```text
+68eef3b3770c4ef772997ebd304d1a2eb0e9a6076118f290675c233877013b6a
+```
+
+Use the prerequisites above and run from `framework/`.
+
+```sh
+export VAMP_SQLITE_WASM=/absolute/path/to/sqlite-wasm-3550000/jswasm
+BLOOD_NO_VERDICT_CACHE=1 xvfb-run -a dbus-run-session -- blood test --frozen \
+  --engine native --show-output test/browser/sqlite_worker_tests.blood
+```
+
+The fixture checks the SHA-256 of each of four bounded regular files before
+serving them at fixed paths. No SQLite assets enter a framework release or
+application. SQLite [deprecated Worker1](https://sqlite.org/wasm/doc/trunk/api-worker1.md)
+in April 2026. Here it provides a fixed upstream protocol for an experiment.
+The [Blood adapter](extension/sqlite.blood) correlates one request at a time,
+ignores unrelated replies and terminates the worker on page departure.
+
+Only this check starts a sandboxed disk context. Its home, cache, data and
+extension directories belong to one temporary directory. The view opts in
+to WebKit's storage, estimate, filesystem and writable stream features where
+available. The document and assets use COOP `same-origin`, COEP `require-corp`
+and CORP `same-origin`. Other fixtures keep their ephemeral contexts.
+
+The test reads the worker's VFS list and checks the actual database open.
+An advertised `opfs` must open as persistent and retain the row and cursor
+after a reload. With no such VFS the test instead requires a fresh empty
+database in a second window and after reload. Both paths force an SQL
+rollback and a real `SQLITE_FULL` using a page limit. A browser storage
+estimate alone cannot establish that a database will survive eviction.
+
+The [checkpoint adapter](extension/checkpoint.blood) can store one public
+export of at most 256 KiB. It selects a writable OPFS file when available,
+otherwise a dedicated Cache API entry or no storage. A failed write ends
+the check. It never switches storage after a failure. Set
+`VAMP_SQLITE_CHECKPOINT=cache`, `opfs` or `none` to require a particular
+backend. This setting checks the actual selection.
+
+### WebKitGTK 2.54.3 on Linux
+
+The page reported cross-origin isolation and access to the OPFS directory.
+SharedArrayBuffer was unavailable and SQLite did not register its
+[OPFS VFS](https://sqlite.org/wasm/doc/trunk/persistence.md). The file handle
+also lacked `createWritable`. SQLite opened `:memory:` with `unix-none`.
+After a forced full database the saved story was still Oak at cursor 7.
+
+The browser reported a quota of 1,048,576,000 bytes. Usage rose from zero
+to 3,072 bytes after the Cache API stored the exported database. The
+second window and a replacement document read exactly those bytes.
+Deleting the checkpoint made reads report it missing, including after
+another reload. The next usage estimate still showed 3,072 bytes, so
+this verifies loss of access only. Native
+SQLite opened a copy of the identical image, passed `integrity_check`
+and read the same row and cursor. The live database itself remained
+volatile. Automatic storage eviction, live multi-writer locks and
+crash recovery are unverified.

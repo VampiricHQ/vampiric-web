@@ -1,0 +1,50 @@
+namespace vamp_web
+
+priv fn mixed_test_route(id: u32, pattern: str, exported: bool) -> NamedRoute {
+    let route = named_route(id, .{ method: "GET", pattern: pattern.clone(), name: "route_$id",
+        handler: "read", origin: "registration $id" })
+    route.access = if exported { .Public } else { .PerViewer }
+    route.export = exported
+    route
+}
+
+test "mixed ownership checks parameters, slash and index aliases, HEAD, assets, redirects and reserved paths" {
+    let page = mixed_test_route(1, "/notes/", true)
+    let preview = mixed_test_route(2, "/editor/{id}/", false)
+    let redirect = MixedRedirect { path: "/old/", target: "/notes/", origin: "redirect" }
+    let plan = mixed_plan([page.clone(), preview.clone()], [], ["assets/app.css"], [redirect.clone()])?
+    assert plan.pages.len() == 1 && plan.requests.len() == 1
+    for path in ["/notes", "/notes/index.html", "/{slug}/", "/notes/{slug}", "/assets/private", "/ready"] {
+        let other = mixed_test_route(2, path, false)
+        assert (try mixed_plan([page.clone(), other], [], [], [])) is .Err
+    }
+    let head = mixed_test_route(2, "/notes/", false)
+    head.info.method = "HEAD"
+    assert (try mixed_plan([page.clone(), head], [], [], [])) is .Err
+    assert (try mixed_plan([page.clone()], [], ["media/a.svg", "media/a.svg"], [])) is .Err
+    assert (try mixed_plan([page.clone(), mixed_test_route(2, "/media/{name}", false)], [], ["media/a.svg"], [])) is .Err
+    assert (try mixed_plan([page.clone()], [], [], [redirect.clone(), redirect.clone()])) is .Err
+    redirect.target = "/editor/1/"
+    assert (try mixed_plan([page.clone(), preview.clone()], [], [], [redirect])) is .Err
+    assert (try mixed_plan([mixed_test_route(3, "/editor/fixed/", false), preview], [], [], [])) is .Err
+}
+
+test "an incomplete or edited pair cannot be loaded even if the extra file is an ordinary public file" {
+    provide { std.sys.MemFs } {
+        let plan = mixed_plan([mixed_test_route(1, "/", true)], [], [], [])?
+        std.sys.Fs.make_dir_all("bundle/public")?
+        std.sys.Fs.make_dir_all("bundle/bin")?
+        std.sys.write_text("bundle/bin/server", "binary A")?
+        std.sys.write_text("bundle/public/index.html", "one")?
+        write_mixed_bundle("bundle", plan, 43200, "static")?
+        assert read_mixed_bundle("bundle")?.at == 43200
+        std.sys.write_text("bundle/public/extra", "stray")?
+        assert (try read_mixed_bundle("bundle")) is .Err
+        std.sys.Fs.remove("bundle/public/extra")?
+        std.sys.write_text("bundle/bin/server", "binary B")?
+        assert (try read_mixed_bundle("bundle")) is .Err
+        std.sys.write_text("bundle/bin/server", "binary A")?
+        std.sys.write_text("bundle/public/index.html", "two")?
+        assert (try read_mixed_bundle("bundle")) is .Err
+    }
+}

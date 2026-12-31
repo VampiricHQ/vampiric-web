@@ -1,0 +1,223 @@
+namespace connected
+
+priv const READ: u32 = 1
+priv const SUBSCRIBE: u32 = 2
+priv const CONTROL: u32 = 3
+priv const COUNT: u32 = 4
+priv const FANOUT: u64 = 3
+priv const LIFETIME_MS: u64 = 4_000
+
+priv struct Subscription {
+    actor: u64
+    tenant: i64
+    channel: vamp_web.ChannelSession
+    filter: Section
+    window: story_wire.Snapshot
+    deadline: u64
+    first: bool = true
+    cancelled: bool = false
+}
+
+priv struct ReadersBook {
+    open: Map<http.ConnId, Subscription> = Map.new()
+    delayed: Map<http.ConnId, HeldResponse> = Map.new()
+    hold: bool = false
+    offline: bool = false
+    during_setup: bool = false
+}
+
+priv fn close_book(move book: std.sync.Mutex<ReadersBook>) {
+    let _ = std.sync.Mutex.into_inner<ReadersBook>(move book)
+}
+
+priv fn frame(mut out: std.bytes.Bytes, name: str, body: str) {
+    out.push_str("event: $name\ndata: $body\n\n")
+}
+
+priv fn deliver(mut sub: Subscription, held: bool, mut out: std.bytes.Bytes) -> http.PullStep
+    needs { sql.Db, std.sys.Clock, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy, Directory } {
+    if !sub.channel.delivery() || Directory.tenant(sub.actor) != .Some(sub.tenant) {
+        frame(mut out, "revoked", "{}")
+        return .Done
+    }
+    if sub.cancelled { frame(mut out, "cancelled", "{}"); return .Done }
+    if std.sys.Clock.now() >= sub.deadline { frame(mut out, "expired", "{}"); return .Done }
+    if sub.first {
+        sub.first = false
+        frame(mut out, "snapshot", std.json.encode(sub.window))
+        return .More
+    }
+    if held { return .Wait }
+    let update = next_window(sub.tenant, sub.filter, sub.window.cursor) ?? return .Abort
+    match move update {
+        .Idle => return .Wait,
+        .Advance(next) => {
+            frame(mut out, "delta", std.json.encode(story_wire.changes(sub.window, next)))
+            sub.window = next
+        },
+        .Reset(fresh) => {
+            frame(mut out, "reset", std.json.encode(fresh))
+            sub.window = fresh
+        },
+    }
+    .More
+}
+
+priv fn control(op: str, actor: u64, handle: str, book: std.sync.Mutex<ReadersBook>) -> u16
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy, Directory } {
+    if op == "cancel" && vamp_web.permitted(handle, actor, .Command) {
+        book.with(|mut state: ReadersBook| {
+            let subscriptions = state.open.values_view_mut()
+            for sub in mut subscriptions {
+                if sub.actor == actor { sub.cancelled = true }
+            }
+        })
+        return 204
+    }
+    if !vamp_web.permitted(handle, actor, .Write) { return 403 }
+    if op == "offline" || op == "online" {
+        book.with(|mut state: ReadersBook| { state.offline = op == "offline" })
+        return 204
+    }
+    if op == "revoke" { Directory.revoke_partner(); return 204 }
+    if op == "hold" || op == "resume" || op == "during" {
+        book.with(|mut state: ReadersBook| {
+            if op == "during" { state.during_setup = true } else { state.hold = op == "hold" }
+        })
+        return 204
+    }
+    match (try write_fixture(op)) {
+        .Ok(_) => 204,
+        .Err(.Transaction) if op == "rollback" => 409,
+        .Err(.Usage) => 400,
+        _ => 500,
+    }
+}
+
+priv layer Stories(host: str, files: BrowserFiles, mobile: bool): http.Exchange
+    needs { sql.Db, std.sys.Clock, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy, Directory } {
+    let book: std.sync.Mutex<ReadersBook> = std.sync.Mutex.new(ReadersBook {})
+    defer close_book(move book)
+
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Get, "/read/stories/{section}", READ)?
+        router.add(.Get, "/subscribe/stories/{section}", SUBSCRIBE)?
+        router.add(.Post, "/control/{action}", CONTROL)?
+        router.add(.Get, "/count", COUNT)?
+        if !files.host.is_empty() {
+            visit_routes(mut router)?
+            router.add(.Get, "/fixture/login/{account}", LOGIN)?
+            router.add(.Get, "/reader", PAGE)?
+            router.add(.Get, "/dom.js", HOST)?
+            router.add(.Get, "/stories.wasm", WASM)?
+        }
+        if mobile || !files.host.is_empty() {
+            router.add(.Get, "/fixture/held", HELD)?
+            router.add(.Post, "/logout", LOGOUT)?
+            router.add(.Post, story_wire.FIELD_SYNC, SYNC)?
+        }
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(response) { return .Reply(response) }
+        if meta.route_id == HELD {
+            let count = book.with(|mut state: ReadersBook| -> u64 { state.delayed.len() })
+            return .Reply(http.Response.json(200, count))
+        }
+        // Disconnect a poll before headers, while the fixture's control and
+        // independent read routes stay reachable. Only a writer can enable it.
+        if meta.route_id == SYNC && book.with(|mut state: ReadersBook| -> bool { state.offline }) {
+            return .Abort
+        }
+        if (meta.route_id == DELAYED || meta.route_id == WASM || meta.route_id == SYNC) &&
+            book.with(|mut state: ReadersBook| -> bool { state.hold }) {
+            return hold_visit(req, files, host, meta.conn_id, book)
+        }
+        if meta.route_id >= LOGIN { return .Reply(browser_route(req, files, host).with_header("Cache-Control", "no-store")) }
+        if !req.query().is_empty() || !req.body_bytes().is_empty() { return .Reply(http.Response.status(400)) }
+        let denied = http.Response.status(403)
+        if req.header("Host") != .Some(host.clone()) || req.header("Origin") != .Some("http://$host") {
+            return .Reply(denied)
+        }
+        let cookie = vamp_web.session_handle(req.header("Cookie") ?? "") ?? return .Reply(denied)
+        let handle = cookie ?? return .Reply(denied)
+        let actor = vamp_web.owner_scope(handle, .Read) ?? return .Reply(denied)
+        let tenant = Directory.tenant(actor) ?? return .Reply(denied)
+        let key = req.param(0) ?? ""
+        if meta.route_id == COUNT {
+            if actor != 1 { return .Reply(denied) }
+            return .Reply(http.Response.json(200, book.with(|mut state: ReadersBook| -> u64 { state.open.len() })))
+        }
+        if meta.route_id == CONTROL { return .Reply(http.Response.empty(control(key, actor, handle, book))) }
+        let filter: Section = match key {
+            "field" => .Field,
+            "city" => .City,
+            _ => return .Reply(http.Response.status(400)),
+        }
+        if meta.route_id == READ {
+            let fresh = snapshot(tenant, filter) ?? return .Reply(http.Response.status(500))
+            return .Reply(http.Response.json(200, fresh).with_header("Cache-Control", "no-store"))
+        }
+        if meta.route_id != SUBSCRIBE || req.method() != .Get { return .Reply(http.Response.status(405)) }
+        let channel = vamp_web.channel_open(handle) ?? return .Reply(denied)
+        if !channel.authorize(.Subscribe) { return .Reply(denied) }
+        let head = http.ResponseHead.ok()
+        head = head.with_header("Content-Type", "text/event-stream") ?? return .Reply(http.Response.status(500))
+        head = head.with_header("Cache-Control", "no-store") ?? return .Reply(http.Response.status(500))
+        let window = snapshot(tenant, filter) ?? return .Reply(http.Response.status(500))
+        // Deterministically commit *after* capturing the snapshot but *before*
+        // registering its reader. Replay must bridge the setup interval.
+        let inject = book.with(|mut state: ReadersBook| -> bool {
+            let armed = state.during_setup && actor == 1
+            if armed { state.during_setup = false }
+            armed
+        })
+        if inject { write_fixture("publish") ?? return .Reply(http.Response.status(500)) }
+        let deadline = http.read_deadline(std.sys.Clock.now(), LIFETIME_MS)
+        let sub = Subscription { actor, tenant, channel, filter, window, deadline }
+        let admitted = book.with(|mut state: ReadersBook| -> bool {
+            if state.open.len() >= FANOUT { return false }
+            let _ = state.open.put(meta.conn_id, move sub)
+            true
+        })
+        if !admitted { return .Reply(http.Response.status(503)) }
+        .Pull { head, flight: http.FlightId.new(meta.conn_id.raw()) }
+    }
+
+    fn pull(meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        if meta.conn_id.raw() != flight.raw() { return .Abort }
+        book.with(|mut state: ReadersBook| -> http.PullStep {
+            if state.delayed.get_view(meta.conn_id) is .Some(pending) {
+                if !pending.channel.delivery() || std.sys.Clock.now() >= pending.expires { return .Abort }
+                if state.hold { return .Wait }
+                out.push_bytes(pending.body)
+                return .Done
+            }
+            let index = state.open.index_of(meta.conn_id) ?? return .Abort
+            let values = state.open.values_view_mut()
+            deliver(mut values[index], state.hold, mut out)
+        })
+    }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        book.with(|mut state: ReadersBook| {
+            let _ = state.open.remove(meta.conn_id)
+            let _ = state.delayed.remove(meta.conn_id)
+        })
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { sql.Error, std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.tasks.PoolTasks, sql.sqlite.Memory, FixtureSessions, Accounts,
+              Membership, Readers, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+        seed()?
+        let files = browser_files(std.os.args())?
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer { let _ = try signals.close() }
+        let (server, handle) = http.BoundServer.bind(.{ tick_ms: .Some(50), drain_ms: 200 })?
+        defer handle.release()
+        provide { Stories("127.0.0.1:${handle.port()}", files, false) } { vamp_server.serve(move server, signals)? }
+    }
+    0
+}

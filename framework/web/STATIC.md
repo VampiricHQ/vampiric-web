@@ -5,7 +5,7 @@ exporter renders those pages and any assets. Vamp CLI runs the exporter in
 a private staging directory, verifies the output and publishes `dist/`.
 The deployed site only needs a static file host.
 
-## Start a blog with Vampiric Studio
+## Start a blog with Hemocortex Studio
 
 With [Vamp CLI 0.0.17](https://github.com/VampiricHQ/cli/releases/tag/v0.0.17),
 Blood 0.0.24 and access to the pinned Hemocortex Git packages, run
@@ -22,17 +22,17 @@ seeds a published story and a draft. On a fresh clone, run `vamp db prepare`
 and `vamp db seed` before building. The database stays local.
 
 Run `vamp preview` to inspect the export on loopback. For an unmodified
-Studio starter, Vamp can render directly with its bundled Blood templates.
+static blog starter, Vamp can render directly with its bundled Blood templates.
 Changing a view switches to the local compiler. To force a native build
 for comparison, run `VAMP_STATIC_CACHE=0 vamp build --release`. See the
 [benchmark guide](STATIC_BENCHMARK.md#measuring-the-first-build-in-another-checkout)
 for running with a cold compiler as well.
 
-New Studio projects also support [a local JSON feed](https://github.com/VampiricHQ/cli/blob/v0.0.17/STATIC.md#build-from-a-local-json-feed).
+The static blog starter also supports [a local JSON feed](https://github.com/VampiricHQ/cli/blob/v0.0.17/STATIC.md#build-from-a-local-json-feed).
 Run `vamp build --release --feed stories.json` from the project root.
 The native feed entry compiles the views without the database engine.
 
-Save changes in Studio's **posts** table. Select **published** to make
+In Hemocortex Studio, edit the **posts** table. Select **published** to make
 a post public. Under **Assets**, upload an image and choose it in
 **cover_id**. Provide a description in **cover_alt**.
 
@@ -61,7 +61,7 @@ request-time routes are independent of the directory exporter.
 ## Browser code in static pages
 
 Run `vamp new journal` and press Enter four times, or use
-`vamp new journal --yes`, for the Studio starter with Blood WebAssembly
+`vamp new journal --yes`, for the static blog starter with Blood WebAssembly
 and daisyUI. The explicit equivalent is
 `vamp new journal --static --hemocortex --wasm --style daisyui`.
 For a site with fixed pages and the same client, use
@@ -198,7 +198,7 @@ slashes and extensions. See the [CLI static build contract](https://github.com/V
 ## Publish content from Hemocortex
 
 Use `vamp db studio` and `vamp build --database` with the [installed CLI](https://github.com/VampiricHQ/cli#install-for-your-user). In a
-Hemocortex-enabled app, edit the source records in Vampiric Studio. Keep
+Hemocortex-enabled app, edit the source records in Hemocortex Studio. Keep
 Studio running and use the printed database address in a second terminal.
 For an example port of 4949, run
 
@@ -251,3 +251,65 @@ digest and MIME type alone. Use it for references after checking the bytes
 with `static_image`. Neither helper decodes the full image. Keep user-uploaded
 names out of filesystem paths and fail the build on a missing or invalid
 published reference.
+
+## Deploy a directory exporter below the domain root
+
+The development CLI accepts a private version 1 publication plan. See
+[the complete directory exporter](../test/fixtures/publication/static.blood.in)
+and [the browser test](../test/static_publish_tests.blood). In a directory
+exporter the first argument is the public staging directory. Use the same
+origin and mount throughout the edition.
+
+```blood
+let urls = vamp_web.SiteMount.new("https://paper.example", "/journal/")?
+let link = urls.url("/posts/first/")?
+let canonical = urls.canonical("/posts/first/")?
+let stylesheet = urls.url("/assets/paper.css")?
+```
+
+The page goes in `posts/first/index.html`. Its link is
+`/journal/posts/first/`. Pass the absolute canonical to the page's SEO
+adapter or render one canonical link directly. Resolve local CSS URLs
+relative to the stylesheet or through the same mount. One generated
+directory can then be uploaded directly under the chosen prefix.
+
+Write `std.json.encode(plan)` to `publication.json` in the **parent**
+of the output directory. A [PublicationPlan](publishing.blood) declares
+each page's local path, owning view, exact HTML byte count, indexability,
+referenced files and optional eager byte budget. Use relative filenames
+for assets, including files loaded through CSS. Mark only resources whose
+loading actually waits as deferred. An eager use wins when the same bytes
+are also deferred. An unlisted page stays public to anyone with the URL.
+Keep private records out of the plan and output entirely.
+
+With discovery enabled the CLI writes `sitemap.xml`, `robots.txt` and
+`_headers` after checking for collisions. The sitemap excludes unlisted
+pages and `404.html`. On a host serving multiple sites, merge the robots
+rules into **the origin's** `/robots.txt` and the prefixed headers into
+the hosting project's header configuration. A robots file stored only
+under `/journal/` does not govern the origin.
+
+Run `vamp build --release`, then `vamp preview --mount /journal/`. Review
+`tmp/static-report.json` locally. It separates HTML, CSS, media, host
+and Wasm bytes and deduplicates by digest within each page. Counts use
+uncompressed file sizes. The CLI checks declared files against the actual
+tree, common HTML link and resource attributes and local CSS `url()`
+references. Dynamic requests, external resources and arbitrary CSS or
+HTML expressions require separate browser coverage. Exporters without a
+plan receive an incomplete report and keep their original rendering path.
+Do not deploy the report, the digest receipt or other files from `tmp/`.
+
+## Reuse an unchanged page
+
+An exporter that knows every input can declare `// vamp:rebuild v1`
+alongside `// vamp:static directory` and use
+[`rebuild_publication`](static_rebuild.blood). The
+[Orchard example](../probes/publication/config/rebuild.blood) projects a
+fresh ordered public list before it decides which pages to render.
+It fingerprints each page's record, list, publication boundary, locale,
+layout, media and assets. Pass `.None` for unknown dependencies. See
+[the byte-for-byte comparison](../test/static_rebuild_tests.blood) for
+changes that affect just one story, the archive, a shared image or every
+page. The private rebuild report explains reuse and invalidation separately
+from the compiled exporter cache. A manually edited `dist/` still stops
+publication.

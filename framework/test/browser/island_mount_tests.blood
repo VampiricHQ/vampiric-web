@@ -1,0 +1,309 @@
+namespace vamp_test
+
+// Native WebDriver and the driver's DOM/network controls are the entire
+// fixture boundary. No test code runs in the page.
+priv fn island_cdp(session: str, command: str, args: str = "{}") -> std.json.Value
+    needs { http.Client } fails { vamp_browser.BrowserError, http.ClientError } {
+    vamp_browser.webdriver("POST", "$session/goog/cdp/execute", "{\"cmd\":\"$command\",\"params\":$args}")?
+}
+
+priv fn island_node(session: str, root: std.json.Value, selector: str) -> u64
+    needs { http.Client } fails { vamp_browser.BrowserError, http.ClientError } {
+    let invalid = vamp_browser.BrowserError.Unexpected("missing node $selector")
+    let args = "{\"nodeId\":${std.json.encode(root)},\"selector\":${std.json.encode(selector)}}"
+    let value = island_cdp(session, "DOM.querySelector", args)?.get("nodeId") ?? fail invalid
+    value.as_u64() ?? fail invalid
+}
+
+priv fn island_attribute(session: str, selector: str, name: str) -> str
+    needs { http.Client } fails { vamp_browser.BrowserError, http.ClientError } {
+    let id = vamp_browser.element(session, selector)?
+    let value = vamp_browser.webdriver("GET", "$session/element/$id/attribute/$name")?
+    value.as_str() ?? ""
+}
+
+priv fn island_transfers(session: str, urls: [str])
+    needs { http.Client } fails { vamp_browser.BrowserError, http.ClientError } {
+    let events = vamp_browser.webdriver("POST", "$session/se/log", r#"{"type":"performance"}"#)?
+    let assets: Vec<str> = []
+    for i in 0..events.len() {
+        let entry = events.at(i) ?? continue
+        let data = entry.get("message") ?? continue
+        let envelope = std.json.Value.parse(data.as_str() ?? "") ?? continue
+        let event = envelope.get("message") ?? continue
+        let kind = event.get("method") ?? continue
+        if kind != .Str("Network.responseReceived") { continue }
+        let params = event.get("params") ?? continue
+        let response = params.get("response") ?? continue
+        let address = response.get("url") ?? continue
+        let path = address.as_str() ?? continue
+        if path.starts_with("chrome://") { continue }
+        if path.ends_with(".wasm") || path.ends_with(".js") { assets.push(path.clone()) }
+    }
+    if assets.len() != urls.len() {
+        fail vamp_browser.BrowserError.Unexpected("unexpected island requests: ${std.json.encode(assets)}")
+    }
+    for url in urls {
+        if !assets.contains(url) { fail vamp_browser.BrowserError.Unexpected("missing island request $url") }
+    }
+}
+
+priv fn island_replacements(session: str)
+    needs { http.Client, std.sys.Clock } fails { vamp_browser.BrowserError, http.ClientError } {
+    // Copy the actual rendered subtree, remove the old owner, and let the
+    // host observe the mutation. One toggle per click rules out double binding.
+    let selector = "[data-vamp-key='summary']"
+    for _cycle in 0..3 {
+        let doc = island_cdp(session, "DOM.getDocument")?.get("root") ?? fail vamp_browser.BrowserError.Startup
+        let root = doc.get("nodeId") ?? fail vamp_browser.BrowserError.Startup
+        let original = island_node(session, root, selector)?
+        let parent = island_node(session, root, "form[aria-label='Archive summary']")?
+        let copy = island_cdp(session, "DOM.copyTo", "{\"nodeId\":$original,\"targetNodeId\":$parent}")?
+        let replacement = copy.get("nodeId") ?? fail vamp_browser.BrowserError.Unexpected("no replacement node")
+        let _ = island_cdp(session, "DOM.removeNode", "{\"nodeId\":$original}")?
+        // A copied attribute alone is no proof of adoption.
+        let button = vamp_browser.element(session, "$selector button")?
+        let _ = vamp_browser.webdriver("POST", "$session/element/$button/click")?
+        live_text(session, "$selector output", "2 entries")?
+        let _ = vamp_browser.webdriver("POST", "$session/element/$button/click")?
+        live_text(session, "$selector output", "Two entries from the coast and the harbour.")?
+        if replacement.as_u64() == .Some(original) { fail vamp_browser.BrowserError.Unexpected("same owner") }
+    }
+}
+
+priv fn broken_island(session: str, key: str, stale: bool)
+    needs { http.Client } fails { vamp_browser.BrowserError, http.ClientError } {
+    let selector = "[data-vamp-key='$key']"
+    let doc = island_cdp(session, "DOM.getDocument")?.get("root") ?? fail vamp_browser.BrowserError.Startup
+    let root = doc.get("nodeId") ?? fail vamp_browser.BrowserError.Startup
+    let original = island_node(session, root, selector)?
+    let owner = island_node(session, root, "form:has($selector)")?
+    let _ = island_cdp(session, "DOM.removeAttribute", "{\"nodeId\":$original,\"name\":\"data-bw-hydrated\"}")?
+    if stale {
+        let wire = island_attribute(session, selector, "data-bw-state")?
+        let obsolete = wire.replace("\"version\":1", "\"version\":0")
+        if wire == obsolete { fail vamp_browser.BrowserError.Unexpected("expected v1 input") }
+        let args = "{\"nodeId\":$original,\"name\":\"data-bw-state\",\"value\":${std.json.encode(obsolete)}}"
+        let _ = island_cdp(session, "DOM.setAttributeValue", args)?
+    } else {
+        let input = island_node(session, root, "$selector input")?
+        let _ = island_cdp(session, "DOM.removeAttribute", "{\"nodeId\":$input,\"name\":\"data-b\"}")?
+    }
+    let _ = island_cdp(session, "DOM.copyTo", "{\"nodeId\":$original,\"targetNodeId\":$owner}")?
+    let _ = island_cdp(session, "DOM.removeNode", "{\"nodeId\":$original}")?
+    let _ = vamp_browser.element(session, "$selector[data-bw-hydrated]")?
+    let output = vamp_browser.element(session, "$selector output")?
+    let previous = vamp_browser.webdriver("GET", "$session/element/$output/text")?
+    behavior_input_key(session, "$selector input", "xyz")?
+    if vamp_browser.webdriver("GET", "$session/element/$output/text")? != previous {
+        fail vamp_browser.BrowserError.Unexpected("changed output on an invalid $key root")
+    }
+}
+
+priv fn island_native_submit(session: str)
+    needs { http.Client, std.sys.Clock } fails { vamp_browser.BrowserError, http.ClientError } {
+    let field = vamp_browser.element(session, "[data-vamp-key='primary'] input")?
+    let _ = vamp_browser.webdriver("POST", "$session/se/log", r#"{"type":"performance"}"#)?
+    vamp_browser.navigate(session, "$session/element/$field/value", r#"{"text":"\ue007"}"#)?
+    let current = vamp_browser.webdriver("GET", "$session/url")?
+    if !(current.as_str() ?? "").contains("query=about") {
+        fail vamp_browser.BrowserError.Unexpected("native submit dropped the query")
+    }
+    let events = vamp_browser.webdriver("POST", "$session/se/log", r#"{"type":"performance"}"#)?
+    let submits = 0u64
+    for i in 0..events.len() {
+        let record = events.at(i) ?? continue
+        let data = record.get("message") ?? continue
+        let envelope = std.json.Value.parse(data.as_str() ?? "") ?? continue
+        let event = envelope.get("message") ?? continue
+        if (event.get("method") ?? continue) != .Str("Network.requestWillBeSent") { continue }
+        let params = event.get("params") ?? continue
+        if (params.get("type") ?? continue) != .Str("Document") { continue }
+        // A directory redirect is part of the original native navigation.
+        if (try params.get("redirectResponse")) is .Ok(_) { continue }
+        let request = params.get("request") ?? continue
+        let url = request.get("url") ?? continue
+        if (url.as_str() ?? "").contains("query=about") { submits += 1 }
+    }
+    if submits != 1 { fail vamp_browser.BrowserError.Unexpected("expected 1 native submit, saw $submits") }
+}
+
+priv fn island_plain_visit(session: str, origin: str, archive: str)
+    needs { http.Client, std.sys.Clock } fails { vamp_browser.BrowserError, http.ClientError } {
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$origin$archive\"}")?
+    behavior_input_key(session, "[data-vamp-key='primary'] input", "about")?
+    live_text(session, "[data-vamp-key='primary'] output", "After the spring tide · About the journal")?
+    island_transfers(session, [])?
+    island_native_submit(session)?
+}
+
+priv fn island_visit(session: str, origin: str, archive: str)
+    needs { http.Client, std.sys.Clock, std.r#test.Asserts } fails { vamp_browser.BrowserError, http.ClientError } {
+    let first = "[data-vamp-key='primary']"
+    let other = "[data-vamp-key='comparison']"
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$origin/\"}")?
+    client_elements(session, "script, [data-bw-src]", 0)?
+    island_transfers(session, [])?
+    let _ = island_cdp(session, "Network.enable")?
+    let _ = island_cdp(session, "Network.setCacheDisabled", r#"{"cacheDisabled":true}"#)?
+    let slow = r#"{"offline":false,"latency":800,"downloadThroughput":-1,"uploadThroughput":-1}"#
+    let _ = island_cdp(session, "Network.emulateNetworkConditions", slow)?
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$origin$archive\"}")?
+    let id = vamp_browser.element(session, "$first input")?
+    assert island_attribute(session, first, "data-bw-hydrated")? == ""
+    let _ = vamp_browser.element(session, "form[aria-label='Archive summary'] > button[type='submit']")?
+    client_elements(session, "[data-bw-island] button[type='submit']", 0)?
+    behavior_input_key(session, "$first input", "Ab")?
+    let _ = vamp_browser.element(session, "$first[data-bw-hydrated]")?
+    let _ = vamp_browser.element(session, "$other[data-bw-hydrated]")?
+    let _ = vamp_browser.element(session, "[data-vamp-key='summary'][data-bw-hydrated]")?
+    let fast = r#"{"offline":false,"latency":0,"downloadThroughput":-1,"uploadThroughput":-1}"#
+    let _ = island_cdp(session, "Network.emulateNetworkConditions", fast)?
+    assert vamp_browser.element(session, "$first input")? == id
+    assert vamp_browser.element_id(vamp_browser.webdriver("GET", "$session/element/active")?)? == id
+    assert vamp_browser.webdriver("GET", "$session/element/$id/property/value")? == .Str("Ab")
+    assert vamp_browser.webdriver("GET", "$session/element/$id/property/selectionStart")?.as_u64() == .Some(2)
+    let module = island_attribute(session, first, "data-bw-src")?
+    assert module == island_attribute(session, other, "data-bw-src")?
+    let summary = island_attribute(session, "[data-vamp-key='summary']", "data-bw-src")?
+    let host = island_attribute(session, "script[type='module']", "src")?
+    assert module != summary && host.ends_with(".js")
+    island_transfers(session, ["$origin$module", "$origin$summary", "$origin$host"])?
+    behavior_input_key(session, "$first input", "out")?
+    live_text(session, "$first output", "About the journal")?
+    live_text(session, "$other output", "After the spring tide")?
+    behavior_input_key(session, "$other input", "x")?
+    live_text(session, "$other output", "No matching titles")?
+    live_text(session, "$first output", "About the journal")?
+    island_replacements(session)?
+    broken_island(session, "primary", true)?
+    let second = vamp_browser.element(session, "$other input")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$second/clear")?
+    behavior_input_key(session, "$other input", "tide")?
+    live_text(session, "$other output", "After the spring tide")?
+    broken_island(session, "comparison", false)?
+    let toggle = vamp_browser.element(session, "[data-vamp-key='summary'] button")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$toggle/click")?
+    live_text(session, "[data-vamp-key='summary'] output", "2 entries")?
+    island_transfers(session, [])?
+    for blocked in [summary.clone(), host, "*.wasm"] {
+        let pattern = if blocked.starts_with("/") { "*$blocked" } else { blocked.clone() }
+        let _ = island_cdp(session, "Network.setBlockedURLs", "{\"urls\":[\"$pattern\"]}")?
+        let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$origin$archive\"}")?
+        if blocked == summary { let _ = vamp_browser.element(session, "$first[data-bw-hydrated]")? }
+        behavior_input_key(session, "$first input", "about")?
+        if blocked == summary { live_text(session, "$first output", "About the journal")? }
+        else { live_text(session, "$first output", "After the spring tide · About the journal")? }
+        island_native_submit(session)?
+    }
+}
+
+priv fn island_preview(mut process: std.sys.IoChild) -> u16
+    needs { std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let line = std.bytes.Bytes.new()
+    while line.len() < 512 {
+        if process.read_stderr_within(mut line, 5_000_000_000)? == 0 { break }
+        if line.view_of()[line.len() - 1] == 10 { break }
+    }
+    let ready = std.json.decode_bytes<Ready>(line.view_of())?
+    assert ready.event == "ready" && ready.port > 0
+    ready.port
+}
+
+@timeout(ms: 2_400_000)
+test "stock Chromium adopts the same independent filters from a static and server release" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        try { check_island_builds(false)? } catch {
+            vamp_browser.BrowserError.Request(reason) | vamp_browser.BrowserError.Unexpected(reason) =>
+                std.r#test.fail_msg(reason),
+            _ => ?,
+        }
+    }
+}
+
+priv fn check_island_builds(loading: bool)
+    needs { std.r#test.Asserts, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client }
+    fails { std.sys.IoError, std.json.Bad, std.Malformed, std.NotFound, http.ClientError, vamp_browser.BrowserError } {
+    let cli = std.sys.Env.var("VAMP_ISLAND_CLI") ?? ""
+    if cli.is_empty() { std.r#test.skip("supply the island-aware vamp executable through VAMP_ISLAND_CLI") }
+    let temp = std.r#test.TempDir.new_in("/tmp", "vamp-islands")?
+    defer temp.close_quiet()
+    let browser = std.sys.which("chromium", .BinaryOnly) ?? ""
+    let driver_path = std.sys.which("chromedriver", .BinaryOnly) ?? ""
+    assert !browser.is_empty() && !driver_path.is_empty()
+    let root = temp.path()
+    let app = "$root/soundings"
+    let payload = ""
+    if std.sys.Env.var("VAMP_ISLAND_PROJECT") is .Some(project) {
+        app = project.clone()
+        payload = std.sys.Env.var("VAMP_ISLAND_RELEASE") ?? ""
+    } else {
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(cli, root, ["new", "soundings", "--static", "--islands", "--local", web.clone()])?
+        let _ = scaffold_ok(cli, app, ["build", "--release", "--json"])?
+        // Removing the exporter selects the server build of this exact app.
+        std.sys.Fs.rename("$app/config/static.blood", "$root/exporter.blood")?
+        let build = scaffold_ok(cli, app, ["build", "--release", "--json"])?
+        let receipt = std.json.decode<BuildDocument>(build)?
+        let folder = receipt.data.binary.strip_suffix("/bin/soundings")?
+        payload = "$app/$folder"
+    }
+    let manifest = std.sys.Fs.read_text("$app/dist/assets/islands.json")?
+    assert !manifest.contains("dev_reload") && !manifest.contains("VAMP_DEV_SESSION") && !manifest.contains("vamp-edit")
+    assert manifest == std.sys.Fs.read_text("$payload/public/assets/islands.json")?
+    let binary = "$payload/bin/soundings"
+    let db = "$root/site.sqlite3"
+    let _ = scaffold_ok(binary, payload, ["db", "migrate", "--database", db.clone()])?
+    for mode in ["static", "server"] {
+        let command = if mode == "static" {
+            let preview = std.sys.command(cli)
+            preview.args = ["preview", "--port", "0", "--json"]
+            preview.cwd = app.clone()
+            preview
+        } else {
+            release_process(binary, payload, ["server", "--port", "0", "--database", db.clone()])
+        }
+        command.timeout_ns = 120_000_000_000
+        let process = std.sys.spawn_io(command, .{ stdin: .Null, stdout: .Capture, stderr: .Capture,
+            own_group: true, reset_sigpipe: true })?
+        defer process.abort()
+        let port = if mode == "static" { island_preview(mut process)? } else { ready_port(mut process)? }
+        let archive = if mode == "static" { "/archive/" } else { "/archive" }
+        let body = fetch(port, archive, 200)?
+        assert body.count("data-bw-src=") == 3 && body.count("<script") == 1
+        assert !body.contains("data-vamp-candidate") && !body.contains("vamp-edit") && !body.contains("dev_reload")
+        let _ = fetch(port, "/__vamp/reload", 404)?
+        let _ = fetch(port, "/assets/dev_reload.js", 404)?
+        let (driver, endpoint) = vamp_browser.start_driver(driver_path, root)?
+        defer driver.abort()
+        let session = vamp_browser.open_session(endpoint, browser, "$root/$mode", .MeasureScripts)?
+        let issue = try {
+            if loading { island_loading(session, "http://127.0.0.1:$port", mode)? }
+            else { island_visit(session, "http://127.0.0.1:$port", archive)? }
+            ""
+        } catch {
+            vamp_browser.BrowserError.Request(reason) | vamp_browser.BrowserError.Unexpected(reason) => {
+                let logs = vamp_browser.webdriver("POST", "$session/se/log", r#"{"type":"browser"}"#) ?? std.json.Value.Null
+                "$mode: $reason, console ${std.json.encode(logs)}"
+            },
+            _ => ?,
+        }
+        let _ = vamp_browser.webdriver("DELETE", session)?
+        if !issue.is_empty() { fail vamp_browser.BrowserError.Unexpected(issue) }
+        if !loading {
+            let plain = vamp_browser.open_session(endpoint, browser, "$root/$mode-plain", .Measure)?
+            island_plain_visit(plain, "http://127.0.0.1:$port", archive)?
+            let _ = vamp_browser.webdriver("DELETE", plain)?
+            std.sys.Stdio.eprintln("$mode: two filters, one summary, two modules, one host, native submission with scripting disabled")
+        }
+    }
+    if !loading {
+        mounted_island_fault(cli, app, root, browser, driver_path)?
+        std.sys.Stdio.eprintln("mounted /notes/: labelled startup trap, working sibling filters")
+    }
+}

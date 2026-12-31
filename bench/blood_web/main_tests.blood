@@ -1,0 +1,56 @@
+namespace paired_export
+
+test "only the newest story changes and withdrawal removes it from both indexes" {
+    let first = stories("first")
+    let unchanged = stories("unchanged")
+    let edit = stories("edit")
+    let last = stories("withdraw")
+    assert first.len() == 251 && first == unchanged
+    assert first[1].published == false && first[250].published
+    assert first.slice(0, 250) == edit.slice(0, 250)
+    assert first[250].body != edit[250].body && !last[250].published
+    assert first[2].cover != first[3].cover
+    let pages = expected_pages(first)
+    let after = expected_pages(last)
+    assert pages.len() == 252 && after.len() == 251
+    assert !pages.contains("posts/field-draft/index.html")
+    assert !after.contains("posts/plot-251/index.html")
+    for path in ["index.html", "posts/index.html"] {
+        let earlier = pages.lookup(path) ?? fail std.NotFound {}
+        let later = after.lookup(path) ?? fail std.NotFound {}
+        assert earlier.body.contains("plot-251") && !later.body.contains("plot-251")
+    }
+}
+
+test "every page includes the expected content and exactly the intended links" {
+    let expected = Page { title: "A", body: "<h1>A</h1>" }
+    let markup = "<title>A · field_notes</title>$CSS_LINK$NAV<main><h1>A</h1></main>"
+    assert valid_page(markup, expected)
+    for bad in [markup.replace("<h1>A", "<h1>B"), markup.replace("/posts/", "/bad/"),
+                "$markup<a href=\"/extra/\">extra</a>", "$markup<script>", "$markup<main>",
+                "$markup$DRAFT", "$markup<img src=\"other.png\">"] {
+        assert !valid_page(bad, expected)
+    }
+}
+
+test "an unlisted output file fails even when its contents look normal" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("site/posts")?
+        std.sys.write_text("site/posts/index.html", "OK")?
+        assert count_files("site")? == 1
+        std.sys.write_text("site/posts/field-draft", "OK")?
+        assert count_files("site")? == 2
+        let unexpected = try verify("site", 1, Map.new<str, Page>(), "", Map.new<str, str>())
+        assert unexpected is .Err(std.sys.IoError { path, .. }) && path == "wrong output count in site"
+    }
+}
+
+test "summary requires a complete set of paired observations in alternating order" {
+    let rows = "$HEADER\n1,first,vamp,252,255,255,446800,432436,20,40\n1,unchanged,blood_web,252,255,0,446800,432436,18,25\n1,edit,vamp,252,255,1,446800,432436,17,23\n1,withdraw,blood_web,251,254,3,445869,431562,22,33\n"
+    assert summary(rows)?.contains("first,1,20,20,20,40,40,40")
+    assert (try summary("$rows$rows")) is .Err
+    assert (try summary(rows.replace("1,unchanged,blood_web", "1,unchanged,vamp"))) is .Err
+    assert (try summary(rows.replace("20,40", "0,40"))) is .Err
+    assert (try summary(rows.replace("251,254,3", "252,255,3"))) is .Err
+    assert range_summary([5, 3, 4, 1]) == "1,3,5"
+}

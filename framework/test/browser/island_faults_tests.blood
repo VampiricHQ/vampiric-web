@@ -1,0 +1,79 @@
+namespace vamp_test
+
+// A separate disposable preview intentionally ships a failing entry point.
+// Never change an approved manifest, either release or the app's sources.
+priv fn prepare_island_fault(app: str, root: str)
+    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let fixture = "$root/prefix"
+    let dist = "$fixture/dist"
+    std.sys.Fs.make_dir_all("$dist/assets")?
+    std.sys.Fs.create_dir("$dist/archive")?
+    std.sys.Fs.make_dir_all("$fixture/app/interactions")?
+    for item in std.sys.Fs.list("$app/dist/assets")? {
+        if item.kind != .File { continue }
+        let _ = std.sys.Fs.copy_file("$app/dist/assets/${item.name}", "$dist/assets/${item.name}")?
+    }
+    std.sys.write_text("$fixture/package.blood", r#"Package {
+        name: "failure", version: "0.0.1", caps: [], entry: "failure.bw_open_entry",
+        ffi: Ffi { symbols: ["bw_open_entry"] }
+    }
+    "#)?
+    std.sys.write_text("$fixture/app/interactions/failure.blood", r#"namespace failure
+
+@export("bw_open_entry")
+pub fn bw_open_entry(entry: [u8], state: [u8]) -> u64 {
+    // Intentional bounds trap. The supplied state is longer than the entry.
+    entry[state.len()].to_u64()
+}
+"#)?
+    let _ = scaffold_ok("blood", fixture, ["pkg", "lock", "--offline"])?
+    let _ = scaffold_ok("blood", fixture, ["build", "failure.bw_open_entry", "--frozen", "--target",
+        "wasm32-unknown", "--emit", "cdylib", "--opt", "z", "-o", "$dist/failure.wasm"])?
+    let _ = scaffold_ok("wasm-validate", fixture, ["$dist/failure.wasm"])?
+    let fault = r#"<section data-bw-island="failure/demo (app/interactions/failure.blood)"
+        data-bw-entry="failure" data-bw-state="longer-than-the-entry"
+        data-bw-src="/notes/failure.wasm" data-bw-on="load"><p>Still available</p></section>"#
+    // Mount the known starter's second copy under /notes/. The typed
+    // IslandPage.at renderer and budget are tested in web/island_tests.
+    let page = std.sys.Fs.read_text("$app/dist/archive/index.html")?
+    let copy = page.replace("=\"/", "=\"/notes/").replace("</main>", "$fault</main>")
+    assert copy.count("data-bw-src=\"/notes/") == 4
+    std.sys.write_text("$dist/archive/index.html", copy)?
+}
+
+priv fn mounted_island_fault(cli: str, app: str, root: str, browser: str, driver_path: str)
+    needs { std.r#test.Asserts, std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, vamp_browser.BrowserError, http.ClientError } {
+    prepare_island_fault(app, root)?
+    let preview = std.sys.command(cli)
+    preview.args = ["preview", "--port", "0", "--mount", "/notes/", "--json"]
+    preview.cwd = "$root/prefix"
+    preview.timeout_ns = 120_000_000_000
+    let process = std.sys.spawn_io(preview, .{ stdin: .Null, stdout: .Capture, stderr: .Capture,
+        own_group: true, reset_sigpipe: true })?
+    defer process.abort()
+    let port = island_preview(mut process)?
+    let origin = "http://127.0.0.1:$port"
+    let (driver, endpoint) = vamp_browser.start_driver(driver_path, root)?
+    defer driver.abort()
+    let session = vamp_browser.open_session(endpoint, browser, "$root/fault", .MeasureScripts)?
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$origin/notes/archive/\"}")?
+    let _ = vamp_browser.element(session, "[data-vamp-key='primary'][data-bw-hydrated]")?
+    let start = std.sys.Clock.now()
+    loop {
+        let logs = vamp_browser.webdriver("POST", "$session/se/log", r#"{"type":"browser"}"#)?
+        let detail = std.json.encode(logs)
+        if detail.contains("WASM trap [failure/demo (app/interactions/failure.blood):bw_open_entry]") { break }
+        if std.sys.Clock.now() - start > 3_000_000_000 {
+            fail vamp_browser.BrowserError.Unexpected("expected a labelled Wasm trap in the fault fixture")
+        }
+        std.sys.Clock.sleep(std.time.millis(30))
+    }
+    live_text(session, "[data-bw-entry='failure'] p", "Still available")?
+    behavior_input_key(session, "[data-vamp-key='primary'] input", "about")?
+    live_text(session, "[data-vamp-key='primary'] output", "About the journal")?
+    live_text(session, "[data-vamp-key='comparison'] output", "After the spring tide")?
+    let bytes = vamp_browser.island_traffic(session, origin)?
+    assert bytes.scripts == 1 && bytes.modules == 3
+    let _ = vamp_browser.webdriver("DELETE", session)?
+}

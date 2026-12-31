@@ -1,0 +1,86 @@
+namespace vamp_test
+
+priv fn mixed_preview(port: u16, token: str, id: str, allowed: bool)
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, http.InvalidHeader } {
+    let address = "http://127.0.0.1:$port/editor/posts/$id/preview/"
+    let req = http.ClientRequest.get(address).with_timeout(.{ total_ms: 3000 })
+    if !token.is_empty() { req = req.with_header("Cookie", "session=$token")? }
+    let response = http.Client.execute(req)?
+    assert response.status == (if allowed { 200u16 } else { 404u16 })
+    assert response.headers.get("Cache-Control") == .Some("private, no-store")
+    let body = response.text()?
+    assert body.contains("PRIVATE BODY") == (allowed && id == "3")
+    assert body.contains("Frost &amp; ice") == (allowed && id == "1")
+}
+
+priv fn mixed_visit(bundle: str, database: str, live: bool, article: str)
+    needs { std.sys.Process, std.sys.Fs, http.Client, std.r#test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, std.Malformed, http.ClientError, http.InvalidHeader, std.os.Errno } {
+    let cmd = std.sys.command("$bundle/bin/server")
+    cmd.args = ["serve", bundle.clone(), database.clone(), "43200"]
+    let app = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit,
+        own_group: true, reset_sigpipe: true })?
+    defer app.abort()
+    let port = ready_port(mut app)?
+    assert fetch(port, "/", 200)? == std.sys.Fs.read_text("$bundle/public/index.html")?
+    assert fetch(port, "/posts/1/", 200)? == article
+    assert fetch(port, "/media/frost.svg", 200)?.contains("<svg")
+    assert fetch(port, "/assets/notes.css", 200)?.contains("body{")
+    assert !std.sys.Fs.exists("$bundle/public/editor")?
+    assert std.sys.Fs.exists("$bundle/public/posts/1/index.html")? != live
+    for path in ["/", "/posts/1/", "/posts/3/", "/posts/1", "/posts/1/index.html", "/mixed.json", "/bin/server", "/unknown"] {
+        let ok = path == "/" || path == "/posts/1/"
+        let head = http.ClientRequest.head("http://127.0.0.1:$port$path").with_timeout(.{ total_ms: 3000 })
+        let reply = http.Client.execute(head)?
+        std.r#test.assert_eq("HEAD $path", reply.status, if ok { 200u16 } else { 404u16 })
+        assert reply.text()?.is_empty()
+        if !ok { let _ = fetch(port, path, 404)? }
+    }
+    mixed_preview(port, "alice-token", "3", true)?
+    mixed_preview(port, "bob-token", "3", false)?
+    mixed_preview(port, "bob-token", "1", true)?
+    mixed_preview(port, "alice-token", "1", false)?
+    mixed_preview(port, "expired", "3", false)?
+    mixed_preview(port, "", "3", false)?
+    stop(mut app)?
+}
+
+@timeout(ms: 600000)
+test "a complete pair relocates, switches article ownership and rolls back without serving undeclared or private files" {
+    provide { PublicationTest, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let exe = temp.join("mixed")?
+        let db = temp.join("posts.sqlite3")?
+        build_example("field_notes.mixed.main", exe, "mixed-release")?
+        delivery_fixture(db)?
+        provide { sql.sqlite.Open(db, .{}) } {
+            let _ = sql"CREATE TABLE sessions (token_digest TEXT, post_id INTEGER, expires_at INTEGER)".exec()?
+            let alice = std.enc.hex_str(std.crypto.sha256("alice-token"))
+            let bob = std.enc.hex_str(std.crypto.sha256("bob-token"))
+            let expired = std.enc.hex_str(std.crypto.sha256("expired"))
+            let _ = sql"INSERT INTO sessions VALUES ($alice,3,50000),($bob,1,50000),($expired,3,43200)".exec()?
+        }
+        let active = "$root/active"
+        let other = "$root/candidate"
+        let result = app_invoke(exe, root, ["package", db.clone(), "43200", "$root/original", "static"])?
+        std.r#test.assert_eq(result.stderr, result.status, .Code(0))
+        std.sys.Fs.rename("$root/original", active)?
+        let article = std.sys.Fs.read_text("$active/public/posts/1/index.html")?
+        assert article.contains("Frost &amp; ice") && !article.contains("PRIVATE")
+        assert !std.sys.Fs.exists("$active/public/posts/3")?
+        mixed_visit(active, db, false, article)?
+        let next = app_invoke(exe, root, ["package", db.clone(), "43200", other.clone(), "live"])?
+        std.r#test.assert_eq(next.stderr, next.status, .Code(0))
+        std.sys.Fs.exchange(active, other)?
+        mixed_visit(active, db, true, article)?
+        // Both snapshots refer to the same unchanged public set.
+        std.sys.Fs.exchange(active, other)?
+        mixed_visit(active, db, false, article)?
+        std.sys.write_text("$other/public/index.html", "incompatible revision")?
+        let bad = app_invoke(exe, root, ["inspect", other.clone()])?
+        assert bad.status != .Code(0)
+        assert std.sys.Fs.read_text("$active/public/posts/1/index.html")? == article
+    }
+}

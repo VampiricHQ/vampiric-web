@@ -1,0 +1,63 @@
+namespace vamp_server
+
+// List-valued fields can span multiple lines. A single-header lookup
+// could miss a later explicit gzip veto or a matching validator.
+priv fn combined_header(req: http.Request, name: str) -> str {
+    let span = req.head.headers
+    let off = span.off.to_u64()
+    let text = http.text(req.rx.view_of(), off, off + span.len.to_u64()) ?? return ""
+    let values: Vec<str> = []
+    for line in text.lines() {
+        let field = line.split_once(":") ?? continue
+        if field.before.eq_ignore_ascii_case(name) { values.push(field.after.trim().clone()) }
+    }
+    std.text.join(values, ",")
+}
+
+priv fn encoding_refused() -> http.Response {
+    http.Response.empty(406).with_header("Vary", "Accept-Encoding").with_header("Cache-Control", "no-store")
+}
+
+priv fn vary_encoding(move response: http.Response) -> http.Response {
+    let vary = response.header("Vary") ?? ""
+    for token in vary.split(",") {
+        if token.trim().eq_ignore_ascii_case("Accept-Encoding") || token.trim() == "*" { return response }
+    }
+    response.with_header("Vary", if vary.is_empty() { "Accept-Encoding" } else { "$vary, Accept-Encoding" })
+}
+
+/// Explicitly opt in after checking visibility. Pass only public buffered
+/// HTML without user-specific data. Never apply this to editor pages.
+pub fn public_html_response(req: http.Request, move response: http.Response) -> http.Response {
+    if req.method() != .Get && req.method() != .Head { return response }
+    if response.header("Cache-Control") is .Some { return response }
+    for field in (response.header("Vary") ?? "").split(",") {
+        if field.trim().eq_ignore_ascii_case("Cookie") || field.trim().eq_ignore_ascii_case("Authorization") || field.trim() == "*" {
+            return response.with_header("Cache-Control", "no-store")
+        }
+    }
+    if response.status != 200 || response.content_type != vamp_web.HTML_CONTENT_TYPE ||
+       response.header("Set-Cookie") is .Some || response.header("Content-Encoding") is .Some {
+        return response.with_header("Cache-Control", "no-store")
+    }
+    let .Text(body) = response.body else { return response.with_header("Cache-Control", "no-store") }
+    let available = body.len() >= 1024 && body.len() <= 262_144
+    let coding = vamp_web.select_encoding(combined_header(req, "Accept-Encoding"), available) ?? return encoding_refused()
+    let language = response.header("Content-Language") ?? "en"
+    let validators = if coding == .Gzip {
+        let bytes = std.compress.gzip.compress_level(body, 1)
+        let digest = std.enc.hex_str(std.crypto.sha256(bytes))
+        let tag = std.enc.hex_str(std.crypto.sha256("${language.len()}:$language$digest"))
+        response.body = .Bytes(move bytes)
+        response = response.with_header("Content-Encoding", "gzip")
+        vamp_web.PublicValidators { etag: "\"gzip-$tag\"" }
+    } else {
+        vamp_web.PublicValidators.from_html(language, body)
+    }
+    if validators.matches(combined_header(req, "If-None-Match")) {
+        response.status = 304
+        response.content_type = ""
+        response.body = .Empty
+    }
+    vary_encoding(move response).with_header("Cache-Control", "no-cache").with_header("ETag", validators.etag)
+}

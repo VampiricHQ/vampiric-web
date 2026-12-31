@@ -1,0 +1,47 @@
+namespace vamp_web
+
+priv fn sample_component() -> IslandComponent<IslandValue> {
+    IslandComponent {
+        binding: IslandBinding { name: "query", module: "entry", owner_view: "app/pages/archive.blood",
+            source: "term", output: "hint", event: .Input },
+        init: { move input => move input },
+        on: { mut current, move event =>
+            if event is .Input(value) { current = .Text(value.clone()) }
+        },
+        view: { value =>
+            let hint = if value is .Text(text) { text.clone() } else { "" }
+            IslandView { value: value.clone(), label: "Filter", submit: "Find", action: "/archive", hint }
+        },
+    }
+}
+
+priv fn sample_resolver(name: str) -> Option<IslandComponent<IslandValue>> {
+    if name == "query" { .Some(sample_component()) } else { .None }
+}
+
+test "DOM adoption binds once and closes each event handle independently" {
+    let component = sample_component()
+    let wire = island_input(component.binding, .Text("initial"))?
+    let first = open_island(move component, wire)
+    let other = open_island(sample_component(), wire)
+    assert first != 0 && other != 0 && first != other
+    defer close_island(other)
+    let out = std.bytes.Bytes.zeroed(4096).into_vec()
+    assert open_island(sample_component(), wire.replace("\"version\":1", "\"version\":0")) == 0
+    assert island_event(first, 1, "early", mut out, sample_resolver) == 0
+    assert adopt_island(first, mut out) == 24
+    assert adopt_island(first, mut out) == 0
+    assert adopt_island(other, mut out) == 24
+    assert std.bytes.load_u32_le(out, 0) == 0x504f5742
+    assert std.bytes.load_u32_le(out, 4) == 1
+    assert out.slice(16, 24) == [13, 1, 13, 2, 9, 1, 2, 1]
+    assert island_event(first, 2, "bad slot", mut out, sample_resolver) == 0
+    assert island_event(first, 1, [255], mut out, sample_resolver) == 0
+    let query = std.text.repeat("é", 80)
+    let count = island_event(first, 1, query, mut out, sample_resolver)
+    assert count == 181 && std.bytes.to_str(out.slice(21, 181))? == query
+    close_island(first)
+    assert island_event(first, 1, "late", mut out, sample_resolver) == 0
+    assert island_event(other, 1, "next", mut out, sample_resolver) == 24
+    assert std.bytes.to_str(out.slice(20, 24))? == "next"
+}

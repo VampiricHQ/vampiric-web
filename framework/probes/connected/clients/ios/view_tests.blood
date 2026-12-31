@@ -1,0 +1,57 @@
+namespace story_ios
+
+test "scene activation clears the layout and offers Retry through the rendered control" {
+    std.r#test.assert_eq("headless reader checkpoint", main(), 0u8)
+}
+
+test "resize before activation and a return without another resize keep scene geometry only" {
+    let screen = Screen.new()
+    screen.viewport(1)
+    screen.became_active()
+    assert screen.has("pending")
+    let first = screen.surface.window.rect_of(ui.key("field")) ?? fail std.NotFound {}
+    assert first.h == 800.0
+    let ticket = screen.feed.poll() ?? fail std.NotFound {}
+    let batch = story_wire.Batch { snapshot: .Some(.{ cursor: 1, rows: [.{ id: 1, revision: 1, title: "Ridge" }] }) }
+    assert screen.accept(ticket, 200, std.json.encode(batch)) && screen.has("titles")
+    let old = screen.tap_refresh(10) ?? fail std.NotFound {}
+    assert screen.resigned_active() == .Some(old) && !screen.has("titles")
+    screen.became_active()
+    screen.became_active()
+    assert screen.feed.count() == 1 && screen.has("pending")
+    let restored = screen.surface.window.rect_of(ui.key("field")) ?? fail std.NotFound {}
+    assert restored.h == 800.0
+    let current = screen.feed.poll() ?? fail std.NotFound {}
+    assert current.source != old.source && current.cursor == -1
+    assert !screen.accept(old, 401, "") && screen.feed.pending() == .Some(current)
+    assert screen.accept(current, 200, std.json.encode(batch)) && screen.has("titles")
+    let denied = screen.tap_refresh(20) ?? fail std.NotFound {}
+    assert screen.accept(denied, 401, "") && screen.requests() == 0
+    screen.became_active()
+    assert !screen.has("titles") && screen.feed.titles().is_empty()
+    assert screen.feed.poll() is .None && screen.feed.count() == 0
+}
+
+test "a first poll needs a real snapshot and cannot queue a phantom row ahead of retry" {
+    let screen = Screen.new()
+    screen.became_active()
+    screen.viewport(1)
+    let phantom = story_wire.Story { id: 2, revision: 1, title: "Not in the snapshot" }
+    let invalid = story_wire.Batch { deltas: [.{ cursor: 1, added: [phantom] }] }
+    let first = screen.feed.poll() ?? fail std.NotFound {}
+    assert screen.accept(first, 200, std.json.encode(invalid))
+    assert screen.feed.phase() == .Retry && screen.has("offline")
+    let retry = screen.tap_refresh(20) ?? fail std.NotFound {}
+    assert retry.cursor == -1 && screen.tap_refresh(30) is .None
+    let empty = story_wire.Batch { snapshot: .Some(.{ cursor: 0, rows: [] }) }
+    assert screen.accept(retry, 200, std.json.encode(empty))
+    assert screen.feed.cursor() == 0 && screen.has("empty") && screen.feed.titles().is_empty()
+    assert screen.disconnected() is .None && screen.has("offline")
+    let next = screen.tap_refresh(40) ?? fail std.NotFound {}
+    let negative = story_wire.Batch { snapshot: .Some(.{ cursor: -1, rows: [] }) }
+    assert screen.accept(next, 200, std.json.encode(negative))
+    assert screen.feed.phase() == .Retry && screen.has("offline")
+    let pending = screen.tap_refresh(50) ?? fail std.NotFound {}
+    assert screen.sign_out() == .Some(pending) && !screen.accept(pending, 200, std.json.encode(empty))
+    assert !screen.has("offline") && !screen.has("refresh")
+}

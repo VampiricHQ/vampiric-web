@@ -1,0 +1,21 @@
+namespace field_notes.sample
+
+/// Local, fictional data for the mixed release walkthrough. Never adopt a
+/// database that already exists. The sample session is for loopback only.
+pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, sql.Error } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let file = std.sys.Fs.open(args[0], .CreateNew)?
+        std.sys.Fs.close_quiet(move file)
+        provide { sql.sqlite.Open(args[0], .{}) } {
+            let _ = sql"CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, body TEXT, published BOOLEAN, publish_at INTEGER)".exec()?
+            let _ = sql"INSERT INTO posts VALUES (1,'Frost & ice','A <cold> morning',TRUE,NULL),
+                    (2,'Noon','Afternoon',TRUE,43200),(3,'SECRET DRAFT','PRIVATE BODY',FALSE,100)".exec()?
+            let _ = sql"CREATE TABLE sessions (token_digest TEXT, post_id INTEGER, expires_at INTEGER)".exec()?
+            let token = std.enc.hex_32(std.crypto.sha256("alice-token"))
+            let _ = sql"INSERT INTO sessions VALUES ($token,3,90000)".exec()?
+        }
+    }
+    0
+}

@@ -1,0 +1,58 @@
+namespace journal
+
+@derive(std.Json)
+priv struct PublicDocument { url: str, file: str, markup: str }
+
+// Return the whole edition at once. The caller decides where to publish it.
+priv fn export_posts(path: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    if path.ends_with(".pg.json") || !std.sys.Fs.exists(path)? || std.sys.Fs.lstat(path)?.kind != .File {
+        return report(1, "Choose an existing local Journal SQLite database")?
+    }
+    let documents: Vec<PublicDocument> = []
+    try {
+        provide { sql.sqlite.Open(path, .{}) } {
+            if !schema_ready()? { return report(1, "Run journal db migrate before exporting")? }
+            for (page, html) in public_post_pages()? {
+                documents.push(.{ url: page.url.clone(), file: page.file.clone(), markup: html.clone() })
+            }
+        }
+    } catch {
+        _ => return report(1, "Cannot export this edition. Check the database and the single-window limit.")?,
+    }
+    std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(documents)}\n")?
+    0
+}
+
+/// One public English reader window. Once the list needs an offset query
+/// the ordinary Journal server must handle pagination. Never truncate a site.
+pub fn public_post_pages() -> Vec<(vamp_web.StaticPage, str)>
+    needs { sql.Db } fails { sql.Error, vamp_web.RouteIssue } {
+    let rows = visible_posts(.None)?
+    if rows.len() >= 100 { fail sql.Error.Usage }
+    let keys: Vec<vamp_web.ExportKey> = []
+    for row in rows {
+        keys.push(.{ route_id: POSTS_SHOW, keys: [.Id(row.id)], origin: "posts/${row.id}" })
+    }
+    let pages = vamp_web.export_pages(post_readers(), keys)?
+    let rendered: Vec<(vamp_web.StaticPage, str)> = []
+    provide { vamp_web.AssetUrls.Empty, vamp_web.CurrentLocale.From(.En) } {
+        let i = 0u64
+        for item in pages {
+            let response = if item.route_id == POSTS_INDEX {
+                render_posts(rows, .None, 0, false)
+            } else {
+                if item.route_id != POSTS_SHOW || i >= rows.len() || item.keys != [.Id(rows[i].id)] {
+                    fail sql.Error.Usage
+                }
+                let row = rows[i]
+                i += 1
+                render_post(row, .None, false, false)
+            }
+            if response.status != 200 { fail sql.Error.Usage }
+            let .Text(text) = move response.body else { fail sql.Error.Usage }
+            rendered.push((item.page.clone(), move text))
+        }
+    }
+    rendered
+}

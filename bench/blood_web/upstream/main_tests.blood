@@ -1,0 +1,23 @@
+namespace blood_export
+
+test "the archive drops drafts and reverses feed order" {
+    let feed = [
+        Story { slug: "one", title: "A", body: "one", published: true },
+        Story { slug: "two", title: "B", body: "two", published: true },
+        Story { slug: "three", title: "C", body: "three", published: false }
+    ]
+    let rows = visible(feed)
+    assert rows.len() == 2 && rows[0].slug == "two" && rows[1].slug == "one"
+}
+
+test "an article escapes titles and paragraphs without emitting a runtime" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("public/media")?
+        std.sys.write_text("site.css", "body{}")?
+        let rows = [Story { slug: "one", title: "A & B", body: "<hi>\nagain", published: true }]
+        publish(rows, "dist")?
+        let page = std.sys.Fs.read_text("dist/posts/one/index.html")?
+        assert page.contains("<h1>A &amp; B</h1>") && page.contains("<p>&lt;hi&gt;</p><p>again</p>")
+        assert !page.contains("<script")
+    }
+}

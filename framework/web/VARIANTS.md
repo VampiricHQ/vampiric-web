@@ -44,10 +44,10 @@ applications use a new migration and merge the route changes following the
 
 ## Install a bounded processor
 
-Accept the [local setup](../../extensions/README.md#local-setup) prompt after
-`vamp add image` or run `vamp add image --setup` later. This prepares
-`app/images/`, `tmp/bin/` and `storage/`. If you skip setup, create these
-directories yourself and keep private storage accessible only to the app owner.
+If `vamp help add` lists `--setup`, accept the [local setup](../../extensions/README.md#local-setup)
+prompt after `vamp add image` or run `vamp add image --setup` later. This prepares
+`app/images/`, `tmp/bin/` and `storage/`. Otherwise create the directories yourself
+and keep private storage accessible only to the application owner.
 
 With Vamp CLI 0.0.17 and `vamp add image`, build the generated worker with
 `blood build APP.worker.main -o tmp/bin/vamp-variants` from the application

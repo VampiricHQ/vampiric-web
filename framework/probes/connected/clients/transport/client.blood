@@ -1,0 +1,71 @@
+namespace story_transport
+
+/// Only the loopback fixture knows these three synthetic accounts.
+/// No cookie jar or application credentials reach the reader or its views.
+pub struct Reply {
+    pub status: u16 = 0
+    pub body: str = ""
+    pub cancelled: bool = false
+}
+
+priv const LIMIT: u64 = 8192
+
+priv fn allowed_command(path: str, post: bool) -> bool {
+    if !post { return path == "/read/stories/field" || path == "/fixture/held" }
+    match path {
+        "/control/publish" | "/control/edit" | "/control/withdraw" | "/control/offline" |
+        "/control/online" | "/control/hold" | "/control/resume" | "/logout" => true,
+        _ => false,
+    }
+}
+
+priv fn request(port: u16, account: str, path: str, post: bool, cursor: Option<i64>) -> Option<http.ClientRequest> {
+    if port == 0 || (account != "a" && account != "b" && account != "c") { return .None }
+    let origin = "http://127.0.0.1:$port"
+    let req = if cursor is .Some(value) {
+        if path != story_wire.FIELD_SYNC || !post || value < -1 { return .None }
+        http.ClientRequest.post("$origin$path").with_text_body("$value")
+    } else {
+        if !allowed_command(path, post) { return .None }
+        if post { http.ClientRequest.post("$origin$path") } else { http.ClientRequest.get("$origin$path") }
+    }
+    let cookie = std.text.repeat(account, 32)
+    let req = req.with_header("Origin", origin) ?? return .None
+    let req = req.with_header("Cookie", "vamp_session=$cookie") ?? return .None
+    .Some(req.with_timeout(.{ connect_ms: 1500, headers_ms: 1500, idle_ms: 1500, total_ms: 2500 })
+        .with_max_response_bytes(LIMIT))
+}
+
+priv fn send(req: http.ClientRequest, cancel: std.tasks.CancelToken) -> Reply
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } {
+    provide { http.LiteralLookup, http.TlsNone } {
+        let options = http.StreamConfig { allow_http: true, allow_private_ips: true, max_body_bytes: .Some(LIMIT) }
+        let stream = http.HttpStream.open_with_cancel(req, options, cancel) ?? return Reply {}
+        defer stream.close()
+        let status = stream.status()
+        if status != 200 { return Reply { status } }
+        let bytes = stream.read_all_bytes_with_cancel(cancel) ?? return Reply {}
+        let body = std.bytes.to_str(bytes) ?? return Reply {}
+        Reply { status, body }
+    }
+}
+
+/// Give each attempt its own cancellation source. Discard cancelled replies.
+/// Deliver any other reply with the original ticket, even after a retry.
+pub fn sync(port: u16, account: str, ticket: story_wire.PollTicket, cancel: std.tasks.CancelToken) -> Reply
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } {
+    if cancel.is_cancelled() { return Reply { cancelled: true } }
+    if ticket.source == 0 || ticket.serial == 0 { return Reply {} }
+    let req = request(port, account, story_wire.FIELD_SYNC, true, .Some(ticket.cursor)) ?? return Reply {}
+    let reply = send(req, cancel)
+    if cancel.is_cancelled() { Reply { cancelled: true } } else { move reply }
+}
+
+/// Test coordinator only. The server authorizes each control independently.
+pub fn command(port: u16, account: str, path: str, post: bool) -> Reply
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } {
+    let req = request(port, account, path, post, .None) ?? return Reply {}
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    send(req, stop.token())
+}

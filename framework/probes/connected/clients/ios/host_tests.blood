@@ -1,0 +1,62 @@
+namespace story_ios
+
+test "callback requests retire on suspension, sign-out and close" {
+    let screen = open_app("ignore old data")
+    assert screen != 0 && titles(screen).is_empty()
+    let cursor: Vec<i64> = [99]
+    let missing: Vec<i64> = []
+    assert poll_app(screen, mut missing) == 0
+    let first = poll_app(screen, mut cursor)
+    assert first > 0 && cursor[0] == -1
+    assert poll_app(screen, mut cursor) == 0
+    assert lifecycle_app(screen, 99) == 0
+    let row = story_wire.Story { id: 1, revision: 1, title: " Shore " }
+    let body = std.json.encode(story_wire.Batch { snapshot: .Some(.{ cursor: 5, rows: [row] }) })
+    assert !reply_app(screen, first + 1, 403, [])
+    assert reply_app(screen, first, 200, body)
+    assert !reply_app(screen, first, 403, []) && titles(screen) == "Shore"
+    provide { ui.WindowHost } {
+        let _ = event_app(screen, ui.engine.EV_RESIZE, 0, 390 * 16, 800 * 16, 10, true, [])
+        let flags = event_app(screen, ui.engine.EV_TICK, 0, 0, 0, 1_000_000_000, true, [])
+        assert (flags & (ui.ios.REQ_WANTS_FRAME | ui.ios.REQ_SNAPSHOT)) == 0
+    }
+    let out: Vec<u8> = [42]
+    assert snapshot_app(screen, mut out) == 0 && out == [42]
+    let delayed = poll_app(screen, mut cursor)
+    assert delayed != first && cursor[0] == 5
+    assert lifecycle_app(screen, 0) == delayed && titles(screen).is_empty()
+    assert poll_app(screen, mut cursor) == 0 && !reply_app(screen, delayed, 200, body)
+    assert lifecycle_app(screen, 1) == 1
+    let fresh = poll_app(screen, mut cursor)
+    assert fresh != delayed && cursor[0] == -1
+    assert !reply_app(screen, delayed, 403, [])
+    assert reply_app(screen, fresh, 200, [255])
+    let retry = poll_app(screen, mut cursor)
+    assert retry != fresh && cursor[0] == -1
+    assert reply_app(screen, retry, 200, std.text.repeat("x", 8193))
+    let recovery = poll_app(screen, mut cursor)
+    assert recovery != retry && cursor[0] == -1
+    assert reply_app(screen, recovery, 200, body) && titles(screen) == "Shore"
+    let pending = poll_app(screen, mut cursor)
+    assert lifecycle_app(screen, 2) == pending && titles(screen).is_empty()
+    assert lifecycle_app(screen, 1) == 0 && !reply_app(screen, pending, 200, body)
+    assert close_app(screen) && !close_app(screen)
+    provide { ui.WindowHost } {
+        assert event_app(screen, ui.engine.EV_TICK, 0, 0, 0, 1, false, []) == 0
+    }
+}
+
+test "a reused screen slot cannot accept a prior account's valid first response" {
+    let first = open_reader()
+    assert activate(first)
+    let before = poll(first) ?? fail std.NotFound {}
+    assert before.owner == first && sign_out(first) == .Some(before)
+    assert close_reader(first)
+    let next = open_reader()
+    assert activate(next) && next != first
+    let current = poll(next) ?? fail std.NotFound {}
+    assert current.source == before.source && current.serial == before.serial
+    assert !accept(first, before, 200, "") && !accept(next, before, 403, "")
+    assert suspend(next) == .Some(current)
+    assert close_reader(next)
+}

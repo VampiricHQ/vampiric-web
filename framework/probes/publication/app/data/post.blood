@@ -1,0 +1,16 @@
+namespace field_notes
+
+@derive(sql.Row)
+priv struct Post { id: i64, title: str, body: str }
+
+/// This is the only publication decision for both delivery modes.
+priv fn visible_posts(at: i64, id: Option<i64>) -> Vec<Post> needs { sql.Db } fails { sql.Error } {
+    let scope = sql.where_all([
+        sql"published = TRUE",
+        sql"(publish_at IS NULL OR publish_at <= $at)",
+        sql.opt(id, |key| sql.eq(sql.ident("id"), key)),
+    ])
+    // The optional identifier marks this query as dynamic, but it has only
+    // two shapes. Reuse each statement and bind the clock and ID on every read.
+    sql"SELECT id, title, body FROM posts $scope ORDER BY id".with_prepare(.Always).query_as<Post>()?
+}

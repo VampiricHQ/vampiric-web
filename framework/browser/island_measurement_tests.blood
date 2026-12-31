@@ -1,0 +1,13 @@
+namespace vamp_browser
+
+test "island transfers count each completed response, including zero-byte cache hits" {
+    let wasm = log_message(r#"{"method":"Network.responseReceived","params":{"type":"Fetch","requestId":"a","response":{"url":"http://localhost/assets/app.wasm","status":200}}}"#)
+    let host = log_message(r#"{"method":"Network.responseReceived","params":{"type":"Script","requestId":"b","response":{"url":"http://localhost/assets/host.js","status":200}}}"#)
+    let cached = log_message(r#"{"method":"Network.loadingFinished","params":{"requestId":"a","encodedDataLength":0}}"#)
+    let complete = log_message(r#"{"method":"Network.loadingFinished","params":{"requestId":"b","encodedDataLength":128}}"#)
+    let other = log_message(r#"{"method":"Network.loadingFinished","params":{"requestId":"c","encodedDataLength":9999}}"#)
+    let records = std.json.Value.parse("[$wasm,$host,$cached,$other,$complete]")?
+    assert traffic_sample(records, "http://localhost") == .Some(IslandTraffic { scripts: 1, modules: 1, host: 128 })
+    assert traffic_sample(records, "http://localhost:3001") == .Some(IslandTraffic {})
+    assert traffic_sample(std.json.Value.parse("[$wasm,$other]")?, "http://localhost") is .None
+}

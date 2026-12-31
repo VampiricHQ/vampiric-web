@@ -1,0 +1,88 @@
+namespace story_android
+
+test "the activity consumes Back only in detail and cancels a paused read" {
+    std.r#test.assert_eq("headless reader checkpoint", main(), 0u8)
+}
+
+priv fn initial_body() -> str {
+    std.json.encode(story_wire.Batch { snapshot: .Some(.{ cursor: 0, rows: [.{ id: 1, revision: 1, title: "Ridge" }] }) })
+}
+
+// No layout step between the input and the host checking its reply.
+priv fn immediate_back(mut screen: Screen, at: u64) -> bool {
+    let _ = screen.input(.{ kind: ui.engine.EV_KEY, mods: 0, a: ui.engine.HOST_KEY_ESCAPE, b: 0, t_ns: at })
+    (screen.requests() & ui.android.REQ_HANDLED) != 0
+}
+
+test "Back follows the current detail between frames and after a withdrawal" {
+    let screen = Screen.new()
+    let _ = screen.event(.Resume)
+    let _ = screen.event(.SurfaceCreated)
+    screen.viewport(1)
+    let ticket = screen.feed.poll() ?? fail std.NotFound {}
+    assert screen.accept(ticket, 200, initial_body()) && screen.has("story_1")
+    let box = screen.surface.inner.window.rect_of(ui.key("field").child("story_1")) ?? fail std.NotFound {}
+    let a = ((box.x + box.w * 0.5) * 16.0).to_i32()
+    let b = ((box.y + box.h * 0.5) * 16.0).to_i32()
+    let _ = screen.input(.{ kind: ui.engine.EV_DOWN, mods: 0, a, b, t_ns: 10 })
+    let _ = screen.input(.{ kind: ui.engine.EV_UP, mods: 0, a, b, t_ns: 11 })
+    assert screen.feed.detail() == .Some(1)
+    assert immediate_back(mut screen, 12) && screen.feed.detail() is .None
+    assert !immediate_back(mut screen, 13)
+    assert screen.tap_story(1, 20)
+    let update = screen.feed.poll() ?? fail std.NotFound {}
+    let removed = story_wire.Batch { deltas: [.{ cursor: 1, removed: [1] }] }
+    assert screen.accept(update, 200, std.json.encode(removed))
+    assert !immediate_back(mut screen, 30) && screen.has("empty")
+}
+
+test "pause and surface loss cancel exactly one read and restore the last reported size" {
+    let screen = Screen.new()
+    let _ = screen.event(.SurfaceCreated)
+    screen.viewport(1)
+    assert screen.feed.poll() is .None
+    let _ = screen.event(.Resume)
+    assert screen.has("pending")
+    let first = screen.surface.inner.window.rect_of(ui.key("field")) ?? fail std.NotFound {}
+    assert first.h == 800.0
+    let ticket = screen.feed.poll() ?? fail std.NotFound {}
+    assert screen.accept(ticket, 200, initial_body()) && screen.tap_story(1, 10)
+    let active = screen.feed.poll() ?? fail std.NotFound {}
+    assert screen.event(.Pause) == .Some(active)
+    assert screen.event(.SurfaceDestroyed) is .None && screen.feed.detail() is .None
+    assert !screen.has("detail") && !screen.has("story_1")
+    let _ = screen.event(.Resume)
+    assert screen.feed.poll() is .None
+    let _ = screen.event(.SurfaceCreated)
+    assert screen.has("pending") && !screen.has("detail")
+    let restored = screen.surface.inner.window.rect_of(ui.key("field")) ?? fail std.NotFound {}
+    assert restored.h == 800.0
+    let next = screen.feed.poll() ?? fail std.NotFound {}
+    assert next.cursor == -1 && !screen.accept(active, 403, "")
+    assert screen.accept(next, 200, initial_body()) && screen.tap_story(1, 30)
+}
+
+test "an offline detail clears and the rendered Retry button reconnects exactly once before denial" {
+    let screen = Screen.new()
+    let _ = screen.event(.Resume)
+    let _ = screen.event(.SurfaceCreated)
+    screen.viewport(1)
+    let ticket = screen.feed.poll() ?? fail std.NotFound {}
+    assert screen.accept(ticket, 200, initial_body()) && screen.tap_story(1, 10)
+    let delayed = screen.feed.poll() ?? fail std.NotFound {}
+    assert screen.disconnected() == .Some(delayed)
+    assert screen.feed.detail() is .None && screen.feed.titles().is_empty()
+    assert screen.has("retry") && !screen.has("detail") && !screen.has("story_1")
+    let retry = screen.tap_retry(20) ?? fail std.NotFound {}
+    assert retry.cursor == -1 && retry.serial != delayed.serial && screen.tap_retry(30) is .None
+    assert !screen.accept(delayed, 403, "") && screen.accept(retry, 503, "")
+    let fresh = screen.tap_retry(40) ?? fail std.NotFound {}
+    assert screen.accept(fresh, 200, initial_body()) && screen.tap_story(1, 50)
+    let denied = screen.feed.poll() ?? fail std.NotFound {}
+    assert screen.accept(denied, 403, "") && !screen.has("detail") && screen.requests() == 0
+    let _ = screen.event(.Pause)
+    let _ = screen.event(.Resume)
+    assert !screen.accept(denied, 200, initial_body())
+    assert screen.feed.count() == 0 && screen.feed.poll() is .None && screen.feed.titles().is_empty()
+    assert !screen.has("story_1") && screen.tap_retry(70) is .None
+}

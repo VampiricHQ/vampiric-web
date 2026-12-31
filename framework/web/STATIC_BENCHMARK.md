@@ -1,5 +1,42 @@
 # Building a static blog
 
+## Verified page reuse
+
+The [Orchard exporter](../probes/publication/config/rebuild.blood)
+reads a whole edition in one bounded read, computes the public rows at
+the supplied instant and stages only assets still referenced by those
+rows. The [native proof](../test/static_rebuild_tests.blood) compares
+every filename and byte with a new exporter process given no prior
+report. It checks these counts independently of compilation.
+
+| Change from preceding snapshot | Pages rendered | Pages reused |
+| --- | ---: | ---: |
+| First archive and two visible stories | 3 | 0 |
+| No change | 0 | 3 |
+| Edit the pear story body | 1 | 2 |
+| Rename its slug | 2 | 1 |
+| Replace the shared illustration | 2 | 1 |
+| Edit the layout | 3 | 0 |
+| Noon makes the plum story visible | 2 | 2 |
+| A second later, with no visibility change | 0 | 4 |
+| Withdraw both illustrated stories | 1 | 1 |
+
+The test also changes the theme, locale and renderer, damages content
+and corrupts the private report. The [unit tests](static_rebuild_tests.blood)
+count calls to the rendering closure and force clean renders for missing
+inputs, inconsistent metadata and a different toolchain.
+
+Run these commands in `framework/` with Blood 0.0.24.
+
+```sh
+blood test web/static_rebuild_tests.blood
+blood test --engine native test/static_rebuild_tests.blood
+```
+
+This proof measures work avoided on a small fixture. The
+[Blood Web comparison](../../bench/blood_web/README.md) times full exports
+and gives neither side credit for skipping pages.
+
 ## Whole builds
 
 On 30 December 2026, we built the same 250 published stories, archive and

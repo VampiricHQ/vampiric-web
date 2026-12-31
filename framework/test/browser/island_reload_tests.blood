@@ -1,0 +1,199 @@
+namespace vamp_test
+
+priv fn dev_filter_init(move value: vamp_web.IslandValue) -> vamp_web.IslandValue { value }
+priv fn dev_filter_event(mut value: vamp_web.IslandValue, move event: vamp_web.IslandEvent) {
+    if event is .Input(text) { value = .Text(text.clone()) }
+}
+priv fn dev_filter_view(value: vamp_web.IslandValue) -> vamp_web.IslandView {
+    vamp_web.IslandView { action: "/", label: "Filter", submit: "Search", value: value.clone(), hint: "Ready" }
+}
+priv fn reload_abi(bytes: [u8]) -> bool {
+    bytes.len() > 8 && bytes[0] == 0 && bytes[1] == 97 && bytes[2] == 115 && bytes[3] == 109
+}
+
+// Render the real typed, fingerprinted GET form. Chromium and the
+// unmodified Blood DOM host exercise the compiled module ABI below.
+priv fn filter_page(root: str, sheet: str, module: str, label: str) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError, vamp_browser.BrowserError } {
+    let binding = vamp_web.IslandBinding { name: "filter", module: "archive", owner_view: "app/pages/posts.blood",
+        source: "query", output: "result", event: .Input }
+    let component: vamp_web.IslandComponent<vamp_web.IslandValue> = vamp_web.IslandComponent { binding: binding.clone(), init: dev_filter_init,
+        on: dev_filter_event, view: dev_filter_view }
+    let bytes = std.sys.Fs.read("$root/public/assets/$module.wasm")?
+    let invalid = vamp_browser.BrowserError.Unexpected("invalid typed filter")
+    let plan = vamp_web.plan_islands([binding], [vamp_web.IslandModule { name: "archive", bytes }], reload_abi) ?? fail invalid
+    let page = vamp_web.IslandPage.new()
+    let form = vamp_web.IslandPage.render(mut page, plan, move component, "public_filter_v1", .Text("")) ?? fail invalid
+    let host = vamp_web.IslandPage.host(page) ?? fail invalid
+    let body = "${form.as_str()}"
+    let script = "${host.as_str()}"
+    let target = "$root/public/assets/${vamp_web.IslandManifest.files(plan)[0]}"
+    if !std.sys.Fs.exists(target)? { let _ = std.sys.Fs.copy_file("$root/public/assets/$module.wasm", target)? }
+    """
+        <!doctype html>
+        <html lang="en"><head><meta charset="utf-8"><title>Public filter</title>
+        <link rel="icon" href="data:,"><link rel="stylesheet" href="/assets/$sheet.css">
+        $script</head><body>${body.replace("Filter", label)}</body></html>
+        """
+}
+
+priv layer ReloadSite(public: str): http.Exchange needs { std.sys.Fs } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add_with_plan(.Get, "/", 1, .Discard)?
+        router.add_with_plan(.Get, "/assets/{name}", 2, .Discard)?
+    }
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let path = std.text.from_utf8_slice(req.path()) ?? return .Reply(http.Response.status(400))
+        .Reply(http.serve_file(std.path.OsPath.from_str(public), path, req, .{ cache_control: .Some("no-store") }))
+    }
+}
+
+priv fn reload_module(root: str, name: str, valid: bool)
+    needs { std.sys.Process } fails { std.sys.IoError, vamp_browser.BrowserError } {
+    let cmd = std.sys.command("blood")
+    cmd.cwd = root.clone()
+    cmd.args = ["build", "filter_demo.bw_open_entry", "--frozen", "--target", "wasm32-unknown-unknown",
+        "--emit", "cdylib", "--opt", "z", "--lto", "full", "-o", "$root/public/assets/$name.wasm"]
+    cmd.timeout_ns = 120_000_000_000
+    let build = std.sys.Process.run_status(cmd)?
+    if (build.status == .Code(0)) != valid || (!valid && !build.stderr.contains("filter.blood")) {
+        fail vamp_browser.BrowserError.Unexpected("unexpected module build: ${build.stderr}")
+    }
+}
+
+priv fn reload_project(root: str, upstream: str)
+    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts }
+    fails { std.sys.IoError, vamp_browser.BrowserError } {
+    std.sys.Fs.make_dir_all("$root/public/assets")?
+    std.sys.Fs.create_dir("$root/dom")?
+    std.sys.Fs.create_dir("$root/filter")?
+    let host = std.sys.Fs.read_regular_bounded_nofollow("$upstream/js/blood-dom.min.js", 41106)?
+    assert std.enc.hex_32(std.crypto.sha256(host.view_of())) == vamp_web.ISLAND_HOST_DIGEST
+    std.sys.Fs.write("$root/public/assets/${vamp_web.island_host_file()}", host.into_vec())?
+    for file in ["package.blood", "frame.blood"] {
+        let _ = std.sys.Fs.copy_file("probes/wasm/dom/$file", "$root/dom/$file")?
+    }
+    std.sys.write_text("$root/workspace.blood", "Workspace { members: [\"dom\", \"filter\"], toolchain: \"0.0.24\" }\n")?
+    std.sys.write_text("$root/filter/package.blood", """
+        Package {
+            name: "filter_demo"
+            version: "0.0.1"
+            entry: "filter_demo.bw_open_entry"
+            caps: []
+            ffi: Ffi { symbols: ["bw_open_entry", "bw_mount", "bw_resume", "bw_event", "bw_close"] }
+            deps: [Dep { name: "island_dom", caps: [] }]
+        }
+        """)?
+    let _ = std.sys.Fs.copy_file("test/fixtures/publication/filter_reload.blood.in", "$root/filter/filter.blood")?
+    let locked = app_invoke("blood", root, ["pkg", "lock", "--offline"])?
+    std.r#test.assert_eq(locked.stderr, locked.status, .Code(0))
+    reload_module(root, "filter", true)?
+    std.sys.write_text("$root/public/assets/site.css", "input{font-size:14px}")?
+    std.sys.write_text("$root/public/index.html", filter_page(root, "site", "filter", "Filter")?)?
+}
+
+priv fn reload_assert(ok: bool, message: str) fails { vamp_browser.BrowserError } {
+    if !ok { fail vamp_browser.BrowserError.Unexpected(message.clone()) }
+}
+
+priv fn reload_journey(root: str, session: str, port: u16)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, http.Client }
+    fails { std.sys.IoError, std.Malformed, http.ClientError, vamp_browser.BrowserError } {
+    let origin = "http://127.0.0.1:$port"
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$origin/\"}")?
+    let _ = vamp_browser.element(session, "[data-bw-hydrated]")?
+    let field = vamp_browser.element(session, "input")?
+    behavior_input_key(session, "input", "ice")?
+    live_text(session, "output", "Filter 3")?
+    let style_start = std.sys.Clock.now()
+    std.sys.write_text("$root/public/assets/after.css", "input{font-size:23px}")?
+    std.sys.write_text("$root/public/index.html", filter_page(root, "after", "filter", "Filter")?)?
+    reload_assert(vamp_browser.reload_development(session, port, .Styles, 1)? == .StylesApplied, "stylesheet rejected")?
+    while vamp_browser.webdriver("GET", "$session/element/$field/css/font-size")? != .Str("23px") {
+        reload_assert(std.sys.Clock.now() - style_start < 3_000_000_000, "stylesheet timeout")?
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    let style_ms = (std.sys.Clock.now() - style_start) / 1_000_000
+    reload_assert(vamp_browser.element_id(vamp_browser.webdriver("GET", "$session/element/active")?)? == field, "lost focus")?
+    let file = "$root/filter/filter.blood"
+    let source = std.sys.Fs.read_text(file)?
+    std.sys.write_text(file, "$source\ninvalid source\n")?
+    reload_module(root, "broken", false)?
+    behavior_input_key(session, "input", "d")?
+    live_text(session, "output", "Filter 4")?
+    let started = std.sys.Clock.now()
+    std.sys.write_text(file, source.replace("Filter $", "Find $"))?
+    reload_module(root, "repaired", true)?
+    let page = filter_page(root, "after", "repaired", "Find")?
+    std.sys.write_text("$root/public/index.html", page)?
+    let edit = vamp_browser.DevEdit.Interaction("filter")
+    reload_assert(vamp_browser.reload_development(session, port, edit, 2)? == .FilterRestored, "filter replacement rejected")?
+    live_text(session, "label", "Find")?
+    live_text(session, "output", "Find 4")?
+    let module_ms = (std.sys.Clock.now() - started) / 1_000_000
+    let next = vamp_browser.element(session, "input")?
+    reload_assert(next != field, "old island is still mounted")?
+    reload_assert(vamp_browser.webdriver("GET", "$session/element/$next/property/value")? == .Str("iced"), "lost input")?
+    behavior_input_key(session, "input", "x")?
+    live_text(session, "output", "Find 5")?
+    std.sys.write_text("$root/public/index.html", page.replace("<input ", "<input type=\"number\" "))?
+    reload_assert(vamp_browser.reload_development(session, port, edit, 3)? == .RefreshRequired, "incompatible field adopted")?
+    reload_assert(vamp_browser.reload_development(session, port, .Contract, 4)? == .RefreshRequired, "contract adopted")?
+    reload_assert(vamp_browser.webdriver("GET", "$session/element/$next/property/value")? == .Str("icedx"), "unsaved edit lost")?
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"$origin/signed-out\"}")?
+    reload_assert(vamp_browser.reload_development(session, port, edit, 5)? == .Unchanged, "sign-out changed")?
+    std.sys.Stdio.eprintln("dev reload stylesheet_ms=$style_ms repaired_module_ms=$module_ms retained=4 calls_after_one_key=5 refresh_offered=2")
+}
+
+@timeout(ms: 360000)
+test "loopback development applies CSS, survives a compiler failure and replaces a compatible Wasm filter" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup, std.tasks.PoolTasks,
+        http.WorkerLane.None, http.Ticker.None, http.PipeLane.None, http.SseHub.None,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        let upstream = std.sys.Env.var("VAMP_BLOOD_WEB") ?? ""
+        if upstream.is_empty() { std.r#test.skip("set VAMP_BLOOD_WEB to the pinned checkout for the DOM host") }
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? fail std.NotFound {}
+        let chrome = std.sys.which("chromedriver", .BinaryOnly) ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new_in("/tmp", "vamp-reload")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        reload_project(root, upstream)?
+        let (driver, endpoint) = vamp_browser.start_driver(chrome, root)?
+        defer driver.abort()
+        let session = vamp_browser.open_session(endpoint, browser, "$root/profile", .Scripts)?
+        let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
+        defer handle.release()
+        let port = handle.port()
+        let observed = provide { ReloadSite("$root/public") } {
+            scope {
+                let client = fork {
+                    defer handle.shutdown()
+                    try {
+                        reload_journey(root, session, port)?
+                        HostResult.Observed
+                    } catch {
+                        vamp_browser.BrowserError.Unexpected(reason) => HostResult.Failed(reason),
+                        vamp_browser.BrowserError.Request(reason) => HostResult.Failed(reason),
+                        std.sys.IoError { path, .. } => HostResult.Failed("I/O: $path"),
+                        vamp_browser.BrowserError.Startup => HostResult.Failed("Chromium startup failed"),
+                        std.Malformed { .. } => HostResult.Failed("invalid UTF-8 in module source"),
+                        err => HostResult.Failed("development HTTP exchange failed: $err"),
+                    }
+                }
+                try { server.run()? } catch {
+                    err => {
+                        let _ = std.tasks.Task.join_ok(move client)
+                        fail err
+                    },
+                }
+                std.tasks.Task.join_ok(move client)
+            }
+        }
+        let _ = vamp_browser.webdriver("DELETE", session)?
+        if observed is .Failed(reason) { std.r#test.fail_msg(reason) }
+    }
+}

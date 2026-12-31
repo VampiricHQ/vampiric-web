@@ -14,6 +14,31 @@ test "an explicitly requested Hemocortex suite cannot pass by selecting no cases
     assert complete_hc_suite(r#"{"ok":true,"executed":4,"passed":4,"skipped":0,"refused":0}"#)
 }
 
+@timeout(ms: 1_500_000)
+test "generated jobs, schedules and workers share the embedded Hemocortex journal" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        // The generated app must resolve the adapter's pinned Git packages.
+        // Keep the ordinary Web workspace usable with a cold, offline cache.
+        if std.sys.Env.var("VAMP_TEST_HEMOCORTEX_EMBEDDED") != .Some("1") &&
+           std.sys.Env.var("VAMP_TEST_HEMOCORTEX_SERVER") is .None {
+            std.r#test.skip("Set VAMP_TEST_HEMOCORTEX_EMBEDDED=1 for the generated queue fixture")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let root = temp.join("trial")?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(cli, temp.path(), ["new", "trial", "--full-stack", "--no-wasm", "--hemocortex", "--local", web])?
+        let _ = scaffold_ok(cli, root, ["generate", "scaffold", "Post", "title:str", "body:str", "published:bool"])?
+        let _ = scaffold_ok(cli, root, ["generate", "job", "PublishPost"])?
+        let _ = scaffold_ok(cli, root, ["generate", "schedule", "PublishPost"])?
+        let suite = std.sys.Fs.read_text("test/fixtures/hemocortex/jobs.blood.in")?
+        std.sys.write_text("$root/test/hc_jobs_tests.blood", suite)?
+        let _ = scaffold_ok("blood", root, ["test", "--frozen", "--engine", "native", "test/hc_jobs_tests.blood"])?
+    }
+}
+
 priv fn hc_contract_server(binary: str, path: str) -> std.sys.IoChild
     needs { std.sys.Process } fails { std.sys.IoError } {
     let command = std.sys.command(binary)

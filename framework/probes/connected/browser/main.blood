@@ -1,0 +1,109 @@
+namespace story_browser
+
+// Adapter for the same pinned blood-dom host as the island generator. This
+// prototype only emits typed text, click, timeout, fetch and abort operations.
+pub struct StoryView {
+    priv reader: story_wire.Reader
+    priv source: u32
+    priv token: u32 = 0
+    priv fetching: bool = false
+    priv mounted: bool = false
+}
+
+pub fn StoryView.new() -> StoryView {
+    let reader = story_wire.Reader.new()
+    let source = reader.subscribe()
+    StoryView { reader, source }
+}
+
+priv fn request(mut host: StoryView, mut frame: island_dom.Frame) {
+    host.token += 1
+    host.fetching = true
+    let cursor = host.reader.cursor(host.source)
+    frame.command(28, host.token, "POST\n${story_wire.FIELD_SYNC}\n\n$cursor")
+}
+
+priv fn redraw(host: StoryView, mut frame: island_dom.Frame) {
+    let phase = host.reader.phase(host.source)
+    let status = match phase {
+        .Stopped => "Signed out",
+        .Subscribing => "Connecting",
+        .Retry => "Retrying",
+        .Ready => "Live · ${host.reader.cursor(host.source)} · ${host.reader.count()} subscription",
+    }
+    frame.text(1, story_wire.story_titles(host.reader.stories()))
+    frame.text(2, status)
+}
+
+priv fn accept(mut host: StoryView, payload: [u8]) {
+    if payload.len() > 8196 { host.reader.retry(host.source); return }
+    let text = std.bytes.to_str(payload) ?? { host.reader.retry(host.source); return }
+    let reply = text.split_once("\n") ?? { host.reader.retry(host.source); return }
+    host.reader.reply(host.source, std.num.parse_u16(reply.before) ?? 0, reply.after)
+}
+
+@export("bw_open_entry")
+pub fn bw_open_entry(entry: [u8], _input: [u8]) -> u64 {
+    if (std.bytes.to_str(entry) ?? "") != "stories" { return 0 }
+    std.hot.box_new(StoryView.new())
+}
+
+@export("bw_mount")
+pub fn bw_mount(handle: u64, mut out: [u8]) -> u32 {
+    let host = std.hot.try_box_take<StoryView>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move host) }
+    host.mount(mut out)
+}
+
+pub fn StoryView.mount(mut host: StoryView, mut out: [u8]) -> u32 {
+    if host.mounted { return 0 }
+    host.mounted = true
+    let frame = island_dom.Frame.new()
+    frame.ops.push_bytes([13, 1, 13, 2, 13, 3, 9, 3, 1, 1])
+    request(mut host, mut frame)
+    frame.write(mut out)
+}
+
+@export("bw_resume")
+pub fn bw_resume(handle: u64, mut out: [u8]) -> u32 { bw_mount(handle, mut out) }
+
+@export("bw_notify")
+pub fn bw_notify(handle: u64, kind: u32, token: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let host = std.hot.try_box_take<StoryView>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move host) }
+    host.notify(kind, token, payload, mut out)
+}
+
+pub fn StoryView.notify(mut host: StoryView, kind: u32, token: u32, payload: [u8], mut out: [u8]) -> u32 {
+    if host.token != token || host.reader.count() == 0 { return 0 }
+    let frame = island_dom.Frame.new()
+    if kind == 2 && !host.fetching {
+        request(mut host, mut frame)
+    } else if (kind == 3 || kind == 4) && host.fetching {
+        host.fetching = false
+        if kind == 3 { accept(mut host, payload) } else { host.reader.retry(host.source) }
+        redraw(host, mut frame)
+        if host.reader.count() != 0 {
+            host.token += 1
+            let delay = if host.reader.phase(host.source) == .Retry { "400" } else { "150" }
+            frame.command(2, host.token, delay)
+        }
+    }
+    frame.write(mut out)
+}
+
+@export("bw_event")
+pub fn bw_event(handle: u64, slot: u32, _payload: [u8], mut out: [u8]) -> u32 {
+    let host = std.hot.try_box_take<StoryView>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move host) }
+    if slot != 1 { return 0 }
+    let frame = island_dom.Frame.new()
+    if host.fetching { frame.command(29, host.token, "") }
+    host.reader.sign_out()
+    redraw(host, mut frame)
+    // The ordinary sign-out form still posts to the server.
+    frame.write(mut out)
+}
+
+@export("bw_close")
+pub fn bw_close(handle: u64) { std.hot.box_drop<StoryView>(handle) }
