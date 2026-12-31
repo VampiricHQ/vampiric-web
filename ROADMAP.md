@@ -2,7 +2,7 @@
 
 **Goal** — Make Vampiric the first choice for a full-stack Blood app, whether it publishes static files, serves requests or does both. Keep the familiar [Rails workflows](https://guides.rubyonrails.org/) and one predictable place to edit a rule. A maintainer or coding agent should be able to find it, change it and prove the result without reading the entire app.
 
-**Today** — **110 of 112 tasks are verified.** This tracks development sources for Web and [Vamp CLI](https://github.com/VampiricHQ/cli). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
+**Today** — **111 of 112 tasks are verified.** This tracks development sources for Web and [Vamp CLI](https://github.com/VampiricHQ/cli). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
 
 **Start here** — Try the [mixed publication guide](framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview) or the [opt-in island starter](framework/web/ISLANDS.md). See the [feature comparison](roadmap/BLOOD-WEB.md) and [paired benchmarks](BENCHMARKS.md#blood-web-comparison) for tradeoffs.
 
@@ -10,7 +10,6 @@
 
 | Task | Implemented | Next check or blocker |
 | --- | --- | --- |
-| [R03](framework/probes/replica/README.md) | Two native SQLite replicas, conflict choices, replay recovery and cross-tab clearing | Browser host lacks worker and filesystem access for persistent SQLite |
 | [R04](framework/probes/connected/MOBILE.md) | Separate iOS and Android Blood UI targets, a shared reader and repeatable Linux builds | Verify installed launches, live updates, reconnects and clearing on both platforms |
 
 Completed briefs preserve the original build steps and file paths. For a path like `framework/vamp/commands.blood`, look for [`commands.blood`](https://github.com/VampiricHQ/cli/blob/main/commands.blood) at the CLI repository root. Follow the [current CLI build instructions](https://github.com/VampiricHQ/cli#build-from-source) to work on those commands.
@@ -161,6 +160,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] [I07 · Loopback development reload for a compatible archive filter in Chromium](framework/test/browser/island_reload_tests.blood)
 - [x] [R01 · Authorized story windows and bounded replay on loopback](framework/probes/connected/README.md)
 - [x] [R02 · Two ordinary Chromium readers reconcile authorized windows in memory](framework/test/browser/connected_tests.blood)
+- [x] [R03 · Two native SQLite replicas, a worker export and the in-memory browser fallback](framework/probes/replica/README.md)
 
 ## What to ship first
 

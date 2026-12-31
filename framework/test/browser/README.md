@@ -23,6 +23,13 @@ Blood host on Linux x86-64. It exercises actual Wasm title validation and
 listener removal without adding browser scripts. Follow its setup guide
 before enabling `VAMP_TEST_WEBKIT=1`.
 
+The [SQLite worker test](../../../tools/webkit/README.md#test-sqlite-in-a-dedicated-worker)
+uses the same WebKit host with a disposable storage profile. Set
+`VAMP_SQLITE_WASM` to the pinned upstream asset directory. This test
+reports the live database VFS separately from storage for an exported
+checkpoint. The [Chromium reader check](../../probes/replica/README.md#browser-capability-boundary)
+covers the ordinary application's in-memory fallback.
+
 The [packaged client test](packaged_client_tests.blood) drives the real
 Journal server with three asset configurations. See the [host setup and
 command](../../../tools/webkit/README.md#test-the-packaged-client).

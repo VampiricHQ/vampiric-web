@@ -26,7 +26,9 @@ priv fn select_account(user: Option<Scope>) needs { sql.Db } fails { sql.Error }
     })?
 }
 
-priv fn local_window(scope: Scope) -> story_wire.Snapshot needs { sql.Db } fails { sql.Error } {
+// Read the identity, cursor and rows from one transaction. A simultaneous
+// change of account cannot return the next user's rows under the old scope.
+priv fn stored_window(scope: Scope) -> story_wire.Snapshot needs { sql.Db } fails { sql.Error } {
     let cursor = sql"SELECT cursor FROM scope WHERE actor=${scope.actor} AND tenant=${scope.tenant} AND version=1".scalar<i64>()?
     let rows: Vec<story_wire.Story> = []
     let stored = sql"SELECT id,revision,title FROM local_rows ORDER BY id DESC".query_as<PublicStory>()?
@@ -34,19 +36,58 @@ priv fn local_window(scope: Scope) -> story_wire.Snapshot needs { sql.Db } fails
     story_wire.Snapshot { cursor, rows }
 }
 
+priv fn local_window(scope: Scope) -> story_wire.Snapshot needs { sql.Db } fails { sql.Error } {
+    sql.tx(|mut tx: sql.Tx| -> story_wire.Snapshot {
+        provide { sql.InTx(tx.id()) } { stored_window(scope)? }
+    })?
+}
+
 priv fn insert_story(row: story_wire.Story) needs { sql.Db } fails { sql.Error } {
-    if row.id <= 0 || row.revision <= 0 || row.title.len() > 256 { fail sql.Error.Usage }
+    if !story_wire.displayable(row) { fail sql.Error.Usage }
     let _ = sql"INSERT INTO local_rows VALUES(${row.id},${row.revision},${row.title})".exec()?
+}
+
+// A repeated prefix may precede new deltas. Within one response, however,
+// every cursor is consecutive and the last must match the advertised end.
+priv fn valid_batch(transfer: Transfer) -> bool {
+    if transfer.cursor < 0 || transfer.batch.deltas.len() > 3 { return false }
+    if transfer.batch.snapshot is .Some(fresh) {
+        if !transfer.batch.deltas.is_empty() || fresh.cursor != transfer.cursor || fresh.rows.len() > 2 { return false }
+        return fresh.rows.len() < 2 || fresh.rows[0].id > fresh.rows[1].id
+    }
+    let expected = transfer.cursor - transfer.batch.deltas.len().to_i64()
+    if expected < 0 { return false }
+    for delta in transfer.batch.deltas {
+        expected += 1
+        if delta.cursor != expected || delta.changed.len() + delta.removed.len() > 2 ||
+           delta.changed.len() + delta.added.len() > 2 { return false }
+        let ids: Vec<i64> = []
+        for id in delta.removed {
+            if id <= 0 || ids.contains(id) { return false }
+            ids.push(id)
+        }
+        for row in delta.changed {
+            if !story_wire.displayable(row) || ids.contains(row.id) { return false }
+            ids.push(row.id)
+        }
+        for row in delta.added {
+            if !story_wire.displayable(row) || ids.contains(row.id) { return false }
+            ids.push(row.id)
+        }
+        if ids.is_empty() { return false }
+    }
+    true
 }
 
 priv fn merge(scope: Scope, transfer: Transfer, quota: u64 = 4096, interrupt: bool = false)
     needs { sql.Db } fails { sql.Error } {
-    if transfer.scope != scope || transfer.schema != 1 || transfer.batch.deltas.len() > 3 { fail sql.Error.Usage }
+    if transfer.scope != scope || transfer.schema != 1 || !valid_batch(transfer) { fail sql.Error.Usage }
     sql.tx_write(|mut tx: sql.Tx| {
         provide { sql.InTx(tx.id()) } {
-            let cursor = local_window(scope)?.cursor
+            let prior = stored_window(scope)?
+            let cursor = prior.cursor
             if transfer.batch.snapshot is .Some(fresh) {
-                if fresh.cursor < cursor || fresh.rows.len() > 2 { fail sql.Error.Usage }
+                if fresh.cursor < cursor || (fresh.cursor == cursor && fresh != prior) { fail sql.Error.Usage }
                 let _ = sql"DELETE FROM local_rows".exec()?
                 for row in fresh.rows { insert_story(row)? }
                 cursor = fresh.cursor
@@ -54,17 +95,21 @@ priv fn merge(scope: Scope, transfer: Transfer, quota: u64 = 4096, interrupt: bo
             for delta in transfer.batch.deltas {
                 if delta.cursor <= cursor { continue }
                 if cursor < 0 || delta.cursor != cursor + 1 { fail sql.Error.Usage }
-                for id in delta.removed { let _ = sql"DELETE FROM local_rows WHERE id=$id".exec()? }
+                for id in delta.removed {
+                    if sql"SELECT count(*) FROM local_rows WHERE id=$id".scalar<i64>()? != 1 { fail sql.Error.Usage }
+                    let _ = sql"DELETE FROM local_rows WHERE id=$id".exec()?
+                }
                 for row in delta.changed {
-                    let prior = sql"SELECT revision FROM local_rows WHERE id=${row.id}".scalar<i64>()?
-                    if row.revision <= prior { fail sql.Error.Usage }
+                    let revision = sql"SELECT revision FROM local_rows WHERE id=${row.id}".scalar<i64>()?
+                    if row.revision - 1 != revision { fail sql.Error.Usage }
                     let _ = sql"DELETE FROM local_rows WHERE id=${row.id}".exec()?
                     insert_story(row)?
                 }
                 for row in delta.added { insert_story(row)? }
                 cursor = delta.cursor
             }
-            let rows = local_window(scope)?.rows
+            if cursor < transfer.cursor { fail sql.Error.Usage }
+            let rows = stored_window(scope)?.rows
             if interrupt || rows.len() > 2 || std.json.encode(rows).len() > quota { fail sql.Error.Transaction }
             let _ = sql"UPDATE scope SET cursor=$cursor WHERE slot=1".exec()?
         }
@@ -73,55 +118,113 @@ priv fn merge(scope: Scope, transfer: Transfer, quota: u64 = 4096, interrupt: bo
 
 priv fn enqueue(scope: Scope, id: i64, title: str, operation: str, remove: bool = false) -> Edit
     needs { sql.Db } fails { sql.Error } {
-    let view = local_window(scope)?
-    let index = story_wire.find_story(view.rows, id) ?? fail sql.Error.NotFound
-    let edit = Edit { operation: operation.clone(), id, base: view.rows[index].revision, title: title.clone(), remove }
+    sql.tx_write(|mut tx: sql.Tx| -> Edit {
+        provide { sql.InTx(tx.id()) } {
+            let view = stored_window(scope)?
+            let index = story_wire.find_story(view.rows, id) ?? fail sql.Error.NotFound
+            let edit = Edit { scope, operation: operation.clone(), id, base: view.rows[index].revision, title: title.clone(), remove }
+            store_edit(edit)?
+            edit
+        }
+    })?
+}
+
+priv fn store_edit(edit: Edit) needs { sql.Db } fails { sql.Error } {
+    if !valid_edit(edit) { fail sql.Error.Usage }
     let proposal = std.json.encode(edit)
     let _ = sql"INSERT INTO outbox VALUES(1,$proposal)".exec()?
-    edit
 }
 
 priv fn pending(scope: Scope) -> Edit needs { sql.Db } fails { sql.Error } {
-    let _ = local_window(scope)?
-    let value = sql"SELECT proposal FROM outbox WHERE slot=1".scalar<str>()?
-    std.json.decode<Edit>(value) ?? fail sql.Error.Usage
+    let value = sql"SELECT proposal FROM outbox JOIN scope ON scope.slot=outbox.slot
+        WHERE actor=${scope.actor} AND tenant=${scope.tenant} AND version=1".scalar<str>()?
+    let edit = std.json.decode<Edit>(value) ?? fail sql.Error.Usage
+    if edit.scope != scope || !valid_edit(edit) { fail sql.Error.Usage }
+    edit
 }
 
 priv fn acknowledge(scope: Scope, edit: Edit) needs { sql.Db } fails { sql.Error } {
-    if pending(scope)? != edit { fail sql.Error.Usage }
-    let _ = sql"DELETE FROM outbox".exec()?
+    sql.tx_write(|mut tx: sql.Tx| {
+        provide { sql.InTx(tx.id()) } {
+            if pending(scope)? != edit { fail sql.Error.Usage }
+            let _ = sql"DELETE FROM outbox".exec()?
+        }
+    })?
 }
 
-priv fn conflict_view(edit: Edit, current: story_wire.Story) -> html.Html {
-    if edit.remove {
+// The caller retains this exact review while its form is open. Only the
+// choice is supplied by the form. Scope is part of the original proposal.
+@derive(Eq)
+priv struct Review { edit: Edit, saved: Option<story_wire.Story> }
+
+priv fn read_review(scope: Scope) -> Review needs { sql.Db } fails { sql.Error } {
+    let edit = pending(scope)?
+    let view = stored_window(scope)?
+    let saved: Option<story_wire.Story> = .None
+    if story_wire.find_story(view.rows, edit.id) is .Some(index) {
+        if view.rows[index].revision <= edit.base { fail sql.Error.Usage }
+        saved = .Some(view.rows[index].clone())
+    }
+    Review { edit, saved }
+}
+
+priv fn review_conflict(scope: Scope) -> Review needs { sql.Db } fails { sql.Error } {
+    sql.tx(|mut tx: sql.Tx| -> Review {
+        provide { sql.InTx(tx.id()) } {
+            read_review(scope)?
+        }
+    })?
+}
+
+priv fn render_review(review: Review) -> html.Html {
+    let .Some(current) = review.saved else {
         return html"""
-            <p role="alert">This story changed while you were offline.</p>
-            <p>You asked to withdraw it. The current title is ${current.title}.</p>
-            <button name="choice" value="keep">Keep story published</button>
-            <button name="choice" value="retry">Withdraw revision ${current.revision}</button>
+            <form method="post">
+              <p role="alert">This story is no longer available.</p>
+              <button name="choice" value="keep">Discard offline change</button>
+            </form>
             """
     }
-    html"""
-        <p role="alert">This story changed while you were offline.</p>
+    let edit = review.edit
+    let choice = if edit.remove {
+        html"""
+        <p>You asked to withdraw it. The current title is ${current.title}.</p>
+        <button name="choice" value="keep">Keep story published</button>
+        <button name="choice" value="retry">Withdraw revision ${current.revision}</button>
+        """
+    } else {
+        html"""
         <p>Saved title: ${current.title}</p><p>Your title: ${edit.title}</p>
         <button name="choice" value="keep">Keep saved title</button>
         <button name="choice" value="retry">Retry my title on revision ${current.revision}</button>
         """
+    }
+    html"""
+        <form method="post">
+          <p role="alert">This story changed while you were offline.</p>
+          ${choice}
+        </form>
+        """
 }
 
-priv enum Resolution { Keep, Retry(str) }
-
-// Require a fresh operation ID and explicit consent after a conflict.
-priv fn resolve(scope: Scope, edit: Edit, choice: Resolution) -> Option<Edit> needs { sql.Db } fails { sql.Error } {
+// Recheck the entire review and act within one write transaction. Even a
+// discard must not consume a different proposal or a newly changed story.
+priv fn choose(scope: Scope, review: Review, choice: str, next_key: str = "")
+    -> Option<Edit> needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx: sql.Tx| -> Option<Edit> {
         provide { sql.InTx(tx.id()) } {
-            acknowledge(scope, edit)?
-            match choice {
-                .Keep => .None,
-                .Retry(operation) => {
-                    if operation == edit.operation { fail sql.Error.Usage }
-                    .Some(enqueue(scope, edit.id, edit.title, operation, edit.remove)?)
-                },
+            if review.edit.scope != scope || read_review(scope)? != review { fail sql.Error.Usage }
+            let _ = sql"DELETE FROM outbox".exec()?
+            if choice == "keep" {
+                .None
+            } else {
+                if choice != "retry" || next_key == review.edit.operation { fail sql.Error.Usage }
+                let saved = review.saved ?? fail sql.Error.NotFound
+                let next = review.edit.clone()
+                next.operation = next_key.clone()
+                next.base = saved.revision
+                store_edit(next)?
+                .Some(next)
             }
         }
     })?

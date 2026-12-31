@@ -1,0 +1,52 @@
+namespace vamp_host_extension
+
+test "only a marked exact loopback fixture can start the fixed SQLite worker" {
+    let page = "http://127.0.0.1:3012/vamp-sqlite"
+    let version = "sqlite3-worker1-v1"
+    assert sqlite_worker_url(page, version) == .Some("http://127.0.0.1:3012/sqlite3-worker1.js")
+    for other in ["", "sqlite3-worker1-v2", "/different.js", " sqlite3-worker1-v1"] {
+        assert sqlite_worker_url(page, other) is .None
+    }
+    for url in ["$page/", "$page#other", "$page?path=/other.js", page.replace("127.0.0.1", "example.org"),
+                page.replace("3012", "0"), page.replace("3012", "03012"), page.replace("3012", "65536"),
+                page.replace("vamp-sqlite", "vamp-host"), page.replace("http:", "https:")] {
+        assert sqlite_worker_url(url, version) is .None
+    }
+}
+
+test "worker envelopes correlate one JSON request without changing its protocol payload" {
+    let request = r#"{"type":"exec","messageId":"test-2","args":{"sql":"SELECT 1","resultRows":[]}}"#
+    assert sqlite_request_id(request) == .Some("test-2")
+    assert sqlite_request_id(r#"{"type":"config-get","messageId":"test-1"}"#) == .Some("test-1")
+    for bad in ["", "invalid", "[]", "{}", r#"{"type":"exec"}"#,
+                r#"{"type":"exec","messageId":4}"#, r#"{"type":"exec","messageId":""}"#,
+                request.replace("test-2", "a".repeat(129)), request.replace("test-2", "bad\\u0000id")] {
+        assert sqlite_request_id(bad) is .None
+    }
+    let ready = r#"{"type":"sqlite3-api","result":"worker1-ready"}"#
+    let reply = r#"{"type":"exec","messageId":"test-2","result":{"resultRows":[[1]]}}"#
+    let error = r#"{"type":"error","messageId":"test-2","result":{"message":"invalid SQL"}}"#
+    assert sqlite_response(ready, "starting", "") == .Some("ready")
+    assert sqlite_response(ready, "busy", "test-2") is .None
+    assert sqlite_response(error, "starting", "") == .Some("error")
+    for message in [reply, error] {
+        assert sqlite_response(message, "busy", "test-2") == .Some("reply")
+        assert sqlite_response(message, "busy", "test-1") is .None
+        assert sqlite_response(message, "reply", "test-2") is .None
+    }
+}
+
+test "checkpoints accept only bounded SQLite page counts and distinguish lookup misses from write errors" {
+    assert checkpoint_size(512) && checkpoint_size(3072) && checkpoint_size(262144)
+    assert !checkpoint_size(0) && !checkpoint_size(1025) && !checkpoint_size(262656)
+    assert checkpoint_missing(CP_FILE, "NotFoundError") && checkpoint_missing(CP_DELETED, "NotFoundError")
+    assert !checkpoint_missing(CP_FILE, "NotAllowedError") && !checkpoint_missing(CP_WRITE, "NotFoundError")
+    assert !checkpoint_missing(CP_READ, "NotFoundError") && !checkpoint_missing(CP_FILE, "QuotaExceededError")
+}
+
+test "checkpoint selection prefers OPFS and only uses a cache when writable streams are absent" {
+    assert checkpoint_backend(true, true) == "opfs"
+    assert checkpoint_backend(true, false) == "opfs"
+    assert checkpoint_backend(false, true) == "cache"
+    assert checkpoint_backend(false, false) == "none"
+}

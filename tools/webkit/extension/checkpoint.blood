@@ -1,0 +1,272 @@
+namespace vamp_host_extension
+
+// Opt-in on the disposable SQLite worker fixture only. OPFS or the Cache
+// API holds an exported image, separate from SQLite's VFS. Each callback gets
+// a step number, and the isolated window owns all asynchronous references.
+priv const CP_SAVE: u64 = 1
+priv const CP_READ: u64 = 2
+priv const CP_DELETE: u64 = 3
+priv const CP_WRITABLE: u64 = 4
+priv const CP_WRITE: u64 = 5
+priv const CP_CLOSE: u64 = 6
+priv const CP_SAVED: u64 = 7
+priv const CP_FILE: u64 = 8
+priv const CP_BUFFER: u64 = 9
+priv const CP_READ_BYTES: u64 = 10
+priv const CP_DELETED: u64 = 11
+priv const CP_CACHE_PUT: u64 = 12
+priv const CP_CACHE_MATCH: u64 = 13
+priv const CP_CACHE_DELETED: u64 = 14
+
+priv fn checkpoint_backend(writable: bool, cache: bool) -> str {
+    if writable { "opfs" } else if cache { "cache" } else { "none" }
+}
+
+priv fn checkpoint_size(bytes: u64) -> bool {
+    bytes >= 512 && bytes <= 262_144 && bytes % 512 == 0
+}
+
+priv fn checkpoint_image(bytes: u64) -> bool needs { WasmApi, SqliteProbe } {
+    // Require the actual Uint8Array returned by Worker1, never page text.
+    if bytes == 0 || SqliteProbe.is_typed(bytes) == 0 || SqliteProbe.typed_kind(bytes) != 5 ||
+       !checkpoint_size(WasmApi.size(bytes)) { return false }
+    let magic = "SQLite format 3\0"
+    for i in 0..magic.len() {
+        if wasm_scalar(WasmApi.element(bytes, i.to_u32())) != .Some(magic.byte(i).to_u32()) { return false }
+    }
+    true
+}
+
+priv fn checkpoint_export(window: u64, data: u64) needs { Dom, WasmApi, Reader, SqliteProbe } {
+    if behavior_number(window, c"vampCheckpointActive") != 1 { return }
+    set_string(window, c"vampCheckpointExport", "")
+    if string_prop(data, c"type") != "export" { return }
+    let result = wasm_object(data, c"result")
+    let bytes = wasm_object(result, c"byteArray")
+    defer wasm_unref(result)
+    defer wasm_unref(bytes)
+    if checkpoint_image(bytes) { Dom.set(window, c"vampCheckpointExport", bytes) }
+}
+
+priv fn checkpoint_cleanup(window: u64, abort: bool) needs { Dom, WasmApi, Reader } {
+    let writer = wasm_object(window, c"vampCheckpointWriter")
+    defer wasm_unref(writer)
+    if abort && writer != 0 { wasm_unref(method(writer, c"abort", [])) }
+    set_string(window, c"vampCheckpointWriter", "")
+    set_string(window, c"vampCheckpointPayload", "")
+    behavior_set(window, c"vampCheckpointStep", 0)
+}
+
+priv fn checkpoint_forget(window: u64) needs { Dom, WasmApi, Reader } {
+    if behavior_number(window, c"vampCheckpointActive") != 1 { return }
+    behavior_set(window, c"vampCheckpointActive", 0)
+    set_string(window, c"vampCheckpointExport", "")
+    checkpoint_cleanup(window, true)
+}
+
+priv fn checkpoint_finish(window: u64, state: str, detail: str = "") needs { Dom, WasmApi, Reader } {
+    checkpoint_cleanup(window, state == "error")
+    let output = element(WasmApi.context(window), c"sqlite-checkpoint")
+    defer wasm_unref(output)
+    set_string(output, c"textContent", detail)
+    sqlite_attr(output, c"data-state", state)
+}
+
+priv fn checkpoint_wait(window: u64, step: u64, promise: u64) needs { Dom, WasmApi, Reader, SqliteProbe } {
+    let ctx = WasmApi.context(window)
+    defer wasm_unref(promise)
+    let yes = callback(ctx, SqliteProbe.checkpoint_done_cb(), step)
+    let no = callback(ctx, SqliteProbe.checkpoint_error_cb(), step)
+    defer wasm_unref(yes)
+    defer wasm_unref(no)
+    behavior_set(window, c"vampCheckpointStep", step)
+    let next = method(promise, c"then", [yes, no])
+    defer wasm_unref(next)
+    if next == 0 { checkpoint_finish(window, "error", "Unavailable checkpoint operation at step $step") }
+}
+
+priv fn checkpoint_missing(step: u64, name: str) -> bool {
+    (step == CP_FILE || step == CP_DELETED) && name == "NotFoundError"
+}
+
+priv fn checkpoint_method(handle: u64, name: std.ffi.CStr) -> bool needs { WasmApi } {
+    let op = wasm_object(handle, name)
+    defer wasm_unref(op)
+    op != 0 && WasmApi.is_function(op) != 0
+}
+
+// This key is never fetched. Both the name and URL are fixed in the
+// disposable origin. A missing read must not create a new cache.
+priv fn checkpoint_cache_key(window: u64) -> u64 needs { Dom, WasmApi, Reader } {
+    let location = wasm_object(window, c"location")
+    defer wasm_unref(location)
+    let origin = string_prop(location, c"origin")
+    js_string(WasmApi.context(window), "$origin/vamp-public-replica-v1.sqlite3")
+}
+
+priv fn checkpoint_cache(window: u64, action: u64) needs { Dom, WasmApi, Reader, SqliteProbe, Network } {
+    let ctx = WasmApi.context(window)
+    let caches = wasm_object(window, c"caches")
+    let name = Dom.string(ctx, c"vamp-public-replica-v1")
+    defer wasm_unref(caches)
+    defer wasm_unref(name)
+    if action == CP_SAVE {
+        checkpoint_wait(window, CP_CACHE_PUT, method(caches, c"open", [name]))
+    } else if action == CP_DELETE {
+        checkpoint_wait(window, CP_CACHE_DELETED, method(caches, c"delete", [name]))
+    } else {
+        let key = checkpoint_cache_key(window)
+        let options = Network.object(ctx, 0, 0)
+        defer wasm_unref(key)
+        defer wasm_unref(options)
+        if name == 0 || options == 0 { checkpoint_finish(window, "error", "Missing cache options"); return }
+        Dom.set(options, c"cacheName", name)
+        checkpoint_wait(window, CP_CACHE_MATCH, method(caches, c"match", [key, options]))
+    }
+}
+
+@c_fn("vamp_checkpoint_error")
+priv fn checkpoint_error(error: u64, step: u64) needs { Dom, WasmApi, Reader } {
+    let window = Dom.global(WasmApi.context(error), c"window")
+    defer wasm_unref(window)
+    if behavior_number(window, c"vampCheckpointStep") != step { return }
+    let name = if WasmApi.is_object(error) != 0 { string_prop(error, c"name") } else { "Rejected" }
+    if checkpoint_missing(step, name) { checkpoint_finish(window, "missing") }
+    else { checkpoint_finish(window, "error", "$name at checkpoint step $step") }
+}
+
+@c_fn("vamp_checkpoint_done")
+priv fn checkpoint_done(value: u64, step: u64) needs { Dom, WasmApi, Reader, SqliteProbe, BehaviorApi, Network, Page } {
+    let ctx = WasmApi.context(value)
+    let window = Dom.global(ctx, c"window")
+    defer wasm_unref(window)
+    if behavior_number(window, c"vampCheckpointStep") != step { return }
+    if step == CP_SAVE || step == CP_READ || step == CP_DELETE {
+        let name = Dom.string(ctx, c"vamp-public-replica-v1.sqlite3")
+        defer wasm_unref(name)
+        if step == CP_SAVE {
+            let options = Network.object(ctx, 0, 0)
+            let yes = BehaviorApi.flag(ctx, 1)
+            defer wasm_unref(options)
+            defer wasm_unref(yes)
+            if options == 0 || yes == 0 { checkpoint_finish(window, "error", "Missing creation options"); return }
+            Dom.set(options, c"create", yes)
+            checkpoint_wait(window, CP_WRITABLE, method(value, c"getFileHandle", [name, options]))
+        } else if step == CP_READ {
+            checkpoint_wait(window, CP_FILE, method(value, c"getFileHandle", [name]))
+        } else {
+            checkpoint_wait(window, CP_DELETED, method(value, c"removeEntry", [name]))
+        }
+    } else if step == CP_WRITABLE {
+        checkpoint_wait(window, CP_WRITE, method(value, c"createWritable", []))
+    } else if step == CP_WRITE {
+        Dom.set(window, c"vampCheckpointWriter", value)
+        let bytes = wasm_object(window, c"vampCheckpointPayload")
+        defer wasm_unref(bytes)
+        checkpoint_wait(window, CP_CLOSE, method(value, c"write", [bytes]))
+    } else if step == CP_CLOSE {
+        let writer = wasm_object(window, c"vampCheckpointWriter")
+        defer wasm_unref(writer)
+        checkpoint_wait(window, CP_SAVED, method(writer, c"close", []))
+    } else if step == CP_SAVED {
+        checkpoint_finish(window, "saved")
+    } else if step == CP_FILE {
+        checkpoint_wait(window, CP_BUFFER, method(value, c"getFile", []))
+    } else if step == CP_BUFFER {
+        if !checkpoint_size(behavior_number(value, c"size")) { checkpoint_finish(window, "error", "Invalid file size"); return }
+        checkpoint_wait(window, CP_READ_BYTES, method(value, c"arrayBuffer", []))
+    } else if step == CP_READ_BYTES {
+        if WasmApi.is_buffer(value) == 0 || !checkpoint_size(WasmApi.buffer_size(value)) {
+            checkpoint_finish(window, "error", "Invalid file buffer")
+            return
+        }
+        let bytes = WasmApi.view(value, 5, 0, WasmApi.buffer_size(value).to_i64())
+        defer wasm_unref(bytes)
+        if !wasm_ok(ctx) || !checkpoint_image(bytes) { checkpoint_finish(window, "error", "Invalid SQLite image"); return }
+        let json = Dom.global(ctx, c"JSON")
+        defer wasm_unref(json)
+        let raw = take_string(method(json, c"stringify", [bytes]))
+        if raw.is_empty() { checkpoint_finish(window, "error", "Cannot encode bytes"); return }
+        checkpoint_finish(window, "read", raw)
+    } else if step == CP_DELETED {
+        checkpoint_finish(window, "deleted")
+    } else if step == CP_CACHE_PUT {
+        let key = checkpoint_cache_key(window)
+        let bytes = wasm_object(window, c"vampCheckpointPayload")
+        defer wasm_unref(key)
+        defer wasm_unref(bytes)
+        if bytes == 0 { checkpoint_finish(window, "error", "Missing export"); return }
+        let response = construct(ctx, c"Response", [bytes])
+        defer wasm_unref(response)
+        checkpoint_wait(window, CP_SAVED, method(value, c"put", [key, response]))
+    } else if step == CP_CACHE_MATCH {
+        if WasmApi.is_object(value) == 0 { checkpoint_finish(window, "missing"); return }
+        // A File and a Blob expose the same size and arrayBuffer operations.
+        checkpoint_wait(window, CP_BUFFER, method(value, c"blob", []))
+    } else if step == CP_CACHE_DELETED {
+        checkpoint_finish(window, if WasmApi.truth(value) != 0 { "deleted" } else { "missing" })
+    }
+}
+
+@c_fn("vamp_checkpoint_click")
+priv fn checkpoint_click(event: u64, action: u64) needs { Dom, WasmApi, Reader, SqliteProbe, Network } {
+    if !take_flag(WasmApi.property(event, c"isTrusted")) { return }
+    let ctx = WasmApi.context(event)
+    let window = Dom.global(ctx, c"window")
+    defer wasm_unref(window)
+    if behavior_number(window, c"vampCheckpointActive") != 1 || behavior_number(window, c"vampCheckpointStep") != 0 { return }
+    let location = wasm_object(window, c"location")
+    let reply = element(ctx, c"sqlite-reply")
+    let output = element(ctx, c"sqlite-checkpoint")
+    defer wasm_unref(location)
+    defer wasm_unref(reply)
+    defer wasm_unref(output)
+    if sqlite_worker_url(string_prop(location, c"href"), take_string(read_attr(reply, c"data-worker"))) is .None ||
+       take_string(read_attr(output, c"data-checkpoint")) != "public-sqlite-v1" { return }
+    if action == CP_SAVE {
+        let bytes = wasm_object(window, c"vampCheckpointExport")
+        defer wasm_unref(bytes)
+        if !checkpoint_image(bytes) { checkpoint_finish(window, "error", "Export a small SQLite image first"); return }
+        Dom.set(window, c"vampCheckpointPayload", bytes)
+    } else if action == CP_DELETE { set_string(window, c"vampCheckpointExport", "") }
+    set_string(output, c"textContent", "")
+    sqlite_attr(output, c"data-state", "busy")
+    let backend = string_prop(window, c"vampCheckpointBackend")
+    if backend == "cache" { checkpoint_cache(window, action); return }
+    if backend != "opfs" { checkpoint_finish(window, "error", "No checkpoint storage"); return }
+    let navigator = Dom.global(ctx, c"navigator")
+    let storage = wasm_object(navigator, c"storage")
+    defer wasm_unref(navigator)
+    defer wasm_unref(storage)
+    checkpoint_wait(window, action, method(storage, c"getDirectory", []))
+}
+
+priv fn bind_checkpoint(window: u64, document: u64) needs { Dom, WasmApi, Reader, SqliteProbe } {
+    let output = unique(document, c"pre#sqlite-checkpoint")
+    defer wasm_unref(output)
+    if output == 0 || take_string(read_attr(output, c"data-checkpoint")) != "public-sqlite-v1" { return }
+    let file = wasm_object(window, c"FileSystemFileHandle")
+    let prototype = wasm_object(file, c"prototype")
+    let caches = wasm_object(window, c"caches")
+    defer wasm_unref(file)
+    defer wasm_unref(prototype)
+    defer wasm_unref(caches)
+    let writable = checkpoint_method(prototype, c"createWritable")
+    let cache = checkpoint_method(caches, c"open") && checkpoint_method(caches, c"match") && checkpoint_method(caches, c"delete")
+    // Decide once, before starting any I/O. A write failure stays visible.
+    let backend = checkpoint_backend(writable, cache)
+    set_string(window, c"vampCheckpointBackend", backend)
+    sqlite_attr(output, c"data-backend", backend)
+    sqlite_attr(output, c"data-writable", if writable { "true" } else { "false" })
+    let save = unique(document, c"button#sqlite-save[type=button]")
+    let read = unique(document, c"button#sqlite-read[type=button]")
+    let remove = unique(document, c"button#sqlite-delete[type=button]")
+    defer wasm_unref(save)
+    defer wasm_unref(read)
+    defer wasm_unref(remove)
+    if !reader_listener(save, c"click", SqliteProbe.checkpoint_click_cb(), CP_SAVE) ||
+       !reader_listener(read, c"click", SqliteProbe.checkpoint_click_cb(), CP_READ) ||
+       !reader_listener(remove, c"click", SqliteProbe.checkpoint_click_cb(), CP_DELETE) { return }
+    behavior_set(window, c"vampCheckpointActive", 1)
+    sqlite_attr(output, c"data-state", "ready")
+}

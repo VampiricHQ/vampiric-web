@@ -12,6 +12,7 @@ The 0.0.18 sources now package [one static and server release](../framework/APPL
 | Add a filter to an otherwise static archive | [Vampiric island starter](../framework/web/ISLANDS.md) | Ordinary articles cost zero script and Wasm bytes. On the archive, three controls shared the pinned host and two modules. Blocked modules left the native controls usable. |
 | Build an interaction-heavy client | [Blood Web components][mount] and [queries][query] | Blood Web has the broader browser toolkit. Vampiric's [visits](../framework/test/browser/island_visit_tests.blood) cover two known layouts and its [reload adapter](../framework/browser/DEVELOPMENT.md) restores one compatible filter. |
 | Maintain an authenticated, data-backed application | [Vampiric conventions](CONVENTIONS.md) | The generated resource, server authorization, migrations, jobs and release checks share one workflow. The [two-editor trial](../framework/test/browser/island_action_tests.blood) exercises one owned resource. |
+| Reconcile public data after a disconnect | [Vampiric story reader](../framework/probes/connected/README.md) or [Blood Web Room][room] | Vampiric reconciles bounded reads in memory. Its [offline edits](../framework/probes/replica/README.md) are an isolated SQLite experiment. Blood Web offers a client room with pending operations and a [SQL replay log][sync]. |
 
 ### Next performance work
 

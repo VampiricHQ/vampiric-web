@@ -6,15 +6,28 @@ namespace story_replica
 priv struct Scope { actor: i64, tenant: i64 }
 
 @derive(std.Json)
-priv struct Transfer { schema: i64 = 1, scope: Scope, batch: story_wire.Batch }
+@std.Json(deny_unknown_fields)
+priv struct Transfer { schema: i64, scope: Scope, cursor: i64, batch: story_wire.Batch }
 
 @derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
 priv struct Edit {
+    scope: Scope
     operation: str
     id: i64
     base: i64
     title: str
     remove: bool = false
+}
+
+priv fn valid_edit(edit: Edit) -> bool {
+    if edit.operation.is_empty() || edit.operation.len() > 64 || edit.id <= 0 || edit.base <= 0 { return false }
+    for i in 0..edit.operation.len() {
+        let c = edit.operation.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' { return false }
+    }
+    if edit.remove { return edit.title.is_empty() }
+    story_wire.displayable(.{ id: edit.id, revision: edit.base, title: edit.title.clone() })
 }
 
 @derive(Copy, Eq)
@@ -55,32 +68,41 @@ priv fn download(actor: i64, cursor: i64 = -1) -> Transfer needs { sql.Db } fail
         provide { sql.InTx(tx.id()) } {
             let scope = authenticated(actor)?
             let fresh = public_window(scope.tenant)?
+            let end = fresh.cursor
             let batch = story_wire.Batch {}
-            if cursor >= 0 && cursor <= fresh.cursor && fresh.cursor - cursor <= 3 {
+            if cursor >= 0 && cursor <= end && end - cursor <= 3 {
                 let next = cursor
-                while next < fresh.cursor {
+                while next < end {
                     next += 1
                     let event = sql"SELECT event FROM log WHERE tenant=${scope.tenant} AND cursor=$next".scalar<str>()?
                     batch.deltas.push(std.json.decode<story_wire.Delta>(event) ?? fail sql.Error.Usage)
                 }
             } else { batch.snapshot = .Some(fresh) }
-            Transfer { scope, batch }
+            Transfer { schema: 1, scope, cursor: end, batch }
         }
     })?
 }
 
 priv fn accept_edit(actor: i64, edit: Edit) -> Decision needs { sql.Db } fails { sql.Error } {
     // Authority precedes both the original mutation and the duplicate lookup.
-    let scope = authenticated(actor) ?? return .Denied
-    if edit.operation.is_empty() || edit.operation.len() > 64 || edit.id <= 0 || edit.base <= 0 ||
-       edit.title.len() > 256 || (!edit.remove && edit.title.trim().is_empty()) { return .Denied }
+    let scope = try { authenticated(actor)? } catch {
+        sql.Error.NotFound => return .Denied,
+        _ => ?,
+    }
+    // A proposal belongs to the account and tenant that queued it. Never
+    // retarget it after a sign-in or a change of membership.
+    if edit.scope != scope || !valid_edit(edit) { return .Denied }
     let tenant = scope.tenant
     let proposal = std.json.encode(edit)
     let previous = try sql"SELECT proposal FROM accepted WHERE tenant=$tenant AND actor=$actor AND op=${edit.operation}".scalar<str>()
-    if previous is .Ok(text) {
-        if proposal != text { return .Denied }
-        let cursor = sql"SELECT cursor FROM accepted WHERE tenant=$tenant AND actor=$actor AND op=${edit.operation}".scalar<i64>()?
-        return .Accepted(cursor)
+    match previous {
+        .Ok(text) => {
+            if proposal != text { return .Denied }
+            let cursor = sql"SELECT cursor FROM accepted WHERE tenant=$tenant AND actor=$actor AND op=${edit.operation}".scalar<i64>()?
+            return .Accepted(cursor)
+        },
+        .Err(.NotFound) => {},
+        .Err(error) => fail error,
     }
     let before = public_window(tenant)?
     let index = story_wire.find_story(before.rows, edit.id) ?? return .Denied

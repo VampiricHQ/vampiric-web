@@ -1,0 +1,330 @@
+namespace vamp_test
+
+// The optional test reads the four original files from sqlite-wasm-3550000.zip.
+// No path from a request is ever used to read the local filesystem.
+priv fn pinned_asset(root: str, name: str, digest: str) -> Vec<u8>
+    needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/$name", 1_048_576)?.into_vec()
+    std.r#test.assert_eq("wrong SQLite Wasm asset $name", std.enc.hex_str(std.crypto.sha256(bytes)), digest)
+    bytes
+}
+
+priv const SQL_PAGE: str = """
+    <!doctype html><html lang="en"><head><meta charset="utf-8"><title>Worker probe</title>
+    <link rel="icon" href="data:,"></head><body><main>
+    <textarea id="sqlite-request"></textarea><button type="button" id="sqlite-send">Send</button>
+    <pre id="sqlite-reply" data-worker="sqlite3-worker1-v1"></pre>
+    <button type="button" id="sqlite-save">Save</button>
+    <button type="button" id="sqlite-read">Read</button>
+    <button type="button" id="sqlite-delete">Delete</button>
+    <pre id="sqlite-checkpoint" data-checkpoint="public-sqlite-v1"></pre>
+    </main></body></html>
+    """
+
+priv layer SqliteWorkerFixture(worker: Vec<u8>, api: Vec<u8>, wasm: Vec<u8>, proxy: Vec<u8>): http.Exchange {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add_with_plan(.Get, "/vamp-sqlite", 1, .Discard)?
+        router.add_with_plan(.Get, "/sqlite3-worker1.js", 2, .Discard)?
+        router.add_with_plan(.Get, "/sqlite3.js", 3, .Discard)?
+        router.add_with_plan(.Get, "/sqlite3.wasm", 4, .Discard)?
+        router.add_with_plan(.Get, "/sqlite3-opfs-async-proxy.js", 5, .Discard)?
+    }
+
+    fn handle(meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let reply = match meta.route_id {
+            1 => http.Response.text(200, SQL_PAGE.clone()).with_content_type("text/html; charset=utf-8")
+                .with_header("Content-Security-Policy", "default-src 'none'; worker-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src data:"),
+            2 => http.Response.bytes(200, worker.clone()).with_content_type("text/javascript"),
+            3 => http.Response.bytes(200, api.clone()).with_content_type("text/javascript"),
+            4 => http.Response.bytes(200, wasm.clone()).with_content_type("application/wasm"),
+            5 => http.Response.bytes(200, proxy.clone()).with_content_type("text/javascript"),
+            _ => http.Response.status(404),
+        }
+        .Reply(reply.with_header("Cross-Origin-Opener-Policy", "same-origin")
+            .with_header("Cross-Origin-Embedder-Policy", "require-corp")
+            .with_header("Cross-Origin-Resource-Policy", "same-origin")
+            .with_header("Cache-Control", "no-store"))
+    }
+}
+
+priv fn worker_state(output: str, expected: str)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let start = std.sys.Clock.now()
+    loop {
+        let status = vamp_browser.webdriver("GET", "$output/attribute/data-state")?
+        if status.as_str() == .Some(expected.clone()) { return }
+        if status.as_str() == .Some("error") || std.sys.Clock.now() - start > 10_000_000_000 {
+            let report = vamp_browser.webdriver("GET", "$output/property/textContent")?
+            fail vamp_browser.BrowserError.Unexpected("expected $expected, got ${std.json.encode(status)} ${std.json.encode(report)}")
+        }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+}
+
+priv fn worker_reply(raw: str, id: str, method: str) -> std.json.Value fails { vamp_browser.BrowserError } {
+    let msg = std.json.decode<std.json.Value>(raw) ?? fail vamp_browser.BrowserError.Unexpected("missing JSON reply")
+    let key = msg.get("messageId") ?? fail vamp_browser.BrowserError.Unexpected("missing request id")
+    let kind = msg.get("type") ?? fail vamp_browser.BrowserError.Unexpected("missing reply type")
+    if key != .Str(id.clone()) || kind != .Str(method.clone()) {
+        fail vamp_browser.BrowserError.Unexpected("expected $id $method, got $raw")
+    }
+    msg.get("result") ?? fail vamp_browser.BrowserError.Unexpected("missing result")
+}
+
+test "the worker rejects late replies and SQL errors" {
+    let ok = r#"{"type":"exec","messageId":"a","result":{"resultRows":[]}}"#
+    let err = r#"{"type":"error","messageId":"a","result":{}}"#
+    assert (try worker_reply(ok, "a", "exec")) is .Ok
+    assert (try worker_reply(ok, "b", "exec")) is .Err
+    assert (try worker_reply(err, "a", "exec")) is .Err
+    assert (try worker_reply("{}", "a", "exec")) is .Err
+}
+
+priv fn worker_call(session: str, id: str, method: str, args: str, expect_error: bool = false) -> std.json.Value
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let input = vamp_browser.element(session, "#sqlite-request")?
+    let send = vamp_browser.element(session, "#sqlite-send")?
+    let reply = vamp_browser.element(session, "#sqlite-reply")?
+    let output = "$session/element/$reply"
+    let message = "{\"type\":\"$method\",\"messageId\":\"$id\",\"args\":$args}"
+    let _ = vamp_browser.webdriver("POST", "$session/element/$input/clear")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$input/value", "{\"text\":${std.json.encode(message)}}")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$send/click")?
+    worker_state(output, "reply")?
+    let raw = vamp_browser.webdriver("GET", "$output/property/textContent")?
+    worker_reply(raw.as_str() ?? "", id, if expect_error { "error" } else { method.clone() })?
+}
+
+priv fn worker_sql(session: str, id: str, sql: str, expected: str)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let result = worker_call(session, id, "exec", "{\"sql\":${std.json.encode(sql)},\"resultRows\":[]}")?
+    let rows = result.get("resultRows") ?? fail vamp_browser.BrowserError.Unexpected("no result set")
+    if std.json.encode(rows) != expected {
+        fail vamp_browser.BrowserError.Unexpected("expected $expected, got ${std.json.encode(rows)}")
+    }
+}
+
+priv fn worker_page(session: str, port: u16) -> bool
+    needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { http.ClientError, vamp_browser.BrowserError } {
+    let _ = vamp_browser.webdriver("POST", "$session/url", "{\"url\":\"http://127.0.0.1:$port/vamp-sqlite\"}")?
+    let reply = vamp_browser.element(session, "#sqlite-reply")?
+    let output = "$session/element/$reply"
+    worker_state(output, "ready")?
+    let config = worker_call(session, "capabilities", "config-get", "{}")?
+    let list = config.get("vfsList") ?? fail vamp_browser.BrowserError.Unexpected("no VFS list")
+    std.sys.Stdio.eprintln("SQLite VFS ${std.json.encode(list)}")
+    let start = std.sys.Clock.now()
+    while vamp_browser.webdriver("GET", "$output/attribute/data-estimate")? == .Str("pending") {
+        if std.sys.Clock.now() - start > 5_000_000_000 {
+            fail vamp_browser.BrowserError.Unexpected("storage estimate did not settle")
+        }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+    for key in ["isolated", "shared-buffer", "opfs-api", "estimate", "quota", "usage"] {
+        let value = vamp_browser.webdriver("GET", "$output/attribute/data-$key")?
+        std.sys.Stdio.eprintln("$key ${std.json.encode(value)}")
+        let text = value.as_str() ?? fail vamp_browser.BrowserError.Unexpected("missing $key")
+        let valid = match key {
+            "isolated" => text == "true",
+            "estimate" => text == "ready" || text == "unavailable",
+            "quota" | "usage" => {
+                let bytes: Option<u64> = try text.parse_u64()
+                text == "unavailable" || bytes is .Some
+            },
+            _ => text == "true" || text == "false",
+        }
+        if !valid { fail vamp_browser.BrowserError.Unexpected("invalid $key $text") }
+    }
+    if !list.is_array() || list.len() == 0 { fail vamp_browser.BrowserError.Unexpected("empty VFS list") }
+    for i in 0..list.len() {
+        let name = list.at(i) ?? fail vamp_browser.BrowserError.Unexpected("missing VFS")
+        if name == .Str("opfs") { return true }
+    }
+    false
+}
+
+priv fn worker_open(session: str, id: str, disk: bool)
+    needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { http.ClientError, vamp_browser.BrowserError } {
+    let args = if disk { r#"{"filename":"/public.db","vfs":"opfs"}"# } else { r#"{"filename":":memory:"}"# }
+    let opened = worker_call(session, id, "open", args)?
+    let persistent = opened.get("persistent") ?? fail vamp_browser.BrowserError.Unexpected("missing persistence flag")
+    let vfs = opened.get("vfs") ?? fail vamp_browser.BrowserError.Unexpected("missing VFS name")
+    std.sys.Stdio.eprintln("selected ${std.json.encode(vfs)} persistent=$disk")
+    if persistent.as_bool() != .Some(disk) || (vfs == .Str("opfs")) != disk {
+        fail vamp_browser.BrowserError.Unexpected("unexpected SQLite storage")
+    }
+}
+
+priv fn checkpoint_bytes(data: std.json.Value) -> Option<Vec<u8>> {
+    let .Object { keys, values } = data else { return .None }
+    if keys.len() != values.len() || keys.len() < 512 || keys.len() > 262_144 { return .None }
+    let bytes: Vec<u8> = []
+    for i in 0..keys.len() {
+        if keys[i] != "$i" { return .None }
+        let byte = values[i].as_u64() ?? return .None
+        if byte > 255 { return .None }
+        bytes.push(byte.to_u8())
+    }
+    .Some(bytes)
+}
+
+priv fn checkpoint(session: str, action: str, state: str) -> str
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let reply = vamp_browser.element(session, "#sqlite-checkpoint")?
+    let output = "$session/element/$reply"
+    let trigger = vamp_browser.element(session, "#sqlite-$action")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$trigger/click")?
+    worker_state(output, state)?
+    let text = vamp_browser.webdriver("GET", "$output/property/textContent")?
+    text.as_str() ?? fail vamp_browser.BrowserError.Unexpected("no checkpoint result")
+}
+
+priv fn inspect_checkpoint(session: str, expected: Vec<u8>)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let read = checkpoint(session, "read", "read")?
+    let data = std.json.decode<std.json.Value>(read) ?? fail vamp_browser.BrowserError.Unexpected("invalid file")
+    let actual = checkpoint_bytes(data) ?? fail vamp_browser.BrowserError.Unexpected("invalid SQLite bytes")
+    if actual != expected { fail vamp_browser.BrowserError.Unexpected("SQLite checkpoint changed") }
+}
+
+priv fn probe_worker(session: str, port: u16, path: str, required: str)
+    needs { http.Client, std.sys.Clock, std.sys.Stdio, std.sys.Fs }
+    fails { http.ClientError, vamp_browser.BrowserError } {
+    let disk = worker_page(session, port)?
+    let marker = vamp_browser.element(session, "#sqlite-checkpoint")?
+    let writable = vamp_browser.webdriver("GET", "$session/element/$marker/attribute/data-writable")?
+    if writable != .Str("true") && writable != .Str("false") {
+        fail vamp_browser.BrowserError.Unexpected("missing OPFS capability")
+    }
+    let storage = vamp_browser.webdriver("GET", "$session/element/$marker/attribute/data-backend")?
+    let backend = storage.as_str() ?? fail vamp_browser.BrowserError.Unexpected("missing checkpoint backend")
+    if (backend == "opfs") != (writable == .Str("true")) ||
+        (backend != "opfs" && backend != "cache" && backend != "none") {
+        fail vamp_browser.BrowserError.Unexpected("invalid checkpoint backend $backend")
+    }
+    let files = backend != "none"
+    std.sys.Stdio.eprintln("checkpoint=$backend")
+    if !required.is_empty() && backend != required {
+        fail vamp_browser.BrowserError.Unexpected("expected $required checkpoint storage, found $backend")
+    }
+    if files { let _ = checkpoint(session, "read", "missing")? }
+    worker_open(session, "first", disk)?
+    let read = "SELECT id,title,cursor FROM post,feed"
+    let expected = r#"[[1,"Oak",7]]"#
+    let empty = "SELECT count(*) FROM sqlite_schema WHERE name IN ('post','feed')"
+    worker_sql(session, "before", empty, "[[0]]")?
+    worker_sql(session, "batch", "PRAGMA page_size=1024;BEGIN;CREATE TABLE post(id INTEGER PRIMARY KEY NOT NULL,title TEXT);CREATE TABLE feed(cursor INTEGER);INSERT INTO post VALUES(1,'Oak');INSERT INTO feed VALUES(7);COMMIT;$read", expected)?
+    worker_sql(session, "abort", "BEGIN;DELETE FROM post;UPDATE feed SET cursor=8;ROLLBACK;$read", expected)?
+    let full = worker_call(session, "full", "exec", r#"{"sql":"PRAGMA max_page_count=3;BEGIN;UPDATE feed SET cursor=8;INSERT INTO post VALUES(2,zeroblob(131072));COMMIT"}"#, true)?
+    let detail = full.get("message") ?? fail vamp_browser.BrowserError.Unexpected("no quota error")
+    if !(detail.as_str() ?? "").contains("database or disk is full") {
+        fail vamp_browser.BrowserError.Unexpected("expected SQLITE_FULL, got ${std.json.encode(full)}")
+    }
+    worker_sql(session, "unchanged", read, expected)?
+    let export = worker_call(session, "snapshot", "export", "{}")?
+    let bytes = export.get("byteArray") ?? fail vamp_browser.BrowserError.Unexpected("missing SQLite bytes")
+    let db = checkpoint_bytes(bytes) ?? fail vamp_browser.BrowserError.Unexpected("invalid export")
+    std.sys.Stdio.eprintln("exported ${db.len()} bytes")
+    if files { let _ = checkpoint(session, "save", "saved")? }
+    // The second document owns a separate worker while the first DB is open.
+    let first = vamp_browser.webdriver("GET", "$session/window")?
+    let tab = vamp_browser.webdriver("POST", "$session/window/new", r#"{"type":"tab"}"#)?
+    let other = tab.get("handle") ?? fail vamp_browser.BrowserError.Startup
+    if other == first { fail vamp_browser.BrowserError.Unexpected("expected a second window") }
+    let _ = vamp_browser.webdriver("POST", "$session/window", "{\"handle\":${std.json.encode(other)}}")?
+    if worker_page(session, port)? != disk { fail vamp_browser.BrowserError.Unexpected("second VFS changed") }
+    if files { inspect_checkpoint(session, db)? }
+    worker_open(session, "second", disk)?
+    if disk { worker_sql(session, "shared", read, expected)? }
+    else { worker_sql(session, "private", empty, "[[0]]")? }
+    let _ = worker_call(session, "close-other", "close", "{}")?
+    let _ = vamp_browser.webdriver("DELETE", "$session/window")?
+    let _ = vamp_browser.webdriver("POST", "$session/window", "{\"handle\":${std.json.encode(first)}}")?
+    worker_sql(session, "preserved", read, expected)?
+    let _ = worker_call(session, "release", "close", "{}")?
+    if worker_page(session, port)? != disk { fail vamp_browser.BrowserError.Unexpected("changed VFS") }
+    if files {
+        inspect_checkpoint(session, db)?
+        let _ = checkpoint(session, "delete", "deleted")?
+        let _ = checkpoint(session, "read", "missing")?
+    }
+    std.sys.Fs.write(path, db) ?? fail vamp_browser.BrowserError.Unexpected("could not stage SQLite export")
+    worker_open(session, "reopen", disk)?
+    if disk { worker_sql(session, "durable", read, expected)? }
+    else { worker_sql(session, "volatile", empty, "[[0]]")? }
+    let _ = worker_call(session, "clear", "close", r#"{"unlink":true}"#)?
+    worker_open(session, "fresh", disk)?
+    worker_sql(session, "evicted", empty, "[[0]]")?
+    let _ = worker_call(session, "finish", "close", r#"{"unlink":true}"#)?
+    if files {
+        if worker_page(session, port)? != disk { fail vamp_browser.BrowserError.Unexpected("changed VFS after clearing") }
+        let _ = checkpoint(session, "read", "missing")?
+    }
+}
+
+@timeout(ms: 180_000)
+test "SQLite Wasm reports its VFS and reopens the projected feed after worker replacement" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup, std.tasks.PoolTasks,
+        http.WorkerLane.None, http.Ticker.None, http.PipeLane.None,
+        http.SseHub.Memory(.{ max_pending_per_conn: 2, max_topics: 2, max_topics_per_conn: 1 }),
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        let assets = std.sys.Env.var("VAMP_SQLITE_WASM") ?? ""
+        if assets.is_empty() { std.r#test.skip("set VAMP_SQLITE_WASM to SQLite 3.55.0 jswasm") }
+        let required = std.sys.Env.var("VAMP_SQLITE_CHECKPOINT") ?? ""
+        let worker = pinned_asset(assets, "sqlite3-worker1.js", "3cc2a0aaf5d51d8183e64363842d70085872a41c140f9adbb6b8cfb0bae08127")?
+        let api = pinned_asset(assets, "sqlite3.js", "426033d37d7fafdf0f9eb07979de5784d54128ec93c3b949911209c184fd874d")?
+        let wasm = pinned_asset(assets, "sqlite3.wasm", "956e1b6f6522f2f52e36855ebf3d2ce81a44dad8ce5df88a6a8873f3892201b1")?
+        let proxy = pinned_asset(assets, "sqlite3-opfs-async-proxy.js", "a06c502651761914e6eaae17de876f528fe1d64305d7780d4cf440402ce18e29")?
+        let driver_path = std.sys.which("WebKitWebDriver", .BinaryOnly) ?? ""
+        if driver_path.is_empty() || std.sys.Env.var("DISPLAY") is .None {
+            std.r#test.fail_msg("VAMP_SQLITE_WASM needs WebKitWebDriver on PATH and a private X display")
+        }
+        let home = std.r#test.TempDir.new_in("/tmp", "vamp-sqlite")?
+        defer home.close_quiet()
+        let host = home.join("vamp-webkit")?
+        let extension = home.join("modules")?
+        std.sys.Fs.create_dir(extension)?
+        webkit_build("vamp_webkit_host.main", host, false, "sqlite-host")?
+        webkit_build("vamp_host_extension.main", "$extension/libvamp.so", true, "sqlite-host")?
+        let (driver, endpoint) = start_webkit_driver(driver_path, home.path(), extension, true)?
+        defer driver.abort()
+        let session = webkit_session(mut driver, endpoint, host)?
+        let checkpoint_file = home.join("export.sqlite3")?
+        let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
+        defer handle.release()
+        let port = handle.port()
+        let observed = provide { SqliteWorkerFixture(worker, api, wasm, proxy) } {
+            scope {
+                let client = fork {
+                    defer handle.shutdown()
+                    try {
+                        probe_worker(session, port, checkpoint_file, required)?
+                        HostResult.Observed
+                    } catch {
+                        vamp_browser.BrowserError.Startup => HostResult.Failed("WebKit startup failed"),
+                        vamp_browser.BrowserError.Unexpected(reason) => HostResult.Failed(reason),
+                        vamp_browser.BrowserError.Request(reason) => HostResult.Failed(reason),
+                        err => HostResult.Failed("Failed HTTP exchange $err"),
+                    }
+                }
+                try { server.run()? } catch {
+                    err => {
+                        let _ = std.tasks.Task.join_ok(move client)
+                        fail err
+                    },
+                }
+                std.tasks.Task.join_ok(move client)
+            }
+        }
+        let _ = vamp_browser.webdriver("DELETE", session)?
+        if observed is .Failed(reason) { std.r#test.fail_msg(reason) }
+        provide { sql.sqlite.Open(checkpoint_file, .{}) } {
+            assert sql.sqlite.Sqlite.pragma_str("integrity_check")? == "ok"
+            assert sql"SELECT count(*) FROM post,feed WHERE id=1 AND title='Oak' AND cursor=7".scalar<i64>()? == 1
+        }
+    }
+}

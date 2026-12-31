@@ -1,0 +1,231 @@
+namespace vamp_host_extension
+
+// Only the private WebKit probe loads this adapter. The isolated window
+// owns its worker and the one outstanding correlation ID. No JSC reference
+// or database handle crosses a callback boundary through Blood.
+priv extern service SqliteProbe {
+    @c_symbol("vamp_sqlite_send") fn send_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_sqlite_reply") fn reply_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_sqlite_failure") fn failure_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_sqlite_hide") fn hide_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_sqlite_estimate") fn estimate_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_checkpoint_click") fn checkpoint_click_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_checkpoint_done") fn checkpoint_done_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_checkpoint_error") fn checkpoint_error_cb() -> std.ffi.CFn<u64>
+    fn is_typed(value: u64) -> i32 = "jsc_value_is_typed_array"
+    fn typed_kind(value: u64) -> i32 = "jsc_value_typed_array_get_type"
+}
+
+// Resolve against the validated location, never a base element or an
+// attribute supplied by the page.
+priv fn sqlite_worker_url(url: str, marker: str) -> Option<str> {
+    if fixture_path(url) != .Some("sqlite") || marker != "sqlite3-worker1-v1" { return .None }
+    let origin = url.strip_suffix("/vamp-sqlite") ?? return .None
+    .Some("$origin/sqlite3-worker1.js")
+}
+
+priv fn sqlite_request_id(text: str) -> Option<str> {
+    if text.is_empty() || text.len() > 1_048_576 { return .None }
+    let payload = std.json.Value.parse(text) ?? return .None
+    let op = (payload.get("type") ?? return .None).as_str() ?? return .None
+    let id = (payload.get("messageId") ?? return .None).as_str() ?? return .None
+    if op.is_empty() || op.len() > 64 || id.is_empty() || id.len() > 128 || id.contains("\0") { return .None }
+    .Some(id.clone())
+}
+
+// A startup announcement is separate from the response to a request.
+// Ignore side messages (including optional row callbacks) and stale IDs.
+priv fn sqlite_response(text: str, state: str, pending: str) -> Option<str> {
+    let payload = std.json.Value.parse(text) ?? return .None
+    let kind = (payload.get("type") ?? return .None).as_str() ?? return .None
+    if state == "starting" {
+        if kind == "error" { return .Some("error") }
+        if kind == "sqlite3-api" && (payload.get("result") ?? .Null) == .Str("worker1-ready") { return .Some("ready") }
+    }
+    if state == "busy" && !pending.is_empty() && (payload.get("messageId") ?? .Null) == .Str(pending.clone()) {
+        return .Some("reply")
+    }
+    .None
+}
+
+priv fn sqlite_attr(node: u64, key: std.ffi.CStr, text: str) needs { Dom, WasmApi, Reader } {
+    if node == 0 { return }
+    let value = js_string(WasmApi.context(node), text)
+    defer wasm_unref(value)
+    attribute(node, key, value)
+}
+
+priv fn sqlite_fail(output: u64, detail: str) needs { Dom, WasmApi, Reader } {
+    if output == 0 { return }
+    set_string(output, c"textContent", "{\"type\":\"bridge-error\",\"result\":${std.json.encode(detail)}}")
+    sqlite_attr(output, c"data-state", "error")
+}
+
+@c_fn("vamp_sqlite_estimate")
+priv fn sqlite_estimate(estimate: u64, rejected: u64) needs { Dom, WasmApi, Reader } {
+    let output = element(WasmApi.context(estimate), c"sqlite-reply")
+    defer wasm_unref(output)
+    if output == 0 { return }
+    if rejected == 0 && WasmApi.is_object(estimate) != 0 {
+        let quota = WasmApi.property(estimate, c"quota")
+        let usage = WasmApi.property(estimate, c"usage")
+        defer wasm_unref(quota)
+        defer wasm_unref(usage)
+        if quota != 0 && usage != 0 && WasmApi.is_number(quota) != 0 && WasmApi.is_number(usage) != 0 {
+            attribute(output, c"data-quota", quota)
+            attribute(output, c"data-usage", usage)
+            sqlite_attr(output, c"data-estimate", "ready")
+            return
+        }
+    }
+    sqlite_attr(output, c"data-estimate", "unavailable")
+}
+
+priv fn sqlite_capabilities(ctx: u64, output: u64) needs { Dom, WasmApi, Reader, SqliteProbe } {
+    let isolated = take_flag(Dom.global(ctx, c"crossOriginIsolated"))
+    sqlite_attr(output, c"data-isolated", if isolated { "true" } else { "false" })
+    // Page-side API availability is separate from a successful Worker1
+    // database open. Never infer persistence from these flags or quota.
+    let shared = Dom.global(ctx, c"SharedArrayBuffer")
+    defer wasm_unref(shared)
+    let buffers = shared != 0 && WasmApi.is_function(shared) != 0
+    sqlite_attr(output, c"data-shared-buffer", if buffers { "true" } else { "false" })
+    sqlite_attr(output, c"data-quota", "unavailable")
+    sqlite_attr(output, c"data-usage", "unavailable")
+    sqlite_attr(output, c"data-estimate", "unavailable")
+    let navigator = Dom.global(ctx, c"navigator")
+    let storage = wasm_object(navigator, c"storage")
+    defer wasm_unref(navigator)
+    defer wasm_unref(storage)
+    let directory = wasm_object(storage, c"getDirectory")
+    defer wasm_unref(directory)
+    let opfs = directory != 0 && WasmApi.is_function(directory) != 0
+    sqlite_attr(output, c"data-opfs-api", if opfs { "true" } else { "false" })
+    let promise = method(storage, c"estimate", [])
+    defer wasm_unref(promise)
+    if promise == 0 { return }
+    let ok = callback(ctx, SqliteProbe.estimate_cb())
+    let failed = callback(ctx, SqliteProbe.estimate_cb(), 1)
+    defer wasm_unref(ok)
+    defer wasm_unref(failed)
+    let next = method(promise, c"then", [ok, failed])
+    defer wasm_unref(next)
+    if next != 0 { sqlite_attr(output, c"data-estimate", "pending") }
+}
+
+@c_fn("vamp_sqlite_hide")
+priv fn sqlite_hide(event: u64, _tag: u64) needs { Dom, WasmApi, Reader } {
+    let window = Dom.global(WasmApi.context(event), c"window")
+    let worker = wasm_object(window, c"vampSqliteWorker")
+    defer wasm_unref(window)
+    defer wasm_unref(worker)
+    wasm_unref(method(worker, c"terminate", []))
+    checkpoint_forget(window)
+    set_string(window, c"vampSqliteWorker", "")
+    set_string(window, c"vampSqlitePending", "")
+}
+
+@c_fn("vamp_sqlite_failure")
+priv fn sqlite_failure(event: u64, _tag: u64) needs { Dom, WasmApi, Reader } {
+    let output = element(WasmApi.context(event), c"sqlite-reply")
+    defer wasm_unref(output)
+    let reason = string_prop(event, c"message")
+    sqlite_fail(output, if reason.is_empty() || reason == "undefined" { "Worker error" } else { reason })
+}
+
+@c_fn("vamp_sqlite_send")
+priv fn sqlite_send(event: u64, _tag: u64) needs { Dom, WasmApi, Reader } {
+    if !take_flag(WasmApi.property(event, c"isTrusted")) { return }
+    let ctx = WasmApi.context(event)
+    let window = Dom.global(ctx, c"window")
+    let output = element(ctx, c"sqlite-reply")
+    let input = element(ctx, c"sqlite-request")
+    defer wasm_unref(window)
+    defer wasm_unref(output)
+    defer wasm_unref(input)
+    let phase = take_string(read_attr(output, c"data-state"))
+    if phase != "ready" && phase != "reply" { return }
+    let location = wasm_object(window, c"location")
+    defer wasm_unref(location)
+    if sqlite_worker_url(string_prop(location, c"href"), take_string(read_attr(output, c"data-worker"))) is .None { return }
+    let text = string_prop(input, c"value")
+    let id = sqlite_request_id(text) ?? { sqlite_fail(output, "Invalid worker request"); return }
+    let worker = wasm_object(window, c"vampSqliteWorker")
+    let json = Dom.global(ctx, c"JSON")
+    let raw = js_string(ctx, text)
+    let request = method(json, c"parse", [raw])
+    defer wasm_unref(worker)
+    defer wasm_unref(json)
+    defer wasm_unref(raw)
+    defer wasm_unref(request)
+    set_string(window, c"vampSqlitePending", id)
+    set_string(output, c"textContent", "")
+    sqlite_attr(output, c"data-state", "busy")
+    let posted = method(worker, c"postMessage", [request])
+    defer wasm_unref(posted)
+    if posted == 0 { sqlite_fail(output, "Worker postMessage failed") }
+}
+
+@c_fn("vamp_sqlite_reply")
+priv fn sqlite_reply(event: u64, _tag: u64) needs { Dom, WasmApi, Reader, SqliteProbe } {
+    let ctx = WasmApi.context(event)
+    let window = Dom.global(ctx, c"window")
+    let output = element(ctx, c"sqlite-reply")
+    let data = WasmApi.property(event, c"data")
+    let json = Dom.global(ctx, c"JSON")
+    defer wasm_unref(window)
+    defer wasm_unref(output)
+    defer wasm_unref(data)
+    defer wasm_unref(json)
+    let text = take_string(method(json, c"stringify", [data]))
+    if text.is_empty() || text.len() > 4_194_304 { sqlite_fail(output, "Invalid worker response"); return }
+    let phase = take_string(read_attr(output, c"data-state"))
+    let pending = string_prop(window, c"vampSqlitePending")
+    let next = sqlite_response(text, phase, pending) ?? return
+    if next == "reply" { checkpoint_export(window, data) }
+    set_string(window, c"vampSqlitePending", "")
+    set_string(output, c"textContent", text)
+    sqlite_attr(output, c"data-state", next)
+}
+
+priv fn bind_sqlite(ctx: u64) needs { Dom, WasmApi, Page, Reader, SqliteProbe } {
+    let window = Dom.global(ctx, c"window")
+    let location = wasm_object(window, c"location")
+    let document = Dom.global(ctx, c"document")
+    let output = unique(document, c"pre#sqlite-reply")
+    let input = unique(document, c"textarea#sqlite-request")
+    let send = unique(document, c"button#sqlite-send[type=button]")
+    defer wasm_unref(window)
+    defer wasm_unref(location)
+    defer wasm_unref(document)
+    defer wasm_unref(output)
+    defer wasm_unref(input)
+    defer wasm_unref(send)
+    if output == 0 || input == 0 || send == 0 { return }
+    let url = sqlite_worker_url(string_prop(location, c"href"), take_string(read_attr(output, c"data-worker"))) ?? return
+    sqlite_attr(output, c"data-state", "starting")
+    sqlite_capabilities(ctx, output)
+    let path = js_string(ctx, url)
+    defer wasm_unref(path)
+    if path == 0 { sqlite_fail(output, "Missing worker path"); return }
+    let worker = construct(ctx, c"Worker", [path])
+    defer wasm_unref(worker)
+    if worker == 0 || WasmApi.is_object(worker) == 0 { sqlite_fail(output, "Worker unavailable"); return }
+    if !reader_listener(worker, c"message", SqliteProbe.reply_cb()) ||
+       !reader_listener(worker, c"messageerror", SqliteProbe.failure_cb()) ||
+       !reader_listener(worker, c"error", SqliteProbe.failure_cb()) ||
+       !reader_listener(window, c"pagehide", SqliteProbe.hide_cb()) ||
+       !reader_listener(send, c"click", SqliteProbe.send_cb()) {
+        wasm_unref(method(worker, c"terminate", []))
+        sqlite_fail(output, "Worker listener unavailable")
+        return
+    }
+    Dom.set(window, c"vampSqliteWorker", worker)
+    set_string(window, c"vampSqlitePending", "")
+    bind_checkpoint(window, document)
+}
+
+priv fn sqlite_roots() needs { Dom, WasmApi, Reader, SqliteProbe, BehaviorApi, Network, Page } {
+    sqlite_send(0, 0); sqlite_reply(0, 0); sqlite_failure(0, 0); sqlite_hide(0, 0); sqlite_estimate(0, 0)
+    checkpoint_click(0, 0); checkpoint_done(0, 0); checkpoint_error(0, 0)
+}

@@ -1,6 +1,6 @@
 # Progress and completion notes
 
-The [verified checklist](../ROADMAP.md#verified-work) covers **110 of 112 tasks**. The [remaining work](../ROADMAP.md#work-remaining) lists partial results and blockers. Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
+The [verified checklist](../ROADMAP.md#verified-work) covers **111 of 112 tasks**. The [remaining work](../ROADMAP.md#work-remaining) lists partial results and blockers. Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
 
 ## December 31, 2026 · Release and client verification
 
@@ -19,7 +19,9 @@ The 0.0.18 Linux CLI archive passed verification. Installing it over 0.0.17 in a
 
 Asset packaging now checks the combined 16 MiB server limit, including compressed copies. The Wasm asset, parity, behavior and boundary selection passed five native tests with Wasmtime and WABT.
 
-R03 remains open. The [replica probe](../framework/probes/replica/README.md) exercised stale withdrawals, both conflict choices, duplicate confirmation, rollback on a missing change and recovery after the history expired. Two Chromium tabs shared a disposable marker, cleared it and recovered the same public view. The host still provides no worker-backed SQLite filesystem.
+R03 passed as an experiment with the specified memory fallback. The [nine native checks](../framework/probes/replica/README.md) cover the two-replica journey and changeset comparison. A queued edit keeps its original account and tenant. Both conflict choices check the exact draft and saved story the user reviewed. Truncated replay, simulated filesystem exhaustion and a real SQLite page limit preserve the rows, cursor and pending edit. Two Chromium tabs shared a disposable marker, cleared it and recovered the same public view.
+
+The [WebKit worker trial](../tools/webkit/README.md#test-sqlite-in-a-dedicated-worker) used the pinned SQLite Wasm distribution. The isolated page had a storage quota but the worker had no `opfs` VFS. Its in-memory database disappeared on reload. A separate 3,072-byte public database export survived in the Cache API, matched across windows and passed native SQLite integrity and content checks. The trial verified explicit deletion. Live browser database persistence, automatic eviction and concurrent writers remain outside the result. No application enables persistent sync.
 
 R04 remains open. The [two Blood UI targets](../framework/probes/connected/MOBILE.md) now exercise layout, taps, cancellation, withdrawal, reconnect and sign-out with the browser's shared reader. Six focused cases and two live service and Chromium checks passed. On Linux both executables matched a clean rebuild byte for byte. A temporary display-rule edit affected the API and all three clients. The 91,631-byte browser module matched a build with no UI dependencies. The available device host has no Xcode or Android SDK. Installed launches and lifecycle checks remain unverified on both platforms.
 

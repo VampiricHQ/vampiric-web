@@ -38,7 +38,7 @@ The model comes from [Meteor publications and subscriptions](https://guide.meteo
 
 ## R03 Test SQLite as an offline replica
 
-- [ ] [Two native replicas](../framework/probes/replica/README.md) passed replay, withdrawal conflicts, duplicate confirmation, gap rollback and expired-cursor recovery. Chromium verified clearing across two tabs. Persistent browser SQLite needs a worker and a compatible VFS exposed by the host.
+- [x] [Two native replicas](../framework/probes/replica/README.md) passed replay, conflict, quota, revocation and recovery checks. Chromium verified clearing across tabs. A [dedicated WebKit worker](../tools/webkit/README.md#test-sqlite-in-a-dedicated-worker) exported a public SQLite image that survived a reload in the Cache API. No persistent SQLite VFS was available. Ordinary browser readers retain the in-memory fallback.
 
 **Requires** R02 D04
 

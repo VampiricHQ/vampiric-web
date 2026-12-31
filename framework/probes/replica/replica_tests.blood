@@ -55,11 +55,13 @@ test "two SQLite replicas recover atomically, resolve a stale edit and erase a r
             merge(b, changed)?
             merge(b, changed)?
             assert local_window(b)? == current
-            let view = conflict_view(offline, current.rows[1])
+            let review = review_conflict(b)?
+            let view = render_review(review)
             assert view.as_str().contains("Keep saved title") && view.as_str().contains("Peak &lt;sunrise&gt;")
-            assert (try resolve(b, offline, .Retry("phone-1"))) is .Err(_)
+            assert view.as_str().contains("Saved title: Frost") && view.as_str().contains("Retry my title on revision 2")
+            assert (try choose(b, review, "retry", "phone-1")) is .Err(_)
             assert pending(b)? == offline
-            resolve(b, offline, .Retry("phone-2"))? ?? fail sql.Error.Usage
+            choose(b, review, "retry", "phone-2")? ?? fail sql.Error.Usage
         }
         assert retry.base == 2 && submit(2, retry)? == .Accepted(2)
         assert submit(2, retry)? == .Accepted(2)
@@ -109,8 +111,9 @@ test "two SQLite replicas recover atomically, resolve a stale edit and erase a r
             assert local_window(c)?.rows.is_empty()
             merge(c, new_account)?
             assert local_window(c)?.rows[0].title == "Harbour" && (try pending(c)) is .Err(_)
-            let discard = enqueue(c, 1, "Discard", "guest-1")?
-            assert resolve(c, discard, .Keep)? is .None && (try pending(c)) is .Err(_)
+            let _ = enqueue(c, 1, "Discard", "guest-1")?
+            select_account(.None)?
+            assert (try pending(c)) is .Err(_)
         }
     }
 }
@@ -146,40 +149,45 @@ test "offline withdrawal waits for consent and an expired replica replaces a rej
         }
 
         // A second writer changes the row while the laptop is closed.
-        assert submit(2, .{ id: 1, operation: "title-1", base: 1, title: "High <Ridge>" })? == .Accepted(1)
+        assert submit(2, .{ scope: b, id: 1, operation: "title-1", base: 1, title: "High <Ridge>" })? == .Accepted(1)
         let offline = provide { sql.sqlite.Open(laptop, .{}) } { pending(a)? }
         assert offline.remove && submit(1, offline)? == .Conflict
         let changed = through_wire(download(1, 0)?)?
         let retry = provide { sql.sqlite.Open(laptop, .{}) } {
             merge(a, changed)?
-            let view = conflict_view(offline, local_window(a)?.rows[1])
+            let review = review_conflict(a)?
+            let view = render_review(review)
             assert view.as_str().contains("High &lt;Ridge&gt;") && view.as_str().contains("Keep story published")
             assert view.as_str().contains("Withdraw revision 2") && !view.as_str().contains("Retry my title")
-            assert resolve(a, offline, .Keep)? is .None && (try pending(a)) is .Err(_)
+            assert choose(a, review, "keep")? is .None && (try pending(a)) is .Err(_)
             assert local_window(a)?.rows[1].title == "High <Ridge>"
             enqueue(a, 1, "", "withdraw-2", true)?
         }
         assert fresh(1)?.cursor == 1 && fresh(1)?.rows.len() == 2
-        assert submit(2, .{ id: 1, operation: "title-2", base: 2, title: "High ridge" })? == .Accepted(2)
+        assert submit(2, .{ scope: b, id: 1, operation: "title-2", base: 2, title: "High ridge" })? == .Accepted(2)
         assert submit(1, retry)? == .Conflict
         let latest = through_wire(download(1, 1)?)?
         let confirmed = provide { sql.sqlite.Open(laptop, .{}) } {
             merge(a, latest)?
-            assert (try resolve(a, retry, .Retry("withdraw-2"))) is .Err(_)
+            let review = review_conflict(a)?
+            assert (try choose(a, review, "retry", "withdraw-2")) is .Err(_)
             assert pending(a)? == retry
-            resolve(a, retry, .Retry("withdraw-3"))? ?? fail sql.Error.Usage
+            choose(a, review, "retry", "withdraw-3")? ?? fail sql.Error.Usage
         }
         assert confirmed.remove && confirmed.base == 3 && confirmed.operation == "withdraw-3"
         assert submit(1, confirmed)? == .Accepted(3) && submit(1, confirmed)? == .Accepted(3)
         assert sql"SELECT count(*) FROM accepted".scalar<i64>()? == 3
 
-        // Drop the middle delta. The first written title must roll back
-        // together with the cursor, and the independent proposal must survive.
+        // Refuse a missing middle delta, then reject an unknown withdrawal
+        // after applying both title changes. Both failures preserve the outbox.
         let broken = through_wire(download(2, 0)?)?
         assert broken.batch.snapshot is .None && broken.batch.deltas.len() == 3
         assert broken.batch.deltas[2].removed == [1]
-        broken.batch.deltas = [broken.batch.deltas[0].clone(), broken.batch.deltas[2].clone()]
+        let gap = broken.clone()
+        gap.batch.deltas = [broken.batch.deltas[0].clone(), broken.batch.deltas[2].clone()]
+        broken.batch.deltas[2].removed = [99]
         let waiting = provide { sql.sqlite.Open(phone, .{}) } {
+            assert (try merge(b, gap)) is .Err(sql.Error.Usage)
             assert (try merge(b, broken)) is .Err(sql.Error.Usage)
             assert local_window(b)? == before
             pending(b)?
