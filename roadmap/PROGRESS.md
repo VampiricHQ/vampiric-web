@@ -4,6 +4,16 @@ The [verified checklist](../ROADMAP.md#verified-work) covers **111 of 112 tasks*
 
 ## December 31, 2026 · Release and client verification
 
+After the replica and mobile updates, a clean source archive passed frozen
+check and lint. **All 454 native core cases passed** with no skips or
+refusals, using the selection below. Its core Blood files match
+[Web 1c80e2c](https://github.com/VampiricHQ/web/commit/1c80e2cc140b38c9dddbd623da3fd62b7a42cf3f).
+Discovery listed 567 cases across the workspace. The final WebKit worker
+and ordinary form suites ran separately and passed two cases each.
+Use the distribution Clang for the [mobile UI builds](../framework/probes/connected/MOBILE.md).
+
+### Earlier release check
+
 From a clean archive of [Web 630ccf3](https://github.com/VampiricHQ/web/commit/630ccf324b35be7085d0e6c90dfcfe94bbfb032c), frozen check and lint passed. Test discovery found 557 cases. The following native **core selection passed all 446**, with zero skips, failures or refusals. Prepare the [PostgreSQL tools](../framework/README.md), a session-enabled SQLite CLI and the image worker first. The independent application and browser tests under `test/` run separately.
 
 ```sh
@@ -18,6 +28,8 @@ With the matching CLI and distribution Clang, the generated acceptance, upgrade,
 The 0.0.18 Linux CLI archive passed verification. Installing it over 0.0.17 in a disposable home kept the old executable available. Repeating the installation kept the same launcher. The packaged CLI generated both [island starters](../framework/web/ISLANDS.md) without a local source override. All six static pages matched their preview responses. The full-stack release served the home page and four island routes. Both builds shipped the expected host, license and two validated modules. A separate generated island app upgraded with the pinned host and rebuilt six pages.
 
 Asset packaging now checks the combined 16 MiB server limit, including compressed copies. The Wasm asset, parity, behavior and boundary selection passed five native tests with Wasmtime and WABT.
+
+### Connected applications
 
 R03 passed as an experiment with the specified memory fallback. The [nine native checks](../framework/probes/replica/README.md) cover the two-replica journey and changeset comparison. A queued edit keeps its original account and tenant. Both conflict choices check the exact draft and saved story the user reviewed. Truncated replay, simulated filesystem exhaustion and a real SQLite page limit preserve the rows, cursor and pending edit. Two Chromium tabs shared a disposable marker, cleared it and recovered the same public view.
 
