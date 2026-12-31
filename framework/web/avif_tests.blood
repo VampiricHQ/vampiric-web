@@ -1,0 +1,82 @@
+namespace vamp_web
+
+// libavif encodes a 16 by 8 blue rectangle. The second file adds half opacity,
+// a quarter turn and a mirror, with properties shared by the color and alpha items.
+priv fn blue_avif() -> Vec<u8> {
+    std.enc.hex_decode_vec("00000020667479706176696600000000617669666d6966316d6961664d413141000000eb6d657461000000000000002168646c72000000000000000070696374000000000000000000000000000000000e7069746d0000000000010000001e696c6f63000000004400000100010000000100000113000000290000002869696e660000000000010000001a696e6665020000000001000061763031436f6c6f72000000006a697072700000004b6970636f0000001469737065000000000000001000000008000000107069786900000000030808080000000c617631438120000000000013636f6c726e636c780001000d0006800000001769706d61000000000000000100010401028304000000316d64617412000a08380cbfb480868348321b17826304c2492493208000e022bcdb863aa72c5ad8645184c63810") ?? []
+}
+
+priv fn rotated_avif() -> Vec<u8> {
+    std.enc.hex_decode_vec("00000020667479706176696600000000617669666d6966316d6961664d4131410000019c6d657461000000000000002168646c72000000000000000070696374000000000000000000000000000000000e7069746d0000000000010000002c696c6f630000000044000002000100000001000001d600000029000200000001000001c4000000120000004269696e660000000000020000001a696e6665020000000001000061763031436f6c6f72000000001a696e6665020000000002000061763031416c706861000000001a69726566000000000000000e6175786c000200010001000000d969707270000000af6970636f0000001469737065000000000000001000000008000000107069786900000000030808080000000c617631438120000000000013636f6c726e636c780001000d0006800000000969726f740100000009696d6972000000000e706978690000000001080000000c6176314381001c0000000038617578430000000075726e3a6d7065673a6d706567423a636963703a73797374656d733a617578696c696172793a616c706861000000002269706d610000000000000002000106010283048586000206010788098586000000436d64617412000a05180cbfb0a832071640186140588012000a08380cbfb480868348321b17826304c2492493208000e022bcdb863aa72c5ad8645184c63810") ?? []
+}
+
+test "AVIF attachments, worker output and Studio references share the same display dimensions" {
+    let plain = blue_avif()
+    let rotated = rotated_avif()
+    assert avif_dimensions(plain) == .Some((16u64, 8u64))
+    assert avif_dimensions(rotated) == .Some((8u64, 16u64))
+    let info = image_header(rotated) ?? fail std.NotFound {}
+    assert info.content_type == "image/avif" && !info.animated && info.frames == 1
+    assert info.width == 8 && info.height == 16
+    validate_upload(.{ filename: "lake.avif", content_type: "image/avif", bytes: rotated.clone() })?
+    assert (try validate_upload(.{ filename: "lake.webp", content_type: "image/webp", bytes: rotated.clone() })) is .Err(.Media)
+    assert variant_source("image/avif", rotated.len().to_i64()) && !variant_source("image/avif", 12)
+    assert variant_header(rotated, .Thumbnail, "image/avif", .Some(info))
+    assert !variant_header(rotated, .Thumbnail, "image/webp")
+    let id = std.enc.hex_str(std.crypto.sha256(rotated))
+    assert static_image(id, "image/avif", rotated)? == "media/$id.avif"
+    assert (try static_image(id, "image/avif", plain)) is .Err(.Digest)
+}
+
+test "AVIF checks brands, nested box boundaries, media data and primary item associations" {
+    let plain = blue_avif()
+    for n in 0..plain.len() { assert avif_dimensions(plain[0..n]) is .None }
+    let truncated = plain.clone()
+    truncated[270] -= 1 // shrink mdat as well, leaving its iloc extent out of bounds
+    assert avif_dimensions(truncated[0..truncated.len() - 1]) is .None
+    // Compatible avif brand, with mif1 as the major brand.
+    let compatible = plain.clone()
+    compatible.copy_from_slice(8, b"mif1", 0, 4)
+    assert avif_dimensions(compatible) is .Some
+    compatible.copy_from_slice(16, b"heic", 0, 4)
+    assert image_type(compatible) is .None
+    let id = std.enc.hex_str(std.crypto.sha256(compatible))
+    assert (try static_image(id, "image/avif", compatible)) is .Err(.Signature)
+    for offset in [8u64, 16] {
+        let seq = plain.clone()
+        seq.copy_from_slice(offset, b"avis", 0, 4)
+        assert image_type(seq) is .None
+    }
+    for (offset, value) in [
+        (35u64, 0xffu8), (90, 2), (103, 0xf4), (108, 2), (113, 1), (152, 104),
+        (180, 8), (192, 0), (263, 2), (264, 9), (271, 0)
+    ] {
+        let damaged = plain.clone()
+        damaged[offset] = value
+        std.r#test.assert_eq("damaged byte $offset", avif_dimensions(damaged) is .None, true)
+    }
+    let huge = plain.clone()
+    for i in 0..8u64 { huge[8 + i] = 255 }
+    huge[3] = 1
+    assert avif_dimensions(huge) is .None
+}
+
+test "AVIF applies clean aperture before rotation and uses grid dimensions over tile dimensions" {
+    // Two more avifenc files. A 10 by 6 crop at (2, 2) with irot 3 and a 2 by 1 grid of 64px tiles.
+    let crop = std.enc.hex_decode_vec("00000020667479706176696600000000617669666d6966316d6961664d4131410000011e6d657461000000000000002168646c72000000000000000070696374000000000000000000000000000000000e7069746d0000000000010000001e696c6f63000000004400000100010000000100000146000000290000002869696e660000000000010000001a696e6665020000000001000061763031436f6c6f72000000009d697072700000007c6970636f0000001469737065000000000000001000000008000000107069786900000000030808080000000c617631438120000000000013636f6c726e636c780001000d00068000000028636c61700000000a000000010000000600000001ffffffff0000000100000001000000010000000969726f74030000001969706d610000000000000001000106010283048586000000316d64617412000a08380cbfb480868348321b17826304c2492493208000e022bcdb863aa72c5ad8645184c63810")?
+    let grid = std.enc.hex_decode_vec("00000020667479706176696600000000617669666d6966316d6961664d413141000001786d657461000000000000002168646c72000000000000000070696374000000000000000000000000000000000e7069746d0000000000010000003a696c6f630000000044000003000100000001000001a000000008000200000001000001a80000002b000300000001000001a80000002b0000005c69696e660000000000030000001a696e6665020000000001000067726964436f6c6f72000000001a696e6665020000010002000061763031436f6c6f72000000001a696e6665020000010003000061763031436f6c6f72000000001c69726566000000000000001064696d6700010002000200030000008b697072700000005f6970636f00000014697370650000000000000080000000400000001070697869000000000308080800000013636f6c726e636c780001000d00068000000014697370650000000000000040000000400000000c61763143812000000000002469706d61000000000000000300010301020300020404028503000304040285030000003b6d646174000000010080004012000a0938157ffda404341a40321c17826304c2492493208000cfcbd343c70747f2c6712a1f2d8d973910")?
+    assert avif_dimensions(crop) == .Some((6u64, 10u64))
+    assert avif_dimensions(grid) == .Some((128u64, 64u64))
+}
+
+test "AVIF bounds box parsing, private variant dimensions and source lengths" {
+    let bytes = blue_avif()
+    bytes[192] = 129
+    assert !variant_header(bytes, .Thumbnail, "image/avif")
+    assert variant_header(bytes, .Preview, "image/avif")
+    assert !variant_source("image/avif", 4_194_305)
+    let file = std.bytes.Writer.new()
+    file.push_bytes(bytes)
+    for _ in 0..1024u64 { file.push_bytes(b"\0\0\0\x08free") }
+    assert avif_dimensions(file.view_of()) is .None
+}

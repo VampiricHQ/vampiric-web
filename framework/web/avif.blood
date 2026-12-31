@@ -1,0 +1,235 @@
+namespace vamp_web
+
+// Only read the container. Never search compressed data for box names or
+// decode an AV1 bitstream in a request handler. All nested boxes share a budget.
+priv struct AvifBox { tag: str, start: u64, end: u64 }
+
+priv fn avif_boxes(data: [u8], start: u64, end: u64, mut budget: u64) -> Option<Vec<AvifBox>> {
+    let items: Vec<AvifBox> = []
+    let at = start
+    if at > end || end > data.len() { return .None }
+    while at < end {
+        if budget == 0 || end - at < 8 { return .None }
+        budget -= 1
+        let size = std.bytes.load_u32_be(data, at).to_u64()
+        let tag = std.bytes.to_str(data[at + 4..at + 8]) ?? return .None
+        let prefix = 8u64
+        if size == 1 {
+            if end - at < 16 { return .None }
+            prefix = 16
+            size = std.bytes.load_u64_be(data, at + 8)
+        } else if size == 0 { size = end - at }
+        if size < prefix || size > end - at { return .None }
+        items.push(.{ tag: tag.clone(), start: at + prefix, end: at + size })
+        at += size
+    }
+    .Some(items)
+}
+
+priv fn avif_one(items: [AvifBox], tag: str) -> Option<AvifBox> {
+    let found: Option<AvifBox> = .None
+    for item in items {
+        if item.tag != tag { continue }
+        if found is .Some { return .None }
+        found = .Some(item.clone())
+    }
+    found
+}
+
+priv fn avif_still_brand(ftyp: [u8]) -> bool {
+    if ftyp.len() < 8 || ftyp.len() > 4096 || ftyp.len() % 4 != 0 { return false }
+    let avif = false
+    for index in 0..ftyp.len() / 4 {
+        if index == 1 { continue } // minor version
+        let brand = ftyp[index * 4..index * 4 + 4]
+        if std.bytes.eq(brand, b"avis") { return false }
+        if std.bytes.eq(brand, b"avif") { avif = true }
+    }
+    avif
+}
+
+priv fn avif_id(data: [u8], at: u64, wide: bool) -> u32 {
+    if wide { std.bytes.load_u32_be(data, at) } else { std.bytes.load_u16_be(data, at).to_u32() }
+}
+
+priv fn avif_number(data: [u8], mut at: u64, size: u64) -> Option<u64> {
+    if size > 8 || at + size > data.len() { return .None }
+    let value = 0u64
+    for i in at..at + size { value = (value << 8) | data[i].to_u64() }
+    at += size
+    .Some(value)
+}
+
+// Resolve the primary item's extents into actual file-backed mdat or meta-local
+// idat data. A shorter mdat with an adjusted outer size is still truncated.
+priv fn avif_payload(table: [u8], primary: u32, media: [AvifBox]) -> bool {
+    if table.len() < 8 || table[0] > 2 { return false }
+    let offset_size = (table[4] >> 4).to_u64()
+    let length_size = (table[4] & 15).to_u64()
+    let base_size = (table[5] >> 4).to_u64()
+    let index_size = (table[5] & 15).to_u64()
+    let id_size = if table[0] == 2 { 4u64 } else { 2u64 }
+    let at = 6u64
+    let count = avif_number(table, mut at, id_size) ?? return false
+    if count > 1024 || (table[0] == 0 && index_size != 0) { return false }
+    let found = false
+    let remaining = 1024u64
+    for _ in 0..count {
+        let id = avif_number(table, mut at, id_size) ?? return false
+        let method = if table[0] == 0 { 0u64 } else { avif_number(table, mut at, 2) ?? return false }
+        let external = avif_number(table, mut at, 2) ?? return false
+        let base = avif_number(table, mut at, base_size) ?? return false
+        let n = avif_number(table, mut at, 2) ?? return false
+        if n > remaining { return false }
+        remaining -= n
+        if id != primary.to_u64() {
+            at += n * (index_size + offset_size + length_size)
+            continue
+        }
+        if found || n == 0 || external != 0 || method > 1 { return false }
+        found = true
+        for _ in 0..n {
+            at += index_size
+            let offset = avif_number(table, mut at, offset_size) ?? return false
+            let length = avif_number(table, mut at, length_size) ?? return false
+            let inside = for payload in media {
+                if (method == 1) != (payload.tag == "idat") { continue }
+                let span = if method == 1 { payload.end - payload.start } else { payload.end }
+                if base >= span || offset >= span - base || length > span - base - offset { continue }
+                if method == 1 || base + offset >= payload.start { break true }
+            } else { false }
+            if !inside { return false }
+        }
+    }
+    found && at == table.len()
+}
+
+// A derived grid has its own display dimensions and separate AV1 tile items.
+priv fn avif_primary(data: [u8], info: AvifBox, primary: u32, mut budget: u64) -> bool {
+    let at = info.start
+    if info.end - at < 6 || data[at] > 1 { return false }
+    let wide = data[at] == 1
+    let start = at + (if wide { 8u64 } else { 6u64 })
+    let entries = avif_boxes(data, start, info.end, mut budget) ?? return false
+    if avif_id(data, at + 4, wide).to_u64() != entries.len() { return false }
+    let found = false
+    let av1 = false
+    for entry in entries {
+        let body = data[entry.start..entry.end]
+        if entry.tag != "infe" || body.len() < 12 || (body[0] != 2 && body[0] != 3) { return false }
+        let kind = if body[0] == 3 { 10u64 } else { 8u64 }
+        if body.len() < kind + 4 { return false }
+        let coded = std.bytes.eq(body[kind..kind + 4], b"av01")
+        if coded { av1 = true }
+        if avif_id(body, 4, body[0] == 3) == primary {
+            if found || (!coded && !std.bytes.eq(body[kind..kind + 4], b"grid")) { return false }
+            found = true
+        }
+    }
+    found && av1
+}
+
+// Association indices are one-based and include an essential-property flag.
+// A thumbnail or alpha item can precede the primary item and use another ispe.
+priv fn avif_properties(data: [u8], properties: [AvifBox], primary: u32) -> Option<Vec<AvifBox>> {
+    if data.len() < 8 || data[0] > 1 || std.bytes.load_u24_be(data, 1) > 1 { return .None }
+    let count = std.bytes.load_u32_be(data, 4).to_u64()
+    if count > 1024 { return .None }
+    let id_size = if data[0] == 1 { 4u64 } else { 2u64 }
+    let index_size = if data[3] == 1 { 2u64 } else { 1u64 }
+    let selected: Vec<AvifBox> = []
+    let at = 8u64
+    let remaining = 4096u64
+    for _ in 0..count {
+        if at + id_size + 1 > data.len() { return .None }
+        let id = avif_id(data, at, id_size == 4)
+        if id == primary && !selected.is_empty() { return .None }
+        at += id_size
+        let n = data[at].to_u64()
+        at += 1
+        if n > remaining || at + n * index_size > data.len() { return .None }
+        remaining -= n
+        for _ in 0..n {
+            let index = if index_size == 1 { (data[at] & 127).to_u64() }
+                        else { (std.bytes.load_u16_be(data, at) & 32767).to_u64() }
+            at += index_size
+            if index > properties.len() { return .None }
+            if index != 0 && id == primary { selected.push(properties[index - 1].clone()) }
+        }
+    }
+    if at != data.len() { return .None }
+    .Some(selected)
+}
+
+priv fn avif_display(data: [u8], properties: [AvifBox]) -> Option<(u64, u64)> {
+    let size = avif_one(properties, "ispe") ?? return .None
+    if size.end - size.start != 12 || std.bytes.load_u32_be(data, size.start) != 0 { return .None }
+    let width = std.bytes.load_u32_be(data, size.start + 4).to_u64()
+    let height = std.bytes.load_u32_be(data, size.start + 8).to_u64()
+    if width == 0 || height == 0 { return .None }
+    let rotation = false
+    let mirror = false
+    let crop = false
+    for prop in properties {
+        let body = data[prop.start..prop.end]
+        if prop.tag == "irot" {
+            if rotation || body.len() != 1 || body[0] > 3 { return .None }
+            rotation = true
+            if (body[0] & 1) != 0 {
+                let before = width
+                width = height
+                height = before
+            }
+        } else if prop.tag == "imir" {
+            if mirror || body.len() != 1 || body[0] > 1 { return .None }
+            mirror = true
+        } else if prop.tag == "clap" {
+            if crop || rotation || mirror || body.len() != 32 { return .None }
+            crop = true
+            let w = std.bytes.load_u32_be(body, 0).to_u64()
+            let wd = std.bytes.load_u32_be(body, 4).to_u64()
+            let h = std.bytes.load_u32_be(body, 8).to_u64()
+            let hd = std.bytes.load_u32_be(body, 12).to_u64()
+            if wd == 0 || hd == 0 || w == 0 || h == 0 || w % wd != 0 || h % hd != 0 ||
+                w / wd > width || h / hd > height || std.bytes.load_u32_be(body, 20) == 0 ||
+                std.bytes.load_u32_be(body, 28) == 0 { return .None }
+            width = w / wd
+            height = h / hd
+        }
+    }
+    .Some((width, height))
+}
+
+/// Still AVIF primary item dimensions after clean aperture and rotation.
+/// Reject sequences even when their compatible brands include avif.
+pub fn avif_dimensions(data: [u8]) -> Option<(u64, u64)> {
+    if data.len() < 16 || !std.bytes.eq(data[4..8], b"ftyp") { return .None }
+    let budget = 1024u64
+    let top = avif_boxes(data, 0, data.len(), mut budget) ?? return .None
+    let brand = avif_one(top, "ftyp") ?? return .None
+    if !avif_still_brand(data[brand.start..brand.end]) { return .None }
+    let media: Vec<AvifBox> = []
+    for item in top {
+        if item.tag == "moov" { return .None }
+        if item.tag == "mdat" && item.end > item.start { media.push(item.clone()) }
+    }
+    let meta = avif_one(top, "meta") ?? return .None
+    if meta.start + 4 > meta.end || std.bytes.load_u32_be(data, meta.start) != 0 { return .None }
+    let boxes = avif_boxes(data, meta.start + 4, meta.end, mut budget) ?? return .None
+    let primary_box = avif_one(boxes, "pitm") ?? return .None
+    let pitm = data[primary_box.start..primary_box.end]
+    if pitm.len() < 6 || pitm[0] > 1 || pitm.len() != 6 + 2 * pitm[0].to_u64() { return .None }
+    let primary = avif_id(pitm, 4, pitm[0] == 1)
+    let info = avif_one(boxes, "iinf") ?? return .None
+    if primary == 0 || !avif_primary(data, info, primary, mut budget) { return .None }
+    let locations = avif_one(boxes, "iloc") ?? return .None
+    if avif_one(boxes, "idat") is .Some(item) { media.push(item.clone()) }
+    if !avif_payload(data[locations.start..locations.end], primary, media) { return .None }
+    let iprp = avif_one(boxes, "iprp") ?? return .None
+    let props = avif_boxes(data, iprp.start, iprp.end, mut budget) ?? return .None
+    let ipco = avif_one(props, "ipco") ?? return .None
+    let ipma = avif_one(props, "ipma") ?? return .None
+    let table = avif_boxes(data, ipco.start, ipco.end, mut budget) ?? return .None
+    let selected = avif_properties(data[ipma.start..ipma.end], table, primary) ?? return .None
+    avif_display(data, selected)
+}

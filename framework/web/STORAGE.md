@@ -27,7 +27,7 @@ objects with their database and use a persistent volume across releases.
 2. Provide `vamp_server.BlobStorage.Disk(STORAGE_ROOT)` and system filesystem,
    randomness and database services. Call `vamp_server.stage_blob(file, now)`
    with Unix seconds. The maximum is 8 MiB. UTF-8 text rejects NUL. PNG
-   requires the signature and IHDR prefix. JPEG, still WebP and animated WebP require matching container headers. Animated uploads also require bounded frames inside the declared canvas. Opaque bytes remain opaque.
+   requires the signature and IHDR prefix. JPEG, WebP and still AVIF require matching container headers. AVIF dimensions include the primary item’s crop and rotation. Animated uploads also require bounded frames inside the declared canvas. Opaque bytes remain opaque.
    These checks never authorize rendering or execution.
 3. Keep the returned `StagedBlob` inside trusted application code. Its opaque
    key proves possession of the staged bytes. In the owner's write transaction

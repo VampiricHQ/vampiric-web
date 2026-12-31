@@ -7,7 +7,7 @@ The deployed site only needs a static file host.
 
 ## Start a blog with Vampiric Studio
 
-With [Vamp CLI 0.0.9](https://github.com/VampiricHQ/cli/releases/tag/v0.0.9),
+With [Vamp CLI 0.0.10](https://github.com/VampiricHQ/cli/releases/tag/v0.0.10),
 Blood 0.0.24 and access to the pinned Hemocortex Git packages, run
 
 ```sh
@@ -28,7 +28,7 @@ for comparison, run `VAMP_STATIC_CACHE=0 vamp build --release`. See the
 [benchmark guide](STATIC_BENCHMARK.md#measuring-the-first-build-in-another-checkout)
 for running with a cold compiler as well.
 
-New Studio projects also support [a local JSON feed](https://github.com/VampiricHQ/cli/blob/v0.0.9/STATIC.md#build-from-a-local-json-feed).
+New Studio projects also support [a local JSON feed](https://github.com/VampiricHQ/cli/blob/v0.0.10/STATIC.md#build-from-a-local-json-feed).
 Run `vamp build --release --feed stories.json` from the project root.
 The native feed entry compiles the views without the database engine.
 
@@ -88,7 +88,7 @@ flag from an explicit `--static` command for HTML and CSS alone.
 
 ## A runnable directory exporter
 
-Use Blood 0.0.24, [Vamp CLI 0.0.9](https://github.com/VampiricHQ/cli/releases/tag/v0.0.9)
+Use Blood 0.0.24, [Vamp CLI 0.0.10](https://github.com/VampiricHQ/cli/releases/tag/v0.0.10)
 and a fresh directory. From the root of this Web checkout, create a site
 with the local library.
 
@@ -241,7 +241,7 @@ across multiple articles.
 Select only images referenced by published records. For each distinct row
 from `studio_assets`, pass its `id`, `mime` and BLOB bytes to
 `vamp_web.static_image(id, mime, bytes)`. The helper checks the size
-(1–524,288 bytes), SHA-256 digest and basic PNG, JPEG or WebP container
+(1–524,288 bytes), SHA-256 digest and PNG, JPEG, WebP or still AVIF container
 signatures. It returns a relative path such as `media/<digest>.png`. Create
 the staging directory's `media/` subdirectory and write those bytes once.
 Use the same path with a leading slash in the rendered page.

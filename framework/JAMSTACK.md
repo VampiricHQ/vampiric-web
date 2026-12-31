@@ -11,7 +11,7 @@ The [application guide](APPLICATIONS.md) shows how to start a server, a static s
 
 ## Try a database-backed site
 
-Use [Vamp CLI 0.0.9](https://github.com/VampiricHQ/cli/releases/tag/v0.0.9), Blood 0.0.24 and access to the pinned Hemocortex dependencies. After [installing the CLI](https://github.com/VampiricHQ/cli#install-for-your-user), run `vamp new field_notes` and press Enter four times for a static blog with Studio, Blood WebAssembly and daisyUI. In scripts, `vamp new field_notes --yes` does the same thing.
+Use [Vamp CLI 0.0.10](https://github.com/VampiricHQ/cli/releases/tag/v0.0.10), Blood 0.0.24 and access to the pinned Hemocortex dependencies. After [installing the CLI](https://github.com/VampiricHQ/cli#install-for-your-user), run `vamp new field_notes` and press Enter four times for a static blog with Studio, Blood WebAssembly and daisyUI. In scripts, `vamp new field_notes --yes` does the same thing.
 
 The following example uses the same blog with plain HTML and CSS. To add a **Larger text** button, replace `--no-wasm` with `--preact`. For Tailwind alone, append `--style tailwind`. See [browser code in static pages](web/STATIC.md#browser-code-in-static-pages) for the Wasm tools and client API.
 

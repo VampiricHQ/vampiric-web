@@ -139,10 +139,16 @@ test "opt in to running the bounded image child with private temporary input" {
             let bytes = VariantProcessor.process(tiny_png(), .Thumbnail)?
             assert vamp_web.variant_header(bytes, .Thumbnail)
             for file in other_images() {
+                if file.content_type == "image/avif" &&
+                    (!std.sys.Fs.exists("/usr/bin/avifdec")? || !std.sys.Fs.exists("/usr/bin/avifenc")?) { continue }
                 let original = vamp_web.image_header(file.bytes) ?? fail sql.Error.NotFound
                 for preset in [vamp_web.VariantPreset.Thumbnail, vamp_web.VariantPreset.Preview] {
                     let resized = VariantProcessor.process(file.bytes, preset)?
                     assert vamp_web.variant_header(resized, preset, file.content_type, .Some(original.clone()))
+                    if file.content_type == "image/avif" {
+                        assert vamp_web.avif_dimensions(resized) == .Some((8u64, 16u64))
+                        assert !vamp_web.variant_header(resized, preset, "image/webp")
+                    }
                     if original.animated {
                         let header = vamp_web.image_header(resized) ?? fail sql.Error.NotFound
                         assert header.frames == 3 && header.animated
@@ -195,12 +201,13 @@ test "image association schedules both sizes once and rollback never publishes j
     }
 }
 
-// 16 by 8 blue stills and a 480 by 240 animation of three moving rectangles.
+// Blue stills including a rotated transparent AVIF, plus an animation of moving rectangles.
 priv fn other_images() -> Vec<vamp_web.Upload> {
     [
         .{ filename: "sky.jpg", content_type: "image/jpeg", bytes: std.enc.hex_decode_vec("ffd8ffe000104a46494600010100000100010000ffdb00430006040506050406060506070706080a100a0a09090a140e0f0c1017141818171416161a1d251f1a1b231c1616202c20232627292a29191f2d302d283025282928ffdb0043010707070a080a130a0a13281a161a2828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828ffc00011080008001003012200021101031101ffc4001500010100000000000000000000000000000008ffc40014100100000000000000000000000000000000ffc4001501010100000000000000000000000000000508ffc40014110100000000000000000000000000000000ffda000c03010002110311003f009ec05221dfffd9") ?? [] },
         .{ filename: "sky.webp", content_type: "image/webp", bytes: std.enc.hex_decode_vec("524946463a00000057454250565038202e0000009001009d012a1000080001402625a00274ba00039800fefb55e3ffa5c1ffd2e0ffe9707fe9707f1bb2ce1ba40000") ?? [] },
         .{ filename: "moving.webp", content_type: "image/webp", bytes: std.enc.hex_decode_vec("52494646cc00000057454250565038580a00000002000000df0100ef0000414e494d06000000ffffffff0400414e4d46300000000c00000a0000880000be0000460000035650384c170000002f88802f000750c1e6d4b9ff010045faff9f22fa9fb20500414e4d46300000005f00000a0000820000be00006e0000015650384c170000002f82802f000750c4c277a3ff010045faff9f22fa9fb60200414e4d4630000000aa00000a0000730000be0000be0000005650384c170000002f73802f000750a90656b5ff010045faff5f22fa9fbe0c00") ?? [] },
+        .{ filename: "portrait.avif", content_type: "image/avif", bytes: std.enc.hex_decode_vec("00000020667479706176696600000000617669666d6966316d6961664d4131410000019c6d657461000000000000002168646c72000000000000000070696374000000000000000000000000000000000e7069746d0000000000010000002c696c6f630000000044000002000100000001000001d600000029000200000001000001c4000000120000004269696e660000000000020000001a696e6665020000000001000061763031436f6c6f72000000001a696e6665020000000002000061763031416c706861000000001a69726566000000000000000e6175786c000200010001000000d969707270000000af6970636f0000001469737065000000000000001000000008000000107069786900000000030808080000000c617631438120000000000013636f6c726e636c780001000d0006800000000969726f740100000009696d6972000000000e706978690000000001080000000c6176314381001c0000000038617578430000000075726e3a6d7065673a6d706567423a636963703a73797374656d733a617578696c696172793a616c706861000000002269706d610000000000000002000106010283048586000206010788098586000000436d64617412000a05180cbfb0a832071640186140588012000a08380cbfb480868348321b17826304c2492493208000e022bcdb863aa72c5ad8645184c63810") ?? [] },
     ]
 }
 
@@ -210,7 +217,7 @@ priv layer SmallImageProcessor: VariantProcessor {
     }
 }
 
-test "JPEG and WebP can be queued on demand and read only by the attachment owner" {
+test "JPEG, WebP and AVIF can be queued on demand and read only by the attachment owner" {
     for file in other_images() {
         provide { sql.sqlite.Memory, std.sys.Clock.Fixed, std.sys.Random.Live, vamp_web.Events.Disabled,
                   BlobStorage.Memory, vamp_web.Sessions.Disabled, vamp_web.Identities.Disabled,

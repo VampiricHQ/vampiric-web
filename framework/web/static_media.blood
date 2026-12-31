@@ -15,6 +15,7 @@ pub fn static_image_path(id: str, mime: str) -> str fails { ImageIssue } {
         "image/png" => "png",
         "image/jpeg" => "jpg",
         "image/webp" => "webp",
+        "image/avif" => "avif",
         _ => fail .Type
     }
     "media/$id.$ext"
@@ -28,6 +29,7 @@ pub fn static_image(id: str, mime: str, bytes: [u8]) -> str fails { ImageIssue }
     if n == 0 || n > 524_288 { fail .Size }
     if id != std.enc.hex_str(std.crypto.sha256(bytes)) { fail .Digest }
     let valid = match mime {
+        "image/avif" => avif_dimensions(bytes) is .Some,
         "image/png" => n >= 45 && std.bytes.load_u32_be(bytes, 0) == 0x89504e47 &&
             std.bytes.load_u32_be(bytes, 4) == 0x0d0a1a0a && std.bytes.load_u32_be(bytes, 8) == 13 &&
             std.bytes.cmp(bytes[12..16], b"IHDR") == .Equal && std.bytes.cmp(bytes[n-8..n-4], b"IEND") == .Equal,
