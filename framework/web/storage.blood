@@ -11,6 +11,96 @@ pub struct Upload {
     pub bytes: Vec<u8>
 }
 
+pub struct ImageHeader { pub content_type: str, pub width: u64, pub height: u64 }
+
+/// Check container boundaries before staging. Pixel decoding belongs in the bounded worker.
+pub fn image_header(data: [u8]) -> Option<ImageHeader> {
+    if data.len() >= 33 && std.bytes.cmp(data[0..16], b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR") == .Equal {
+        return .Some(ImageHeader { content_type: "image/png",
+            width: std.bytes.load_u32_be(data, 16).to_u64(), height: std.bytes.load_u32_be(data, 20).to_u64() })
+    }
+    if data.len() >= 28 && data[0] == 255 && data[1] == 216 { return jpeg_header(data) }
+    if data.len() >= 26 && std.bytes.cmp(data[0..4], b"RIFF") == .Equal &&
+        std.bytes.load_u32_le(data, 4).to_u64() == data.len() - 8 && std.bytes.cmp(data[8..12], b"WEBP") == .Equal {
+        return webp_header(data)
+    }
+    .None
+}
+
+pub fn image_type(data: [u8]) -> Option<str> {
+    let header = image_header(data) ?? return .None
+    .Some(header.content_type.clone())
+}
+
+// Walk length-prefixed markers to the first scan. Ignore markers embedded in EXIF or other metadata.
+priv fn jpeg_header(data: [u8]) -> Option<ImageHeader> {
+    let end = data.len() - 2
+    if data[end] != 255 || data[end + 1] != 217 { return .None }
+    let at = 2u64
+    let frame: Option<ImageHeader> = .None
+    for _ in 0..1024u64 {
+        if at >= end || data[at] != 255 { return .None }
+        while at < end && data[at] == 255 { at += 1 }
+        if at + 3 > end { return .None }
+        let marker = data[at]
+        at += 1
+        let size = std.bytes.load_u16_be(data, at).to_u64()
+        if size < 2 || at + size > end || marker == 0 || (marker >= 208 && marker <= 217) { return .None }
+        if marker == 192 || marker == 193 || marker == 194 {
+            if frame is .Some || size < 11 || data[at + 2] != 8 || size != 8 + 3 * data[at + 7].to_u64() { return .None }
+            let height = std.bytes.load_u16_be(data, at + 3).to_u64()
+            let width = std.bytes.load_u16_be(data, at + 5).to_u64()
+            if width == 0 || height == 0 { return .None }
+            frame = .Some(ImageHeader { content_type: "image/jpeg", width, height })
+        }
+        if marker == 218 {
+            if size < 8 || size != 6 + 2 * data[at + 2].to_u64() || at + size >= end { return .None }
+            return frame
+        }
+        at += size
+    }
+    .None
+}
+
+// A still WebP has exactly one VP8 or VP8L bitstream. The extended canvas must match it.
+priv fn webp_header(data: [u8]) -> Option<ImageHeader> {
+    let at = 12u64
+    let canvas_w = 0u64
+    let canvas_h = 0u64
+    let width = 0u64
+    let height = 0u64
+    for _ in 0..1024u64 {
+        if at == data.len() { break }
+        if at + 8 > data.len() { return .None }
+        let tag = std.bytes.to_str(data[at..at + 4]) ?? return .None
+        let size = std.bytes.load_u32_le(data, at + 4).to_u64()
+        at += 8
+        let next = at + size + size % 2
+        if next > data.len() || (size % 2 == 1 && data[next - 1] != 0) { return .None }
+        if tag == "ANIM" || tag == "ANMF" { return .None }
+        if tag == "VP8X" {
+            if at != 20 || size != 10 || (data[at] & 2) != 0 { return .None }
+            canvas_w = 1 + (std.bytes.load_u32_le(data, at + 4).to_u64() & 0xffffff)
+            canvas_h = 1 + (std.bytes.load_u32_le(data, at + 6).to_u64() >> 8)
+        } else if tag == "VP8 " {
+            if width != 0 || size <= 10 || (data[at] & 1) != 0 ||
+                std.bytes.cmp(data[at + 3..at + 6], b"\x9d\x01\x2a") != .Equal { return .None }
+            width = std.bytes.load_u16_le(data, at + 6).to_u64() & 0x3fff
+            height = std.bytes.load_u16_le(data, at + 8).to_u64() & 0x3fff
+            if width == 0 || height == 0 { return .None }
+        } else if tag == "VP8L" {
+            if width != 0 || size <= 5 || data[at] != 47 { return .None }
+            let bits = std.bytes.load_u32_le(data, at + 1).to_u64()
+            if bits >> 29 != 0 { return .None }
+            width = 1 + (bits & 0x3fff)
+            height = 1 + ((bits >> 14) & 0x3fff)
+        } else if at == 20 { return .None }
+        at = next
+    }
+    if at != data.len() || width == 0 || (canvas_w != 0 && (canvas_w != width || canvas_h != height)) { return .None }
+    .Some(ImageHeader { content_type: "image/webp", width, height })
+}
+
 pub fn storage_key(key: str) -> bool {
     if key.len() != 48 { return false }
     for i in 0..key.len() {
@@ -34,13 +124,8 @@ pub fn validate_upload(file: Upload, limit: u64 = MAX_UPLOAD_BYTES) fails { Stor
         if (try std.text.from_utf8(file.bytes)) is .Err(_) || file.bytes.contains(0) { fail .Media }
         return
     }
-    if file.content_type == "image/png" {
-        let magic = [137u8, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]
-        if size < 33 { fail .Media }
-        for i in 0..magic.len() { if file.bytes[i] != magic[i] { fail .Media } }
-        return
-    }
-    fail .Media
+    let kind = image_type(file.bytes) ?? fail StorageIssue.Media
+    if kind != file.content_type { fail .Media }
 }
 
 /// A permanently allocated id prevents a delayed purge from ever addressing a replacement blob.

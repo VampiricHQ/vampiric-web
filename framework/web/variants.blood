@@ -1,7 +1,7 @@
 namespace vamp_web
 
 /// Increase on a processing change. Old rows remain available for source cleanup.
-pub const VARIANT_VERSION: i64 = 1
+pub const VARIANT_VERSION: i64 = 2
 pub const VARIANT_INPUT_BYTES: u64 = 4_194_304
 pub const VARIANT_OUTPUT_BYTES: u64 = 1_100_000
 
@@ -25,25 +25,29 @@ pub fn VariantPreset.side(preset: VariantPreset) -> u64 {
 
 pub fn variant_job(id: i64) -> Job { record_job("ProcessVariant", id) }
 
-priv fn png_size(data: [u8], start: u64) -> u64 {
-    let value = 0u64
-    for i in start..start + 4 { value = value * 256 + data[i].to_u64() }
-    value
+/// Metadata gate for an already validated upload. Never queue opaque attachments.
+pub fn variant_source(content_type: str, byte_size: i64) -> bool {
+    if byte_size <= 0 || byte_size.to_u64() > VARIANT_INPUT_BYTES { return false }
+    match content_type {
+        "image/png" => byte_size >= 33,
+        "image/jpeg" => byte_size >= 28,
+        "image/webp" => byte_size >= 26,
+        _ => false,
+    }
 }
 
 /// Only the bounded child decodes pixels. Reject unexpected child output before storage.
-pub fn variant_header(data: [u8], preset: VariantPreset) -> bool {
-    let magic = [137u8, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]
-    if data.len() < 33 || data.len() > VARIANT_OUTPUT_BYTES { return false }
-    for i in 0..magic.len() { if data[i] != magic[i] { return false } }
-    let w = png_size(data, 16)
-    let h = png_size(data, 20)
-    if w == 0 || h == 0 || w > preset.side() || h > preset.side() { return false }
+pub fn variant_header(data: [u8], preset: VariantPreset, expected: str = "") -> bool {
+    if data.len() > VARIANT_OUTPUT_BYTES { return false }
+    let header = image_header(data) ?? return false
+    if !expected.is_empty() && header.content_type != expected { return false }
+    if header.width == 0 || header.height == 0 || header.width > preset.side() || header.height > preset.side() { return false }
+    if header.content_type != "image/png" { return true }
     let at = 33u64
     let seen_data = false
     for _ in 0..1024u64 {
         if at + 12 > data.len() { return false }
-        let size = png_size(data, at)
+        let size = std.bytes.load_u32_be(data, at).to_u64()
         let next = at + size + 12
         if next > data.len() { return false }
         let kind = std.bytes.to_str(data[at + 4..at + 8]) ?? return false

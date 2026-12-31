@@ -19,3 +19,54 @@ test "upload rules bound bytes and validate content before staging under an opaq
     for key in ["notes.txt", "../storage", "", "abcdef"] { assert !storage_key(key) }
     assert storage_key("0123456789abcdef0123456789abcdef0123456789abcdef")
 }
+
+// 5 by 3 solid-color images, encoded as baseline JPEG, VP8, VP8L and VP8X with alpha.
+priv fn upload_samples() -> Vec<Vec<u8>> {
+    [
+        std.enc.hex_decode_vec("ffd8ffe000104a46494600010100000100010000ffdb00430006040506050406060506070706080a100a0a09090a140e0f0c1017141818171416161a1d251f1a1b231c1616202c20232627292a29191f2d302d283025282928ffc0000b080003000501011100ffc40014000100000000000000000000000000000002ffc40014100100000000000000000000000000000000ffda0008010100003f000fffd9") ?? [],
+        std.enc.hex_decode_vec("524946463800000057454250565038202c0000009001009d012a0500030002003425a00274ba00039800fef9936fff901fff901fff901fff203fe2177b203000") ?? [],
+        std.enc.hex_decode_vec("524946461c000000574542505650384c0f0000002f048000000710d1fffe0722a2ff0100") ?? [],
+        std.enc.hex_decode_vec("524946465c00000057454250565038580a00000010000000040000020000414c50480a000000010750b388084444ff03565038202c0000007001009d012a0500030002403825a0027401400000fefa33cbff5687fff2d0fffe5a1fb9f75c2d964e000000") ?? [],
+    ]
+}
+
+test "JPEG and still WebP uploads require matching media and expose their encoded dimensions" {
+    let samples = upload_samples()
+    for i in 0..samples.len() {
+        let kind = if i == 0 { "image/jpeg" } else { "image/webp" }
+        let upload = Upload { filename: "portrait", content_type: kind.clone(), bytes: samples[i].clone() }
+        validate_upload(upload)?
+        let header = image_header(upload.bytes) ?? fail std.NotFound {}
+        assert header.content_type == kind && header.width == 5 && header.height == 3
+        upload.content_type = if i == 0 { "image/webp" } else { "image/jpeg" }
+        assert (try validate_upload(upload)) is .Err(.Media)
+        for n in 0..upload.bytes.len() { assert image_type(upload.bytes[0..n]) is .None }
+    }
+}
+
+test "malformed JPEG lengths, animation, forged chunk sizes and WebP canvas mismatches are rejected" {
+    let samples = upload_samples()
+    let jpeg = samples[0].clone()
+    jpeg[4] = 255
+    assert image_type(jpeg) is .None
+    let extended = samples[3].clone()
+    extended[20] = 18
+    assert image_type(extended) is .None
+    extended[20] = 16
+    extended[24] = 8
+    assert image_type(extended) is .None
+    let lossless = samples[2].clone()
+    lossless[17] = 255
+    assert image_type(lossless) is .None
+}
+
+test "tiny lossless WebP, progressive JPEG and existing PNG uploads share the same header reader" {
+    let webp = std.enc.hex_decode_vec("524946461a000000574542505650384c0e0000002f00000000071011fd0f4444ff03")?
+    let tiny = image_header(webp) ?? fail std.NotFound {}
+    assert tiny.content_type == "image/webp" && tiny.width == 1 && tiny.height == 1
+    let progressive = std.enc.hex_decode_vec("ffd8ffe000104a46494600010100000100010000ffdb00430006040506050406060506070706080a100a0a09090a140e0f0c1017141818171416161a1d251f1a1b231c1616202c20232627292a29191f2d302d283025282928ffc2000b080003000501011100ffc40014000100000000000000000000000000000002ffda00080101000000013fffc40014100100000000000000000000000000000000ffda00080101000105027fffc40014100100000000000000000000000000000000ffda0008010100063f027fffc40014100100000000000000000000000000000000ffda0008010100013f217fffda0008010100000010ff00ffc40014100100000000000000000000000000000000ffda0008010100013f107fffd9")?
+    assert image_type(progressive) == .Some("image/jpeg")
+    let png = std.enc.hex_decode_vec("89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da6364f80f00010501012718e3660000000049454e44ae426082")?
+    let original = image_header(png) ?? fail std.NotFound {}
+    assert original.content_type == "image/png" && original.width == 1 && original.height == 1
+}

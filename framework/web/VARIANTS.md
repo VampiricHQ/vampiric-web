@@ -9,6 +9,15 @@ files unchanged. Remove an untouched, pending installation with
 
 ## Install a bounded processor
 
+With Vamp CLI 0.0.7 and `vamp add image`, build the generated worker with
+`blood build APP.worker.main -o tmp/bin/vamp-variants` from the application
+root. Replace APP with your application namespace. For an existing install,
+drain queued jobs before changing processor versions and follow the
+[extension upgrade guide](https://github.com/VampiricHQ/vamp_image#upgrading-a-png-only-app).
+The worker emits JPEG at quality 82, lossless WebP and PNG. The route sets
+the MIME type from the validated bytes. Dimensions use the encoded raster
+without EXIF rotation.
+
 From the framework checkout, use the pinned Blood compiler and the separate
 image package. Replace the absolute application path below. Keep the binary
 operator-owned, executable and outside public assets.
@@ -24,14 +33,14 @@ blood build vamp_variants.main --frozen -o /absolute/app/tmp/bin/vamp-variants
 This worker requires Linux and the system resource limiter at
 `/usr/bin/prlimit`. The web process checks both direct paths without launching
 the processor. A worker starts a fresh child with an empty environment, a fixed
-preset and a private temporary PNG input. No upload filename becomes a command
+preset and a private temporary input. No upload filename becomes a command
 or a filesystem path.
 
 | Limit | Value |
 | --- | --- |
-| Input | PNG only, 4 MiB, 1,048,576 decoded pixels, 1,024 chunks |
+| Input | JPEG, PNG or still WebP, 4 MiB, 1,048,576 decoded pixels, 1,024 chunks |
 | Child | 256 MiB address space, 4 CPU seconds, 5 seconds elapsed |
-| Output | PNG, 1,100,000 bytes |
+| Output | Same format as the upload, 1,100,000 bytes |
 | Longest edge | 128 px for `thumbnail`, 512 px for `preview` |
 
 Both presets preserve the aspect ratio, clamp the shortest edge to at least
@@ -62,7 +71,7 @@ mkdir -p framework/tmp/variant-smoke/tmp/bin
 
 A GET to `/attachments/42/variants/thumbnail` returns a private 404 when the
 actor cannot download the original. An authorized reader sees a 202 status
-placeholder with Retry-After while processing, a PNG on success or a 415 for
+placeholder with Retry-After while processing, the resized image on success or a 415 for
 an unsupported input. Every response disables shared storage. Unknown preset
 strings never reach the worker.
 

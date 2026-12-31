@@ -1,7 +1,7 @@
 # One resource in a static site, a server or a JSON API
 
 Start with the output you want to deploy. Follow the [installation guide](https://github.com/VampiricHQ/cli#install-for-your-user)
-for [Vamp CLI 0.0.6](https://github.com/VampiricHQ/cli/releases/tag/v0.0.6)
+for [Vamp CLI 0.0.7](https://github.com/VampiricHQ/cli/releases/tag/v0.0.7)
 and install Blood 0.0.24. The CLI vendors Web and Server into new apps. Use
 `--local /absolute/path/to/framework/web` to try a matching development checkout.
 

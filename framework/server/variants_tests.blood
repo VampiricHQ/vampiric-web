@@ -138,6 +138,13 @@ test "opt in to running the bounded image child with private temporary input" {
         provide { VariantProcessor.Native(root) } {
             let bytes = VariantProcessor.process(tiny_png(), .Thumbnail)?
             assert vamp_web.variant_header(bytes, .Thumbnail)
+            for file in other_images() {
+                for preset in [vamp_web.VariantPreset.Thumbnail, vamp_web.VariantPreset.Preview] {
+                    let resized = VariantProcessor.process(file.bytes, preset)?
+                    assert vamp_web.variant_header(resized, preset, file.content_type)
+                    assert !vamp_web.variant_header(resized, preset, "image/png")
+                }
+            }
             assert (try VariantProcessor.process([3, 4, 5], .Preview)) is .Err(.Unsupported)
         }
         assert std.sys.Fs.list("$root/storage")?.is_empty()
@@ -176,5 +183,50 @@ test "image association schedules both sizes once and rollback never publishes j
         }
         assert claim_job("default", now)? is .None
         assert sql"SELECT COUNT(*) FROM vamp_blob_variants WHERE state = 'ready'".scalar<i64>()? == 2
+    }
+}
+
+// 16 by 8 blue stills, encoded once as baseline JPEG and lossy VP8.
+priv fn other_images() -> Vec<vamp_web.Upload> {
+    [
+        .{ filename: "sky.jpg", content_type: "image/jpeg", bytes: std.enc.hex_decode_vec("ffd8ffe000104a46494600010100000100010000ffdb00430006040506050406060506070706080a100a0a09090a140e0f0c1017141818171416161a1d251f1a1b231c1616202c20232627292a29191f2d302d283025282928ffdb0043010707070a080a130a0a13281a161a2828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828ffc00011080008001003012200021101031101ffc4001500010100000000000000000000000000000008ffc40014100100000000000000000000000000000000ffc4001501010100000000000000000000000000000508ffc40014110100000000000000000000000000000000ffda000c03010002110311003f009ec05221dfffd9") ?? [] },
+        .{ filename: "sky.webp", content_type: "image/webp", bytes: std.enc.hex_decode_vec("524946463a00000057454250565038202e0000009001009d012a1000080001402625a00274ba00039800fefb55e3ffa5c1ffd2e0ffe9707fe9707f1bb2ce1ba40000") ?? [] },
+    ]
+}
+
+priv layer SmallImageProcessor: VariantProcessor {
+    fn process(source: [u8], _preset: vamp_web.VariantPreset) -> Vec<u8> fails { vamp_web.VariantIssue } {
+        source.to_vec()
+    }
+}
+
+test "JPEG and WebP can be queued on demand and read only by the attachment owner" {
+    for file in other_images() {
+        provide { sql.sqlite.Memory, std.sys.Clock.Fixed, std.sys.Random.Live, vamp_web.Events.Disabled,
+                  BlobStorage.Memory, vamp_web.Sessions.Disabled, vamp_web.Identities.Disabled,
+                  StorageSessions, StorageIdentities, StoragePolicy, TestVariantAccess, SmallImageProcessor } {
+            let _ = install_variant_source()?
+            let blob = stage_blob(file, 0)?
+            sql.tx_write(|mut tx: sql.Tx| { attach_blob(tx, blob, 7, "photos", true)? })?
+            assert request_variant("bob", 7, blob.id, .Preview)? is .Hidden
+            assert request_variant("alice", 7, blob.id, .Preview)? is .Pending
+            let now = std.sys.Clock.wall().ns / 1_000_000_000
+            let lease = claim_job("default", now)? ?? fail sql.Error.NotFound
+            assert process_variant(lease)? == .Complete
+            assert finish_job(lease, .Complete, now)?
+            let .Ready(bytes) = request_variant("alice", 7, blob.id, .Preview)? else { fail sql.Error.NotFound }
+            assert bytes == file.bytes
+            assert request_variant("bob", 7, blob.id, .Preview)? is .Hidden
+            assert download_blob("alice", 7, blob.id)? == .Some(file.bytes.clone())
+            // A valid PNG from a stale or misconfigured worker must not replace another format.
+            assert request_variant("alice", 7, blob.id, .Thumbnail)? is .Pending
+            let next = claim_job("default", now)? ?? fail sql.Error.NotFound
+            provide { FakeProcessor("ok", blob.id) } { assert process_variant(next)? == .Complete }
+            assert finish_job(next, .Complete, now)?
+            assert request_variant("alice", 7, blob.id, .Thumbnail)? is .Unsupported
+            remove_source(blob.id)?
+            assert purge_blob(blob.id)?
+            assert sql"SELECT COUNT(*) FROM vamp_blob_variants".scalar<i64>()? == 0
+        }
     }
 }
