@@ -9,6 +9,12 @@ test "the external oracle detects a draft leak and a lost edit independently" {
     assert !preserved_body("<form>New Post</form>")
     assert preserved_body("<input value=\"By morning &lt;dawn&gt;\">")
     assert !preserved_body("<input value=\"By morning <dawn>\">")
+    let head = "<head><meta name=\"description\" content=\"By morning &lt;dawn&gt;\"></head>"
+    let article = "<article>First snow · By morning &lt;dawn&gt;</article>"
+    assert preserved_article("$head$article")
+    assert !preserved_article("$head<article>First snow</article>")
+    assert !preserved_article("$head$article$article")
+    assert !preserved_article("<head>By morning <dawn></head>$article")
 }
 
 priv struct ReaderSample { list: str, detail: str, status: u16 }
@@ -24,6 +30,13 @@ priv fn correct_visibility(reading: ReaderSample, published: bool) -> bool {
 
 priv fn preserved_body(text: str) -> bool {
     text.count("By morning &lt;dawn&gt;") == 1 && !text.contains("<dawn>")
+}
+
+// The reader also uses the public excerpt in its head. A meta tag cannot
+// substitute for the article or count as a second copy of its visible text.
+priv fn preserved_article(text: str) -> bool {
+    let page = text.split_once("</head>") ?? return false
+    !page.before.contains("<dawn>") && page.after.contains("First snow") && preserved_body(page.after)
 }
 
 priv fn real_readers(port: u16) -> ReaderSample needs { http.Client } fails { http.ClientError } {
@@ -113,7 +126,7 @@ test "an installed CLI produces an independently verified journal across a real 
         stop(mut restarted)?
         assert next != key && saved.contains("First snow") && preserved_body(saved)
         assert publish == edit && withdrawn == edit
-        assert correct_visibility(published, true) && preserved_body(published.detail)
+        assert correct_visibility(published, true) && preserved_article(published.detail)
         assert correct_visibility(hidden, false)
         let path = "$root/app/actions/posts.blood"
         let controller = std.sys.Fs.read_text(path)?
