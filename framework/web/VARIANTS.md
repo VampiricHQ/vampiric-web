@@ -9,14 +9,16 @@ files unchanged. Remove an untouched, pending installation with
 
 ## Install a bounded processor
 
-With Vamp CLI 0.0.8 and `vamp add image`, build the generated worker with
+With Vamp CLI 0.0.9 and `vamp add image`, build the generated worker with
 `blood build APP.worker.main -o tmp/bin/vamp-variants` from the application
 root. Replace APP with your application namespace. For an existing install,
 drain queued jobs before changing processor versions and follow the
 [extension upgrade guide](https://github.com/VampiricHQ/vamp_image#upgrading-a-png-only-app).
-The worker emits JPEG at quality 82, lossless WebP and PNG. The route sets
-the MIME type from the validated bytes. Dimensions use the encoded raster
-without EXIF rotation.
+The worker emits JPEG at quality 82, lossless WebP and PNG. It applies all
+eight EXIF orientations to pixels, including each frame of an animated WebP.
+It removes the orientation tag. The server checks the MIME type, animation
+status and frame count against the original before saving a variant.
+Use the generated `attachment_image` helper to get the displayed dimensions.
 
 From the framework checkout, use the pinned Blood compiler and the separate
 image package. Replace the absolute application path below. Keep the binary
@@ -38,7 +40,8 @@ or a filesystem path.
 
 | Limit | Value |
 | --- | --- |
-| Input | JPEG, PNG or still WebP, 4 MiB, 1,048,576 decoded pixels, 1,024 chunks |
+| Input | JPEG, PNG or WebP, 4 MiB, 1,048,576 canvas pixels, 1,024 chunks |
+| Animated WebP | 64 frames, 16,777,216 canvas pixels across all frames |
 | Child | 256 MiB address space, 4 CPU seconds, 5 seconds elapsed |
 | Output | Same format as the upload, 1,100,000 bytes |
 | Longest edge | 128 px for `thumbnail`, 512 px for `preview` |

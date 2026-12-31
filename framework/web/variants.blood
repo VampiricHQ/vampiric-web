@@ -1,7 +1,7 @@
 namespace vamp_web
 
 /// Increase on a processing change. Old rows remain available for source cleanup.
-pub const VARIANT_VERSION: i64 = 2
+pub const VARIANT_VERSION: i64 = 3
 pub const VARIANT_INPUT_BYTES: u64 = 4_194_304
 pub const VARIANT_OUTPUT_BYTES: u64 = 1_100_000
 
@@ -37,10 +37,13 @@ pub fn variant_source(content_type: str, byte_size: i64) -> bool {
 }
 
 /// Only the bounded child decodes pixels. Reject unexpected child output before storage.
-pub fn variant_header(data: [u8], preset: VariantPreset, expected: str = "") -> bool {
+pub fn variant_header(data: [u8], preset: VariantPreset, expected: str = "", original: Option<ImageHeader> = .None) -> bool {
     if data.len() > VARIANT_OUTPUT_BYTES { return false }
     let header = image_header(data) ?? return false
     if !expected.is_empty() && header.content_type != expected { return false }
+    if original is .Some(source) {
+        if header.animated != source.animated || header.frames != source.frames { return false }
+    }
     if header.width == 0 || header.height == 0 || header.width > preset.side() || header.height > preset.side() { return false }
     if header.content_type != "image/png" { return true }
     let at = 33u64

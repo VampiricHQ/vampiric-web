@@ -75,7 +75,9 @@ pub fn process_variant(lease: JobLease) -> vamp_web.JobResult
     if !vamp_web.variant_source(row.content_type, row.byte_size) { return .Unconfigured }
     let preset = vamp_web.variant_preset(row.preset) ?? return .Unconfigured
     let source = BlobStorage.read(row.source_key)?
-    if row.byte_size != source.len().to_i64() || vamp_web.image_type(source) != .Some(row.content_type.clone()) { return .Retry }
+    if row.byte_size != source.len().to_i64() { return .Retry }
+    let original = vamp_web.image_header(source) ?? return .Retry
+    if original.content_type != row.content_type { return .Retry }
     let bytes = try {
         VariantProcessor.process(source, preset)?
     } catch {
@@ -88,7 +90,7 @@ pub fn process_variant(lease: JobLease) -> vamp_web.JobResult
         if !blob_active(tx, row.blob_id)? { return .Complete }
         if tx.scalar<i64>(sql"SELECT COUNT(*) FROM vamp_blob_variants
             WHERE id = $id AND state = 'pending' AND storage_key = ${row.storage_key}")? != 1 { return .Complete }
-        if !vamp_web.variant_header(bytes, preset, row.content_type) {
+        if !vamp_web.variant_header(bytes, preset, row.content_type, .Some(original)) {
             let _ = tx.exec(sql"UPDATE vamp_blob_variants SET state = 'invalid' WHERE id = $id")?
             return .Complete
         }

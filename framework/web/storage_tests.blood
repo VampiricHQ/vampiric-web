@@ -44,7 +44,7 @@ test "JPEG and still WebP uploads require matching media and expose their encode
     }
 }
 
-test "malformed JPEG lengths, animation, forged chunk sizes and WebP canvas mismatches are rejected" {
+test "malformed JPEG lengths, false animation flags, forged sizes and mismatched WebP canvases are rejected" {
     let samples = upload_samples()
     let jpeg = samples[0].clone()
     jpeg[4] = 255
@@ -69,4 +69,79 @@ test "tiny lossless WebP, progressive JPEG and existing PNG uploads share the sa
     let png = std.enc.hex_decode_vec("89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da6364f80f00010501012718e3660000000049454e44ae426082")?
     let original = image_header(png) ?? fail std.NotFound {}
     assert original.content_type == "image/png" && original.width == 1 && original.height == 1
+}
+
+// ImageMagick 7 encodings of two 4 by 2 frames. The first is lossless with a
+// padded VP8L chunk. The second has raw ALPH and lossy VP8 in both frames.
+priv fn animated_sample() -> Vec<u8> {
+    std.enc.hex_decode_vec("524946468400000057454250565038580a00000002000000030000010000414e494d06000000ffffffff0300414e4d4628000000000000000000030000010000780000025650384c0f0000002f034000000710fd8ffe0722a2ff0100414e4d4628000000000000000000030000010000fa0000005650384c0f0000002f034000000710d1fffe0722a2ff0100") ?? []
+}
+
+priv fn animated_alpha_sample() -> Vec<u8> {
+    std.enc.hex_decode_vec("52494646d600000057454250565038580a00000012000000030000010000414e494d06000000ffffffff0300414e4d465200000000000000000003000001000082000002414c5048090000000080808080808080800056503820280000007001009d012a0400020002003425a0027401400000fef05e391bffbe04fffde04fffde04ff90c000414e4d465000000000000000000003000001000004010002414c5048090000000080808080808080800056503820260000007001009d012a040002000200342588027401400000feef1507c50f35bd83f41cb338579f0000") ?? []
+}
+
+test "animated WebP upload and variant headers report the whole canvas and count both kinds of frame" {
+    for bytes in [animated_sample(), animated_alpha_sample()] {
+        validate_upload(.{ filename: "loop.webp", content_type: "image/webp", bytes: bytes.clone() })?
+        let header = image_header(bytes) ?? fail std.NotFound {}
+        assert header.content_type == "image/webp" && header.animated && header.frames == 2
+        assert header.width == 4 && header.height == 2
+        assert variant_header(bytes, .Thumbnail, "image/webp", .Some(header.clone()))
+        assert !variant_header(repeated_animation(1), .Thumbnail, "image/webp", .Some(header))
+        assert !variant_header(bytes, .Preview, "image/jpeg")
+    }
+    for bytes in upload_samples() {
+        let header = image_header(bytes) ?? fail std.NotFound {}
+        assert !header.animated && header.frames == 1
+    }
+}
+
+test "animation chunk order, frame coordinates, reserved flags and nested lengths are checked" {
+    for (at, value) in [
+        (20u64, 0u8), (20, 3), (23, 1), (30, 0), (34, 4), // VP8X flags and ANIM header
+        (48, 46), (52, 1), (55, 1), (58, 2), (61, 0), (67, 4), // ANMF size, rectangle and flags
+        (68, 0), (72, 17), (77, 4), (91, 1), (116, 0), (139, 1), // VP8L headers and padding
+    ] {
+        let bytes = animated_sample()
+        bytes[at] = value
+        assert image_header(bytes) is .None
+    }
+    for (at, value) in [(72u64, 8u8), (76, 2), (85, 1), (90, 46), (100, 3)] {
+        let bytes = animated_alpha_sample()
+        bytes[at] = value
+        assert image_header(bytes) is .None
+    }
+}
+
+priv fn repeated_animation(count: u64, extra: u64 = 0) -> Vec<u8> {
+    let source = animated_sample()
+    let writer = std.bytes.Writer.new()
+    writer.push_bytes(source[0..44])
+    for _ in 0..count { writer.push_bytes(source[44..92]) }
+    for _ in 0..extra { writer.push_bytes(b"JUNK\x00\x00\x00\x00") }
+    let size = writer.len() - 8
+    writer.put_u32_le(4, size.to_u32())
+    writer.into_vec()
+}
+
+test "animation budgets include nested chunks and count full canvases even for tiny subframes" {
+    assert image_header(repeated_animation(0)) is .None
+    assert image_header(repeated_animation(64)) is .Some
+    assert image_header(repeated_animation(65)) is .None
+    assert image_header(repeated_animation(1, 1020)) is .Some
+    assert image_header(repeated_animation(1, 1021)) is .None
+    for count in [1u64, 16, 17] {
+        let bytes = repeated_animation(count)
+        // A 1024 by 1024 canvas with the first 4 by 2 frame at x = 4.
+        bytes[24] = 255
+        bytes[25] = 3
+        bytes[27] = 255
+        bytes[28] = 3
+        bytes[52] = 2
+        assert (image_header(bytes) is .Some) == (count <= 16)
+        assert !variant_header(bytes, .Preview)
+        bytes[28] = 4
+        assert image_header(bytes) is .None
+    }
 }

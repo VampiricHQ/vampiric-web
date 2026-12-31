@@ -139,9 +139,18 @@ test "opt in to running the bounded image child with private temporary input" {
             let bytes = VariantProcessor.process(tiny_png(), .Thumbnail)?
             assert vamp_web.variant_header(bytes, .Thumbnail)
             for file in other_images() {
+                let original = vamp_web.image_header(file.bytes) ?? fail sql.Error.NotFound
                 for preset in [vamp_web.VariantPreset.Thumbnail, vamp_web.VariantPreset.Preview] {
                     let resized = VariantProcessor.process(file.bytes, preset)?
-                    assert vamp_web.variant_header(resized, preset, file.content_type)
+                    assert vamp_web.variant_header(resized, preset, file.content_type, .Some(original.clone()))
+                    if original.animated {
+                        let header = vamp_web.image_header(resized) ?? fail sql.Error.NotFound
+                        assert header.frames == 3 && header.animated
+                        assert header.width == (if preset == .Thumbnail { 128u64 } else { 480u64 })
+                        assert header.height * 2 == header.width
+                        let still = other_images()[1]
+                        assert !vamp_web.variant_header(still.bytes, preset, file.content_type, .Some(original.clone()))
+                    }
                     assert !vamp_web.variant_header(resized, preset, "image/png")
                 }
             }
@@ -186,11 +195,12 @@ test "image association schedules both sizes once and rollback never publishes j
     }
 }
 
-// 16 by 8 blue stills, encoded once as baseline JPEG and lossy VP8.
+// 16 by 8 blue stills and a 480 by 240 animation of three moving rectangles.
 priv fn other_images() -> Vec<vamp_web.Upload> {
     [
         .{ filename: "sky.jpg", content_type: "image/jpeg", bytes: std.enc.hex_decode_vec("ffd8ffe000104a46494600010100000100010000ffdb00430006040506050406060506070706080a100a0a09090a140e0f0c1017141818171416161a1d251f1a1b231c1616202c20232627292a29191f2d302d283025282928ffdb0043010707070a080a130a0a13281a161a2828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828282828ffc00011080008001003012200021101031101ffc4001500010100000000000000000000000000000008ffc40014100100000000000000000000000000000000ffc4001501010100000000000000000000000000000508ffc40014110100000000000000000000000000000000ffda000c03010002110311003f009ec05221dfffd9") ?? [] },
         .{ filename: "sky.webp", content_type: "image/webp", bytes: std.enc.hex_decode_vec("524946463a00000057454250565038202e0000009001009d012a1000080001402625a00274ba00039800fefb55e3ffa5c1ffd2e0ffe9707fe9707f1bb2ce1ba40000") ?? [] },
+        .{ filename: "moving.webp", content_type: "image/webp", bytes: std.enc.hex_decode_vec("52494646cc00000057454250565038580a00000002000000df0100ef0000414e494d06000000ffffffff0400414e4d46300000000c00000a0000880000be0000460000035650384c170000002f88802f000750c1e6d4b9ff010045faff9f22fa9fb20500414e4d46300000005f00000a0000820000be00006e0000015650384c170000002f82802f000750c4c277a3ff010045faff9f22fa9fb60200414e4d4630000000aa00000a0000730000be0000be0000005650384c170000002f73802f000750a90656b5ff010045faff5f22fa9fbe0c00") ?? [] },
     ]
 }
 

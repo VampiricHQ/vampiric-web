@@ -11,7 +11,10 @@ pub struct Upload {
     pub bytes: Vec<u8>
 }
 
-pub struct ImageHeader { pub content_type: str, pub width: u64, pub height: u64 }
+pub struct ImageHeader {
+    pub content_type: str, pub width: u64, pub height: u64,
+    pub animated: bool = false, pub frames: u64 = 1,
+}
 
 /// Check container boundaries before staging. Pixel decoding belongs in the bounded worker.
 pub fn image_header(data: [u8]) -> Option<ImageHeader> {
@@ -62,42 +65,104 @@ priv fn jpeg_header(data: [u8]) -> Option<ImageHeader> {
     .None
 }
 
-// A still WebP has exactly one VP8 or VP8L bitstream. The extended canvas must match it.
+priv struct WebpChunk { tag: str, start: u64, end: u64, next: u64 }
+
+// Use the same RIFF bounds and chunk budget inside frames as at the top level.
+priv fn webp_chunk(data: [u8], at: u64, mut remaining: u64) -> Option<WebpChunk> {
+    if remaining == 0 || at + 8 > data.len() { return .None }
+    remaining -= 1
+    let tag = std.bytes.to_str(data[at..at + 4]) ?? return .None
+    let size = std.bytes.load_u32_le(data, at + 4).to_u64()
+    let end = at + 8 + size
+    let next = end + size % 2
+    if next > data.len() || (next != end && data[end] != 0) { return .None }
+    .Some(WebpChunk { tag: tag.clone(), start: at + 8, end, next })
+}
+
+priv fn webp_dimensions(tag: str, body: [u8]) -> Option<(u64, u64)> {
+    if tag == "VP8 " {
+        if body.len() <= 10 || (body[0] & 1) != 0 ||
+            std.bytes.cmp(body[3..6], b"\x9d\x01\x2a") != .Equal { return .None }
+        let w = std.bytes.load_u16_le(body, 6).to_u64() & 0x3fff
+        let h = std.bytes.load_u16_le(body, 8).to_u64() & 0x3fff
+        if w == 0 || h == 0 { return .None }
+        return .Some((w, h))
+    }
+    if tag != "VP8L" || body.len() <= 5 || body[0] != 47 { return .None }
+    let bits = std.bytes.load_u32_le(body, 1).to_u64()
+    if bits >> 29 != 0 { return .None }
+    .Some((1 + (bits & 0x3fff), 1 + ((bits >> 14) & 0x3fff)))
+}
+
+priv fn webp_frame(frame: [u8], canvas_w: u64, canvas_h: u64, mut remaining: u64) -> bool {
+    if frame.len() < 16 || frame[15] > 3 { return false }
+    let x = 2 * std.bytes.load_u24_le(frame, 0).to_u64()
+    let y = 2 * std.bytes.load_u24_le(frame, 3).to_u64()
+    let w = 1 + std.bytes.load_u24_le(frame, 6).to_u64()
+    let h = 1 + std.bytes.load_u24_le(frame, 9).to_u64()
+    if x + w > canvas_w || y + h > canvas_h { return false }
+    let chunk = webp_chunk(frame, 16, mut remaining) ?? return false
+    if chunk.tag == "ALPH" {
+        if chunk.end < chunk.start + 2 { return false }
+        let flags = frame[chunk.start]
+        if flags >= 32 || (flags & 3) > 1 { return false }
+        if (flags & 3) == 0 && chunk.end - chunk.start != 1 + w * h { return false }
+        chunk = webp_chunk(frame, chunk.next, mut remaining) ?? return false
+        if chunk.tag != "VP8 " { return false }
+    }
+    let dimensions = webp_dimensions(chunk.tag, frame[chunk.start..chunk.end]) ?? return false
+    if dimensions != (w, h) { return false }
+    // Unknown chunks are allowed only after the single image payload.
+    while chunk.next < frame.len() {
+        chunk = webp_chunk(frame, chunk.next, mut remaining) ?? return false
+        match chunk.tag {
+            "VP8X" | "ANIM" | "ANMF" | "ALPH" | "VP8 " | "VP8L" => return false,
+            _ => {},
+        }
+    }
+    true
+}
+
 priv fn webp_header(data: [u8]) -> Option<ImageHeader> {
     let at = 12u64
+    let remaining = 1024u64
     let canvas_w = 0u64
     let canvas_h = 0u64
     let width = 0u64
     let height = 0u64
-    for _ in 0..1024u64 {
-        if at == data.len() { break }
-        if at + 8 > data.len() { return .None }
-        let tag = std.bytes.to_str(data[at..at + 4]) ?? return .None
-        let size = std.bytes.load_u32_le(data, at + 4).to_u64()
-        at += 8
-        let next = at + size + size % 2
-        if next > data.len() || (size % 2 == 1 && data[next - 1] != 0) { return .None }
-        if tag == "ANIM" || tag == "ANMF" { return .None }
-        if tag == "VP8X" {
-            if at != 20 || size != 10 || (data[at] & 2) != 0 { return .None }
-            canvas_w = 1 + (std.bytes.load_u32_le(data, at + 4).to_u64() & 0xffffff)
-            canvas_h = 1 + (std.bytes.load_u32_le(data, at + 6).to_u64() >> 8)
-        } else if tag == "VP8 " {
-            if width != 0 || size <= 10 || (data[at] & 1) != 0 ||
-                std.bytes.cmp(data[at + 3..at + 6], b"\x9d\x01\x2a") != .Equal { return .None }
-            width = std.bytes.load_u16_le(data, at + 6).to_u64() & 0x3fff
-            height = std.bytes.load_u16_le(data, at + 8).to_u64() & 0x3fff
-            if width == 0 || height == 0 { return .None }
-        } else if tag == "VP8L" {
-            if width != 0 || size <= 5 || data[at] != 47 { return .None }
-            let bits = std.bytes.load_u32_le(data, at + 1).to_u64()
-            if bits >> 29 != 0 { return .None }
-            width = 1 + (bits & 0x3fff)
-            height = 1 + ((bits >> 14) & 0x3fff)
-        } else if at == 20 { return .None }
-        at = next
+    let animation = false
+    let seen_anim = false
+    let frames = 0u64
+    while at < data.len() {
+        let chunk = webp_chunk(data, at, mut remaining) ?? return .None
+        let body = data[chunk.start..chunk.end]
+        if chunk.tag == "VP8X" {
+            if at != 12 || body.len() != 10 { return .None }
+            canvas_w = 1 + std.bytes.load_u24_le(body, 4).to_u64()
+            canvas_h = 1 + std.bytes.load_u24_le(body, 7).to_u64()
+            let flags = std.bytes.load_u32_le(body, 0)
+            animation = (flags & 2) != 0
+            if animation && ((flags & 0xffffffc1) != 0 || canvas_w * canvas_h > 1_048_576) { return .None }
+        } else if chunk.tag == "ANIM" {
+            if !animation || seen_anim || body.len() != 6 { return .None }
+            seen_anim = true
+        } else if chunk.tag == "ANMF" {
+            frames += 1
+            if !seen_anim || frames > 64 || frames * canvas_w * canvas_h > 16_777_216 { return .None }
+            if !webp_frame(body, canvas_w, canvas_h, mut remaining) { return .None }
+        } else if chunk.tag == "VP8 " || chunk.tag == "VP8L" {
+            if animation || width != 0 { return .None }
+            let (w, h) = webp_dimensions(chunk.tag, body) ?? return .None
+            width = w
+            height = h
+        } else if at == 12 || (animation && chunk.tag == "ALPH") { return .None }
+        at = chunk.next
     }
-    if at != data.len() || width == 0 || (canvas_w != 0 && (canvas_w != width || canvas_h != height)) { return .None }
+    if animation {
+        if frames == 0 { return .None }
+        return .Some(ImageHeader { content_type: "image/webp", width: canvas_w, height: canvas_h, animated: true, frames })
+    }
+    if width == 0 || (canvas_w != 0 && (canvas_w != width || canvas_h != height)) { return .None }
     .Some(ImageHeader { content_type: "image/webp", width, height })
 }
 
