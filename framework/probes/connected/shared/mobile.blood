@@ -3,7 +3,13 @@ namespace story_wire
 // The host owns transport and credentials. An attempt is identified by
 // both its subscription and its serial, even if a retry keeps the source.
 @derive(Copy, Eq)
-pub struct PollTicket { pub source: u32, pub serial: u64, pub cursor: i64 }
+pub struct PollTicket {
+    pub source: u32
+    pub serial: u64
+    pub cursor: i64
+    // Local generation-tagged handle. Never send it to the service.
+    pub owner: u64 = 0
+}
 
 pub struct MobileFeed {
     priv reader: Reader = Reader.new()
@@ -61,7 +67,9 @@ pub fn MobileFeed.accept(mut feed: MobileFeed, ticket: PollTicket, status: u16, 
     feed.pending = .None
     feed.reader.reply(ticket.source, status, body)
     if feed.phase() == .Stopped { let _ = feed.sign_out() }
-    if feed.detail is .Some(id) && find_story(feed.visible(), id) is .None { feed.detail = .None }
+    else if feed.detail is .Some(id) && find_story(feed.visible(), id) is .None {
+        feed.detail = .None
+    }
     true
 }
 

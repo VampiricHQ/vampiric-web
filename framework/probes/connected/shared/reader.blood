@@ -64,6 +64,9 @@ pub fn Reader.stories(reader: Reader) -> Vec<Story> {
 
 priv fn retry(mut source: Source) {
     source.phase = .Retry
+    // Hide a disconnected source immediately. Its last cursor still
+    // prevents an older snapshot from replacing a newer view.
+    source.rows = []
     source.pending = []
 }
 
@@ -79,6 +82,9 @@ pub fn Reader.reply(mut reader: Reader, id: u32, status: u16, body: str) {
     if status != 200 || body.len() > 8192 { reader.retry(id); return }
     let batch = std.json.decode<Batch>(body) ?? { reader.retry(id); return }
     reader.receive(id, batch)
+    // A finite HTTP reply must yield a usable cursor. Only a stream can
+    // deliver its initial snapshot later, after an early delta.
+    if reader.cursor(id) < 0 { reader.retry(id) }
 }
 
 priv fn valid(rows: [Story]) -> bool {
@@ -119,7 +125,7 @@ pub fn Reader.receive(mut reader: Reader, id: u32, batch: Batch) {
     for source in mut reader.active {
         if source.id != id { continue }
         if batch.snapshot is .Some(fresh) {
-            if fresh.cursor < source.cursor || !valid(fresh.rows) { retry(mut source); return }
+            if fresh.cursor < 0 || fresh.cursor < source.cursor || !valid(fresh.rows) { retry(mut source); return }
             source.rows = fresh.rows.clone()
             source.cursor = fresh.cursor
             source.phase = .Ready

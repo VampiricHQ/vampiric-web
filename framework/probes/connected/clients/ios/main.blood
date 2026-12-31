@@ -43,5 +43,15 @@ pub fn main() -> u8 {
     if !screen.accept(retry, 200, snapshot) || !screen.has("titles") { return 10 }
     let _ = screen.sign_out()
     if screen.has("titles") || screen.feed.count() != 0 || screen.requests() != 0 { return 11 }
+
+    // A separately owned reader must render the same wire response and
+    // forget it when the host ends the session.
+    let handle = open_reader()
+    defer { let _ = close_reader(handle) }
+    if !activate(handle) { return 12 }
+    let ticket = poll(handle) ?? return 13
+    if !accept(handle, ticket, 200, snapshot) || titles(handle) != "Coast" { return 14 }
+    let _ = sign_out(handle)
+    if !titles(handle).is_empty() || activate(handle) { return 15 }
     0
 }

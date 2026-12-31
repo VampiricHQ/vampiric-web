@@ -55,7 +55,7 @@ The model comes from [Meteor publications and subscriptions](https://guide.meteo
 
 ## R04 Deliver the same reader on iOS and Android
 
-- [ ] The [iOS and Android targets](../framework/probes/connected/MOBILE.md) now render Blood UI surfaces and share the browser reader. Both rebuilt byte for byte on Linux. A shared rule change affected all readers. The [installed trials](https://github.com/VampiricHQ/cli/blob/main/MOBILE.md) still require macOS with Xcode and an Android SDK, NDK and device or emulator.
+- [ ] The [iOS and Android targets](../framework/probes/connected/MOBILE.md) use the shared reader over separate HTTP requests. Two clean Linux builds matched byte for byte, and the [live test](../framework/probes/connected/live_mobile_tests.blood) compared both surfaces with Chromium and the API on one service. All seven callbacks per library passed a separate driver test. The [native hosts](../framework/probes/connected/clients/ABI.md#missing-platform-work) still need polling and lifecycle integration, an iOS Simulator build with Xcode, and an Android SDK, NDK and emulator or device.
 
 **Requires** R02
 

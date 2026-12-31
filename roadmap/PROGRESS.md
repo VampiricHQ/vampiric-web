@@ -4,15 +4,23 @@ The [verified checklist](../ROADMAP.md#verified-work) covers **111 of 112 tasks*
 
 ## December 31, 2026 · Release and client verification
 
-After the replica and mobile updates, a clean source archive passed frozen
-check and lint. **All 454 native core cases passed** with no skips or
-refusals, using the selection below. Its core Blood files match
+The live mobile reader update passed frozen check and lint from a clean
+source archive. **All 469 native core cases passed** without skips or
+refusals using the selection below. Discovery listed 582 cases in the
+workspace. Four separate live checks passed with the pinned Blood Web
+checkout, covering mobile and Chromium agreement, two browser profiles,
+private SSE and warm visits. After a test-only change to close ChromeDriver
+before reporting failures, the live journey passed again. A deliberate
+title mismatch in a disposable copy confirmed failure cleanup.
+
+### Earlier checks
+
+The previous replica and mobile update passed frozen check, lint and all
+454 native core cases. Its core Blood files match
 [Web 1c80e2c](https://github.com/VampiricHQ/web/commit/1c80e2cc140b38c9dddbd623da3fd62b7a42cf3f).
 Discovery listed 567 cases across the workspace. The final WebKit worker
 and ordinary form suites ran separately and passed two cases each.
 Use the distribution Clang for the [mobile UI builds](../framework/probes/connected/MOBILE.md).
-
-### Earlier release check
 
 From a clean archive of [Web 630ccf3](https://github.com/VampiricHQ/web/commit/630ccf324b35be7085d0e6c90dfcfe94bbfb032c), frozen check and lint passed. Test discovery found 557 cases. The following native **core selection passed all 446**, with zero skips, failures or refusals. Prepare the [PostgreSQL tools](../framework/README.md), a session-enabled SQLite CLI and the image worker first. The independent application and browser tests under `test/` run separately.
 
@@ -35,7 +43,11 @@ R03 passed as an experiment with the specified memory fallback. The [nine native
 
 The [WebKit worker trial](../tools/webkit/README.md#test-sqlite-in-a-dedicated-worker) used the pinned SQLite Wasm distribution. The isolated page had a storage quota but the worker had no `opfs` VFS. Its in-memory database disappeared on reload. A separate 3,072-byte public database export survived in the Cache API, matched across windows and passed native SQLite integrity and content checks. The trial verified explicit deletion. Live browser database persistence, automatic eviction and concurrent writers remain outside the result. No application enables persistent sync.
 
-R04 remains open. The [two Blood UI targets](../framework/probes/connected/MOBILE.md) now exercise layout, taps, cancellation, withdrawal, reconnect and sign-out with the browser's shared reader. Six focused cases and two live service and Chromium checks passed. On Linux both executables matched a clean rebuild byte for byte. A temporary display-rule edit affected the API and all three clients. The 91,631-byte browser module matched a build with no UI dependencies. The available device host has no Xcode or Android SDK. Installed launches and lifecycle checks remain unverified on both platforms.
+R04 remains open for installed trials. The [mobile readers](../framework/probes/connected/MOBILE.md) now retain early resize events and clear a disconnected source's titles. Android handles Back immediately after a detail opens. Both readers reject late replies from an earlier account. The paired CLI workspace passed all 21 connected tests.
+
+In the [live journey](../framework/probes/connected/live_mobile_tests.blood), both platforms cancelled outstanding HTTP reads during suspension. The two Blood UI surfaces, Chromium and an authorized API read agreed at cursors 0, 1, 3 and 4 after publication, withdrawal, a connection drop and retry. All readers cleared on sign-out. A temporary display change updated all three clients while the JSON rows stayed unchanged. Two clean builds matched byte for byte. The 92,009-byte Wasm module also matched a build without mobile or database dependencies.
+
+Separate Linux processes exercised [seven callbacks per library](../framework/probes/connected/clients/ABI.md). The stock platform hosts still need to schedule reads and forward lifecycle events. The device inventory has no iOS Simulator or Android emulator. Target builds stopped at the missing iOS Simulator SDK and Android NDK. No installed app has been verified.
 
 ## December 31, 2026 · Publishing walkthroughs and local development
 

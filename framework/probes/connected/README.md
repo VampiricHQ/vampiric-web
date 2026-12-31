@@ -62,7 +62,9 @@ its navigation link, refresh form and sign-out form if Wasm fails.
 
 The [reader](shared/reader.blood) tracks up to four distinct sources,
 retains at most three buffered updates per source, reconciles by ID and
-revision and forgets retired subscriptions. Native tests cover overlapping
+revision and forgets retired subscriptions. A failed poll clears just that
+source's titles. A retry requires a fresh snapshot before showing them
+again. Native tests cover overlapping
 sources and late deliveries. The [browser test](../../test/browser/connected_tests.blood)
 uses two independent Chromium profiles. It redelivers an update,
 disconnects one profile through network controls, withdraws a story,
@@ -77,10 +79,15 @@ dedicated full-stack fixture. The generated application defaults are unchanged.
 
 ## Mobile lifecycle checks
 
-The [headless comparison](MOBILE.md) builds separate iOS and Android
-Blood UI readers. It exercises their layout, controls, cancellation,
-recovery and sign-out alongside the browser view, rendered HTML and API.
-Installed platform behavior still needs independent verification.
+The [mobile comparison](MOBILE.md) builds separate iOS and Android Blood
+UI readers. The [live journey](live_mobile_tests.blood) drives both
+through independent cancellable HTTP requests to one loopback service.
+With the browser prerequisites above, Chromium joins the same run.
+The writer can drop polls before headers with `POST /control/offline`
+and restore them with `POST /control/online`. Only this disposable fixture
+provides these controls. The [callback trials](clients/ABI.md) exercise the
+two libraries from separate Linux processes. Installed platform behavior
+still needs independent verification.
 
 ## Visits, validation and read-only refresh
 

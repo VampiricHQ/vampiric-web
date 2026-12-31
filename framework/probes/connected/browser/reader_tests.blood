@@ -1,5 +1,27 @@
 namespace story_browser
 
+test "a failed poll hides its titles while a different live source stays visible" {
+    let reader = story_wire.Reader.new()
+    let field = reader.subscribe()
+    let city = reader.subscribe()
+    let lake = story_wire.Story { id: 1, revision: 1, title: "Lake" }
+    let port = story_wire.Story { id: 2, revision: 1, title: "Harbour" }
+    let early = story_wire.Batch { deltas: [.{ cursor: 4, removed: [1] }] }
+    reader.reply(field, 200, std.json.encode(early))
+    assert reader.phase(field) == .Retry
+    reader.receive(field, .{ snapshot: .Some(.{ cursor: -1, rows: [lake.clone()] }) })
+    assert reader.phase(field) == .Retry && reader.stories().is_empty()
+    reader.receive(field, .{ snapshot: .Some(.{ cursor: 3, rows: [lake.clone()] }) })
+    reader.receive(city, .{ snapshot: .Some(.{ cursor: 1, rows: [port.clone()] }) })
+    assert reader.cursor(field) == 3 && reader.stories().len() == 2
+    reader.reply(field, 0, "")
+    assert reader.stories() == [port.clone()] && reader.cursor(field) == -1
+    reader.receive(field, .{ snapshot: .Some(.{ cursor: 2, rows: [lake.clone()] }) })
+    assert reader.phase(field) == .Retry && reader.stories() == [port.clone()]
+    reader.receive(field, .{ snapshot: .Some(.{ cursor: 3, rows: [lake.clone()] }) })
+    assert reader.phase(field) == .Ready && reader.stories().len() == 2
+}
+
 test "sources buffer initial updates, ignore repeats, recover gaps and isolate a new account" {
     let reader = story_wire.Reader.new()
     let a = reader.subscribe()

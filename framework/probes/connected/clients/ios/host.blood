@@ -1,0 +1,119 @@
+namespace story_ios
+
+// All operations run on the creating UI thread. Only the ticket travels
+// to a worker. A closed handle cannot access a newly opened screen.
+priv struct ReaderHost {
+    screen: Screen = Screen.new()
+    delivery: story_wire.Delivery = story_wire.Delivery.new()
+}
+
+pub fn open_reader() -> u64 {
+    match std.hot.try_box_new(ReaderHost {}) {
+        .Ok(handle) => handle,
+        .Err(_) => 0,
+    }
+}
+
+pub fn close_reader(handle: u64) -> bool { std.hot.try_box_drop<ReaderHost>(handle) }
+
+/// The host has an active scene.
+pub fn activate(handle: u64) -> bool {
+    std.hot.try_with_box_mut<ReaderHost, bool>(handle, |mut host: ReaderHost| -> bool {
+        host.screen.became_active()
+        host.screen.feed.phase() != .Stopped
+    }) ?? false
+}
+
+pub fn suspend(handle: u64) -> Option<story_wire.PollTicket> {
+    std.hot.try_with_box_mut<ReaderHost, Option<story_wire.PollTicket>>(handle, |mut host: ReaderHost| -> Option<story_wire.PollTicket> {
+        let _ = host.screen.resigned_active()
+        host.delivery.cancel()
+    }) ?? .None
+}
+
+pub fn sign_out(handle: u64) -> Option<story_wire.PollTicket> {
+    std.hot.try_with_box_mut<ReaderHost, Option<story_wire.PollTicket>>(handle, |mut host: ReaderHost| -> Option<story_wire.PollTicket> {
+        let _ = host.screen.sign_out()
+        host.delivery.cancel()
+    }) ?? .None
+}
+
+pub fn poll(handle: u64) -> Option<story_wire.PollTicket> {
+    std.hot.try_with_box_mut<ReaderHost, Option<story_wire.PollTicket>>(handle, |mut host: ReaderHost| -> Option<story_wire.PollTicket> {
+        host.delivery.claim(handle, mut host.screen.feed)
+    }) ?? .None
+}
+
+pub fn accept(handle: u64, ticket: story_wire.PollTicket, status: u16, body: str) -> bool {
+    std.hot.try_with_box_mut<ReaderHost, bool>(handle, |mut host: ReaderHost| -> bool {
+        let local = host.delivery.take(ticket) ?? return false
+        host.screen.accept(local, status, body)
+    }) ?? false
+}
+
+pub fn titles(handle: u64) -> str {
+    std.hot.try_with_box<ReaderHost, str>(handle, |host: ReaderHost| -> str { host.screen.feed.titles() }) ?? ""
+}
+
+// The reader is memory-only. Never restore account data from an OS
+// snapshot or set the snapshot request bit, even for a live session.
+@export("blood_ios_open")
+pub fn open_app(_snapshot: [u8]) -> u64 {
+    let handle = open_reader()
+    if activate(handle) { return handle }
+    let _ = close_reader(handle)
+    0
+}
+
+@export("blood_ios_close")
+pub fn close_app(handle: u64) -> bool { close_reader(handle) }
+
+@export("blood_ios_snapshot")
+pub fn snapshot_app(_handle: u64, mut _out: [u8]) -> u64 { 0 }
+
+@export("blood_ios_event")
+pub fn event_app(handle: u64, kind: u32, mods: u32, a: i32, b: i32,
+    now_ns: u64, reduce_motion: bool, _text: [u8]) -> u32 needs { ui.WindowHost } {
+    let host = std.hot.try_box_take<ReaderHost>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move host) }
+    host.screen.surface.window.prefer(if reduce_motion { .Reduced } else { .Full })
+    let _ = host.screen.input(.{ kind, mods, a, b, t_ns: now_ns })
+    if kind == ui.engine.EV_TICK || kind == ui.engine.EV_RESIZE { return host.screen.frame(handle) }
+    host.screen.requests()
+}
+
+// Optional host extensions. Only the cursor belongs in the HTTP body.
+// Pair each completion with its originating handle and returned serial.
+@export("blood_ios_poll")
+pub fn poll_app(handle: u64, mut cursor: [i64]) -> u64 {
+    if cursor.len() != 1 { return 0 }
+    let ticket = poll(handle) ?? return 0
+    cursor[0] = ticket.cursor
+    ticket.serial
+}
+
+@export("blood_ios_reply")
+pub fn reply_app(handle: u64, serial: u64, status: u16, body: [u8]) -> bool {
+    let active = std.hot.try_with_box<ReaderHost, Option<story_wire.PollTicket>>(handle,
+        |host: ReaderHost| -> Option<story_wire.PollTicket> { host.delivery.ticket() }) ?? return false
+    let ticket = active ?? return false
+    if ticket.serial != serial { return false }
+    if status != 200 { return accept(handle, ticket, status, "") }
+    if body.len() > 8192 { return accept(handle, ticket, 0, "") }
+    let text = std.bytes.to_str(body) ?? return accept(handle, ticket, 0, "")
+    accept(handle, ticket, status, text)
+}
+
+// 0 = background or surface loss, 1 = active, 2 = sign out. On stop
+// return the serial the host should abort. Activation returns 1 on success.
+@export("blood_ios_lifecycle")
+pub fn lifecycle_app(handle: u64, action: u32) -> u64 {
+    if action == 1 { return if activate(handle) { 1 } else { 0 } }
+    let cancel = match action {
+        0 => suspend(handle),
+        2 => sign_out(handle),
+        _ => return 0,
+    }
+    let ticket = cancel ?? return 0
+    ticket.serial
+}

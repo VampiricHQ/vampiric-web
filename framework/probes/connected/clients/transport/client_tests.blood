@@ -1,0 +1,43 @@
+namespace story_transport
+
+test "a poll posts only the cursor to the matching loopback origin" {
+    for cursor in [-1i64, 0, 123] {
+        let req = request(4321, "b", story_wire.FIELD_SYNC, true, .Some(cursor)) ?? fail std.NotFound {}
+        assert req.method == .Post && req.url == "http://127.0.0.1:4321/sync/stories/field"
+        assert req.body == .Text { data: "$cursor" }
+        assert req.headers.get("Origin") == .Some("http://127.0.0.1:4321")
+        assert req.headers.get("Cookie") == .Some("vamp_session=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        assert req.max_response_bytes == 8192 && req.timeout.total_ms == 2500
+    }
+    let get = request(4321, "c", "/read/stories/field", false, .None) ?? fail std.NotFound {}
+    assert get.method == .Get && get.body is .Empty
+    let control = request(4321, "a", "/control/hold", true, .None) ?? fail std.NotFound {}
+    assert control.method == .Post && control.body is .Empty
+}
+
+test "fixture transport refuses unlisted accounts, endpoints and methods before any request" {
+    for account in ["", "A", "d", "a\r\n", "aa"] {
+        assert request(4321, account, story_wire.FIELD_SYNC, true, .Some(-1)) is .None
+    }
+    for path in [story_wire.FIELD_SYNC, "/other", "//other", "/control/hold?extra", "/read/stories/field"] {
+        assert request(4321, "a", path, true, .None) is .None
+    }
+    assert request(0, "c", story_wire.FIELD_SYNC, true, .Some(-1)) is .None
+    assert request(4321, "c", story_wire.FIELD_SYNC, false, .Some(-1)) is .None
+    assert request(4321, "c", story_wire.FIELD_SYNC, true, .Some(-2)) is .None
+    assert request(4321, "c", "/logout", true, .Some(0)) is .None
+    assert request(4321, "c", "/control/hold", false, .None) is .None
+}
+
+test "a cancelled attempt is distinct from an unavailable poll" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        let ticket = story_wire.PollTicket { source: 1, serial: 1, cursor: -1 }
+        let unavailable = sync(0, "b", ticket, stop.token())
+        assert unavailable.status == 0 && !unavailable.cancelled && unavailable.body.is_empty()
+        stop.cancel()
+        let cancelled = sync(4321, "b", ticket, stop.token())
+        assert cancelled.status == 0 && cancelled.cancelled && cancelled.body.is_empty()
+    }
+}

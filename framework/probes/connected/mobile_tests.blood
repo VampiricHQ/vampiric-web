@@ -56,7 +56,7 @@ priv fn compare_readers(mut ios: story_ios.Screen, mut android: story_android.Sc
 
 test "scene suspension and activity loss retire requests before a shared reader reconnects" {
     provide { std.sys.Clock.Live, sql.sqlite.Memory, FixtureSessions, Accounts, Membership, Readers,
-              Stories(READER_HOST, .{ host: [1] }) } {
+              Stories(READER_HOST, .{ host: [1] }, true) } {
         seed()?
         let web = WebField {}
         let ios = story_ios.Screen.new()
@@ -116,7 +116,9 @@ test "scene suspension and activity loss retire requests before a shared reader 
         let fresh = mobile_sync("b", retry)
         assert ios.accept(retry, fresh.status, fresh.body_text()?)
         let other = next_read(mut android.feed)
-        assert other.cursor == -1 && android.accept(other, fresh.status, fresh.body_text()?)
+        let recovered = mobile_sync("b", other)
+        assert other.cursor == -1 && recovered.status == 200
+        assert android.accept(other, recovered.status, recovered.body_text()?)
         compare_readers(mut ios, mut android, mut web, 3, "Snow · Lake")?
         assert android.tap_story(3, 100)
         assert story_exchange(.Post, "a", "/control/withdraw").status == 204
@@ -143,9 +145,22 @@ test "scene suspension and activity loss retire requests before a shared reader 
     }
 }
 
+test "only the fixture writer can interrupt and restore field polling" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, FixtureSessions, Accounts, Membership, Readers,
+              Stories(READER_HOST, .{ host: [1] }, true) } {
+        seed()?
+        assert story_exchange(.Post, "b", "/control/offline").status == 403
+        assert story_exchange(.Post, "a", "/control/offline").status == 204
+        assert story_exchange(.Get, "b", "/read/stories/field").status == 200
+        assert story_exchange(.Post, "b", "/control/online").status == 403
+        assert story_exchange(.Post, "a", "/control/online").status == 204
+        assert story_exchange(.Post, "b", "/sync/stories/field", "-1").status == 200
+    }
+}
+
 test "one title rule governs the API projection, HTML, browser callbacks and both mobile views" {
     provide { std.sys.Clock.Live, sql.sqlite.Memory, FixtureSessions, Accounts, Membership, Readers,
-              Stories(READER_HOST, .{ host: [1] }) } {
+              Stories(READER_HOST, .{ host: [1] }, true) } {
         seed()?
         let _ = sql"UPDATE stories SET title='  Côte  ' WHERE tenant=10 AND id=2".exec()?
         let ios = story_ios.Screen.new()

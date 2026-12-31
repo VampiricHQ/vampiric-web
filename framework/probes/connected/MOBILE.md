@@ -4,6 +4,8 @@ The [iOS](clients/ios/view.blood) and [Android](clients/android/view.blood)
 packages use Blood UI surfaces. The executable entry points exercise them
 on the build host with `ui.OutlineText`. These are Linux executables.
 Neither platform has a verified package, installation or launch.
+The [host callbacks](clients/ABI.md) also run in separate Linux libraries.
+They expose requests and cancellation to a platform host.
 
 ## Build and run
 
@@ -17,9 +19,7 @@ export BLOOD_CC=/usr/bin/clang
 export BLOOD_JOBS=2
 blood check --frozen probes/connected/
 blood lint --frozen probes/connected/
-BLOOD_NO_VERDICT_CACHE=1 blood test --frozen --engine native \
-  probes/connected/mobile_tests.blood probes/connected/browser/reader_tests.blood \
-  probes/connected/clients/ios/view_tests.blood probes/connected/clients/android/view_tests.blood
+BLOOD_NO_VERDICT_CACHE=1 blood test --frozen --engine native probes/connected/
 out=$(mktemp -d)
 blood build --dev --frozen story_ios.main -o "$out/ios"
 blood build --dev --frozen story_android.main -o "$out/android"
@@ -32,7 +32,7 @@ checkpoint in the [iOS](clients/ios/main.blood) or
 
 ## Compare the clients
 
-The [integration tests](mobile_tests.blood) start the [story routes](main.blood)
+The [in-process tests](mobile_tests.blood) start the [story routes](main.blood)
 with an in-memory SQLite database. The fixture supplies session cookies
 through `http.call_exchange`.
 Only the service resolves accounts, membership and write permissions.
@@ -62,43 +62,71 @@ snapshot on resume. A simulated disconnect, retry, later publication and
 withdrawal must converge with the API. Signing out clears the subscriptions
 and denies the next server read.
 
+## Run both readers and Chromium on one service
+
+The [live test](live_mobile_tests.blood) binds a real HTTP listener on
+loopback. Without browser assets it still runs both mobile clients,
+the API, socket cancellation, disconnect and sign-out. To add Chromium,
+install the [browser prerequisites](README.md#ordinary-chromium-with-blood-wasm)
+and run the following from `framework/`.
+
+```sh
+VAMP_BLOOD_WEB=/absolute/path/to/blood-web BLOOD_NO_VERDICT_CACHE=1 \
+  blood test --frozen --engine native --show-output probes/connected/live_mobile_tests.blood
+```
+
+Each [transport](clients/transport/client.blood) call owns a cancellation
+source and sends a decimal cursor to the fixed sync path. The test host
+supplies one of three fictional sessions. The view never handles a cookie.
+Only the local reader handle, subscription and request number together
+identify an outstanding operation. None of them goes in the request body.
+
+| Exercise | Observed result |
+| --- | --- |
+| Suspend two readers with real responses held open | Both requests reported cancellation before release. The service released both slots. Reopening showed Lake and Ridge for one tenant and Harbour for the other. |
+| Publish, edit, suspend and withdraw | Both screens and Chromium matched authorized reads at cursors 0, 1 and 3. Late responses could not restore Fresh snow. |
+| Drop poll connections before headers | The two mobile screens offered Retry. Chromium displayed Retrying. The disconnected source's titles disappeared in all three readers. |
+| Publish while offline and tap Retry on each mobile screen | Both clients requested a fresh snapshot independently. All three readers displayed Snow and Lake at cursor 4. |
+| Sign out on the service | Each mobile poll and a fresh API read returned 403. The browser reported Signed out. All views cleared and both mobile subscriptions stopped. |
+
+The two mobile surfaces run on Linux. Real loopback cancellation and
+ChromeDriver test the transport and the browser. The OS events are
+simulated. Device scheduling, hardware rendering and OS backgrounding
+still need installed trials.
+
 ## Repeatability on Linux x86-64
 
-The frozen check passed, lint reported zero findings and all six tests
-passed. Both executables returned zero. A second build used a fresh copy
+The paired Web and CLI development workspace passed the frozen check,
+lint and all 21 connected tests. The Chromium trial ran separately.
+Both executables returned zero. A second build used a fresh copy
 of the workspace sources, `workspace.blood` and `package.lock`, without
 the first workspace's local build directory. The machine's dependency
-and compiler caches were available. Both outputs matched byte for byte.
+and compiler caches were available. All three outputs matched byte for byte.
 
-| Blood entry | Executable bytes | SHA-256 in both runs |
+| Blood entry | Bytes | SHA-256 in both runs |
 | --- | ---: | --- |
-| `story_ios.main` | 3,147,544 | `bd3cdbfaa6492326d7cf29f90ff24ab3c65da1b46c6b1d0758f2e5fe9016c64c` |
-| `story_android.main` | 3,171,416 | `04098262a41689bdbb183fc040113ef2279e3c9aef93091037e1f863fbc88f9b` |
+| `story_ios.main` | 3,189,104 | `e134f195766afbe10fe7f37e756a60071b9c87eeea7f409aaa6a80addc3a11bc` |
+| `story_android.main` | 3,218,008 | `c7a2d41f248eec3763409ce02e003914da5cddfb89152ae9032fb1f9215e866a` |
+| `story_browser.bw_open_entry` | 92,009 | `f8440e6783c414badc919da7b0bc672dfc5f00bda0b139460d3301dd159409a1` |
 
 `blood pkg why ui --frozen` traces the UI dependencies to the two
 client packages and the service's test dependencies. The shared package
 has no capabilities or dependencies. The browser module built with
 `--target wasm32-unknown-unknown --emit cdylib --opt z --lto full`
-was 91,631 bytes with no imports. It matched a build from only
+passed `wasm-validate`. It matched a build from only
 `probes/connected/browser`, `probes/connected/shared` and
 `probes/wasm/dom` in a workspace with zero external dependencies.
 
 ### Change one rule
 
-In a disposable source copy, prepend `row.title.trim() != "Coast" &&`
-to the expression in [displayable](shared/projection.blood) and rebuild
-both clients. Each executable now exits at checkpoint 3 because its
-fixture title is `  Coast  `. The rebuilt Wasm also changed and validated.
-An extra in-memory check in that copy set the same title in the fixture
-database. The HTML, JSON and sync endpoints returned 500. Replaying the
-old successful body directly to the browser and both surfaces put all
-three into retry with no title visible. The original rule remains in
-this checkout.
-
-The [Chromium and loopback checks](README.md#ordinary-chromium-with-blood-wasm)
-also passed with the original rule. The mobile checks simulate OS
-events and deliver responses in memory. They do not verify an OS event
-loop, native socket cancellation, hardware rendering or persistent storage.
+In a disposable copy, change only the display expression in
+[`story_titles`](shared/projection.blood) to
+`titles.push("~${row.title.trim()}")`. Rebuild the two native executables.
+Both stopped at checkpoint 3 because their fixture still expected Coast.
+In the live test, prefix each expected title with `~` and rerun with
+Chromium enabled. The rebuilt Wasm and both screens displayed
+`~Lake · ~Ridge` and then `~Snow · ~Lake`. The raw JSON rows stayed the same.
+The original display expression remains in the project.
 
 ## Installed checks still required
 

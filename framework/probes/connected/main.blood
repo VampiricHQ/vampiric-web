@@ -22,6 +22,7 @@ priv struct ReadersBook {
     open: Map<http.ConnId, Subscription> = Map.new()
     delayed: Map<http.ConnId, HeldResponse> = Map.new()
     hold: bool = false
+    offline: bool = false
     during_setup: bool = false
 }
 
@@ -74,6 +75,10 @@ priv fn control(op: str, actor: u64, handle: str, book: std.sync.Mutex<ReadersBo
         return 204
     }
     if !vamp_web.permitted(handle, actor, .Write) { return 403 }
+    if op == "offline" || op == "online" {
+        book.with(|mut state: ReadersBook| { state.offline = op == "offline" })
+        return 204
+    }
     if op == "revoke" { Directory.revoke_partner(); return 204 }
     if op == "hold" || op == "resume" || op == "during" {
         book.with(|mut state: ReadersBook| {
@@ -89,7 +94,7 @@ priv fn control(op: str, actor: u64, handle: str, book: std.sync.Mutex<ReadersBo
     }
 }
 
-priv layer Stories(host: str, files: BrowserFiles): http.Exchange
+priv layer Stories(host: str, files: BrowserFiles, mobile: bool): http.Exchange
     needs { sql.Db, std.sys.Clock, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy, Directory } {
     let book: std.sync.Mutex<ReadersBook> = std.sync.Mutex.new(ReadersBook {})
     defer close_book(move book)
@@ -103,10 +108,13 @@ priv layer Stories(host: str, files: BrowserFiles): http.Exchange
             visit_routes(mut router)?
             router.add(.Get, "/fixture/login/{account}", LOGIN)?
             router.add(.Get, "/reader", PAGE)?
-            router.add(.Post, "/logout", LOGOUT)?
             router.add(.Get, "/dom.js", HOST)?
             router.add(.Get, "/stories.wasm", WASM)?
-            router.add(.Post, "/sync/stories/field", SYNC)?
+        }
+        if mobile || !files.host.is_empty() {
+            router.add(.Get, "/fixture/held", HELD)?
+            router.add(.Post, "/logout", LOGOUT)?
+            router.add(.Post, story_wire.FIELD_SYNC, SYNC)?
         }
     }
 
@@ -116,7 +124,13 @@ priv layer Stories(host: str, files: BrowserFiles): http.Exchange
             let count = book.with(|mut state: ReadersBook| -> u64 { state.delayed.len() })
             return .Reply(http.Response.json(200, count))
         }
-        if (meta.route_id == DELAYED || meta.route_id == WASM) && book.with(|mut state: ReadersBook| -> bool { state.hold }) {
+        // Disconnect a poll before headers, while the fixture's control and
+        // independent read routes stay reachable. Only a writer can enable it.
+        if meta.route_id == SYNC && book.with(|mut state: ReadersBook| -> bool { state.offline }) {
+            return .Abort
+        }
+        if (meta.route_id == DELAYED || meta.route_id == WASM || meta.route_id == SYNC) &&
+            book.with(|mut state: ReadersBook| -> bool { state.hold }) {
             return hold_visit(req, files, host, meta.conn_id, book)
         }
         if meta.route_id >= LOGIN { return .Reply(browser_route(req, files, host).with_header("Cache-Control", "no-store")) }
@@ -203,7 +217,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { sql.Error, std.
         defer { let _ = try signals.close() }
         let (server, handle) = http.BoundServer.bind(.{ tick_ms: .Some(50), drain_ms: 200 })?
         defer handle.release()
-        provide { Stories("127.0.0.1:${handle.port()}", files) } { vamp_server.serve(move server, signals)? }
+        provide { Stories("127.0.0.1:${handle.port()}", files, false) } { vamp_server.serve(move server, signals)? }
     }
     0
 }

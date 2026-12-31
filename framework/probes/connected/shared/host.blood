@@ -1,0 +1,34 @@
+namespace story_wire
+
+/// A UI tap can queue a read before the host asks for work. Claim it
+/// exactly once, and return the same ticket when cancelling the worker.
+@derive(Copy)
+pub struct Delivery { priv issued: Option<PollTicket> = .None }
+
+pub fn Delivery.new() -> Delivery { Delivery {} }
+
+pub fn Delivery.ticket(delivery: Delivery) -> Option<PollTicket> { delivery.issued }
+
+pub fn Delivery.claim(mut delivery: Delivery, owner: u64, mut feed: MobileFeed) -> Option<PollTicket> {
+    if owner == 0 || delivery.issued is .Some { return .None }
+    let queued = feed.pending()
+    if queued is .None { queued = feed.poll() }
+    let ticket = queued ?? return .None
+    ticket.owner = owner
+    delivery.issued = .Some(ticket)
+    delivery.issued
+}
+
+/// The screen uses its own local ticket. Check the handle and full
+/// request identity before consuming the host's copy.
+pub fn Delivery.take(mut delivery: Delivery, ticket: PollTicket) -> Option<PollTicket> {
+    if delivery.issued != .Some(ticket) { return .None }
+    delivery.issued = .None
+    let local = ticket
+    local.owner = 0
+    .Some(local)
+}
+
+pub fn Delivery.cancel(mut delivery: Delivery) -> Option<PollTicket> {
+    std.mem.replace(mut delivery.issued, .None)
+}

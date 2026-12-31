@@ -8,12 +8,16 @@ priv enum Tap { Refresh }
 pub struct Screen {
     pub feed: story_wire.MobileFeed = story_wire.MobileFeed.new()
     priv surface: ui.ios.Surface<Tap>
+    priv resize: Option<ui.engine.HostEvent> = .None
 }
 
 pub fn Screen.new() -> Screen { Screen { surface: ui.ios.Surface.new<Tap>(512, .Dark) } }
 
 pub fn Screen.became_active(mut screen: Screen) {
+    let entering = screen.feed.phase() == .Stopped
     screen.feed.resume()
+    if screen.feed.phase() == .Stopped { return }
+    if entering && screen.resize is .Some(size) { let _ = screen.input(size) }
     screen.surface.window.invalidate()
 }
 
@@ -63,6 +67,9 @@ priv fn on(mut feed: story_wire.MobileFeed, move _tap: Tap, move commands: ui.Cm
 }
 
 pub fn Screen.input(mut screen: Screen, event: ui.engine.HostEvent) -> Option<story_wire.PollTicket> {
+    // A scene can be sized before becoming active and can return from
+    // suspension without another resize. Retain no layout or input capture.
+    if event.kind == ui.engine.EV_RESIZE { screen.resize = .Some(event) }
     if screen.feed.phase() == .Stopped { return .None }
     let prior = screen.feed.pending()
     ui.ios.route_with(mut screen.surface.window, mut screen.feed, event, draw, on)

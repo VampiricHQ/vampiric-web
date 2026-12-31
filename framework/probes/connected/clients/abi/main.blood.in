@@ -1,0 +1,31 @@
+namespace verify
+
+// Link to the emitted library through its public ABI. Each return code
+// identifies a failed checkpoint. No toolkit or service package is linked
+// into this driver.
+pub fn main() -> u8 { provide { Driver } { drive() } }
+
+priv fn drive() -> u8 needs { Driver } {
+    let handle = Driver.open([])
+    if handle == 0 || Driver.trap() != 0 { return 1 }
+    let cursor: Vec<i64> = [99]
+    let first = Driver.poll(handle, mut cursor)
+    if first == 0 || cursor[0] != -1 { return 2 }
+    let body = r#"{"snapshot":{"cursor":7,"rows":[{"id":1,"revision":1,"title":"Shore"}]},"deltas":[]}"#
+    if !Driver.reply(handle, first, 200, body) { return 3 }
+    let _ = Driver.event(handle, 2, 0, 390 * 16, 800 * 16, 10, true, [])
+    if Driver.trap() != 0 { return 4 }
+    let req = Driver.event(handle, 1, 0, 0, 0, 1_000_000_000, true, [])
+    if Driver.trap() != 0 || (req & 5) != 0 { return 5 }
+    let old = Driver.poll(handle, mut cursor)
+    if old == 0 || cursor[0] != 7 { return 6 }
+    let out: Vec<u8> = [42]
+    if Driver.snapshot(handle, mut out) != 0 || out[0] != 42 { return 7 }
+    if Driver.lifecycle(handle, 0) != old || Driver.reply(handle, old, 403, []) { return 8 }
+    if Driver.lifecycle(handle, 1) != 1 { return 9 }
+    let fresh = Driver.poll(handle, mut cursor)
+    if fresh == 0 || fresh == old || cursor[0] != -1 { return 10 }
+    if Driver.lifecycle(handle, 2) != fresh || !Driver.close(handle) { return 11 }
+    if Driver.close(handle) || Driver.reply(handle, fresh, 200, body) { return 12 }
+    0
+}
