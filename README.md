@@ -14,9 +14,9 @@ Vampiric Web is an open-source web framework written in [Blood](https://blood-la
 
 [Vamp CLI](https://github.com/VampiricHQ/cli) is a separate toolkit for Blood and Vampiric projects. Its goal is to be the [Vite+](https://viteplus.dev/guide/) of the Blood ecosystem. Today it can create, test and build Web apps. Managing Blood versions and deploying to Vampiric Cloud are [on the CLI roadmap](https://github.com/VampiricHQ/cli/blob/main/ROADMAP.md).
 
-Install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) and download [Vamp CLI 0.0.3](https://github.com/VampiricHQ/cli/releases/tag/v0.0.3). Follow the [CLI installation guide](https://github.com/VampiricHQ/cli#install-for-your-user) to verify and extract `vamp-0.0.3-linux-x64.tar`. Run `./bin/vamp install` from the extracted directory, including when upgrading from 0.0.2. The older updater cannot read the new bundle manifest with Studio.
+Install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) and download [Vamp CLI 0.0.4](https://github.com/VampiricHQ/cli/releases/tag/v0.0.4). Follow the [CLI installation guide](https://github.com/VampiricHQ/cli#install-for-your-user) to verify and extract `vamp-0.0.4-linux-x64.tar`. Run `./bin/vamp install` from the extracted directory, including when upgrading from 0.0.2. The older updater cannot read the new bundle manifest with Studio.
 
-With both programs on your `PATH`, check that `vamp version` prints `vamp 0.0.3`, then start the wizard.
+With both programs on your `PATH`, check that `vamp version` prints `vamp 0.0.4`, then start the wizard.
 
 ```sh
 vamp new journal

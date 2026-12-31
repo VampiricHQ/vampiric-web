@@ -7,7 +7,7 @@ The deployed site only needs a static file host.
 
 ## Start a blog with Vampiric Studio
 
-With [Vamp CLI 0.0.3](https://github.com/VampiricHQ/cli/releases/tag/v0.0.3),
+With [Vamp CLI 0.0.4](https://github.com/VampiricHQ/cli/releases/tag/v0.0.4),
 Blood 0.0.24 and access to the pinned Hemocortex Git packages, run
 
 ```sh
@@ -20,6 +20,17 @@ vamp db studio
 The generator creates `tmp/development.hcx`, runs three migrations and
 seeds a published story and a draft. On a fresh clone, run `vamp db prepare`
 and `vamp db seed` before building. The database stays local.
+
+Run `vamp preview` to inspect the export on loopback. For an unmodified
+Studio starter, Vamp can render directly with its bundled Blood templates.
+Changing a view switches to the local compiler. To force a native build
+for comparison, run `VAMP_STATIC_CACHE=0 vamp build --release`. See the
+[benchmark guide](STATIC_BENCHMARK.md#measuring-the-first-build-in-another-checkout)
+for running with a cold compiler as well.
+
+New Studio projects also support [a local JSON feed](https://github.com/VampiricHQ/cli/blob/v0.0.4/STATIC.md#build-from-a-local-json-feed).
+Run `vamp build --release --feed stories.json` from the project root.
+The native feed entry compiles the views without the database engine.
 
 Save changes in Studio's **posts** table. Select **published** to make
 a post public. Under **Assets**, upload an image and choose it in
@@ -77,7 +88,7 @@ flag from an explicit `--static` command for HTML and CSS alone.
 
 ## A runnable directory exporter
 
-Use Blood 0.0.24, [Vamp CLI 0.0.3](https://github.com/VampiricHQ/cli/releases/tag/v0.0.3)
+Use Blood 0.0.24, [Vamp CLI 0.0.4](https://github.com/VampiricHQ/cli/releases/tag/v0.0.4)
 and a fresh directory. From the root of this Web checkout, create a site
 with the local library.
 

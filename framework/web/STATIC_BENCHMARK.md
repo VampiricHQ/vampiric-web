@@ -26,6 +26,40 @@ and [download the 18 pairs](https://vampiric-web.voxel-north-technologies-inc.wo
 The Blood driver and Gatsby project live under `benchmarks/static` in
 the vampiric.dev checkout.
 
+## Measuring the first build in another checkout
+
+With Vamp CLI 0.0.4, a new directory can reuse native
+code from an earlier release build. Record whether a matching exporter
+already existed when timing `vamp build --release`. Removing `dist/` or
+copying the project to another directory leaves the private cache intact.
+
+For a custom exporter, time these cases separately.
+
+1. **First compilation.** Start from a prepared project with no output
+   and an empty Vamp exporter cache. Keep the Blood package and object
+   caches in the same state across trials. For a forced compilation, set
+   `VAMP_STATIC_CACHE=0` on a fresh checkout. Blood can still reuse its
+   own cached work. For a cold compiler, also use a fresh `XDG_CACHE_HOME`
+   per run with only the pinned package sources under `blood/v1/pkgs`.
+   Record compilation and rendering together. The CLI uses `--release
+   --opt 0` for disposable exporters and `--release --opt 1` for reusable
+   ones. Server release settings are unchanged.
+2. **First publication in a second checkout.** Build once with reuse
+   enabled. Start the timer in a fresh copy with identical Blood files,
+   relative paths, manifests, lockfile and tools. Use the same private
+   cache. Include the full command from process start to exit.
+3. **Content edit.** Change the input in one checkout. Compare the
+   entire output with a forced build of that revision. Check the other
+   checkout still has its original pages. Repeat with a Blood view edit
+   to exercise recompilation.
+
+The [252-page fixtures](https://github.com/VampiricHQ/vampiric.dev/tree/a1fe6aad20b024c92e138835aae300a10faf2f93/benchmarks/static)
+cover both an embedded database and a JSON feed. A passing run matches
+all 255 files, including the stylesheet and both images, and excludes
+the draft. Report a bundled starter separately from a custom exporter
+that needs a compiler. Keep all three cases separate from the historical
+whole-build measurements above.
+
 ## Route planning
 
 On 30 December 2026, planning 2,000 article routes took **0.380 ms** at
