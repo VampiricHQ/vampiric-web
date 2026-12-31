@@ -14,9 +14,9 @@ priv fn change_once(file: str, previous: str, next: str)
 /// Apply the reviewed change to a disposable copy of the accepted T01 project.
 priv fn add_schedule(root: str) needs { std.sys.Fs, std.r#test.Asserts }
     fails { std.sys.IoError, std.Malformed, std.NotFound } {
-    std.sys.write_text("$root/db/migrate/003_add_publish_at.blood", schedule_fixture("migration")?)?
+    std.sys.write_text("$root/database/changes/003_add_publish_at.blood", schedule_fixture("migration")?)?
     let end = "        // vamp:end migrations"
-    change_once("$root/db/migrations.blood", end, "        add_publish_at_003(),\n$end")?
+    change_once("$root/database/migrations.blood", end, "        add_publish_at_003(),\n$end")?
     let model = "$root/app/data/post.blood"
     let initial = std.sys.Fs.read_text(model)?
     let start = initial.split_once("priv fn visible_posts_scope")?
@@ -37,12 +37,12 @@ priv fn add_schedule(root: str) needs { std.sys.Fs, std.r#test.Asserts }
     std.sys.write_text(model, result.replace("SET published = 1 WHERE", "SET published = 1, publish_at = NULL WHERE"))?
     let controller = "$root/app/actions/posts.blood"
     let route = "$root/config/routes/posts.blood"
-    for file in [controller.clone(), route.clone(), "$root/test/fixtures/posts_tests.blood"] {
+    for file in [controller.clone(), route.clone(), "$root/test/sample_data/posts_tests.blood"] {
         let prior = std.sys.Fs.read_text(file)?
         std.sys.write_text(file, prior.replace("needs { sql.Db }", "needs { sql.Db, std.sys.Clock }")
             .replace("needs { sql.Db, vamp_web.AssetUrls, vamp_web.Events }", "needs { sql.Db, std.sys.Clock, vamp_web.AssetUrls, vamp_web.Events }"))?
     }
-    let registry = "$root/test/fixtures/registry_tests.blood"
+    let registry = "$root/test/sample_data/registry_tests.blood"
     let registry_prior = std.sys.Fs.read_text(registry)?
     std.sys.write_text(registry, registry_prior.replace("needs { sql.Db, vamp_web.Events }", "needs { sql.Db, std.sys.Clock, vamp_web.Events }")
         .replace("needs { sql.Db, FixtureEffects, vamp_web.Events }", "needs { sql.Db, std.sys.Clock, FixtureEffects, vamp_web.Events }"))?
@@ -67,7 +67,7 @@ test "scheduled publication preserves old data and detects an exclusive noon pre
         let root = temp.join("tiny_journal")?
         let web = std.sys.Fs.resolve("web")?
         prepare_reference(bin, temp.path(), web)?
-        let first = "$root/db/migrate/001_create_posts.blood"
+        let first = "$root/database/changes/001_create_posts.blood"
         let original = std.sys.Fs.read_text(first)?
         add_schedule(root)?
         assert std.sys.Fs.read_text(first)? == original

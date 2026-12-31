@@ -26,7 +26,7 @@ A generator can see that `published` is a Boolean. It cannot know what a reader 
 
 | Proposed path | What a developer edits |
 | --- | --- |
-| `db/migrate/001_create_posts.blood` | An explicit table definition. Existing rows and new drafts start private. |
+| `database/changes/001_create_posts.blood` | An explicit table definition. Existing rows and new drafts start private. |
 | `app/data/post.blood` | Title validation and the query for posts visible to readers. |
 | `app/actions/posts.blood` | List from the shared query. Look up a single ID within that same query. |
 | `app/pages/posts.blood` | Typed, escaped HTML for the list, post and form. |

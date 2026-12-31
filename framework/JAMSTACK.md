@@ -11,7 +11,7 @@ The [application guide](APPLICATIONS.md) shows how to start a server, a static s
 
 ## Try a database-backed site
 
-Use [Vamp CLI 0.0.7](https://github.com/VampiricHQ/cli/releases/tag/v0.0.7), Blood 0.0.24 and access to the pinned Hemocortex dependencies. After [installing the CLI](https://github.com/VampiricHQ/cli#install-for-your-user), run `vamp new field_notes` and press Enter four times for a static blog with Studio, Blood WebAssembly and daisyUI. In scripts, `vamp new field_notes --yes` does the same thing.
+Use [Vamp CLI 0.0.8](https://github.com/VampiricHQ/cli/releases/tag/v0.0.8), Blood 0.0.24 and access to the pinned Hemocortex dependencies. After [installing the CLI](https://github.com/VampiricHQ/cli#install-for-your-user), run `vamp new field_notes` and press Enter four times for a static blog with Studio, Blood WebAssembly and daisyUI. In scripts, `vamp new field_notes --yes` does the same thing.
 
 The following example uses the same blog with plain HTML and CSS. To add a **Larger text** button, replace `--no-wasm` with `--preact`. For Tailwind alone, append `--style tailwind`. See [browser code in static pages](web/STATIC.md#browser-code-in-static-pages) for the Wasm tools and client API.
 
@@ -22,7 +22,7 @@ vamp build --release
 vamp db studio
 ```
 
-The generator prepares a private `tmp/development.hcx`. A fresh clone can recreate the example with `vamp db prepare` and `vamp db seed`. The first build includes `/posts/first-frost/`. The second post, **Field notes**, is a draft.
+The generator prepares a private `storage/databases/development.hcx`. A fresh clone can recreate the example with `vamp db prepare` and `vamp db seed`. The first build includes `/posts/first-frost/`. The second post, **Field notes**, is a draft.
 
 ### Publish an illustrated post
 
@@ -43,7 +43,7 @@ Clear `published`, save and rebuild to withdraw the post. The next `dist/` drops
 
 For a local agent, configure an MCP client with `vamp` and arguments `db studio --mcp --database hc://127.0.0.1:4949`. Use the running server’s port to share the editor session. Grant a trusted local client only the data access you intend. The client can modify records.
 
-After stopping Studio, use `vamp build --release` to read the closed default file, or specify `--database tmp/development.hcx`. Only one owner can open an embedded file. A database file and its companion directory stay on the authoring machine. Preserve both in backups.
+After stopping Studio, use `vamp build --release` to read the closed default file, or specify `--database storage/databases/development.hcx`. Only one owner can open an embedded file. A database file and its companion directory stay on the authoring machine. Preserve both in backups.
 
 ## Trace the publication
 
@@ -64,4 +64,6 @@ For a public CDN, cache digest-named media for long periods, revalidate HTML and
 
 ## Keep a project current
 
-Run `vamp web update --dry-run`, then `vamp web update` to upgrade the project's tracked framework libraries. Reconcile local edits and rerun application tests before rebuilding. Use `--offline` to select the installed distribution. For the global launcher, upgrade from 0.0.2 by running `./bin/vamp install` in the verified 0.0.7 bundle. The older updater cannot read the Studio manifest. Subsequent CLI updates use `vamp update --cli-only`.
+For sites created before 0.0.8, back up the project, database and companion directory first. Check `tmp/` for an existing development database. Create a fresh site and port your changes using the [new app layout](../README.md#vampiric-web). The CLI leaves old paths and generator receipts in place.
+
+Run `vamp web update --dry-run`, then `vamp web update` to upgrade the project's tracked framework libraries. Reconcile local edits and rerun application tests before rebuilding. Use `--offline` to select the installed distribution. For the global launcher, upgrade from 0.0.2 by running `./bin/vamp install` in the verified 0.0.8 bundle. The older updater cannot read the Studio manifest. Subsequent CLI updates use `vamp update --cli-only`.

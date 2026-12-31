@@ -29,7 +29,7 @@ hint. The server still decides whether to save the form.
    Two forms can reuse identical keys.
 3. Provide `BehaviorDom` to install and remove each listener, read a
    current field within its root, call the host's title rule with
-   `hint` and set the output's text content. Journal's [view binding](../journal/app/behaviors/title_feedback.blood)
+   `hint` and set the output's text content. Journal's [view binding](../journal/app/interactions/title_feedback.blood)
    emits the root and two local targets only when a client asset exists.
    Use the view's localized blank message for an empty title.
    Reject a detached or replaced target. Installations returning false

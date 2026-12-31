@@ -28,9 +28,9 @@ nanoseconds and cleared the schedule on withdrawal. It edited eight files.
   in `visible_posts_scope`. Count, index and detail share that scope.
 - `app/actions/posts.blood`, `app/pages/posts.blood` and
   `config/routes/posts.blood` handle input, rendering and the clock.
-- `db/migrate/003_schedule_posts.blood` and `db/migrations.blood` add
+- `database/changes/003_schedule_posts.blood` and `database/migrations.blood` add
   the column without changing an earlier migration.
-- `test/fixtures/posts_tests.blood` and `test/posts_tests.blood` cover
+- `test/sample_data/posts_tests.blood` and `test/posts_tests.blood` cover
   the new clock effect, preserved data and transitions.
 
 I ran the three independent clock checks on a separate copy. The adapter

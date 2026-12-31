@@ -26,7 +26,7 @@ priv fn bind_title_rule(root: str)
     let manifest = "$root/package.blood"
     let package = std.sys.Fs.read_text(manifest)?
     std.sys.write_text(manifest, package.replace("deps: [", "deps: [Dep { name: \"journal_rules\", caps: [] },"))?
-    let path = "$root/app/behaviors/title_feedback.blood"
+    let path = "$root/app/interactions/title_feedback.blood"
     let source = std.sys.Fs.read_text(path)?
     let original = "fn title_feedback_hint(_value: str) -> bool { false }"
     let opted_in = "fn title_feedback_hint(value: str) -> bool { journal_rules.check_title(value) is .Blank }"
@@ -56,11 +56,11 @@ test "Wasm packages the registered app rules without unrelated application code 
         let _ = scaffold_ok(bin, root, ["generate", "scaffold", "Page", "title:str", "body:str"])?
         let _ = scaffold_ok(bin, root, ["generate", "behavior", "PageHint", "--resource", "Page"])?
         let both = behavior_module(bin, root, "1")?
-        let ignored = "$root/app/behaviors/not_registered.blood"
+        let ignored = "$root/app/interactions/not_registered.blood"
         let bad = "priv fn broken() { server_only_marker() }"
         std.sys.write_text(ignored, "namespace mini_press\n$bad\n")?
         assert behavior_module(bin, root, "1")? == both
-        let second = "$root/app/behaviors/page_hint.blood"
+        let second = "$root/app/interactions/page_hint.blood"
         let source = std.sys.Fs.read_text(second)?
         std.sys.write_text(second, "$source\n$bad\n")?
         let path = "$root/public/assets/manifest.json"
@@ -71,7 +71,7 @@ test "Wasm packages the registered app rules without unrelated application code 
         assert !failure.stdout.contains(root) && !failure.stdout.contains("server_only_marker")
         assert std.sys.Fs.read_text(path)? == before
         std.sys.write_text(second, source)?
-        let registry = "$root/config/behaviors.blood"
+        let registry = "$root/config/interactions.blood"
         let config = std.sys.Fs.read_text(registry)?
         let unknown = config.replace("page_hint_behavior()", "unknown_behavior()")
         assert config != unknown

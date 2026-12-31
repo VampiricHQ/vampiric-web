@@ -1,8 +1,9 @@
 # One resource in a static site, a server or a JSON API
 
 Start with the output you want to deploy. Follow the [installation guide](https://github.com/VampiricHQ/cli#install-for-your-user)
-for [Vamp CLI 0.0.7](https://github.com/VampiricHQ/cli/releases/tag/v0.0.7)
-and install Blood 0.0.24. The CLI vendors Web and Server into new apps. Use
+for [Vamp CLI 0.0.8](https://github.com/VampiricHQ/cli/releases/tag/v0.0.8)
+and install Blood 0.0.24. The CLI copies Web and Server into
+`framework/vamp_web/` and `framework/vamp_server/` in each new app. Use
 `--local /absolute/path/to/framework/web` to try a matching development checkout.
 
 ## Choose a project
@@ -123,7 +124,9 @@ Use `vamp context --route 'GET /api/v1/posts/9'` to find one request path.
 | Registered routes | `config/routes.blood` registers the Post controller's routes and dispatches requests |
 | Controller actions | `app/actions/posts.blood` declares the JSON routes, `PostsApi`, its reader and the public representation |
 | Access rule | `visible_posts_scope` in `app/data/post.blood` controls list, count and detail |
-| Database changes | `db/migrate/001_create_posts.blood` and `db/migrations.blood` |
+| Database changes | `database/changes/001_create_posts.blood` and `database/migrations.blood` |
+| Starting records for `vamp db seed` | `database/starting_data.blood` |
+| Example records for tests | `test/sample_data/posts_tests.blood` |
 | Tests | `test/posts_tests.blood`, `test/posts_api_tests.blood` |
 
 The JSON reader calls the scoped model queries directly so it can paginate
@@ -131,7 +134,14 @@ and serialize a public projection. To change a JSON response, edit
 `PublicPost` and its mapper. Do not expose the persistence record by default.
 The example returns `id` and `title` while keeping `published` private.
 Keep generated registrations and receipts in version control. Add forward
-migrations when the data model changes.
+migrations when the data model changes. Run `vamp db schema dump` to write
+the schema to `database/schema.json`.
+
+New development databases live in `storage/databases/`. SQLite uses
+`development.sqlite3` and Hemocortex uses `development.hcx`. Vamp keeps
+using existing development files under `tmp/`, including named databases
+such as `tmp/archive_development.sqlite3`. Back them up before clearing
+that directory. Test databases still use `tmp/test.sqlite3` or `tmp/test.hcx`.
 
 ### Test publication and withdrawal
 
@@ -219,7 +229,7 @@ vamp test test/posts_api_tests.blood
 vamp db studio
 ```
 
-New Hemocortex projects open `tmp/development.hcx` by default. For
+New Hemocortex projects open `storage/databases/development.hcx` by default. For
 concurrent access, pass the same Studio address to preparation and serving.
 In this profile the HTML and JSON actions live in `app/actions/posts.blood`
 and the JSON record lives in `shared/posts.blood`. Both readers use the same

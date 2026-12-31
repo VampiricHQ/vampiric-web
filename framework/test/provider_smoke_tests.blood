@@ -17,7 +17,7 @@ priv fn provider_fixture(cli: str, root: str)
     let call = "app_action(req, config, table)"
     assert before.count(call) == 1
     std.sys.write_text(workers, before.replace(call, "$call.with_header(\"X-Probe-Worker\", \"$${std.tasks.job_id()}\")"))?
-    std.sys.write_text("$root/db/seeds.blood", r#"namespace trial
+    std.sys.write_text("$root/database/starting_data.blood", r#"namespace trial
 
 priv fn seed_app() -> Vec<sql.Query> {
     [sql"INSERT INTO posts(title, body, published) VALUES ('Seeded', 'From CLI', TRUE)"]
@@ -110,13 +110,13 @@ test "generated Hemocortex app prepares twice, seeds, shares data between HTTP w
         provider_fixture(cli, root)?
         let invalid = app_invoke(cli, root, ["db", "prepare", "--database", "hc://localhost:0", "--json"])?
         assert invalid.status != .Code(0) && invalid.stdout.contains("VAMP_DATABASE_PATH")
-        assert !std.sys.Fs.exists("$root/hc:")? && !std.sys.Fs.exists("$root/tmp/development.sqlite3")?
+        assert !std.sys.Fs.exists("$root/hc:")? && !std.sys.Fs.exists("$root/storage/databases/development.sqlite3")?
         provider_trial(cli, root, temp.join("embedded.hcx")?)?
         let command = std.sys.command(std.sys.Fs.resolve(binary ?? fail std.NotFound {})?)
         command.args = [temp.join("standalone.hcx")?, "0"]
         let server = std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?
         defer server.abort()
         provider_trial(cli, root, provider_endpoint(mut server)?)?
-        assert !std.sys.Fs.exists("$root/tmp/development.sqlite3")?
+        assert !std.sys.Fs.exists("$root/storage/databases/development.sqlite3")?
     }
 }

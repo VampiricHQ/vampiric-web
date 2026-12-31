@@ -163,11 +163,11 @@ Journal's [reader tests](../framework/journal/test/visit_tests.blood) verify a s
 
 ## H09 Attach typed Blood behaviors to existing markup
 
-**Verified on Linux in the dedicated WebKitGTK host** · Journal's [typed binding](../framework/journal/app/behaviors/title_feedback.blood) pairs a local field with a localized output. The [shared lifecycle](../framework/client/BEHAVIORS.md) checks keys, kinds, actions and ownership. [Two forms in WebKit](../tools/webkit/README.md#exercise-two-local-title-behaviors) kept independent timers, read the Wasm rule and released every replaced listener.
+**Verified on Linux in the dedicated WebKitGTK host** · Journal's [typed binding](../framework/journal/app/interactions/title_feedback.blood) pairs a local field with a localized output. The [shared lifecycle](../framework/client/BEHAVIORS.md) checks keys, kinds, actions and ownership. [Two forms in WebKit](../tools/webkit/README.md#exercise-two-local-title-behaviors) kept independent timers, read the Wasm rule and released every replaced listener.
 
 **Requires** H05 H04
 
-**Files** `framework/client/{behavior,behavior_tests}.blood`, `framework/journal/app/behaviors/title_feedback.blood`, `framework/journal/app/pages/posts.blood`, `framework/test/browser/behavior_tests.blood`.
+**Files** `framework/client/{behavior,behavior_tests}.blood`, `framework/journal/app/interactions/title_feedback.blood`, `framework/journal/app/pages/posts.blood`, `framework/test/browser/behavior_tests.blood`.
 
 1. Model a small [Stimulus-style lifecycle](https://stimulus.hotwired.dev/reference/lifecycle-callbacks). Declare each behavior's name, local targets, typed values, permitted events and actions once in Blood. Derive binding metadata or use explicit checked tables. Reject missing targets, duplicate keys and incompatible action signatures with the editable view location.
 2. Attach `data-vamp-behavior="title_feedback"` to the existing form. Bind its title input and a nearby live output through typed view helpers. Use the H01 rule in Wasm for a timely hint. Keep the real input, label and daisyUI classes in the view. Never block the server submission on a hint.

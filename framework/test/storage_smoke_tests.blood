@@ -23,14 +23,14 @@ test "private storage, two kinds of private content and disk purge work in a gen
             std.r#test.assert_eq("${result.stdout} ${result.stderr}", result.status, .Code(0))
             if args[0] == "lint" { std.r#test.assert_eq(result.stdout, result.stdout.contains("\"count\":0"), true) }
         }
-        let registry = std.sys.Fs.read_text("$root/db/migrations.blood")?
+        let registry = std.sys.Fs.read_text("$root/database/migrations.blood")?
         for migration in ["create_vamp_jobs", "create_vamp_storage", "create_vamp_inbound", "create_vamp_rich_text"] {
             assert registry.count(migration) == 1
         }
         let key = std.text.repeat("b", 48)
-        std.sys.Fs.create_dir_mode("$root/storage", 448)?
+        let path = "$root/storage/databases/development.sqlite3"
+        assert std.sys.Fs.exists(path)?
         std.sys.write_text("$root/storage/$key", "private")?
-        let path = "$root/tmp/development.sqlite3"
         provide { sql.sqlite.Open(path, .{}) } {
             let _ = sql"INSERT INTO vamp_blobs(id, storage_key, filename, content_type, byte_size, created_at, state)
                 VALUES (77, $key, 'private.txt', 'text/plain', 7, 100, 'deleting')".exec()?

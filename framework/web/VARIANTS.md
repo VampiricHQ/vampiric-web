@@ -9,7 +9,7 @@ files unchanged. Remove an untouched, pending installation with
 
 ## Install a bounded processor
 
-With Vamp CLI 0.0.7 and `vamp add image`, build the generated worker with
+With Vamp CLI 0.0.8 and `vamp add image`, build the generated worker with
 `blood build APP.worker.main -o tmp/bin/vamp-variants` from the application
 root. Replace APP with your application namespace. For an existing install,
 drain queued jobs before changing processor versions and follow the

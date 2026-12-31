@@ -7,7 +7,7 @@ The deployed site only needs a static file host.
 
 ## Start a blog with Vampiric Studio
 
-With [Vamp CLI 0.0.7](https://github.com/VampiricHQ/cli/releases/tag/v0.0.7),
+With [Vamp CLI 0.0.8](https://github.com/VampiricHQ/cli/releases/tag/v0.0.8),
 Blood 0.0.24 and access to the pinned Hemocortex Git packages, run
 
 ```sh
@@ -17,7 +17,7 @@ vamp build --release
 vamp db studio
 ```
 
-The generator creates `tmp/development.hcx`, runs three migrations and
+The generator creates `storage/databases/development.hcx`, runs three migrations and
 seeds a published story and a draft. On a fresh clone, run `vamp db prepare`
 and `vamp db seed` before building. The database stays local.
 
@@ -28,7 +28,7 @@ for comparison, run `VAMP_STATIC_CACHE=0 vamp build --release`. See the
 [benchmark guide](STATIC_BENCHMARK.md#measuring-the-first-build-in-another-checkout)
 for running with a cold compiler as well.
 
-New Studio projects also support [a local JSON feed](https://github.com/VampiricHQ/cli/blob/v0.0.7/STATIC.md#build-from-a-local-json-feed).
+New Studio projects also support [a local JSON feed](https://github.com/VampiricHQ/cli/blob/v0.0.8/STATIC.md#build-from-a-local-json-feed).
 Run `vamp build --release --feed stories.json` from the project root.
 The native feed entry compiles the views without the database engine.
 
@@ -88,7 +88,7 @@ flag from an explicit `--static` command for HTML and CSS alone.
 
 ## A runnable directory exporter
 
-Use Blood 0.0.24, [Vamp CLI 0.0.7](https://github.com/VampiricHQ/cli/releases/tag/v0.0.7)
+Use Blood 0.0.24, [Vamp CLI 0.0.8](https://github.com/VampiricHQ/cli/releases/tag/v0.0.8)
 and a fresh directory. From the root of this Web checkout, create a site
 with the local library.
 
@@ -207,7 +207,7 @@ vamp build --release --database hc://127.0.0.1:4949
 ```
 
 For an offline build, stop the file owner and select an existing journal
-with `vamp build --release --database tmp/development.hcx`. The exporter
+with `vamp build --release --database storage/databases/development.hcx`. The exporter
 reads `std.sys.Env.var("VAMP_DATABASE")`. Explicit files resolve against the
 app root. A running owner requires its loopback address. The build command
 does not select a source from ambient environment variables.

@@ -50,7 +50,7 @@ test "vamp discovers commands outside apps and checks, tests and builds a dispos
         assert version.status == .Code(0) && version.stderr == ""
         let document = std.json.decode<CliResponse>(version.stdout)?
         assert document.v == 1 && document.ok && document.command == "version"
-        assert document.data.get("version")? == .Str("0.0.7")
+        assert document.data.get("version")? == .Str("0.0.8")
         assert document.errors.is_empty() && document.next.is_empty()
 
         let cases: Vec<Vec<str>> = [["versoin"], ["version", "--bad"], ["version", "--completions"], ["unknown"]]
@@ -356,7 +356,7 @@ test "a clean generated app verifies, dumps and loads a data-free SQLite schema 
         let _ = scaffold_ok(bin, temp.path(), ["new", "catalog", "--local", web.clone()])?
         let _ = scaffold_ok(bin, root, ["generate", "resource", "Post", "title:str"])?
         let _ = scaffold_ok(bin, root, ["db", "migrate"])?
-        let database = "$root/tmp/development.sqlite3"
+        let database = "$root/storage/databases/development.sqlite3"
         provide { sql.sqlite.Open(database, .{}) } {
             let _ = sql"INSERT INTO posts(title) VALUES ('not-for-the-snapshot')".exec()?
         }
@@ -364,7 +364,7 @@ test "a clean generated app verifies, dumps and loads a data-free SQLite schema 
         std.r#test.assert_eq(verified.stdout, verified.status, .Code(0))
         assert verified.stderr.is_empty() && std.json.decode<CliResponse>(verified.stdout)?.command == "db verify"
         let _ = scaffold_ok(bin, root, ["db", "schema", "dump"])?
-        let snapshot = "$root/db/schema.json"
+        let snapshot = "$root/database/schema.json"
         let first = std.sys.Fs.read_text(snapshot)?
         assert first.contains("create_posts") && !first.contains("not-for-the-snapshot")
         let again = app_invoke(bin, root, ["db", "schema", "dump"])?
@@ -388,7 +388,7 @@ test "a clean generated app verifies, dumps and loads a data-free SQLite schema 
             let _ = sql"ALTER TABLE posts ADD COLUMN extra TEXT".exec()?
         }
         let drift = app_invoke(bin, root, ["db", "verify", "--environment", "test", "--json"])?
-        assert drift.status == .Code(1) && drift.stdout.contains("table posts") && drift.stdout.contains("db/migrate/001_create_posts.blood")
+        assert drift.status == .Code(1) && drift.stdout.contains("table posts") && drift.stdout.contains("database/changes/001_create_posts.blood")
     }
 }
 
@@ -428,6 +428,7 @@ test "Journal CLI resolves named writers and replays a separate archive snapshot
         }
         let root = "$repo/journal"
         let live = scaffold_ok(bin, root, ["db", "prepare", "--db", "primary", "--json"])?
+        assert std.sys.Fs.exists("$root/storage/databases/development.sqlite3")?
         assert std.json.decode<CliResponse>(live)?.data.get("db")? == .Str("primary")
         let cleared = scaffold_ok(bin, root, ["cache", "clear", "--json"])?
         assert cleared.contains("\"generation\":2") && cleared.contains("\"environment\":\"development\"")
@@ -439,15 +440,16 @@ test "Journal CLI resolves named writers and replays a separate archive snapshot
         let response = std.json.decode<CliResponse>(pending)?
         assert response.data.get("db")? == .Str("archive")
         assert pending.contains("create_archive_entries") && !pending.contains("create_posts")
-        assert !std.sys.Fs.exists("$root/tmp/archive_development.sqlite3")?
+        assert !std.sys.Fs.exists("$root/storage/databases/archive_development.sqlite3")?
         let unknown = app_invoke(bin, root, ["db", "prepare", "--db", "unknown", "--json"])?
         assert unknown.status == .Code(1) && unknown.stdout.contains("VAMP_DATABASE_NAME")
-        assert !std.sys.Fs.exists("$root/tmp/unknown_development.sqlite3")?
+        assert !std.sys.Fs.exists("$root/storage/databases/unknown_development.sqlite3")?
         let _ = scaffold_ok(bin, root, ["db", "prepare", "--db", "archive"])?
+        assert std.sys.Fs.exists("$root/storage/databases/archive_development.sqlite3")?
         let _ = scaffold_ok(bin, root, ["db", "schema", "dump", "--db", "archive"])?
-        let snapshot = std.sys.Fs.read_text("$root/db/archive_schema.json")?
+        let snapshot = std.sys.Fs.read_text("$root/database/archive_schema.json")?
         assert snapshot.contains("archive_entries") && !snapshot.contains("create_posts")
-        assert !std.sys.Fs.exists("$root/db/schema.json")?
+        assert !std.sys.Fs.exists("$root/database/schema.json")?
         let _ = scaffold_ok(bin, root, ["db", "schema", "load", "--db", "archive", "--environment", "test"])?
         let _ = scaffold_ok(bin, root, ["db", "verify", "--db", "archive", "--environment", "test"])?
         assert std.sys.Fs.exists("$root/tmp/archive_test.sqlite3")? && !std.sys.Fs.exists("$root/tmp/test.sqlite3")?
@@ -467,7 +469,7 @@ test "generated fixtures repeat in isolation and fail atomically on broken or cy
         let _ = scaffold_ok(bin, temp.path(), ["new", "catalog", "--local", web.clone()])?
         let _ = scaffold_ok(bin, root, ["generate", "resource", "Post", "title:str"])?
         let _ = scaffold_ok(bin, root, ["db", "migrate"])?
-        let database = "$root/tmp/development.sqlite3"
+        let database = "$root/storage/databases/development.sqlite3"
         provide { sql.sqlite.Open(database, .{}) } {
             let _ = sql"INSERT INTO posts(title) VALUES ('not-for-the-snapshot')".exec()?
         }
@@ -485,14 +487,14 @@ test "generated fixtures repeat in isolation and fail atomically on broken or cy
         assert alias.status == .Code(2)
         // Blood refuses a package containing symlinks before it can run the fixture registry.
         std.sys.Fs.remove(linked)?
-        let child = "$root/test/fixtures/comments_tests.blood"
+        let child = "$root/test/sample_data/comments_tests.blood"
         let original = std.sys.Fs.read_text(child)?
         let broken = original.replace("Sample body", "  ")
         assert broken != original
         std.sys.write_text(child, broken)?
         let rejected = app_invoke(bin, root, fixtures)?
         std.r#test.assert_eq(rejected.stdout, rejected.status, .Code(1))
-        std.r#test.assert_eq(rejected.stdout, rejected.stdout.contains("test/fixtures/comments_tests.blood"), true)
+        std.r#test.assert_eq(rejected.stdout, rejected.stdout.contains("test/sample_data/comments_tests.blood"), true)
         assert !rejected.stdout.contains("Sample") && !rejected.stdout.contains("\"count\":1")
         std.sys.write_text("$root/test/rollback_tests.blood", r#"namespace catalog
 
@@ -501,7 +503,7 @@ test "a broken child rolls back the registered parent" {
         let _ = sql.migrate(migrations())?
         let entries = fixture_entries()
         let report = load_fixture_rows(entries, vamp_web.fixture_order(entries)?)
-        assert report.failed == "test/fixtures/comments_tests.blood" && report.labels.is_empty()
+        assert report.failed == "test/sample_data/comments_tests.blood" && report.labels.is_empty()
         assert sql"SELECT count(*) FROM posts".scalar<i64>()? == 0
         assert sql"SELECT count(*) FROM comments".scalar<i64>()? == 0
     }
@@ -509,13 +511,13 @@ test "a broken child rolls back the registered parent" {
 "#)?
         let _ = scaffold_ok(bin, root, ["test", "test/rollback_tests.blood"])?
         std.sys.write_text(child, original)?
-        let registry = "$root/test/fixtures/registry_tests.blood"
+        let registry = "$root/test/sample_data/registry_tests.blood"
         let text = std.sys.Fs.read_text(registry)?
         let cycle = text.replace("label: \"post\", depends: []", "label: \"post\", depends: [\"comment\"]")
         assert cycle != text
         std.sys.write_text(registry, cycle)?
         let invalid = app_invoke(bin, root, fixtures)?
-        assert invalid.status == .Code(1) && invalid.stdout.contains("test/fixtures/posts_tests.blood")
+        assert invalid.status == .Code(1) && invalid.stdout.contains("test/sample_data/posts_tests.blood")
         provide { sql.sqlite.Open(database, .{}) } {
             assert sql"SELECT title FROM posts".scalar<str>()? == "not-for-the-snapshot"
         }

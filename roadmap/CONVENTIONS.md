@@ -10,12 +10,14 @@ When a visitor opens `/posts/42`, a route chooses an **action**. The action asks
 | --- | --- | --- |
 | Which URLs exist | `config/routes.blood` | Method, path, handler and name in one registration |
 | Which records exist for readers | `app/data/post.blood` → `visible_posts` | Singular record, one scoped query for list and detail |
-| Who may perform a protected operation | `app/policies/post.blood` | Add only for actor-specific permissions. Delegate from one place |
+| Who may perform a protected operation | `app/permissions/post.blood` | Check the rule in `test/permissions/` |
 | How a request becomes a response | `app/actions/posts.blood` → `show` | Plural controller, named action, typed input |
 | Which actions return JSON | `app/actions/posts.blood` | Declare JSON output on the controller route. Share the model scope with HTML and map only public fields |
 | What the reader sees | `app/pages/posts.blood` → `show` | Typed HTML, no query or policy decision |
-| What happens while typing | `app/behaviors/title_feedback.blood` | Local interaction bound to a form. The server checks the same rule on save |
-| A column on an existing table | `db/migrate/002_add_summary_to_posts.blood` | Next unused ID in this example. Register in `db/migrations.blood` |
+| What happens while typing | `app/interactions/title_feedback.blood` | Register the interaction in `config/interactions.blood`. The server checks the same rule on save |
+| A column on an existing table | `database/changes/002_add_summary_to_posts.blood` | Next unused ID in this example. Register in `database/migrations.blood` |
+| Which records a fresh database starts with | `database/starting_data.blood` | Load them with `vamp db seed` |
+| Which example records tests can use | `test/sample_data/posts_tests.blood` | Keep test data separate from the app’s starting records |
 | What must remain true | `test/posts_tests.blood` | One discoverable resource suite first. Separate a worker or transport suite when needed |
 | A background action | `app/jobs/publish_post.blood` | Named verb, typed payload and explicit effects |
 | What starts at boot | `config/app.blood` and `main.blood` | Providers in config, process lifetime in main |
@@ -26,11 +28,11 @@ Use `BlogPost → blog_post → blog_posts → /blog_posts`. Plural overrides ar
 
 - **The application** owns editable Blood, policies, tests, migrations and the short project guide. Generator output becomes ordinary application code immediately. An applied migration stays immutable.
 - **Blood** checks types, effects, derives and declared failures. A derive can describe fields or a protocol. The application still decides what a reader is allowed to see.
-- **The framework** owns boot, adapter boundaries, default rendering, error mapping and tested helpers. Dependency flow is app → web library → Blood packages. The web library never imports the CLI or journal.
+- **The framework** owns boot, adapter boundaries, default rendering, error mapping and tested helpers. Generated apps track the matching packages in `framework/vamp_web/` and `framework/vamp_server/`. Use `vamp web update` to update them.
 - **The CLI** plans changes, checks collisions, records ownership and invokes the toolchain. Its help, JSON discovery and offline docs use the same registry. A receipt records what was written. App behavior never depends on a receipt.
 - **The browser** receives working HTML first. The [Hotwire-style interactivity plan](11-interactivity.md) keeps Tailwind and daisyUI on ordinary HTML elements. A live notification tells a Blood client to fetch the authorized representation again. It carries no post body. Enable browser subscriptions only after H03 and S07 prove the required capabilities.
 
-Avoid a second editable resource specification or an agent-only application DSL. Compute metadata from declarations. Keep disposable indexes under `tmp/`. Deleting them must change neither behavior nor the ability to build.
+Avoid a second editable resource specification or an agent-only application DSL. Compute metadata from declarations. Keep disposable indexes under `tmp/`. New development databases live under `storage/databases/`. Check older apps for existing development databases in `tmp/` before clearing that directory.
 
 ## Example 1 · Fix a draft leak
 

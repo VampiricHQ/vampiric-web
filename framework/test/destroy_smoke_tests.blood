@@ -12,7 +12,7 @@ test "destroy checks the remaining app and removes only a pending unchanged scaf
         std.r#test.assert_eq(created.stdout, created.status, .Code(0))
         let root = temp.join("garden")?
         let routes = std.sys.Fs.read_text("$root/config/routes.blood")?
-        let migrations = std.sys.Fs.read_text("$root/db/migrations.blood")?
+        let migrations = std.sys.Fs.read_text("$root/database/migrations.blood")?
         let initial = std.sys.Fs.read_text("$root/.vamp/generators/new.json")?
         let generate: Vec<str> = ["generate", "scaffold", "Post", "title:str", "body:str", "published:bool=false", "--json"]
         let remove: Vec<str> = ["destroy", "scaffold", "Post", "--json"]
@@ -42,18 +42,18 @@ test "destroy checks the remaining app and removes only a pending unchanged scaf
         std.r#test.assert_eq(removed.stdout, removed.status, .Code(0))
         assert !std.sys.Fs.exists(receipt)? && !std.sys.Fs.exists(view)?
         assert !std.sys.Fs.exists("$root/app/data/post.blood")?
-        assert !std.sys.Fs.exists("$root/db/migrate/001_create_posts.blood")?
-        assert !std.sys.Fs.exists("$root/tmp/development.sqlite3")?
+        assert !std.sys.Fs.exists("$root/database/changes/001_create_posts.blood")?
+        assert !std.sys.Fs.exists("$root/storage/databases/development.sqlite3")?
         assert std.sys.Fs.read_text("$root/.vamp/generators/new.json")? == initial
         assert std.sys.Fs.read_text("$root/config/routes.blood")? == routes
-        assert std.sys.Fs.read_text("$root/db/migrations.blood")? == migrations
+        assert std.sys.Fs.read_text("$root/database/migrations.blood")? == migrations
         assert app_invoke(bin, root, ["check", "--json"])?.status == .Code(0)
         assert app_invoke(bin, root, generate)?.status == .Code(0)
         assert app_invoke(bin, root, ["db", "prepare", "--json"])?.status == .Code(0)
         let applied = app_invoke(bin, root, remove)?
         assert applied.status == .Code(3) && applied.stdout.contains("pending")
         assert std.sys.Fs.exists(receipt)? && std.sys.Fs.read_text(view)? == original
-        assert std.sys.Fs.exists("$root/db/migrate/001_create_posts.blood")?
-        assert std.sys.Fs.exists("$root/tmp/development.sqlite3")?
+        assert std.sys.Fs.exists("$root/database/changes/001_create_posts.blood")?
+        assert std.sys.Fs.exists("$root/storage/databases/development.sqlite3")?
     }
 }

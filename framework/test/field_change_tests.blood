@@ -17,7 +17,7 @@ test "field preview is repeatable and the migration preserves populated rows and
         assert published != hidden
         std.sys.write_text(model, published)?
         let paths: Vec<str> = ["app/data/post.blood", "app/actions/posts.blood", "app/pages/posts.blood",
-            "test/posts_tests.blood", "test/fixtures/posts_tests.blood", "db/migrate/001_create_posts.blood"]
+            "test/posts_tests.blood", "test/sample_data/posts_tests.blood", "database/changes/001_create_posts.blood"]
         let originals: Vec<str> = []
         for path in paths { originals.push(std.sys.Fs.read_text("$root/$path")?) }
         let invalid = app_invoke(bin, root, ["generate", "field", "Post", "summary:str", "--dry-run", "--json"])?
@@ -26,13 +26,13 @@ test "field preview is repeatable and the migration preserves populated rows and
         let plan = scaffold_ok(bin, root, preview)?
         assert plan == scaffold_ok(bin, root, preview)?
         assert plan.contains("app_edits") && plan.contains("validate_post")
-        assert std.sys.Fs.list("$root/db/migrate")?.len() == 1
+        assert std.sys.Fs.list("$root/database/changes")?.len() == 1
         assert !std.sys.Fs.exists("$root/.vamp/generators/field-post-summary.json")?
         let args: Vec<str> = ["generate", "field", "Post", "summary:str=Pending", "--json"]
         assert scaffold_ok(bin, root, args)? == plan
         assert scaffold_ok(bin, root, args)?.contains("unchanged")
-        assert std.sys.Fs.list("$root/db/migrate")?.len() == 2
-        assert std.sys.Fs.read_text("$root/db/migrations.blood")?.count("add_summary_to_posts_002(),") == 1
+        assert std.sys.Fs.list("$root/database/changes")?.len() == 2
+        assert std.sys.Fs.read_text("$root/database/migrations.blood")?.count("add_summary_to_posts_002(),") == 1
         assert std.sys.Fs.exists("$root/.vamp/generators/field-post-summary.json")?
         for i in 0..paths.len() { assert std.sys.Fs.read_text("$root/${paths[i]}")? == originals[i] }
         let source = std.sys.Fs.read_text("test/cases/field/existing.blood.in")?

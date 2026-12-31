@@ -5,7 +5,9 @@ It covers the explicit publication rule, server validation, optional
 title feedback and live readers. See [measured browser runs](../../bench/http/interactive-journal.md)
 for the three modes and their requirements.
 
-The journal keeps its own schema in [db/migrate/](db/migrate/) and registers each version in [db/migrations.blood](db/migrations.blood). Leave applied migrations intact. Add the next version to change the schema.
+The journal keeps its own schema in [database/changes/](database/changes/) and registers each version in [database/migrations.blood](database/migrations.blood). Leave applied migrations intact. Add the next version to change the schema.
+
+The archive has its own [changes](database/archive_changes/) and [registry](database/archive_migrations.blood). Run `vamp db seed` on the primary database to load the [starting draft](database/starting_data.blood).
 
 Run the checks from `framework/`.
 
@@ -205,7 +207,7 @@ let item = client.detail(42)?
 
 From the framework workspace, `blood run journal.main -- api schema` prints
 the declared JSON contract without opening the database. Compare intentional
-public changes with [the v1 fixture](test/fixtures/posts_api_v1.json).
+public changes with [the v1 fixture](test/sample_data/posts_api_v1.json).
 Run `blood test --engine native journal/test/posts_api_tests.blood` for
 publication, pagination, rejection, contract and real-listener coverage.
 

@@ -27,7 +27,7 @@ test "CountPosts follows the reader policy and task discovery never opens a data
         let _ = scaffold_ok(bin, root, ["generate", "task", "CountPosts"])?
         let list = scaffold_ok(bin, root, ["tasks", "--json"])?
         assert list.contains("CountPosts") && list.contains("{id?: i64}")
-        assert !std.sys.Fs.exists("$root/tmp/development.sqlite3")? && !std.sys.Fs.exists("$root/tmp/test.sqlite3")?
+        assert !std.sys.Fs.exists("$root/storage/databases/development.sqlite3")? && !std.sys.Fs.exists("$root/tmp/test.sqlite3")?
         let _ = scaffold_ok(bin, root, ["test", "test/tasks/count_posts_tests.blood"])?
         let seed = r#"namespace task_blog
 
@@ -37,7 +37,7 @@ priv fn seed_app() -> Vec<sql.Query> {
     rows
 }
 "#
-        std.sys.write_text("$root/db/seeds.blood", seed)?
+        std.sys.write_text("$root/database/starting_data.blood", seed)?
         for action in ["prepare", "seed"] {
             let _ = scaffold_ok(bin, root, ["db", action.clone(), "--environment", "test"])?
         }
@@ -55,6 +55,6 @@ priv fn seed_app() -> Vec<sql.Query> {
         assert missing.status == .Code(2) && missing.stdout.contains("VAMP_UNKNOWN_TASK")
         let refused = app_invoke(bin, root, ["console", "--json"])?
         assert refused.status == .Code(2) && refused.stdout.contains("VAMP_TERMINAL_REQUIRED")
-        assert !std.sys.Fs.exists("$root/tmp/development.sqlite3")?
+        assert !std.sys.Fs.exists("$root/storage/databases/development.sqlite3")?
     }
 }

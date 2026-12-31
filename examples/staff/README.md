@@ -21,7 +21,7 @@ vamp add auth
 vamp add permissions
 vamp add admin
 patch --dry-run -p1 < "$sample/register.patch"
-cp -R "$sample/app" "$sample/config" "$sample/db" "$sample/test" .
+cp -R "$sample/app" "$sample/config" "$sample/database" "$sample/test" .
 patch -p1 < "$sample/register.patch"
 blood check --frozen
 vamp db prepare --environment test
@@ -39,7 +39,7 @@ The [patch](register.patch) adds a route registration, a handler and migration 0
 | Operation | Where it lives |
 | --- | --- |
 | Match the four routes under `/admin/events` | [config/routes/events.blood](config/routes/events.blood) |
-| Resolve the actor and reload their role | [app/policies/event.blood](app/policies/event.blood) |
+| Resolve the actor and reload their role | [app/permissions/event.blood](app/permissions/event.blood) |
 | Bind the permission scope before lookup and update | [app/data/event.blood](app/data/event.blood) |
 | Declare the writable title and project per-record permissions | [app/admin/events.blood](app/admin/events.blood) |
 | Verify form credentials, bind fields and handle conflicts | [app/actions/admin/events.blood](app/actions/admin/events.blood) |
@@ -47,7 +47,7 @@ The [patch](register.patch) adds a route registration, a handler and migration 0
 | Check tenant separation, revoked access and stale edits | [test/admin_events_tests.blood](test/admin_events_tests.blood) |
 | Verify a bcrypt sign-in, claim one TOTP counter in SQLite and invalidate a grant after reset | [test/mfa_tests.blood](test/mfa_tests.blood) |
 
-The [migration](db/migrate/002_create_events.blood) models one staff role per identity. A composite foreign key ties the event owner to the same tenant. A conditional update rechecks tenant, ownership, version, current role and local identity status together. A stale submission returns 409 with the user's escaped input.
+The [migration](database/changes/002_create_events.blood) models one staff role per identity. A composite foreign key ties the event owner to the same tenant. A conditional update rechecks tenant, ownership, version, current role and local identity status together. A stale submission returns 409 with the user's escaped input.
 
 The example renders up to 50 rows in ID order. It registers no create or delete route. A real application should supply its own membership selection, pagination, audit and disclosure rules.
 

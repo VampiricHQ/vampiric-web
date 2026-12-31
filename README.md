@@ -8,15 +8,21 @@ Vampiric Web is an open-source web framework written in [Blood](https://blood-la
 
 > [!WARNING]
 > **Vampiric Web is in alpha. Expect breaking changes, even between patch releases.**
-> Version 0.0.5 renames three application folders. Upgrading the CLI leaves your files in place. Before generating more code, move the folders below and update paths in your routes, tests and CSS. See the [project guide](https://vampiric.dev/docs/structure/) for a walkthrough.
+> Version 0.0.8 changes the layout of generated apps. Upgrading the CLI leaves existing files and generator receipts in place. Back up your app and databases, generate a fresh project in another directory and port your application code and tests. Keep the new workspace and generator receipts. See the [project guide](https://vampiric.dev/docs/structure/).
 
-| What you want to change | Folder in 0.0.7 | Previous folder |
+| What you want to find | Where to look in 0.0.8 | Previous location |
 | --- | --- | --- |
-| What visitors see on a page | `app/pages` | `app/views` |
-| What happens when someone opens a link or submits a form | `app/actions` | `app/controllers` |
-| Which records the app can read or save | `app/data` | `app/models` |
+| Who can perform an action | `app/permissions/`, `test/permissions/` | `app/policies/`, `test/policies/` |
+| How the browser responds to input | `app/interactions/`, `config/interactions.blood` | `app/behaviors/`, `config/behaviors.blood` |
+| Example records for tests | `test/sample_data/` | `test/fixtures/` |
+| Changes to tables and columns | `database/changes/`, `database/migrations.blood` | `db/migrate/`, `db/migrations.blood` |
+| Starting records and the schema snapshot | `database/starting_data.blood`, `database/schema.json` | `db/seeds.blood`, `db/schema.json` |
+| Web and Server source managed by Vamp | `framework/vamp_web/`, `framework/vamp_server/` | `vendor/vamp_web/`, `vendor/vamp_server/` |
+| New local development databases | `storage/databases/` | `tmp/` |
 
-Routes in `config/routes.blood` connect URLs to actions. An action can return an HTML page or JSON. Both can use the same data rules.
+Vamp continues to use existing development databases in `tmp/`. Check that folder before deleting temporary files. Test databases still use `tmp/`.
+
+Routes in `config/routes.blood` connect URLs to actions in `app/actions/`. An action can return HTML from `app/pages/` or JSON. Both can use the same rules in `app/data/`.
 
 [Website](https://vampiric.dev/) · [Documentation](https://vampiric.dev/docs/) · [Install Vamp CLI](https://vampiric.dev/cli/#install) · [Try Night Journal](https://vampiric.dev/demo/) · [Website source](https://github.com/VampiricHQ/vampiric.dev/tree/main/site)
 
@@ -32,7 +38,7 @@ On Linux x86-64, install [Blood 0.0.24](https://github.com/anomalyco/blood/relea
 curl -fsSL https://vampiric.dev/cli/install.sh | bash
 ```
 
-If the installer updates your PATH, open a new terminal. These examples use Vamp CLI 0.0.7. Check `vamp version` and start the wizard.
+If the installer updates your PATH, open a new terminal. These examples use Vamp CLI 0.0.8. Check `vamp version` and start the wizard.
 
 ```sh
 vamp new journal
