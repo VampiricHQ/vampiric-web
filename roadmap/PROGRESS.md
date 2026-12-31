@@ -15,7 +15,9 @@ BLOOD_NO_VERDICT_CACHE=1 VAMP_TEST_PG=1 VAMP_SQLITE_SESSION=1 blood test --froze
 
 With the matching CLI and distribution Clang, the generated acceptance, upgrade, engine, template, owned scaffold, private storage, desktop and mobile checks passed. A cold Journal command exceeded its test deadline during concurrent builds. The restart and live-update test passed after warming the native build. The [paired benchmarks](../BENCHMARKS.md#blood-web-comparison) record both development runs. The p95 ranking changed between them.
 
-The 0.0.18 Linux CLI archive passed verification and its extracted executable reported the matching version. A generated island app upgraded with the pinned host and rebuilt six pages. Asset packaging now checks the combined 16 MiB server limit, including compressed copies. The Wasm asset, parity, behavior and boundary selection passed five native tests with Wasmtime and WABT.
+The 0.0.18 Linux CLI archive passed verification. Installing it over 0.0.17 in a disposable home kept the old executable available. Repeating the installation kept the same launcher. The packaged CLI generated both [island starters](../framework/web/ISLANDS.md) without a local source override. All six static pages matched their preview responses. The full-stack release served the home page and four island routes. Both builds shipped the expected host, license and two validated modules. A separate generated island app upgraded with the pinned host and rebuilt six pages.
+
+Asset packaging now checks the combined 16 MiB server limit, including compressed copies. The Wasm asset, parity, behavior and boundary selection passed five native tests with Wasmtime and WABT.
 
 R03 remains open. The [replica probe](../framework/probes/replica/README.md) exercised stale withdrawals, both conflict choices, duplicate confirmation, rollback on a missing change and recovery after the history expired. Two Chromium tabs shared a disposable marker, cleared it and recovered the same public view. The host still provides no worker-backed SQLite filesystem.
 

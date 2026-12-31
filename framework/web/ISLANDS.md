@@ -22,7 +22,11 @@ vamp build --release
 vamp preview
 ```
 
-Visit `/archive/`, then try `/browse/`, `/search/` and `/compare/`.
+Visit `/archive`, then try `/browse`, `/search` and `/compare`. These
+links work in both modes. Static preview redirects to the directory URL
+with a trailing slash. The generated server registers each route without
+the slash and returns 404 for `/archive/`.
+
 Stop the preview before changing builds. To start with a server, use
 `--full-stack --islands` in place of `--static --islands`. To switch a
 disposable static project to a server, move `config/static.blood` outside
