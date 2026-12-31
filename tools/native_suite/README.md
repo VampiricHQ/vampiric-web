@@ -2,7 +2,7 @@
 
 Use this optional Blood 0.0.24 launcher for a broad integration run in
 a stable checkout. For cases that create apps, put the separately installed
-[Vamp CLI](https://github.com/VampiricHQ/cli/releases/latest) on `PATH` or
+[Vamp CLI](https://vampiric.dev/cli/#install) on `PATH` or
 export `VAMP_CLI=/absolute/path/to/vamp`. Run the following command from this directory.
 
     blood run -- --slowest 20

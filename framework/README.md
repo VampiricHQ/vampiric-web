@@ -4,7 +4,7 @@
 
 Use Blood 0.0.24 and Clang 16 or later. Work from this directory. You can [build Night Journal](#build-night-journal) directly with Blood. The workspace pin and package lock travel with the checkout.
 
-[Vamp CLI 0.0.5](https://github.com/VampiricHQ/cli/releases/tag/v0.0.5) bundles the matching Web and Server packages. [Install the CLI](https://github.com/VampiricHQ/cli#install-for-your-user) or [build it from source](https://github.com/VampiricHQ/cli#build-from-source) and put `vamp` on your `PATH`. Verify the installed version with `vamp version`.
+[Vamp CLI 0.0.5](https://github.com/VampiricHQ/cli/releases/tag/v0.0.5) bundles the matching Web and Server packages. [Install the CLI](https://vampiric.dev/cli/#install) or [build it from source](https://github.com/VampiricHQ/cli#build-from-source) and put `vamp` on your `PATH`. Verify the installed version with `vamp version`.
 
 Coming from Rails? Start with `vamp docs rails` and the generated app's README.
 Use `vamp add permissions --dry-run` to preview an extension. See the
@@ -56,7 +56,7 @@ The [independent Page app](test/ci_smoke_tests.blood) has its own active flag
 and no Post model. It runs `vamp ci --parallel 2 --json` and checks that one
 and two test workers report the same injected failure. The [Git fixture](test/impact_smoke_tests.blood)
 checks that the focused and full test runs both detect a broken detail lookup.
-See [the CLI guide](https://github.com/VampiricHQ/cli/blob/main/README.md) for focused test selection and CI output.
+See [the CLI guide](https://vampiric.dev/docs/cli/#test) for focused test selection and CI output.
 
 ## Build Night Journal
 

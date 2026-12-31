@@ -20,7 +20,7 @@ service the server loop needs. Each request has an 8 KiB frame limit, a
 of JSON before transport framing. Unknown topics, unknown fields, incompatible
 versions and partial matches on exact lookups fail.
 
-Put [Vamp CLI](https://github.com/VampiricHQ/cli/releases/latest) on your `PATH`. Run the probe from this directory.
+Put [Vamp CLI](https://vampiric.dev/cli/#install) on your `PATH`. Run the probe from this directory.
 
 ```sh
 vamp version

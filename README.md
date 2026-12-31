@@ -18,17 +18,21 @@ Vampiric Web is an open-source web framework written in [Blood](https://blood-la
 
 Routes in `config/routes.blood` connect URLs to actions. An action can return an HTML page or JSON. Both can use the same data rules.
 
-[Website](https://vampiric.dev/) · [Documentation](https://vampiric.dev/docs/) · [Try Night Journal](https://vampiric.dev/demo/) · [Website source](https://github.com/VampiricHQ/vampiric.dev/tree/main/site)
+[Website](https://vampiric.dev/) · [Documentation](https://vampiric.dev/docs/) · [Install Vamp CLI](https://vampiric.dev/cli/#install) · [Try Night Journal](https://vampiric.dev/demo/) · [Website source](https://github.com/VampiricHQ/vampiric.dev/tree/main/site)
 
 The first 94 [roadmap](ROADMAP.md) tasks are verified on Linux x86-64 with Blood 0.0.24. [Subscriptions, SQLite sync and mobile delivery](roadmap/12-connected-apps.md) remain experimental. Blood itself is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.24). Use fictional data locally and keep the [recorded support boundaries](roadmap/PROGRESS.md) in mind.
 
 ## Create a Web app
 
-[Vamp CLI](https://github.com/VampiricHQ/cli) is a separate toolkit for Blood and Vampiric projects. Its goal is to be the [Vite+](https://viteplus.dev/guide/) of the Blood ecosystem. Today it can create, test and build Web apps. Managing Blood versions and deploying to Vampiric Cloud are [on the CLI roadmap](https://github.com/VampiricHQ/cli/blob/main/ROADMAP.md).
+[Vamp CLI](https://vampiric.dev/cli/) is a separate toolkit for Blood and Vampiric projects. Its goal is to be the [Vite+](https://viteplus.dev/guide/) of the Blood ecosystem. Today it can create, test and build Web apps. Managing Blood versions and deploying to Vampiric Cloud are [on the CLI roadmap](https://github.com/VampiricHQ/cli/blob/main/ROADMAP.md).
 
-Install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) and download [Vamp CLI 0.0.5](https://github.com/VampiricHQ/cli/releases/tag/v0.0.5). Follow the [CLI installation guide](https://github.com/VampiricHQ/cli#install-for-your-user) to verify and extract `vamp-0.0.5-linux-x64.tar`. Run `./bin/vamp install` from the extracted directory, including when upgrading from 0.0.2. The older updater cannot read the new bundle manifest with Studio.
+On Linux x86-64, install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24), Git and Clang 16 or newer. Then run the [Vamp CLI installer](https://vampiric.dev/cli/#install).
 
-With both programs on your `PATH`, check that `vamp version` prints `vamp 0.0.5`, then start the wizard.
+```sh
+curl -fsSL https://vampiric.dev/cli/install.sh | bash
+```
+
+If the installer updates your PATH, open a new terminal. These examples use Vamp CLI 0.0.5. Check `vamp version` and start the wizard.
 
 ```sh
 vamp new journal
@@ -38,7 +42,7 @@ Press Enter four times to create a static blog with Hemocortex, Studio, Blood We
 
 Choose **Server** for an application that serves HTML, JSON or both. Choose **JSON API** to start without views or browser assets. Both use the same controller conventions and let you choose Hemocortex or SQLite. HTML projects can use Blood WebAssembly, Preact or plain HTML and CSS, with daisyUI or Tailwind alone. For a server without browser build tools, use `vamp new garden --full-stack --no-wasm`.
 
-The CLI includes the Web runtime. To try local framework changes, pass the absolute path to this checkout’s `framework/web` directory with [`vamp new --local`](https://github.com/VampiricHQ/cli/blob/main/README.md#create-an-independent-app).
+The CLI includes the Web runtime. See the [command reference](https://vampiric.dev/docs/cli/) for generators, tests and release builds. To try local framework changes, pass the absolute path to this checkout’s `framework/web` directory with [`vamp new --local`](https://github.com/VampiricHQ/cli/blob/main/README.md#create-an-independent-app).
 
 Choose a [static site, full-stack server or JSON API](framework/APPLICATIONS.md).
 The guide follows a Post from its model to both JSON routes and tests publication
