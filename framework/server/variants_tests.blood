@@ -148,3 +148,33 @@ priv layer TestVariantAccess: VariantAccess needs { std.sys.Random } {
     fn available() -> bool { true }
     fn reserve() -> str fails { vamp_web.StorageIssue } { new_blob_key()? }
 }
+
+test "image association schedules both sizes once and rollback never publishes jobs" {
+    provide { sql.sqlite.Memory, std.sys.Clock.Live, std.sys.Random.Live, BlobStorage.Memory,
+              vamp_web.Events.Disabled, TestVariantAccess, FakeProcessor("ok", 0) } {
+        let _ = install_variant_source()?
+        let blob = stage_blob(vamp_web.Upload { filename: "cover.png", content_type: "image/png", bytes: tiny_png() }, 0)?
+        let failed: Option<()> = try sql.tx_write(|mut tx: sql.Tx| {
+            let changes = vamp_web.PendingChanges {}
+            attach_image(tx, blob, 7, "cover", false, mut changes)?
+            fail sql.Error.Transaction
+        })
+        assert failed is .None
+        assert sql"SELECT COUNT(*) FROM vamp_blob_variants".scalar<i64>()? == 0
+        let pending = sql.tx_write(|mut tx: sql.Tx| -> vamp_web.PendingChanges {
+            let changes = vamp_web.PendingChanges {}
+            attach_image(tx, blob, 7, "cover", false, mut changes)?
+            attach_image(tx, blob, 7, "cover", false, mut changes)?
+            changes
+        })?
+        pending.dispatch()
+        let now = std.sys.Clock.wall().ns / 1_000_000_000
+        for _ in 0..2u64 {
+            let job = claim_job("default", now)? ?? fail sql.Error.NotFound
+            assert process_variant(job)? == .Complete
+            assert finish_job(job, .Complete, now)?
+        }
+        assert claim_job("default", now)? is .None
+        assert sql"SELECT COUNT(*) FROM vamp_blob_variants WHERE state = 'ready'".scalar<i64>()? == 2
+    }
+}

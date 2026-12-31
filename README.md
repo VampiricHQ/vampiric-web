@@ -8,9 +8,9 @@ Vampiric Web is an open-source web framework written in [Blood](https://blood-la
 
 > [!WARNING]
 > **Vampiric Web is in alpha. Expect breaking changes, even between patch releases.**
-> Version 0.0.5 renames three application folders. Upgrading the CLI leaves your files in place. Before generating more code, move the folders below and update paths in your routes, tests and CSS. See the [project guide](https://vampiric.dev/docs/structure/) for a walkthrough.
+> Version 0.0.6 renames three application folders. Upgrading the CLI leaves your files in place. Before generating more code, move the folders below and update paths in your routes, tests and CSS. See the [project guide](https://vampiric.dev/docs/structure/) for a walkthrough.
 
-| What you want to change | Folder in 0.0.5 | Previous folder |
+| What you want to change | Folder in 0.0.6 | Previous folder |
 | --- | --- | --- |
 | What visitors see on a page | `app/pages` | `app/views` |
 | What happens when someone opens a link or submits a form | `app/actions` | `app/controllers` |
@@ -32,7 +32,7 @@ On Linux x86-64, install [Blood 0.0.24](https://github.com/anomalyco/blood/relea
 curl -fsSL https://vampiric.dev/cli/install.sh | bash
 ```
 
-If the installer updates your PATH, open a new terminal. These examples use Vamp CLI 0.0.5. Check `vamp version` and start the wizard.
+If the installer updates your PATH, open a new terminal. These examples use Vamp CLI 0.0.6. Check `vamp version` and start the wizard.
 
 ```sh
 vamp new journal

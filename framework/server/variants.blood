@@ -48,19 +48,7 @@ pub fn request_variant(handle: str, owner: u64, id: i64, preset: vamp_web.Varian
             }
             return (.Ready(bytes), changes)
         }
-        // Reserve the private output key before writing. A crash leaves a
-        // recoverable pending row, including the exact object to retry or purge.
-        let key = VariantAccess.reserve()?
-        if tx.scalar<i64>(sql"SELECT COUNT(*) FROM vamp_blobs WHERE storage_key = $key")? != 0 {
-            fail vamp_web.StorageIssue.Key
-        }
-        let row = tx.returning_opt<QueueId>(sql"INSERT INTO vamp_blob_variants
-            (blob_id, preset, processor_version, state, storage_key)
-            VALUES ($id, $name, $version, 'pending', $key)
-            ON CONFLICT(blob_id, preset, processor_version) DO NOTHING RETURNING id")?
-        if row is .Some(created) {
-            let _ = enqueue_in(tx, [vamp_web.JobKind { name: "ProcessVariant" }], vamp_web.variant_job(created.id), mut changes)?
-        }
+        queue_image(tx, id, name, version, mut changes)?
         (.Pending, changes)
     })?
     pending.dispatch()
@@ -124,4 +112,40 @@ priv fn purge_variants(id: i64) needs { sql.Db, BlobStorage } fails { sql.Error,
     let rows = sql"SELECT state, storage_key, byte_size FROM vamp_blob_variants WHERE blob_id = $id".query_as<VariantRow>()?
     for row in rows { BlobStorage.remove(row.storage_key)? }
     let _ = sql"DELETE FROM vamp_blob_variants WHERE blob_id = $id".exec()?
+}
+
+/// Call inside the authorized record write. Attach and schedule both sizes or roll back together.
+pub fn attach_image(tx: sql.Tx, blob: StagedBlob, owner: i64, slot: str, many: bool, mut changes: vamp_web.PendingChanges)
+    needs { sql.Db, VariantAccess } fails { sql.Error, vamp_web.StorageIssue, vamp_web.JobIssue } {
+    if !VariantAccess.available() { fail vamp_web.StorageIssue.Unavailable }
+    attach_blob(tx, blob, owner, slot, many)?
+    let id = blob.id
+    let source = tx.query_one<VariantSource>(sql"SELECT content_type, byte_size FROM vamp_blobs WHERE id = $id")?
+    if source.content_type != "image/png" || source.byte_size < 33 || source.byte_size.to_u64() > vamp_web.VARIANT_INPUT_BYTES {
+        fail vamp_web.StorageIssue.Media
+    }
+    let version = vamp_web.VARIANT_VERSION
+    for name in ["thumbnail", "preview"] {
+        if tx.scalar<i64>(sql"SELECT COUNT(*) FROM vamp_blob_variants
+            WHERE blob_id = $id AND preset = $name AND processor_version = $version")? == 0 {
+            queue_image(tx, id, name, version, mut changes)?
+        }
+    }
+}
+
+priv fn queue_image(tx: sql.Tx, id: i64, name: str, version: i64, mut changes: vamp_web.PendingChanges)
+    needs { sql.Db, VariantAccess } fails { sql.Error, vamp_web.StorageIssue, vamp_web.JobIssue } {
+    // Reserve the private output key before writing. A crash leaves a
+    // recoverable pending row, including the exact object to retry or purge.
+    let key = VariantAccess.reserve()?
+    if tx.scalar<i64>(sql"SELECT COUNT(*) FROM vamp_blobs WHERE storage_key = $key")? != 0 {
+        fail vamp_web.StorageIssue.Key
+    }
+    let row = tx.returning_opt<QueueId>(sql"INSERT INTO vamp_blob_variants
+        (blob_id, preset, processor_version, state, storage_key)
+        VALUES ($id, $name, $version, 'pending', $key)
+        ON CONFLICT(blob_id, preset, processor_version) DO NOTHING RETURNING id")?
+    if row is .Some(created) {
+        let _ = enqueue_in(tx, [vamp_web.JobKind { name: "ProcessVariant" }], vamp_web.variant_job(created.id), mut changes)?
+    }
 }
