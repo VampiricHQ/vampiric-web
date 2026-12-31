@@ -1,7 +1,7 @@
 # One resource in a static site, a server or a JSON API
 
 Start with the output you want to deploy. Follow the [installation guide](https://github.com/VampiricHQ/cli#install-for-your-user)
-for [Vamp CLI 0.0.4](https://github.com/VampiricHQ/cli/releases/tag/v0.0.4)
+for [Vamp CLI 0.0.5](https://github.com/VampiricHQ/cli/releases/tag/v0.0.5)
 and install Blood 0.0.24. The CLI vendors Web and Server into new apps. Use
 `--local /absolute/path/to/framework/web` to try a matching development checkout.
 
@@ -78,8 +78,6 @@ to add JSON actions alongside the HTML actions in `app/controllers/posts.blood`.
 Both run under the same `vamp server` and share the model's visibility rule.
 
 For a new app that only serves JSON, start with the slim SQLite preset.
-Use a [source build of the CLI](https://github.com/VampiricHQ/cli#build-from-source)
-for the controller output option.
 
 ```sh
 vamp new catalog --api
