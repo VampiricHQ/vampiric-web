@@ -1,5 +1,16 @@
 namespace journal
 
+test "the SEO audit renders public pages with no editor" {
+    provide { TestDatabase } {
+        let _ = sql.migrate(migrations())?
+        for path in ["/posts", "/pages"] {
+            let response = seo_audit_response(path)
+            assert response.status == 200 && response.content_type.starts_with("text/html")
+        }
+        assert seo_audit_response("/editor/posts/new").status == 404
+    }
+}
+
 test "liveness remains independent of storage and readiness checks the application tables" {
     provide { TestDatabase, Journal(.{}) } {
         assert http.call(.Get, "/up").status == 200

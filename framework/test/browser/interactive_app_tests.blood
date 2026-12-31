@@ -97,7 +97,13 @@ priv fn interactive_app(cli: str, parent: str) -> InteractiveApp
     needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     let root = "$parent/journal"
     let web = std.sys.Fs.resolve("web")?
-    let _ = scaffold_ok(cli, parent, ["new", "journal", "--local", web, "--json"])?
+    // This fixture replaces the whole reader layout, including the title.
+    // Keep the same input with older CLIs that predate the SEO adapter.
+    let create: Vec<str> = ["new", "journal", "--local", web, "--json"]
+    if scaffold_ok(cli, parent, ["help", "new", "--json"])?.contains("--no-seo") {
+        create.push("--no-seo")
+    }
+    let _ = scaffold_ok(cli, parent, create)?
     let steps: Vec<Vec<str>> = [
         ["generate", "scaffold", "Post", "title:str", "body:str", "published:bool=false", "--json"],
         ["generate", "stream", "Post", "--json"],

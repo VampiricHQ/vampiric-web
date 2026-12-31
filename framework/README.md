@@ -4,7 +4,7 @@
 
 Use Blood 0.0.24 and Clang 16 or later. Work from this directory. You can [build Night Journal](#build-night-journal) directly with Blood. The workspace pin and package lock travel with the checkout.
 
-[Vamp CLI 0.0.12](https://github.com/VampiricHQ/cli/releases/tag/v0.0.12) bundles the matching Web and Server packages. [Install the CLI](https://vampiric.dev/cli/#install) or [build it from source](https://github.com/VampiricHQ/cli#build-from-source) and put `vamp` on your `PATH`. Verify the installed version with `vamp version`.
+[Vamp CLI 0.0.13](https://github.com/VampiricHQ/cli/releases/tag/v0.0.13) bundles the matching Web and Server packages. [Install the CLI](https://vampiric.dev/cli/#install) or [build it from source](https://github.com/VampiricHQ/cli#build-from-source) and put `vamp` on your `PATH`. Verify the installed version with `vamp version`.
 
 Coming from Rails? Start with `vamp docs rails` and the generated app's README.
 Use `vamp add permissions --dry-run` to preview an extension. See the
@@ -15,6 +15,7 @@ Use `vamp docs toolkit` for the development loop and
 [popular Rails gems](../extensions/ECOSYSTEM.md) to find existing equivalents.
 
 - `web/` provides the framework library `vamp_web`.
+- [Page metadata and audits](web/SEO.md) shows how to set titles, descriptions and social cards from public records and check the resulting HTML.
 - [Static site generation](web/STATIC.md) plans canonical pages from named GET routes and renders a deployable `dist/` with Vamp CLI.
 - `server/` provides the server runtime. [Night Journal](journal/) uses both packages.
 - [`live/`](live/README.md) provides authorized, read-only live pages for ordinary browsers.

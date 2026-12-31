@@ -1,10 +1,13 @@
 namespace vamp_web
 
-/// Only a rendered value can occupy the content slot. Strings stay in text contexts.
+/// A page or extension may supply a typed head fragment including its own title.
+/// The layout still owns the charset, viewport, stylesheet and document language.
 pub fn page_layout(title: str, site: str, content: html.Html, stylesheet: str = "/assets/vamp.css",
-                   locale: Locale = .En, visit_revision: Option<str> = .None)
+                   locale: Locale = .En, visit_revision: Option<str> = .None,
+                   head: Option<html.Html> = .None)
     -> html.Html fails { html.Error } {
     let css = html.Url.parse_local(stylesheet)?
+    let metadata = head ?? html.strict"<title>$title · $site</title>"?
     let main_slot = if visit_revision is .Some(revision) {
         html.strict"""
             <main id="content" tabindex="-1" data-vamp-visit="$revision" class="mt-8 wrap-anywhere">$content</main>
@@ -18,7 +21,7 @@ pub fn page_layout(title: str, site: str, content: html.Html, stylesheet: str = 
         <head>
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width, initial-scale=1">
-          <title>$title · $site</title>
+          $metadata
           <link rel="stylesheet" href="$css">
         </head>
         <body>

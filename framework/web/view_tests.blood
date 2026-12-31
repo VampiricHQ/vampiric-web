@@ -11,6 +11,20 @@ test "typed page slots escape text once and preserve markup" {
     assert (try html.strict"<input value=\"") is .Err(.MalformedTemplate { .. })
 }
 
+test "an app or extension can replace the default title with a typed head" {
+    let title = "A <story> & more"
+    let tags = html"""
+        <title>$title</title><meta name="description" content="$title">
+        """
+    let page = page_layout("Fallback", "Journal", html"<h1>$title</h1>", "/assets/vamp.css", .En, .None, .Some(tags))?
+    let source = page.as_str()
+    assert source.count("<title>") == 1 && !source.contains("Fallback")
+    assert source.contains("<title>A &lt;story&gt; &amp; more</title>")
+    assert source.contains("name=\"description\" content=\"A &lt;story&gt; &amp; more\"")
+    assert source.contains("name=\"viewport\"") && source.contains("href=\"/assets/vamp.css\"")
+    assert !source.split_once("</head>")?.after.contains("<meta")
+}
+
 test "reader rows require local URLs and escape attributes" {
     for path in ["javascript:alert(1)", "//bad.example", "/\\bad", " \n/posts", "https://elsewhere/"] {
         assert (try reader_row(path, "title", "post_1")) is .Err(_)
