@@ -6,7 +6,7 @@
 
 Vampiric led all ten throughput tests in the [verified six-reactor rerun](https://github.com/VampiricHQ/vampiric.dev/blob/main/BENCHMARKS.md). At 200 concurrent clients it handled 673,119 JSON and 549,049 HTML requests per second. These short loopback responses exclude database access, TLS and network latency.
 
-[Interactive charts](https://vampiric-web.voxel-north-technologies-inc.workers.dev/benchmarks/) · [Reproduce the run](https://github.com/VampiricHQ/vampiric.dev/tree/main/benchmarks/http) · [Search experiment](https://github.com/VampiricHQ/vampiric.dev/tree/main/benchmarks/search)
+[Interactive charts](https://vampiric.dev/benchmarks/) · [Reproduce the run](https://github.com/VampiricHQ/vampiric.dev/tree/main/benchmarks/http) · [Search experiment](https://github.com/VampiricHQ/vampiric.dev/tree/main/benchmarks/search)
 
 ### Full application comparison
 

@@ -21,8 +21,8 @@ Vampiric Web read a local Hemocortex database and generated HTML without
 a browser module. Gatsby used local JSON and also built React hydration
 bundles. The timings apply to those choices.
 
-See the [method and chart](https://vampiric-web.voxel-north-technologies-inc.workers.dev/docs/static/#timings)
-and [download the 18 pairs](https://vampiric-web.voxel-north-technologies-inc.workers.dev/benchmarks/results/static-builds.csv).
+See the [method and chart](https://vampiric.dev/docs/static/#timings)
+and [download the 18 pairs](https://vampiric.dev/benchmarks/results/static-builds.csv).
 The Blood driver and Gatsby project live under `benchmarks/static` in
 the vampiric.dev checkout.
 
