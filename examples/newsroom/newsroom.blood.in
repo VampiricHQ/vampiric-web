@@ -1,0 +1,95 @@
+namespace newsroom.reader
+
+priv fn routes() -> vamp_web.RoutePlan fails { vamp_web.RouteIssue } {
+    let rows = Vec.new<vamp_web.NamedRoute>()
+    for (id, name, pattern) in [(1u32, "section", "/science/"), (2u32, "story", "/science/{slug}/"),
+                                 (3u32, "feed", "/feed.json")] {
+        let route = vamp_web.named_route(id, .{ method: "GET", name: name.clone(), handler: name.clone(),
+            pattern: pattern.clone(), origin: "config/newsroom.blood" })
+        route.access = .Public
+        rows.push(route)
+    }
+    vamp_web.route_plan(rows, [.En])?
+}
+
+priv fn editor(req: http.Request, grant: Grant, origin: str, cache: vamp_server.Regenerator)
+    -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if req.header("Cookie") != .Some("session=${grant.session}") || grant.editor != "reviewer" ||
+       std.sys.Clock.now() >= grant.expires { return http.Response.status(404) }
+    if req.route_id == 4 { return preview(grant) }
+    if req.header("Origin") != .Some(origin.clone()) { return http.Response.status(403) }
+    let text = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? return http.Response.status(415)
+    let pairs = http.parse_query_pairs(text) ?? return http.Response.status(400)
+    let names: Vec<str> = if req.route_id == 5 { ["token", "expected", "revision"] } else { ["token"] }
+    let values = vamp_web.checked_fields(pairs, names) ?? return http.Response.status(400)
+    if values[0] != grant.token { return http.Response.status(403) }
+    let changes = try {
+        if req.route_id == 5 { approve(grant, values[1], values[2])? } else { refresh()? }
+    } catch {
+        vamp_cms.Issue.Conflict => return http.Response.status(409),
+        vamp_cms.Issue.Invalid | vamp_cms.Issue.MissingAuthor | vamp_cms.Issue.Limit => return http.Response.status(422),
+        vamp_cms.Issue.Incomplete | vamp_cms.Issue.Expired | vamp_cms.Issue.Transport | vamp_cms.Issue.Storage =>
+            return http.Response.status(503),
+    }
+    cache.committed(changes)
+    http.Response.status(303).with_header("Location", SECTION)
+}
+
+priv fn close_cache(move cache: vamp_server.Regenerator) { cache.close() }
+
+priv layer News(plan: vamp_web.RoutePlan, grant: Grant, origin: str): http.Exchange
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, vamp_server.PageSource } {
+    let cache: vamp_server.Regenerator = vamp_server.Regenerator.new()
+    defer close_cache(move cache)
+
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        for row in plan.rows() { router.add_with_plan(.Get, row.route.info.pattern, row.route.id, .Discard)? }
+        router.add_with_plan(.Get, EDITOR, 4, .Discard)?
+        router.add_with_plan(.Post, "${EDITOR}approve/", 5, .Buffer { max_bytes: .Some(2048) })?
+        router.add_with_plan(.Post, "/editor/import/", 6, .Buffer { max_bytes: .Some(2048) })?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(reply) { return .Reply(reply) }
+        if meta.route_id >= 4 {
+            let result = editor(req, grant, origin, cache)
+            return .Reply(result.with_header("Cache-Control", "private, no-store").with_header("Referrer-Policy", "same-origin"))
+        }
+        let path = std.bytes.to_str(req.path()) ?? return .Reply(http.Response.status(400))
+        for row in plan.rows() {
+            if row.route.id != meta.route_id { continue }
+            let keys = row.route.parameters(path) ?? return .Reply(http.Response.status(404))
+            let page = row.on_demand(.Server, "daily-v1", keys, 600_000) ?? return .Reply(http.Response.status(500))
+            let result = cache.response(req, page)
+            if meta.route_id == 3 && result.status == 200 {
+                return .Reply(result.with_content_type("application/feed+json"))
+            }
+            return .Reply(result)
+        }
+        .Reply(http.Response.status(404))
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env }
+    fails { std.sys.IoError, std.os.Errno, vamp_cms.Issue, vamp_feeds.Issue, http.RouteConflict, vamp_web.RouteIssue } {
+    let args = std.os.args()
+    provide { std.sys.SystemFs } {
+        if args == ["init"] { initialize()?; return 0 }
+        if args.len() == 2 && args[0] == "export" { export_desk(project(approved()?)?, args[1])?; return 0 }
+        if args != ["serve"] { return 2 }
+        provide { std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+                  std.sys.Random.Live, std.tasks.PoolTasks, http.Ticker.None, http.SseHub.None,
+                  http.WorkerLane.None, http.PipeLane.None, Source } {
+            let signals = std.sys.Signals.open([.Int, .Term])?
+            defer { let _ = try signals.close() }
+            let grant = grant_editor()?
+            let plan = routes()?
+            let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 250 })?
+            defer handle.release()
+            provide { News(plan, grant, "http://127.0.0.1:${handle.port()}") } {
+                vamp_server.serve(move server, signals)?
+            }
+        }
+    }
+    0
+}

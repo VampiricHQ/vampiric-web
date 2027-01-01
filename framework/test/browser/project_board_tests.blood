@@ -1,0 +1,190 @@
+namespace vamp_test
+
+priv fn install_board(root: str) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let examples = std.sys.Env.var("VAMP_EXAMPLE_SOURCES") ?? "../examples"
+    let extensions = std.sys.Env.var("VAMP_EXTENSION_SOURCES") ?? "../extensions"
+    copy_trial_sources("$examples/project_board", root)?
+    copy_workspace_sources("$extensions/vamp_presence", "$root/vendor/vamp_presence")?
+    copy_workspace_sources("probes/wasm/dom", "$root/vendor/dom")?
+    for source in ["client", "journal_rules"] { copy_workspace_sources(source, "$root/vendor/$source")? }
+    replace_fixture("$root/workspace.blood", "members: [", "members: [\"vendor/*\", ")?
+    replace_fixture("$root/package.blood", "deps: [", "deps: [
+        Dep { name: \"vamp_client\", caps: [] },
+        Dep { name: \"vamp_presence\", caps: [] },")?
+    replace_fixture("$root/database/migrations.blood", "// vamp:begin migrations",
+        "// vamp:begin migrations\n        board_members_001(), board_tasks_002(), board_options_003(),")?
+    replace_fixture("$root/database/starting_data.blood", "{ [] }", "{ board_seed() }")?
+    replace_fixture("$root/main.blood", "let args = std.os.args()", r#"let args = std.os.args()
+    if args.len() == 2 && args[0] == "board" {
+        provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Net.Live,
+                  std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } { return run_board(args[1])? }
+    }"#)?
+}
+
+priv fn board_release(bin: str, root: str, source: str, payload: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, std.NotFound } {
+    install_board(root)?
+    let _ = compiler_ok(root, ["pkg", "lock", "--offline"])?
+    let report = compiler_ok(root, ["test", "--engine", "native", "--frozen", "--json", "test/board_tests.blood"])?
+    std.r#test.assert_eq(report, passed_trial(report), true)
+    let _ = compiler_ok(root, ["build", "board_editor.bw_open_entry", "--frozen", "--target",
+        "wasm32-unknown-unknown", "--emit", "cdylib", "--opt", "z", "--lto", "full", "-o", "$root/editor.wasm"])?
+    let receipt = std.json.decode<BuildDocument>(scaffold_ok(bin, root, ["build", "--release", "--json"])?)?
+    assert receipt.ok && receipt.data.binary.starts_with("tmp/releases/")
+    let folder = receipt.data.binary.strip_suffix("/bin/project_board")?
+    let host = std.sys.Fs.read_regular_bounded_nofollow("$source/js/blood-dom.min.js", 65_536)?
+    assert std.enc.hex_str(std.crypto.sha256(host.view_of())) == vamp_web.ISLAND_HOST_DIGEST
+    std.sys.Fs.make_dir_all("$root/$folder/board")?
+    std.sys.Fs.write("$root/$folder/board/dom.js", host.into_vec())?
+    std.sys.Fs.rename("$root/editor.wasm", "$root/$folder/board/editor.wasm")?
+    std.sys.Fs.rename("$root/$folder", payload)?
+}
+
+priv struct BoardLogin { handle: str, token: str }
+
+priv fn board_login(actor: i64) -> BoardLogin
+    needs { std.sys.Random, sql.Db } fails { std.os.Errno, sql.Error, vamp_web.SessionError } {
+    let handle = std.enc.hex_str(std.sys.Random.bytes(32)?)
+    let token = std.enc.hex_str(std.sys.Random.bytes(32)?)
+    let digest = vamp_web.session_digest(handle)?
+    let _ = sql"INSERT INTO board_members VALUES (10, $actor, $digest, $token)".exec()?
+    BoardLogin { handle, token }
+}
+
+priv fn board_visit(session: str, base: str, login: BoardLogin, path: str)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    story_visit(session, base, "/")?
+    story_text(session, "main a", "Open board")?
+    let cookie = """
+        {"cookie":{"name":"vamp_session","value":"${login.handle}","path":"/","httpOnly":true,"sameSite":"Strict"}}
+        """
+    let _ = vamp_browser.webdriver("POST", "$session/cookie", cookie)?
+    story_visit(session, base, path)?
+}
+
+priv fn board_denied(base: str, login: BoardLogin, path: str, body: str = "")
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, http.InvalidHeader } {
+    let req = if body.is_empty() { http.ClientRequest.get("$base$path") } else {
+        http.ClientRequest.post("$base$path").with_text_body(body)
+            .with_header("Origin", base)?.with_header("Content-Type", "application/x-www-form-urlencoded")?
+    }
+    let reply = http.Client.execute(req.with_header("Cookie", "vamp_session=${login.handle}")?)?
+    assert reply.status == 403 && reply.headers.get("Cache-Control") == .Some("no-store")
+    let text = reply.text()?
+    assert !text.contains("map") && !text.contains("Ari") && !text.contains("Bea")
+}
+
+priv fn board_editors(a: str, b: str, base: str, ari: BoardLogin, bea: BoardLogin)
+    needs { http.Client, sql.Db, std.sys.Clock, std.r#test.Asserts }
+    fails { http.ClientError, http.InvalidHeader, vamp_browser.BrowserError, sql.Error } {
+    let _ = sql"UPDATE board_options SET hold_summary=1".exec()?
+    board_visit(a, base, ari, "/board")?
+    story_text(a, "#card", "Review trail map")?
+    story_text(a, "#summary-loading", "Loading summary…")?
+    let _ = sql"UPDATE board_options SET hold_summary=0".exec()?
+    story_text(a, "#total", "2 tasks")?
+    story_text(a, "#members", "Ari")?
+    board_visit(b, base, bea, "/board")?
+    story_text(b, "#total", "2 tasks")?
+    for session in [a.clone(), b.clone()] {
+        story_text(session, "#members", "Ari · Bea")?
+        let marker = vamp_browser.element(session, "#screen")?
+        warm_click(session, "#card")?
+        story_text(session, "#detail:not([hidden]) #committed", "Review trail map")?
+        assert vamp_browser.element(session, "#screen")? == marker
+        assert vamp_browser.webdriver("GET", "$session/url")? == .Str("$base/board/tasks/1")
+    }
+    let first = "Print trail map"
+    let next = "Print trail map & signs"
+    let rename = "/board/tasks/1/title"
+    board_denied(base, bea, rename, "token=${ari.token}&revision=1&title=Wrong")?
+    board_denied(base, bea, rename, "token=${bea.token}&revision=1&title=Wrong&tenant=20")?
+    behavior_input_key(a, "#draft", first)?
+    behavior_input_key(b, "#draft", next)?
+    let input = vamp_browser.element(b, "#draft")?
+    warm_click(a, "#save")?
+    story_text(a, "#feedback", "Saved")?
+    story_text(b, "#committed", first)?
+    warm_click(b, "#save")?
+    story_text(b, "#feedback", "Conflict. Compare your draft with the saved title above.")?
+    story_text(b, "#committed", first)?
+    story_text(b, "#revision", "Revision 2")?
+    assert vamp_browser.webdriver("GET", "$b/element/$input/property/value")? == .Str(next.clone())
+    assert sql"SELECT title FROM board_tasks WHERE tenant=10 AND id=1".scalar<str>()? == first
+    warm_click(b, "#reapply")?
+    story_text(b, "#feedback", "Saved")?
+    for session in [a.clone(), b.clone()] {
+        story_text(session, "#committed", next)?
+        story_text(session, "#revision", "Revision 3")?
+    }
+    block_story_requests(b, ["*/board/pulse"])?
+    story_text(b, "#live", "Disconnected")?
+    let _ = sql"DELETE FROM board_members WHERE tenant=10 AND actor=2".exec()?
+    story_text(a, "#members", "Ari")?
+    block_story_requests(b, [])?
+    story_text(b, "#live", "Access removed")?
+    story_text(b, "#screen", "Board unavailable")?
+    board_denied(base, bea, "/board")?
+    board_denied(base, bea, "/board/tasks/1")?
+    board_denied(base, bea, "/board/pulse", "token=${bea.token}")?
+    board_denied(base, bea, rename, "token=${bea.token}&revision=3&title=Wrong")?
+    assert sql"SELECT conflicts FROM board_tasks WHERE tenant=10 AND id=1".scalar<i64>()? == 1
+    assert sql"SELECT revision FROM board_tasks WHERE tenant=10 AND id=1".scalar<i64>()? == 3
+    assert sql"SELECT title FROM board_tasks WHERE tenant=20 AND id=1".scalar<str>()? == "Private inventory"
+}
+
+@timeout(ms: 2_400_000)
+test "two profiles review one conflict on a relocated board and a revoked reader loses all data on reconnect" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let source = std.sys.Env.var("VAMP_BLOOD_WEB") ?? ""
+        if source.is_empty() { std.r#test.skip("set VAMP_BLOOD_WEB to the pinned Blood Web checkout") }
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? fail std.NotFound {}
+        let driver = std.sys.which("chromedriver", .BinaryOnly) ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new_in("/var/tmp", "crew")?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        stage_cli(bin)?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "project_board", "--no-seo", "--local", web])?
+        let root = temp.join("project_board")?
+        let payload = temp.join("run")?
+        board_release(bin, root, source, payload)?
+        let exe = "$payload/bin/project_board"
+        let db = temp.join("board.sqlite3")?
+        for action in ["prepare", "seed"] {
+            let result = std.sys.Process.run_status(release_process(exe, payload, ["db", action.clone(), "--database", db.clone()]))?
+            std.r#test.assert_eq(result.stderr, result.status, .Code(0))
+        }
+        let cmd = release_process(exe, payload, ["board", db.clone()])
+        cmd.timeout_ns = 180_000_000_000
+        let server = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+        defer server.abort()
+        let port = ready_port(mut server)?
+        let base = "http://127.0.0.1:$port"
+        let (one, first) = vamp_browser.start_driver(driver, temp.path())?
+        defer one.abort()
+        let a = vamp_browser.open_session(first, browser, temp.join("ari")?, .Streaming)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", a) }
+        let (two, second) = vamp_browser.start_driver(driver, temp.path())?
+        defer two.abort()
+        let b = vamp_browser.open_session(second, browser, temp.join("bea")?, .Scripts)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", b) }
+        provide { sql.sqlite.Open(db, busy_ms: 2000) } {
+            let ari = board_login(1)?
+            let bea = board_login(2)?
+            board_editors(a, b, base, ari, bea)?
+            let (three, third) = vamp_browser.start_driver(driver, temp.path())?
+            defer three.abort()
+            let plain = vamp_browser.open_session(third, browser, temp.join("plain")?, .Html)?
+            defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", plain) }
+            board_visit(plain, base, ari, "/board/tasks/1")?
+            vamp_browser.navigate(plain, "$plain/refresh")?
+            story_text(plain, "#committed", "Print trail map & signs")?
+            story_text(plain, "#revision", "Revision 3")?
+        }
+        stop(mut server)?
+    }
+}

@@ -38,6 +38,8 @@ Checked trials link to their implementation and results. Other files and checks 
 
 ## E03 Run a newsroom with a headless CMS
 
+- [x] The [newsroom](../examples/newsroom/README.md) passed its [packaged origin trial](../framework/test/newsroom_tests.blood), including an interrupted import and withdrawal with a stale validator.
+
 **Requires** X04 X05 V11 V10
 
 **Files** New `examples/newsroom/` and `framework/test/newsroom_tests.blood`.
@@ -117,6 +119,8 @@ Checked trials link to their implementation and results. Other files and checks 
 **Stop** Ship no HTML application or browser assets. Keep both partners on loopback.
 
 ## E09 Collaborate in a single-page project workspace
+
+- [x] The [project board](../examples/project_board/README.md) and [Chromium trial](../framework/test/browser/project_board_tests.blood) verified streaming, collaborator presence, draft recovery, explicit reapplication, revocation on reconnect and a script-free deep link.
 
 **Requires** I09 V12 X18
 

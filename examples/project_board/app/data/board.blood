@@ -1,0 +1,61 @@
+namespace project_board
+
+priv layer BoardAccounts: vamp_web.Identities, vamp_web.AccessPolicy {
+    fn active(actor: u64) -> bool { actor == 1 || actor == 2 }
+    fn authenticate(_subject: str, _proof: str) -> Option<u64> { .None }
+    fn request_recovery(_subject: str) {}
+    fn redeem(_ticket: str) -> Option<vamp_web.Recovery> { .None }
+    fn allows(actor: u64, owner: u64, op: vamp_web.Access) -> bool {
+        actor == owner && (op == .Read || op == .Write || op == .Deliver || op == .Subscribe)
+    }
+}
+
+priv layer BoardMembers: vamp_web.TenantPolicy needs { sql.Db } {
+    fn allows(scope: vamp_web.TenantScope, _op: vamp_web.Access) -> bool {
+        if scope.tenant != 10 { return false }
+        let actor = scope.actor.to_i64()
+        let n = sql"SELECT COUNT(*) FROM board_members WHERE tenant=10 AND actor=$actor".scalar<i64>() ?? return false
+        n == 1
+    }
+}
+
+priv layer Collaborators: vamp_presence.Directory needs { vamp_web.Identities, vamp_web.AccessPolicy, vamp_web.TenantPolicy } {
+    fn allowed(key: vamp_presence.Key, viewer: vamp_presence.Visit) -> bool {
+        let scope = vamp_web.TenantScope { actor: viewer.actor, tenant: key.tenant }
+        key.room == 1 && scope.allowed(.Deliver)
+    }
+    fn label(_key: vamp_presence.Key, _viewer: vamp_presence.Visit, actor: u64) -> Option<str> {
+        match actor { 1 => .Some("Ari"), 2 => .Some("Bea"), _ => .None }
+    }
+}
+
+@derive(sql.Row)
+priv struct BoardMember { actor: i64, form_key: str }
+
+priv fn board_member(digest: str) -> Option<BoardMember> needs { sql.Db } {
+    let rows = sql"SELECT actor, form_key FROM board_members WHERE tenant=10 AND digest=$digest"
+        .query_as<BoardMember>() ?? return .None
+    if rows.len() != 1 || rows[0].actor < 1 { return .None }
+    .Some(rows[0].clone())
+}
+
+@derive(sql.Row)
+priv struct Card { title: str, revision: i64 }
+
+priv fn board_card(id: i64) -> Card needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT title, revision FROM board_tasks WHERE tenant=10 AND id=$id".query_as<Card>()?
+    if rows.len() != 1 { fail .Usage }
+    rows[0].clone()
+}
+
+// The caller holds the transaction that checked the session and membership.
+// A conflict cannot mutate the title or advance the revision.
+priv fn rename_card(actor: i64, title: str, revision: i64) -> u16 needs { sql.Db } fails { sql.Error } {
+    if revision <= 0 || title.trim().is_empty() || title.len() > 120 || title.contains("\n") || title.contains("\r") { return 422 }
+    if sql"UPDATE board_tasks SET title=$title, revision=revision+1
+        WHERE tenant=10 AND id=1 AND revision=$revision
+        AND EXISTS (SELECT 1 FROM board_members WHERE tenant=10 AND actor=$actor)".exec()? == 1 { return 200 }
+    if sql"UPDATE board_tasks SET conflicts=conflicts+1 WHERE tenant=10 AND id=1
+        AND EXISTS (SELECT 1 FROM board_members WHERE tenant=10 AND actor=$actor)".exec()? == 1 { return 409 }
+    403
+}

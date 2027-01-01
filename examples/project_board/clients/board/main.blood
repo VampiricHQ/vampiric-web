@@ -1,0 +1,199 @@
+namespace board_editor
+
+@derive(Copy, Eq)
+priv enum Phase { Boot, Visit, Poll, Waiting, Save, Closed }
+
+priv struct View {
+    shell: Option<vamp_client.BoardShell> = .None
+    token: u32 = 0
+    visit: u32 = 0
+    push: bool = false
+    phase: Phase = .Boot
+    base: i64 = 0
+    rejected: str = ""
+    review: i64 = 0
+}
+
+priv fn attr(mut f: island_dom.Frame, node: u8, name: str, present: bool) {
+    f.ops.push_bytes([if present { 17u8 } else { 5u8 }, node])
+    f.string(name)
+}
+
+priv fn start(mut view: View, mut f: island_dom.Frame, phase: Phase, call: str) {
+    if view.phase == .Poll || view.phase == .Visit { f.command(29, view.token, "") }
+    view.phase = phase
+    view.token += 1
+    f.command(28, view.token, call)
+}
+
+priv fn later(mut view: View, mut f: island_dom.Frame) {
+    view.phase = .Waiting
+    view.token += 1
+    f.command(2, view.token, "350")
+}
+
+priv fn post(path: str, fields: str, key: str) -> str {
+    "POST\n$path\nContent-Type: application/x-www-form-urlencoded\n\ntoken=$key$fields"
+}
+
+@export("bw_open_entry")
+pub fn bw_open_entry(entry: [u8], _state: [u8]) -> u64 {
+    if (std.bytes.to_str(entry) ?? "") != "board" { return 0 }
+    std.hot.box_new(View {})
+}
+
+@export("bw_mount")
+pub fn bw_mount(handle: u64, mut out: [u8]) -> u32 {
+    let view = std.hot.try_box_take<View>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move view) }
+    if view.token != 0 { return 0 }
+    let f = island_dom.Frame.new()
+    for id in 1u8..15u8 { f.ops.push_bytes([13, id]) }
+    f.ops.push_bytes([9, 5, 1, 5, 9, 7, 1, 7, 9, 10, 3, 10, 9, 13, 1, 13])
+    f.command(22, 0, "popstate")
+    start(mut view, mut f, .Boot, "GET\n/board\nVamp-Board: read\n\n")
+    f.write(mut out)
+}
+
+@export("bw_resume")
+pub fn bw_resume(handle: u64, mut out: [u8]) -> u32 { bw_mount(handle, mut out) }
+
+priv fn navigate(mut view: View, mut f: island_dom.Frame, path: str, push: bool) {
+    let shell = view.shell.clone() ?? return
+    let call = shell.begin(path, if push { .Visit } else { .Restore }) ?? return
+    if push { f.ops.push_byte(25) }
+    view.push = push
+    view.visit = call.request
+    view.shell = .Some(move shell)
+    start(mut view, mut f, .Visit, "GET\n$path\nVamp-Board: read\n\n")
+}
+
+priv fn submit(mut view: View, mut f: island_dom.Frame, page: vamp_client.BoardPage, fields: str, revision: i64) {
+    if page.index != 1 || fields.is_empty() || revision <= 0 { return }
+    view.rejected = fields.clone()
+    attr(mut f, 11, "readonly", true)
+    attr(mut f, 12, "disabled", true)
+    attr(mut f, 13, "hidden", true)
+    f.text(14, "Saving…")
+    start(mut view, mut f, .Save, post(page.routes.finish, "&$fields&revision=$revision", page.key))
+}
+
+@export("bw_event")
+pub fn bw_event(handle: u64, slot: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let view = std.hot.try_box_take<View>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move view) }
+    let shell = view.shell ?? return 0
+    let page = shell.page() ?? return 0
+    let text = std.bytes.to_str(payload) ?? return 0
+    let f = island_dom.Frame.new()
+    if view.phase == .Save || view.phase == .Visit {
+        f.ops.push_byte(25)
+    } else if (slot == 5 || slot == 7) && text == "0,0" {
+        let path = page.routes.path(if slot == 5 { 1 } else { 0 }, false) ?? return 0
+        navigate(mut view, mut f, path, true)
+    } else if slot == 10 && view.review == 0 {
+        let revision = view.base
+        submit(mut view, mut f, page, text, revision)
+    } else if slot == 13 && view.review > 0 {
+        // Bind the retry to exactly the revision offered for review.
+        let rejected = view.rejected.clone()
+        let revision = view.review
+        submit(mut view, mut f, page, rejected, revision)
+    }
+    f.write(mut out)
+}
+
+priv fn close_view(mut view: View, mut f: island_dom.Frame) {
+    view.phase = .Closed
+    view.shell = .None
+    view.rejected = ""
+    f.text(1, "Access removed")
+    f.text(2, "Board unavailable")
+    f.command(14, 0, "Board unavailable")
+}
+
+priv fn paint(mut view: View, mut f: island_dom.Frame, status: str, reply: vamp_public.BoardReply) -> bool {
+    if status != "200" && (view.phase != .Save || (status != "409" && status != "422")) { return false }
+    if reply.revision < 1 { return false }
+    if view.phase == .Boot { view.shell = vamp_client.BoardShell.new(reply.page) }
+    let shell = view.shell.clone() ?? return false
+    if view.phase == .Visit {
+        if shell.accept(view.visit, 200, reply.page) != .Render { return false }
+        view.shell = .Some(shell.clone())
+    }
+    let page = shell.page() ?? return false
+    let fresh = std.json.decode<vamp_client.BoardPage>(reply.page) ?? return false
+    if fresh.routes != page.routes || fresh.key != page.key { return false }
+    if view.phase == .Visit {
+        let detail = page.index == 1
+        attr(mut f, 4, "hidden", detail)
+        attr(mut f, 6, "hidden", !detail)
+        if view.push { f.command(4, 0, page.routes.path(page.index, false) ?? return false) }
+        f.command(14, 0, if detail { "Task · Trail crew" } else { "Board · Trail crew" })
+        f.ops.push_bytes([20, if detail { 8u8 } else { 5u8 }])
+        if view.base == 0 { view.base = reply.revision }
+    }
+    f.text(3, reply.roster)
+    f.text(5, fresh.title)
+    f.text(8, fresh.title)
+    f.text(9, "Revision ${reply.revision}")
+    if view.phase == .Save {
+        if status == "409" {
+            view.review = reply.revision
+            f.text(14, "Conflict. Compare your draft with the saved title above.")
+            attr(mut f, 13, "hidden", false)
+            f.ops.push_bytes([20, 13])
+        } else {
+            view.review = 0
+            view.rejected = ""
+            attr(mut f, 11, "readonly", false)
+            attr(mut f, 12, "disabled", false)
+            if status == "200" {
+                view.base = reply.revision
+                f.ops.push_bytes([15, 11])
+                f.string("value")
+                f.string("")
+                f.text(14, "Saved")
+            } else { f.text(14, "Enter a title of 1 to 120 bytes.") }
+        }
+    }
+    true
+}
+
+priv fn receive(mut view: View, mut f: island_dom.Frame, payload: [u8]) -> bool {
+    if payload.len() > 8192 { return false }
+    let text = std.bytes.to_str(payload) ?? return false
+    let parts = text.split_once("\n") ?? return false
+    let reply = std.json.decode<vamp_public.BoardReply>(parts.after) ?? return false
+    paint(mut view, mut f, parts.before, reply)
+}
+
+@export("bw_notify")
+pub fn bw_notify(handle: u64, kind: u32, token: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let view = std.hot.try_box_take<View>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move view) }
+    if view.phase == .Closed || (kind != 9 && token != view.token) { return 0 }
+    let f = island_dom.Frame.new()
+    if kind == 9 && view.phase != .Save {
+        navigate(mut view, mut f, std.bytes.to_str(payload) ?? return 0, false)
+    } else if kind == 2 && view.phase == .Waiting {
+        let shell = view.shell ?? return 0
+        let page = shell.page() ?? return 0
+        start(mut view, mut f, .Poll, post("/board/pulse", "", page.key))
+    } else if kind == 4 && view.phase == .Poll {
+        attr(mut f, 2, "hidden", true)
+        f.text(1, "Disconnected")
+        later(mut view, mut f)
+    } else if kind == 3 && receive(mut view, mut f, payload) {
+        attr(mut f, 2, "hidden", false)
+        f.text(1, "Live")
+        later(mut view, mut f)
+    } else if kind == 3 || kind == 4 {
+        attr(mut f, 2, "hidden", false)
+        close_view(mut view, mut f)
+    }
+    f.write(mut out)
+}
+
+@export("bw_close")
+pub fn bw_close(handle: u64) { std.hot.box_drop<View>(handle) }

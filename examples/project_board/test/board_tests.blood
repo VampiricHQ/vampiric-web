@@ -1,0 +1,26 @@
+namespace project_board
+
+test "board writes require membership and compare the committed revision" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, BoardAccounts, BoardMembers, Collaborators } {
+        let _ = sql.migrate(migrations())?
+        for row in board_seed() { let _ = row.exec()? }
+        let _ = sql"INSERT INTO board_members VALUES (10,1,'first','one'),(10,2,'second','two')".exec()?
+        assert rename_card(1, "  ", 1)? == 422
+        assert rename_card(1, "First title", 1)? == 200
+        assert rename_card(2, "Second title", 1)? == 409
+        assert board_card(1)?.title == "First title"
+        assert board_card(1)?.revision == 2
+        assert rename_card(2, "Second title", 2)? == 200
+        assert board_card(1)?.revision == 3
+        let room = vamp_presence.Room.new(.{ tenant: 10, room: 1 })?
+        let reader = vamp_presence.Visit { actor: 2, session: 2 }
+        room.touch(reader, 1, .Present, 1)?
+        let _ = sql"DELETE FROM board_members WHERE actor=2".exec()?
+        assert summary_count("second") is .None
+        assert (try room.read(reader, 2)) is .Err
+        assert rename_card(2, "Lost access", 3)? == 403
+        assert board_card(1)?.title == "Second title"
+        assert sql"SELECT conflicts FROM board_tasks WHERE tenant=10 AND id=1".scalar<i64>()? == 1
+        assert sql"SELECT title FROM board_tasks WHERE tenant=20 AND id=1".scalar<str>()? == "Private inventory"
+    }
+}

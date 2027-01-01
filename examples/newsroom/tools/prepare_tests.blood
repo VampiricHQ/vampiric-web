@@ -1,0 +1,24 @@
+namespace materialize
+
+test "the recipe leaves an existing newsroom entry point intact" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let app = temp.path()
+        std.sys.Fs.make_dir_all("$app/.vamp/generators")?
+        std.sys.Fs.make_dir_all("$app/config")?
+        std.sys.write_text("$app/.vamp/generators/new.json", "{\"app\":\"newsroom\"}")?
+        std.sys.write_text("$app/package.blood", "Package { deps: [] }")?
+        std.sys.write_text("$app/workspace.blood", "Workspace { members: [] }")?
+        std.sys.write_text("$app/config/newsroom.blood", "custom")?
+        let refused = try {
+            prepare(app, "")?
+            false
+        } catch {
+            std.sys.IoError { .. } => true,
+            std.Malformed { .. } => false,
+        }
+        assert refused && !std.sys.Fs.exists("$app/vendor")?
+        assert std.sys.Fs.read_text("$app/config/newsroom.blood")? == "custom"
+    }
+}

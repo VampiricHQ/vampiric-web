@@ -1,0 +1,59 @@
+namespace project_board
+
+priv const BOARD: u32 = 1
+priv const TASK: u32 = 2
+priv const PULSE: u32 = 3
+priv const RENAME: u32 = 4
+priv const OTHER: u32 = 5
+
+priv struct Snapshot {
+    status: u16
+    member: BoardMember
+    task: Card
+    other: Card
+}
+
+priv fn snapshot(req: http.Request, digest: str, form: vamp_web.SessionRequest) -> Option<Snapshot>
+    needs { sql.Db, vamp_web.Identities, vamp_web.AccessPolicy } fails { sql.Error } {
+    sql.tx(|mut tx: sql.Tx| -> Option<Snapshot> {
+        provide { sql.InTx(tx.id()), BoardMembers } {
+            let member = board_member(digest) ?? return .None
+            let scope = vamp_web.TenantScope { actor: member.actor.to_u64(), tenant: 10 }
+            if !scope.allowed(.Read) { return .None }
+            let status = 200u16
+            if req.method() == .Post {
+                if form.origin != .Some(form.site.clone()) || form.form_token != .Some(member.form_key.clone()) { return .None }
+                let body = std.bytes.to_str(req.body_bytes()) ?? return .None
+                let pairs = http.parse_query_pairs(body) ?? return .None
+                if req.route_id == RENAME {
+                    if !scope.allowed(.Write) { return .None }
+                    let fields = vamp_web.checked_fields(pairs, ["title", "revision", "token"]) ?? return .None
+                    let revision = fields[1].parse_i64() ?? return .None
+                    status = rename_card(member.actor, fields[0].trim(), revision)?
+                } else if pairs.len() != 1 || !scope.allowed(.Subscribe) { return .None }
+            }
+            if status == 403 || !scope.allowed(.Deliver) { return .None }
+            .Some(Snapshot { member, status, task: board_card(1)?, other: board_card(2)? })
+        }
+    })?
+}
+
+priv fn board_projection(mut room: vamp_presence.Room, snap: Snapshot, route: u32) -> http.Response
+    needs { vamp_presence.Directory, std.sys.Clock } {
+    let actor = snap.member.actor.to_u64()
+    // One independently provisioned session and one live tab per member in this demo.
+    let viewer = vamp_presence.Visit { actor, session: actor }
+    let now = std.sys.Clock.now() / 1_000_000
+    if route == PULSE {
+        room.touch(viewer, 1, .Present, now) ?? return http.Response.status(403)
+    }
+    let rows = room.read(viewer, now) ?? return http.Response.status(403)
+    let page = vamp_client.BoardPage {
+        routes: .{ board: "/board", first: "/board/tasks/1", second: "/board/tasks/2", finish: "/board/tasks/1/title" },
+        index: if route == BOARD { 0 } else { 1 }, open_only: false, completed: false,
+        title: snap.task.title.clone(), key: snap.member.form_key.clone()
+    }
+    http.Response.json(snap.status, vamp_public.BoardReply {
+        page: std.json.encode(page), revision: snap.task.revision, roster: vamp_presence.summary(rows),
+    })
+}

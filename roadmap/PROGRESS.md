@@ -1,8 +1,12 @@
 # Progress and completion notes
 
-The [verified checklist](../ROADMAP.md#verified-work) covers **154 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
+The [verified checklist](../ROADMAP.md#verified-work) covers **156 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
 
 ## January 1, 2027 · Local application trials
+
+- **E03** — The preparation tool passed frozen check, lint and its test. The generated app and [native integration](../framework/test/newsroom_tests.blood) passed check and lint. A fresh project ran from a source-free bundle on loopback. A private preview required a grant for the exact revision. Approval updated a stable feed ID. A paginated withdrawal resumed after interruption and a request with the old validator returned 404. This covers one origin and a fictional CMS.
+
+- **E09** — The [browser trial](../framework/test/browser/project_board_tests.blood) passed check, lint and one native test with no skips. A generated SQLite app passed 11 tests. The release ran on loopback with supplemental Wasm and host assets and no tools on its path. Two profiles saw one rejected edit, then converged at revision 3. Revocation blocked subsequent reads, presence and writes. A third profile opened the detail route without scripts. A dedicated app command uses one process and polls one tab per account.
 
 - **E01** — A fresh static project exported ten files across two themed mounts. The [Chromium trial](../framework/test/browser/portfolio_tests.blood) exercised validation and submitted one lead to the correct SQLite account with scripts disabled. The public files stayed byte-identical. The packaged server also ran with an empty tool path. No live mail or hosted form service was used.
 

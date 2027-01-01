@@ -1,0 +1,131 @@
+namespace newsroom.reader
+
+priv const SECTION: str = "/en/science/"
+priv const FEED: str = "/en/feed.json"
+
+@derive(std.Json, Eq)
+priv struct Story { entry: vamp_cms.Entry, byline: str }
+
+@derive(std.Json)
+priv struct Desk { title: str, stories: Vec<Story> }
+
+priv fn story_path(row: vamp_cms.Entry) -> str { "$SECTION${row.slug}/" }
+
+// The CMS represents the section landing document as a page without an
+// author. Only the remaining stories can become syndicated articles.
+priv fn project(edition: vamp_cms.Edition) -> Desk fails { vamp_cms.Issue } {
+    let rows = edition.published()?
+    let desk = Desk { title: "", stories: [] }
+    let authors = Map.new<str, str>()
+    for row in edition.rows {
+        if row.kind == "author" { authors.insert(row.id.clone(), row.title.clone()) }
+    }
+    for row in rows {
+        if row.id == "section" {
+            if row.slug != "science" || !row.author.is_empty() { fail vamp_cms.Issue.Invalid }
+            desk.title = row.title.clone()
+        } else {
+            let byline = authors.lookup(row.author) ?? fail vamp_cms.Issue.MissingAuthor
+            desk.stories.push(.{ entry: row.clone(), byline: byline.clone() })
+        }
+    }
+    if desk.title.is_empty() { fail vamp_cms.Issue.Invalid }
+    desk
+}
+
+priv fn story_piece(item: Story) -> html.Html {
+    html"""
+        <article><h1>${item.entry.title}</h1><p>By ${item.byline}</p><p>${item.entry.body}</p></article>
+        """
+}
+
+priv fn detail(item: Story) -> str {
+    let page = html"""
+        <!doctype html><html lang="en"><head><meta charset="utf-8"><title>${item.entry.title}</title>
+        <link rel="alternate" type="application/feed+json" href="$FEED"></head>
+        <body><main>${story_piece(item)}<a href="$SECTION">All stories</a></main></body></html>
+        """
+    page.into_str()
+}
+
+priv fn listing(desk: Desk) -> str {
+    let cards = Vec.new<html.Html>()
+    for story in desk.stories {
+        let url = story_path(story.entry)
+        cards.push(html"""
+            <article><h2><a href="$url">${story.entry.title}</a></h2>
+            <p>By ${story.byline}</p><p>${story.entry.body}</p></article>
+            """)
+    }
+    let page = html"""
+        <!doctype html><html lang="en"><head><meta charset="utf-8"><title>${desk.title}</title></head>
+        <body><main><h1>${desk.title}</h1>${html.Html.concat(cards)}<a href="$FEED">JSON Feed</a></main></body></html>
+        """
+    page.into_str()
+}
+
+priv fn syndicate(desk: Desk) -> str fails { vamp_feeds.Issue } {
+    let created = "2026-12-01T09:00:00Z"
+    let issue = "2026-12-02T09:00:00Z"
+    let site = vamp_feeds.Site { origin: "https://daily.example", mount: "/en/",
+        title: desk.title.clone(), author: "Daily science desk", updated: issue.clone() }
+    let articles = Vec.new<vamp_feeds.Article>()
+    let routes = Vec.new<vamp_feeds.Route>()
+    for story in desk.stories {
+        let row = story.entry
+        let path = "/science/${row.slug}/"
+        routes.push(.{ path: path.clone(), indexed: true })
+        articles.push(.{ key: row.id.clone(), path, title: row.title.clone(), language: "en",
+            summary: "${row.body} By ${story.byline}", published: true, created: created.clone(),
+            updated: if row.revision == 1 { created.clone() } else { issue.clone() } })
+    }
+    vamp_feeds.publish(site, routes, articles)?.json
+}
+
+priv fn export_desk(desk: Desk, out: str) needs { std.sys.Fs } fails { std.sys.IoError, vamp_feeds.Issue } {
+    let feed = syndicate(desk)?
+    std.sys.Fs.create_dir(out)?
+    std.sys.Fs.make_dir_all("$out$SECTION")?
+    std.sys.write_text("$out${SECTION}index.html", listing(desk))?
+    std.sys.write_text("$out$FEED", feed)?
+    for story in desk.stories {
+        let dir = "$out${story_path(story.entry)}"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("${dir}index.html", detail(story))?
+    }
+}
+
+priv fn revision(desk: Desk, page: vamp_web.DeferredPage) -> Option<vamp_web.PageRevision> {
+    if page.path() == SECTION || page.path() == FEED {
+        return .Some(.{ revision: std.enc.hex_32(std.crypto.sha256(std.json.encode(desk))), tags: ["desk"] })
+    }
+    for story in desk.stories {
+        if story_path(story.entry) == page.path() {
+            return .Some(.{ revision: std.enc.hex_32(std.crypto.sha256(std.json.encode(story))) })
+        }
+    }
+    .None
+}
+
+// The cache rechecks the active edition before every hit, before issuing
+// a 304, and again after a render. A missing source is never a public hit.
+priv layer Source: vamp_server.PageSource needs { std.sys.Fs, std.sys.Clock } {
+    fn now_ms() -> u64 { std.sys.Clock.now() / 1_000_000 }
+    fn visibility(page: vamp_web.DeferredPage) -> vamp_web.PageVisibility {
+        let edition = approved() ?? return .Unknown
+        let desk = project(edition) ?? return .Unknown
+        let dep = revision(desk, page) ?? return .Withdrawn
+        .Public(dep)
+    }
+    fn render(page: vamp_web.DeferredPage, requested: vamp_web.PageRevision) -> Option<str> {
+        let edition = approved() ?? return .None
+        let desk = project(edition) ?? return .None
+        if revision(desk, page) != .Some(requested.clone()) { return .None }
+        if page.path() == SECTION { return .Some(listing(desk)) }
+        if page.path() == FEED { return .Some(syndicate(desk) ?? return .None) }
+        for story in desk.stories {
+            if page.path() == story_path(story.entry) { return .Some(detail(story)) }
+        }
+        .None
+    }
+}

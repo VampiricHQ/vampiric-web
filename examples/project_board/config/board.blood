@@ -1,0 +1,151 @@
+namespace project_board
+
+priv struct PendingSummary { id: http.ConnId, digest: str, deadline: u64 }
+
+priv fn summary_count(digest: str) -> Option<i64> needs { sql.Db } {
+    let count = sql"SELECT COUNT(*) FROM board_tasks WHERE tenant=10 AND
+        EXISTS (SELECT 1 FROM board_members WHERE tenant=10 AND digest=$digest)".scalar<i64>() ?? return .None
+    if count < 1 { return .None }
+    .Some(count)
+}
+
+priv fn append_summary(work: PendingSummary) -> bool needs { sql.Db, std.sys.Clock, vamp_server.PageStreams } {
+    while std.sys.Clock.now() < work.deadline {
+        if vamp_server.PageStreams.state(work.id) == .Closed { break }
+        let held = sql"SELECT hold_summary FROM board_options WHERE tenant=10".scalar<i64>() ?? return false
+        if held == 0 && vamp_server.PageStreams.state(work.id) == .Ready {
+            // Recheck membership in the aggregate, after any delay.
+            let count = summary_count(work.digest) ?? return false
+            let panel = board_summary(count) ?? return false
+            return (try vamp_server.PageStreams.append(work.id, panel)) is .Ok
+        }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}
+
+priv fn board_worker(path: str, queue: std.sync.Channel<PendingSummary>)
+    needs { std.sys.Fs, std.sys.Clock, vamp_server.PageStreams } fails { sql.Error } {
+    provide { sql.sqlite.Open(path, busy_ms: 2000) } {
+        loop {
+            let work = queue.recv() ?? return
+            vamp_server.PageStreams.finish(work.id, !append_summary(work))
+        }
+    }
+}
+
+priv fn board_document(req: http.Request, id: http.ConnId, snap: Snapshot, digest: str,
+                       queue: std.sync.Channel<PendingSummary>) -> http.Outcome
+    needs { sql.Db, std.sys.Clock, vamp_server.PageStreams } {
+    let list = board_list(snap.task, snap.other) ?? return .Reply(http.Response.status(500))
+    let head = vamp_server.page_stream_head(req, 200) ?? {
+        let count = summary_count(digest) ?? return .Reply(http.Response.status(403))
+        let panel = board_summary(count) ?? return .Reply(http.Response.status(500))
+        let doc = vamp_web.page_layout("Board", "Trail crew", board_layout(html"$list${panel.body}"),
+            "/assets/vamp.css", .En, .None, .Some(board_head())) ?? return .Reply(http.Response.status(500))
+        return .Reply(http.Response.html(200, move doc).with_header("Cache-Control", "no-store"))
+    }
+    let stream = vamp_web.nested_stream_page("Board", "Trail crew", list, board_layout, head: .Some(board_head()))
+        ?? return .Reply(http.Response.status(500))
+    if !vamp_server.PageStreams.start(id, move stream) { return .Reply(http.Response.status(503)) }
+    let work = PendingSummary { id, digest: digest.clone(), deadline: http.read_deadline(std.sys.Clock.now(), 15_000) }
+    if queue.try_send(move work) is .Err {
+        vamp_server.PageStreams.cancel(id)
+        return .Reply(http.Response.status(503))
+    }
+    .Pull { head, flight: http.FlightId.new(id.raw()) }
+}
+
+priv fn board_mutex(room: vamp_presence.Room) -> std.sync.Mutex<vamp_presence.Room> { std.sync.Mutex.new(room.clone()) }
+
+priv fn drop_room(move mutex: std.sync.Mutex<vamp_presence.Room>) {
+    let _ = std.sync.Mutex.into_inner<vamp_presence.Room>(move mutex)
+}
+
+priv layer BoardServer(host: str, js: Vec<u8>, wasm: Vec<u8>, initial: vamp_presence.Room,
+                       queue: std.sync.Channel<PendingSummary>): http.Exchange
+    needs { sql.Db, vamp_web.Identities, vamp_web.AccessPolicy, vamp_presence.Directory, std.sys.Clock, vamp_server.PageStreams } {
+    let room: std.sync.Mutex<vamp_presence.Room> = board_mutex(initial)
+    defer drop_room(move room)
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Get, "/board", BOARD)?
+        router.add(.Get, "/board/tasks/1", TASK)?
+        router.add(.Post, "/board/pulse", PULSE, .{ max_body: .Some(128) })?
+        router.add(.Post, "/board/tasks/1/title", RENAME, .{ max_body: .Some(1024) })?
+        router.add(.Get, "/board/tasks/2", OTHER)?
+        router.add(.Get, "/", 6)?
+        router.add(.Get, "/board/dom.js", 7)?
+        router.add(.Get, "/board/editor.wasm", 8)?
+        router.add(.Get, "/assets/vamp.css", 9)?
+    }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(error) { return .Reply(error) }
+        let denied = http.Response.status(403).with_header("Cache-Control", "no-store")
+        let form = vamp_server.session_input(req, host, false) ?? return .Reply(denied)
+        if !req.query().is_empty() { return .Reply(http.Response.status(400)) }
+        if req.route_id == 6 { return .Reply(http.Response.html(200, html"<main><a href=\"/board\">Open board</a></main>")) }
+        if req.route_id == 7 { return .Reply(http.Response.bytes(200, js.clone()).with_content_type("text/javascript")) }
+        if req.route_id == 8 { return .Reply(http.Response.bytes(200, wasm.clone()).with_content_type("application/wasm")) }
+        if req.route_id == 9 { return .Reply(http.Response.text(200, BOARD_STYLE.clone()).with_content_type("text/css")) }
+        let cookie = vamp_web.session_handle(form.cookie) ?? return .Reply(denied)
+        let digest = vamp_web.session_digest(cookie ?? return .Reply(denied)) ?? return .Reply(denied)
+        let data = snapshot(req, digest, form) ?? return .Reply(http.Response.status(503))
+        let snap = data ?? return .Reply(denied)
+        if req.method() == .Get && req.header("Vamp-Board") != .Some("read") {
+            if req.route_id == BOARD { return board_document(req, meta.conn_id, snap, digest, queue) }
+            let card = if req.route_id == TASK { snap.task } else { snap.other }
+            return .Reply(card_document(card).with_header("Cache-Control", "no-store"))
+        }
+        if req.route_id == OTHER { return .Reply(http.Response.status(404)) }
+        let reply = room.with(|mut state: vamp_presence.Room| -> http.Response {
+            board_projection(mut state, snap, req.route_id)
+        })
+        .Reply(reply.with_header("Cache-Control", "no-store"))
+    }
+    fn pull(meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        if meta.conn_id.raw() != flight.raw() { return .Abort }
+        vamp_server.PageStreams.pull(meta.conn_id, mut out)
+    }
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        vamp_server.PageStreams.cancel(meta.conn_id)
+    }
+}
+
+priv fn run_board(path: str) -> u8
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Signals, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    provide { BoardAccounts,
+              http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+        let js = std.sys.Fs.read_regular_bounded_nofollow("board/dom.js", 65_536)?
+        if std.enc.hex_str(std.crypto.sha256(js.view_of())) != vamp_web.ISLAND_HOST_DIGEST { return 2 }
+        let wasm = std.sys.Fs.read_regular_bounded_nofollow("board/editor.wasm", vamp_web.MAX_ASSET_BYTES)?
+        let room = vamp_presence.Room.new(.{ tenant: 10, room: 1 }, .{ members: 2, tabs_per_member: 1 }) ?? return 2
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer { let _ = try signals.close() }
+        let queue = std.sync.Channel.new<PendingSummary>(4)
+        defer queue.release()
+        try {
+            provide { sql.sqlite.Open(path, busy_ms: 2000), BoardMembers, Collaborators } {
+                if !schema_ready()? { return 2 }
+                let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 200 })?
+                defer handle.release()
+                provide { vamp_server.PageStreams.Local(handle, 4) } {
+                    scope {
+                        let worker = fork {
+                            let served: Option<()> = try board_worker(path, queue)
+                            if served is .None { queue.close(); handle.shutdown() }
+                            served is .Some
+                        }
+                        provide { BoardServer("127.0.0.1:${handle.port()}", js.into_vec(), wasm.into_vec(), room, queue) } {
+                            let served: Option<()> = try vamp_server.serve(move server, signals)
+                            queue.close()
+                            if !std.tasks.Task.join_ok(move worker) { return report(1, "Summary database unavailable")? }
+                            if served is .None { return report(1, "Board listener failed")? }
+                        }
+                    }
+                }
+            }
+            0
+        } catch { _ => report(1, "Unable to serve the board")? }
+    }
+}

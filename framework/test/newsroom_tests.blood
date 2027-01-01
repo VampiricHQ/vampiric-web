@@ -1,0 +1,175 @@
+namespace vamp_test
+
+priv const CORAL: str = "/en/science/coral/"
+priv const TIDES: str = "/en/science/tides/"
+priv const SCIENCE: str = "/en/science/"
+priv const NEWS_FEED: str = "/en/feed.json"
+priv const REVIEW: str = "/editor/coral/2/"
+
+@derive(std.Json)
+priv struct NewsGrant { session: str, token: str }
+
+@derive(std.Json)
+priv struct NewsEntry { id: str, url: str, content_text: str }
+
+@derive(std.Json)
+priv struct NewsFeed { items: Vec<NewsEntry> }
+
+priv struct NewsRequest { session: str = "", form: str = "", validator: str = "" }
+
+@derive(Eq)
+priv struct NewsReply { body: str, tag: str }
+
+@derive(Eq)
+priv struct PublishedNews { section: NewsReply, story: NewsReply, other: NewsReply, feed: NewsReply }
+
+priv fn news(port: u16, path: str, status: u16, options: NewsRequest = .{}) -> NewsReply
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, http.InvalidHeader } {
+    let origin = "http://127.0.0.1:$port"
+    let req = if options.form.is_empty() { http.ClientRequest.get("$origin$path") } else {
+        http.ClientRequest.post("$origin$path").with_text_body(options.form)
+            .with_header("Origin", origin)?.with_header("Content-Type", "application/x-www-form-urlencoded")?
+    }
+    if !options.session.is_empty() { req = req.with_header("Cookie", "session=${options.session}")? }
+    if !options.validator.is_empty() { req = req.with_header("If-None-Match", options.validator)? }
+    let reply = http.Client.execute(req.with_timeout(.{ total_ms: 10_000 }))?
+    std.r#test.assert_eq(path, reply.status, status)
+    if path.starts_with("/editor/") {
+        assert reply.headers.get("Cache-Control") == .Some("private, no-store")
+        if status == 303 { assert reply.headers.get("Location") == .Some(SCIENCE) }
+    } else if status == 200 {
+        assert reply.headers.get("Cache-Control") == .Some("no-cache")
+        if path == NEWS_FEED { assert reply.headers.get("Content-Type") == .Some("application/feed+json") }
+    }
+    NewsReply { body: reply.text()?, tag: reply.headers.get("ETag") ?? "" }
+}
+
+priv fn news_command(root: str, args: [str]) -> std.sys.Command {
+    let cmd = std.sys.command("$root/news")
+    cmd.cwd = root.clone()
+    cmd.args = args.to_vec()
+    cmd.env = .Some(["PATH=/unavailable"])
+    cmd.timeout_ns = 180_000_000_000
+    cmd
+}
+
+priv fn news_run(root: str, args: [str]) needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let result = std.sys.Process.run_status(news_command(root, args))?
+    std.r#test.assert_eq(result.stderr, result.status, .Code(0))
+    assert result.stdout.is_empty() && result.stderr.is_empty()
+}
+
+priv fn fresh_newsroom(root: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.r#test.Asserts }
+    fails { std.sys.IoError } {
+    let exe = "$root/vamp"
+    stage_cli(exe)?
+    let web = std.sys.Fs.resolve("web")?
+    let _ = scaffold_ok(exe, root, ["new", "newsroom", "--full-stack", "--no-wasm", "--no-seo", "--local", web, "--json"])?
+    let examples = std.sys.Fs.resolve(std.sys.Env.var("VAMP_EXAMPLE_SOURCES") ?? "../examples")?
+    let extensions = std.sys.Fs.resolve(std.sys.Env.var("VAMP_EXTENSION_SOURCES") ?? "../extensions")?
+    let app = "$root/newsroom"
+    let _ = compiler_ok("$examples/newsroom", ["run", "tools/prepare.blood", "--", app.clone(), extensions])?
+    let bundle = "$root/bundle"
+    std.sys.Fs.make_dir_all("$bundle/input")?
+    let _ = compiler_ok(app, ["build", "newsroom.reader.main", "--frozen", "--dev", "--opt", "0", "-o", "$bundle/news"])?
+    for name in ["opening", "stories", "correction", "interrupted", "resumed"] {
+        let _ = std.sys.Fs.copy_file("$examples/newsroom/fixtures/$name.json", "$bundle/input/$name.json")?
+    }
+    news_run(bundle, ["init"])?
+    bundle
+}
+
+priv fn news_snapshot(port: u16, root: str, name: str, visible: bool = true) -> PublishedNews
+    needs { std.sys.Process, std.sys.Fs, http.Client, std.r#test.Asserts }
+    fails { std.sys.IoError, std.Malformed, http.ClientError, http.InvalidHeader } {
+    let snapshot = PublishedNews { section: news(port, SCIENCE, 200)?, other: news(port, TIDES, 200)?,
+        story: news(port, CORAL, if visible { 200 } else { 404 })?, feed: news(port, NEWS_FEED, 200)? }
+    assert !snapshot.section.tag.is_empty() && !snapshot.other.tag.is_empty() && !snapshot.feed.tag.is_empty()
+    assert snapshot.section.body.contains("Science") && snapshot.section.body.contains(TIDES)
+    assert snapshot.section.body.contains(CORAL) == visible
+    assert snapshot.other.body.contains("Alex Rivera") && snapshot.other.body.contains("High water arrives at dawn.")
+    news_run(root, ["export", name.clone()])?
+    let out = "$root/$name"
+    let files = Vec.new<str>()
+    orchard_files(out, "", mut files)?
+    assert files.len() == (if visible { 4u64 } else { 3u64 })
+    for file in files {
+        let html = std.sys.Fs.read_text("$out/$file")?
+        assert !html.contains("/editor/") && !html.contains("session") && !html.contains("name=\"token\"")
+        assert !html.contains("private/") && !html.contains("draft-two") && !html.contains("Preview of revision")
+    }
+    assert snapshot.section.body == std.sys.Fs.read_text("$out${SCIENCE}index.html")?
+    assert snapshot.other.body == std.sys.Fs.read_text("$out${TIDES}index.html")?
+    assert snapshot.feed.body == std.sys.Fs.read_text("$out$NEWS_FEED")?
+    if visible { assert snapshot.story.body == std.sys.Fs.read_text("$out${CORAL}index.html")? }
+    else { assert !std.sys.Fs.exists("$out${CORAL}index.html")? }
+    snapshot
+}
+
+priv fn feed_story(snapshot: PublishedNews, phrase: str) -> str
+    needs { std.r#test.Asserts } fails { std.json.Bad, std.NotFound } {
+    let feed = std.json.decode<NewsFeed>(snapshot.feed.body)?
+    assert feed.items.len() == 2 && snapshot.feed.body.count(phrase) == 1
+    for item in feed.items {
+        if item.url == "https://daily.example$CORAL" {
+            assert item.content_text.contains(phrase) && item.content_text.contains("Alex Rivera")
+            return item.id.clone()
+        }
+    }
+    fail std.NotFound {}
+}
+
+@timeout(ms: 1_800_000)
+test "E03 publish the reviewed CMS revision once and resume an interrupted withdrawal with an old validator" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Dns.Live,
+              std.sys.TlsRoots.Live, http.DnsLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = fresh_newsroom(temp.path())?
+        let server = std.sys.spawn_io(news_command(root, ["serve"]), .{
+            stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+        defer server.abort()
+        let port = ready_port(mut server, 15_000_000_000)?
+        let grant = std.json.decode<NewsGrant>(std.sys.Fs.read_text("$root/private/grant.json")?)?
+        let denied = news(port, REVIEW, 404)?
+        assert !denied.body.contains("twenty")
+        let preview = news(port, REVIEW, 200, .{ session: grant.session.clone() })?
+        assert preview.body.contains("Preview of revision 2") && preview.body.contains("twenty colonies")
+        assert preview.body.contains(grant.token)
+        let before = news_snapshot(port, root, "first")?
+        let stable = feed_story(before, "twelve colonies")?
+        assert before.story.body.contains("twelve colonies") && before.section.body.contains("twelve colonies")
+        assert !before.story.body.contains("twenty") && !before.section.body.contains("twenty") && !before.feed.body.contains("twenty")
+        let action = "${REVIEW}approve/"
+        let auth = NewsRequest { session: grant.session.clone(), form: "token=${grant.token}&expected=1&revision=3" }
+        let _ = news(port, action, 409, auth)?
+        let _ = news(port, CORAL, 304, .{ validator: before.story.tag.clone() })?
+        auth.form = "token=${grant.token}&expected=1&revision=2"
+        let _ = news(port, action, 303, auth)?
+        let _ = news(port, action, 409, auth)?
+        let after = news_snapshot(port, root, "second")?
+        assert after.story.body.contains("twenty colonies") && after.section.body.contains("twenty colonies")
+        assert !after.feed.body.contains("twelve colonies") && feed_story(after, "twenty colonies")? == stable
+        assert after.other == before.other && after.story.tag != before.story.tag
+        assert after.section.tag != before.section.tag && after.feed.tag != before.feed.tag
+        let _ = news(port, CORAL, 304, .{ validator: after.story.tag.clone() })?
+        let active = std.sys.Fs.read_text("$root/private/edition.json")?
+        auth.form = "token=${grant.token}"
+        std.sys.write_text("$root/input/incoming.json", std.sys.Fs.read_text("$root/input/interrupted.json")?)?
+        let _ = news(port, "/editor/import/", 503, auth)?
+        assert std.sys.Fs.read_text("$root/private/edition.json")? == active
+        assert std.sys.Fs.exists("$root/private/pending.json")?
+        assert news_snapshot(port, root, "interrupted")? == after
+        std.sys.write_text("$root/input/incoming.json", std.sys.Fs.read_text("$root/input/resumed.json")?)?
+        let _ = news(port, "/editor/import/", 303, auth)?
+        assert !std.sys.Fs.exists("$root/private/pending.json")?
+        let missing = news(port, CORAL, 404, .{ validator: after.story.tag.clone() })?
+        assert missing.tag.is_empty() && !missing.body.contains("twenty")
+        let last = news_snapshot(port, root, "withdrawn", false)?
+        assert last.other == before.other && !last.feed.body.contains(stable) && !last.feed.body.contains(CORAL)
+        assert !last.section.body.contains("Reef survey") && !last.section.body.contains("twenty")
+        assert std.json.decode<NewsFeed>(last.feed.body)?.items.len() == 1
+        stop(mut server)?
+    }
+}

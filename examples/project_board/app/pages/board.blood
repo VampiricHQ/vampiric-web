@@ -1,0 +1,69 @@
+namespace project_board
+
+priv fn board_head() -> html.Html {
+    html"""
+        <title>Trail crew · Project board</title><link rel="icon" href="data:,">
+        <script type="module" src="/board/dom.js"></script>
+        """
+}
+
+priv fn board_layout(content: html.Html) -> html.Html {
+    html"""
+        <div data-bw-island="crew" data-bw-on="load" data-bw-entry="board" data-bw-src="/board/editor.wasm">
+          <output data-b="1" id="live" aria-live="polite">Snapshot</output>
+          <div data-b="2" id="screen">$content</div>
+        </div>
+        """
+}
+
+priv fn board_list(task: Card, second: Card) -> html.Html fails { html.Error } {
+    let waiting = vamp_web.Frame.Named("summary").loading("summary")?
+    html"""
+        <header><h1>Trail crew</h1><p>On this board · <span id="members" data-b="3"></span></p></header>
+        <section data-b="4" id="list"><h2>Tasks</h2>
+          <ol><li><a id="card" data-b="5" href="/board/tasks/1">${task.title}</a></li>
+              <li>${second.title}</li></ol>
+          $waiting
+        </section>
+        <section data-b="6" id="detail" hidden>
+          <a href="/board" id="back" data-b="7">All tasks</a>
+          <h2 id="committed" data-b="8" tabindex="-1">${task.title}</h2>
+          <p id="revision" data-b="9">Revision ${task.revision}</p>
+          <form method="post" action="/board/tasks/1/title" id="rename" data-b="10">
+            <label for="draft">Your proposed title</label>
+            <input id="draft" name="title" required maxlength="120" autocomplete="off" data-b="11">
+            <button type="submit" data-b="12" id="save">Save title</button>
+            <button type="button" data-b="13" id="reapply" hidden>Reapply my draft</button>
+            <p id="feedback" data-b="14" role="status"></p>
+          </form>
+        </section>
+        """
+}
+
+priv fn board_summary(count: i64) -> vamp_web.PageSection fails { html.Error } {
+    let panel = vamp_web.Panel { frame: .Named("summary"), title: "Summary", retry: "/board" }
+    panel.section(.Some(.{ body: html"<p id=\"total\">$count tasks</p>" }))?
+}
+
+priv fn card_document(card: Card) -> http.Response {
+    http.Response.html(200, html"""
+        <!doctype html><html lang="en"><head><title>Task · Trail crew</title></head><body>
+          <main><a href="/board">All tasks</a><h1 id="committed">${card.title}</h1>
+          <p id="revision">Revision ${card.revision}</p></main>
+        </body></html>
+        """)
+}
+
+priv const BOARD_STYLE: str = """
+    body { max-width: 38rem; margin: 2.5rem auto; padding: 1rem; background: #faf8f0; color: #153c32;
+        font: 1.1rem/1.5 system-ui; }
+    a { color: #14554a; text-underline-offset: 0.22em; }
+    output { float: right; } h1 { font: 2.5rem Georgia, serif; }
+    h2, li { overflow-wrap: anywhere; }
+    li { padding: 0.75rem 0; border-bottom: 1px solid #dbdfd3; }
+    form { background: white; padding: 1.25rem; border: 1px solid #dbdfd3; border-radius: 0.5rem; }
+    input, button { padding: 0.6rem; font: inherit; }
+    input { display: block; box-sizing: border-box; width: 100%; margin: 0.5rem 0 1rem; }
+    button { background: #14554a; color: white; border: 0; border-radius: 0.25rem; }
+    #screen:has(#summary) #summary-loading, #screen:has(#detail:not([hidden])) #summary { display: none; }
+    """

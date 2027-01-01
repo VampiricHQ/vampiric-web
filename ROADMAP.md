@@ -2,7 +2,7 @@
 
 **Goal** — Make Vampiric the first choice for a full-stack Blood app, whether it publishes static files, serves requests or does both. Keep the familiar [Rails workflows](https://guides.rubyonrails.org/) and one predictable place to edit a rule. A maintainer or coding agent should be able to find it, change it and prove the result without reading the entire app.
 
-**Today** — **154 of 172 tasks are verified.** See the [remaining work](#work-remaining) and [local checks](roadmap/PROGRESS.md). The verified work includes checks for [Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) and [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
+**Today** — **156 of 172 tasks are verified.** See the [remaining work](#work-remaining) and [local checks](roadmap/PROGRESS.md). The verified work includes checks for [Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) and [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
 
 **Start here** — Try the [mixed publication guide](framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview) or the [opt-in island starter](framework/web/ISLANDS.md). See the [feature comparison](roadmap/BLOOD-WEB.md) and [paired benchmarks](BENCHMARKS.md#blood-web-comparison) for tradeoffs.
 
@@ -37,7 +37,7 @@ The expanded roadmap covers **24 framework features**, **24 extension projects**
 | If you use… | Build on verified work | Next workflows to prove |
 | --- | --- | --- |
 | [Rails](https://guides.rubyonrails.org/) | Models, schema rollout, scoped reports, reservation retries, jobs, mail and tenant isolation | [Full-stack workflows](roadmap/15-full-stack.md) including account recovery, queue controls and cross-process updates |
-| [Gatsby](https://www.gatsbyjs.com/docs/content-and-data/) | [Bilingual handbook](examples/handbook/README.md), [typed collections](roadmap/16-modern-web.md#v08-build-pages-from-typed-content-collections), images, incremental rebuilds, SEO, [Markdown, feeds and search](extensions/README.md#local-source-packages) | [Headless newsroom](roadmap/18-applications.md#e03-run-a-newsroom-with-a-headless-cms) |
+| [Gatsby](https://www.gatsbyjs.com/docs/content-and-data/) | [Bilingual handbook](examples/handbook/README.md), [headless newsroom](examples/newsroom/README.md), [typed collections](roadmap/16-modern-web.md#v08-build-pages-from-typed-content-collections), incremental rebuilds, SEO, [Markdown, feeds and search](extensions/README.md#local-source-packages) | [More CMS adapters and publishing tools](roadmap/17-extensions.md#extension-roadmap) |
 | [Next.js](https://nextjs.org/docs/app/getting-started/layouts-and-pages) | Mixed releases, [on-demand regeneration](roadmap/16-modern-web.md#v10-generate-public-pages-on-demand-and-refresh-them), revision previews, streamed panels, dialogs, [shared reads](framework/web/ISLANDS.md#share-a-read-across-a-layout-and-two-islands) and a [client workspace](framework/probes/workspace/README.md) | [Offline access](roadmap/16-modern-web.md#i10-install-a-public-field-guide-and-reopen-it-offline) |
 | [Nuxt](https://nuxt.com/docs/4.x/guide/concepts/rendering) | Shared views, [theme layers](extensions/vamp_theme/README.md), [route rules](roadmap/16-modern-web.md#v09-resolve-delivery-rules-for-each-named-route), [two branded sites with lead capture](examples/portfolio/README.md) and [local deployment checks](framework/APPLICATIONS.md#check-a-deployment-plan-before-packaging) | [Class marketplace](roadmap/18-applications.md#e07-book-a-class-through-a-provider-marketplace) |
 
@@ -110,6 +110,8 @@ When a trial passes, add a checked note under its task heading and a row under *
 
 ## Verified work
 
+- [x] [E03 · Preview, approve and withdraw a newsroom story](examples/newsroom/README.md)
+- [x] [E09 · Resolve conflicting board edits in two browser sessions](examples/project_board/README.md)
 - [x] [E01 · Publish two branded sites with one lead endpoint](examples/portfolio/README.md)
 - [x] [E08 · Integrate a partner through an API-only service](roadmap/18-applications.md#e08-integrate-a-partner-through-an-api-only-service)
 - [x] [X14 · Route signed multipart replies into private conversations](extensions/vamp_mail_ingress/README.md)

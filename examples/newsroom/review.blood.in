@@ -1,0 +1,157 @@
+namespace newsroom.reader
+
+priv const EDITOR: str = "/editor/coral/2/"
+
+priv fn input(file: str) -> str needs { std.sys.Fs } fails { vamp_cms.Issue } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("input/$file.json", 524288) ?? fail vamp_cms.Issue.Storage
+    bytes.to_str() ?? fail vamp_cms.Issue.Invalid
+}
+
+priv fn approved() -> vamp_cms.Edition needs { std.sys.Fs } fails { vamp_cms.Issue } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("private/edition.json", 8388608) ?? fail vamp_cms.Issue.Storage
+    let state = std.json.decode_bytes<vamp_cms.Edition>(bytes.view_of()) ?? fail vamp_cms.Issue.Invalid
+    if state.source != "daily" || state.preview { fail vamp_cms.Issue.Invalid }
+    state
+}
+
+// Only this origin writes the edition. Validate in a disposable CMS
+// channel before committing the public cursor, records and references in
+// one replacement. The provider's private preview channel is independent.
+priv fn publish(pages: [str], previous: Option<vamp_cms.Edition>) -> vamp_web.PendingChanges
+    needs { std.sys.Fs } fails { vamp_cms.Issue } {
+    let work = vamp_cms.Channel { directory: "private", source: "daily" }
+    let prior = Vec.new<Story>()
+    if previous is .Some(last) {
+        prior = project(last)?.stories
+        let seed = vamp_cms.Page { after: "", next: last.cursor.clone(), more: false, rows: last.rows.clone() }
+        let _ = work.sync([std.json.encode(seed)], true)?
+    }
+    let next = work.sync(pages, previous is .None)?
+    let desk = project(next)?
+    let _ = syndicate(desk) ?? fail vamp_cms.Issue.Invalid
+    let changes = vamp_web.PendingChanges {}
+    changes.invalidate_page(.Tag("desk"))
+    for row in prior {
+        if !desk.stories.contains(row) { changes.invalidate_page(.Path(story_path(row.entry))) }
+    }
+    for row in desk.stories {
+        if !prior.contains(row) { changes.invalidate_page(.Path(story_path(row.entry))) }
+    }
+    std.sys.Fs.write_atomic("private/edition.json", std.json.encode(next)) ?? fail vamp_cms.Issue.Storage
+    changes
+}
+
+priv fn previews() -> vamp_cms.Channel { vamp_cms.Channel { directory: "private", source: "daily", preview: true } }
+
+priv fn initialize() needs { std.sys.Fs } fails { std.sys.IoError, vamp_cms.Issue } {
+    std.sys.Fs.create_dir("private")?
+    let _ = previews().sync([input("correction")?], true)?
+    let _ = publish([input("opening")?, input("stories")?], .None)?
+}
+
+// The recorded provider can deliver one more page per refresh. Incomplete
+// batches remain private. A resumed request supplies only the missing page.
+priv fn refresh() -> vamp_web.PendingChanges needs { std.sys.Fs, std.sys.Stdio } fails { vamp_cms.Issue } {
+    let state = approved()?
+    let path = "private/pending.json"
+    let pages = Vec.new<str>()
+    let pending = std.sys.Fs.exists(path) ?? fail vamp_cms.Issue.Storage
+    if pending {
+        let saved = std.sys.Fs.read_text(path) ?? fail vamp_cms.Issue.Storage
+        pages = std.json.decode<Vec<str>>(saved) ?? fail vamp_cms.Issue.Invalid
+        let head = std.json.decode<vamp_cms.Page>(pages.get(0) ?? "") ?? fail vamp_cms.Issue.Invalid
+        if head.after != state.cursor { pages = [] }
+    }
+    pages.push(input("incoming")?)
+    let changes = try { publish(pages, .Some(state))? } catch {
+        vamp_cms.Issue.Incomplete => {
+            std.sys.Fs.write_atomic(path, std.json.encode(pages)) ?? fail vamp_cms.Issue.Storage
+            fail vamp_cms.Issue.Incomplete
+        },
+        e => fail e,
+    }
+    // Cleanup cannot undo a commit. A later import rejects a stale cursor.
+    if pending {
+        try { std.sys.Fs.remove(path)? } catch {
+            std.sys.IoError { .. } => std.sys.Stdio.eprintln("Committed edition. Pending file cleanup failed."),
+        }
+    }
+    changes
+}
+
+@derive(std.Json)
+priv struct Grant {
+    session: str
+    token: str
+    editor: str
+    story: str
+    revision: u64
+    digest: str
+    expires: u64
+}
+
+priv fn correction() -> Story needs { std.sys.Fs } fails { vamp_cms.Issue } {
+    let edition = previews().offline()?
+    for draft in edition.rows {
+        if draft.kind == "draft" && draft.id == "coral" && draft.revision == 2 {
+            for author in edition.rows {
+                if author.kind == "author" && author.id == draft.author {
+                    return Story { entry: draft.clone(), byline: author.title.clone() }
+                }
+            }
+        }
+    }
+    fail vamp_cms.Issue.Invalid
+}
+
+priv fn digest(story: Story) -> str { std.enc.hex_32(std.crypto.sha256(std.json.encode(story))) }
+
+priv fn grant_editor() -> Grant needs { std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails { vamp_cms.Issue, std.sys.IoError, std.os.Errno } {
+    let draft = correction()?
+    let grant = Grant { session: std.enc.hex_str(std.sys.Random.bytes(24)?),
+        token: std.enc.hex_str(std.sys.Random.bytes(24)?), editor: "reviewer", story: draft.entry.id.clone(),
+        revision: draft.entry.revision, digest: digest(draft), expires: std.sys.Clock.now() + 900_000_000_000 }
+    std.sys.Fs.write_atomic("private/grant.json", std.json.encode(grant))?
+    grant
+}
+
+priv fn selected(grant: Grant) -> Option<Story> needs { std.sys.Fs } {
+    let draft = correction() ?? return .None
+    if draft.entry.id != grant.story || draft.entry.revision != grant.revision || digest(draft) != grant.digest {
+        return .None
+    }
+    .Some(draft)
+}
+
+priv fn preview(grant: Grant) -> http.Response needs { std.sys.Fs } {
+    let draft = selected(grant) ?? return http.Response.status(404)
+    let action = "${EDITOR}approve/"
+    let page = html"""
+        <!doctype html><html lang="en"><head><meta charset="utf-8"><title>Editorial preview</title></head>
+        <body><aside>Preview of revision ${grant.revision}</aside><main>${story_piece(draft)}
+        <form method="post" action="$action"><input type="hidden" name="token" value="${grant.token}">
+        <input type="hidden" name="expected" value="1"><input type="hidden" name="revision" value="${grant.revision}">
+        <button type="submit">Approve this revision</button></form>
+        <a href="$SECTION">Leave preview</a></main></body></html>
+        """
+    http.Response.text(200, page.into_str()).with_content_type(vamp_web.HTML_CONTENT_TYPE)
+}
+
+priv fn approve(grant: Grant, expected: str, requested: str) -> vamp_web.PendingChanges
+    needs { std.sys.Fs } fails { vamp_cms.Issue } {
+    let draft = selected(grant) ?? fail vamp_cms.Issue.Conflict
+    let state = approved()?
+    for story in project(state)?.stories {
+        if story.entry.id != grant.story { continue }
+        if expected != "1" || story.entry.revision != 1 || requested != "${grant.revision}" ||
+           story.entry.slug != draft.entry.slug || story.entry.author != draft.entry.author || story.byline != draft.byline {
+            fail vamp_cms.Issue.Conflict
+        }
+        let row = draft.entry.clone()
+        row.kind = "story"
+        let page = vamp_cms.Page { after: state.cursor.clone(), next: "approved-${grant.revision}", more: false, rows: [row] }
+        return publish([std.json.encode(page)], .Some(state))?
+    }
+    fail vamp_cms.Issue.Conflict
+}
