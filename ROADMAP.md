@@ -13,7 +13,16 @@
 - [x] Support both the Hemocortex blog and Hemocortex server with the islands starter. Bundle the pinned upstream hosts and license in the CLI.
 - [x] Review [ownership and checks](roadmap/ARCHITECTURE.md) across all 112 tasks. Align API mounts with router precedence, reject restricted static routes and preserve connected reader state after invalid input.
 - [x] Pin compiler subprocesses in the framework tests, native suite, WebKit builder and HTTP benchmark to Blood 0.0.24.
-- [ ] Publish matching 0.0.19 packages and installer after release verification. Existing projects keep their chosen frontend. Installed mobile support remains deferred.
+- [x] Pass the 466-case native selection, including the five PostgreSQL cases rerun with PostgreSQL 18.7 and the SQLite session tests.
+- [x] Verify automatic loading in Chromium, the portable client in Wasmtime and the docs server over stdio. Run packaged servers without developer tools.
+- [x] Verify the updated runtime and unchanged dependency lock against a fresh `vamp new --yes` app. Check the [three demo updates](roadmap/PROGRESS.md#web-and-cli-0019-checkpoints).
+- [x] Repeat the [252-page Blood Web comparison](bench/blood_web/README.md#web-0019-development-check). Keep the 12-pair check, 48-pair run and observed outliers.
+- [x] Build and test the updated Web and CLI guides and company overview locally using each site's deployment pins.
+- [ ] Publish matching 0.0.19 packages and installer after release verification. Existing projects keep their chosen frontend.
+- [ ] Publish the updated guides and verify the public instructions against the released binaries.
+- [ ] Compare a generated persistent server and a static export on the target Cloud host. Verify storage, public responses and denied requests before claiming hosted parity.
+
+See the [dated checkpoint log](roadmap/PROGRESS.md#web-and-cli-0019-checkpoints) for evidence and scope. The original task count below tracks the numbered briefs. R04 remains deferred.
 
 ## Work remaining
 
