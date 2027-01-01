@@ -1,0 +1,142 @@
+namespace vamp_graphql
+
+@derive(Copy)
+pub struct Limits {
+    pub document_bytes: u64 = 4096
+    pub depth: u64 = 3
+    pub page_size: u64 = 50
+    pub cost: u64 = 1024
+    pub rows: u64 = 512
+    pub queries: u64 = 2
+}
+
+@derive(Copy, Eq)
+pub struct Page { pub limit: u64 = 10, pub offset: u64 = 0 }
+
+pub struct Plan {
+    pub page: Page
+    pub children: Option<Page>
+    pub statements: u64
+    pub cost: u64
+    pub rows: u64
+    priv reader: Reader
+    priv parent_fields: Vec<str>
+    priv child_fields: Vec<str>
+}
+
+priv struct Tokens { words: Vec<str> = [], at: u64 = 0 }
+
+// A bounded, non-recursive grammar. There is no expansion of aliases,
+// fragments, variables or directives before charging the request.
+priv fn tokenize(text: str, binding: Binding, limits: Limits) -> Tokens fails { Issue } {
+    let large = issue(binding, [], "DOCUMENT")
+    if text.len() > limits.document_bytes || text.len() > 16_384 { fail large }
+    let tokens = Tokens {}
+    let index = 0u64
+    while index < text.len() {
+        let ch = text.byte(index)
+        index += 1
+        if ch == ' ' || ch == '\n' || ch == '\t' || ch == '\r' || ch == ',' { continue }
+        if ch == '#' {
+            while index < text.len() && text.byte(index) != '\n' && text.byte(index) != '\r' { index += 1 }
+            continue
+        }
+        let start = index - 1
+        if std.text.is_ascii_alnum(ch) || ch == '_' {
+            while index < text.len() && (std.text.is_ascii_alnum(text.byte(index)) || text.byte(index) == '_') { index += 1 }
+        } else if ch != '{' && ch != '}' && ch != '(' && ch != ')' && ch != ':' {
+            fail issue(binding, [], "SYNTAX")
+        }
+        if tokens.words.len() >= 512 || index - start > 96 { fail large }
+        tokens.words.push(text[start..index].clone())
+    }
+    tokens
+}
+
+priv fn take(mut input: Tokens) -> str {
+    if input.at >= input.words.len() { return "" }
+    input.at += 1
+    input.words[input.at - 1].clone()
+}
+
+priv fn page(mut input: Tokens, binding: Binding, path: [str], limits: Limits) -> Page fails { Issue } {
+    let value = Page {}
+    let invalid = issue(binding, path, "ARGUMENT")
+    let next = take(mut input)
+    if next == "(" {
+        let seen = Set.new<str>()
+        loop {
+            let key = take(mut input)
+            if key == ")" && !seen.is_empty() { break }
+            if (key != "limit" && key != "offset") || !seen.insert(key.clone()) || take(mut input) != ":" { fail invalid }
+            let raw = take(mut input)
+            let n = raw.parse_u64() ?? fail invalid
+            if "$n" != raw { fail invalid }
+            if key == "limit" { value.limit = n } else { value.offset = n }
+        }
+        next = take(mut input)
+    }
+    if next != "{" { fail issue(binding, path, "SYNTAX") }
+    if value.limit == 0 || value.limit > limits.page_size || value.limit > 100 || value.offset > 100_000 {
+        fail issue(binding, path, "PAGE")
+    }
+    value
+}
+
+priv fn declared(fields: [Field], name: str) -> bool {
+    for field in fields { if field.name == name { return true } }
+    false
+}
+
+priv fn select_children(mut input: Tokens, reader: Reader) -> Vec<str> fails { Issue } {
+    let b = reader.binding
+    let result = Vec.new<str>()
+    loop {
+        let name = take(mut input)
+        if name == "}" && !result.is_empty() { return result }
+        let path = [b.root.clone(), b.relation.clone(), name.clone()]
+        if name == "{" { fail issue(b, path, "DEPTH") }
+        if !declared(reader.children, name) || result.contains(name) { fail issue(b, path, "FIELD") }
+        result.push(name)
+    }
+}
+
+/// Validate the complete document and reserve the worst-case page costs
+/// before invoking a scoped loader. D10 groups up to 64 parent IDs per IN.
+pub fn Reader.plan(reader: Reader, text: str, limits: Limits = .{}) -> Plan fails { Issue } {
+    let b = reader.binding
+    let tokens = tokenize(text, b, limits)?
+    if take(mut tokens) != "query" || !b.operations.contains(take(mut tokens)) { fail issue(b, [], "OPERATION") }
+    if take(mut tokens) != "{" || take(mut tokens) != b.root { fail issue(b, [], "ROOT") }
+    let path = [b.root.clone()]
+    if limits.depth < 2 { fail issue(b, path, "DEPTH") }
+    let parents = page(mut tokens, b, path, limits)?
+    let fields = Vec.new<str>()
+    let nested = Vec.new<str>()
+    let children: Option<Page> = .None
+    loop {
+        let key = take(mut tokens)
+        if key == "}" && !fields.is_empty() { break }
+        let here = [b.root.clone(), key.clone()]
+        if fields.contains(key) { fail issue(b, here, "DUPLICATE") }
+        if key == b.relation {
+            if limits.depth < 3 { fail issue(b, here, "DEPTH") }
+            children = .Some(page(mut tokens, b, here, limits)?)
+            nested = select_children(mut tokens, reader)?
+        } else if !declared(reader.parents, key) { fail issue(b, here, "FIELD") }
+        fields.push(key)
+    }
+    if take(mut tokens) != "}" || tokens.at != tokens.words.len() { fail issue(b, path, "SYNTAX") }
+    let cost = 1 + parents.limit * fields.len()
+    let rows = parents.offset + parents.limit * (1 + b.extra_rows_per_parent)
+    let statements = 1u64
+    if children is .Some(window) {
+        cost += parents.limit * window.limit * nested.len()
+        rows += parents.limit * (window.offset + window.limit)
+        statements += (parents.limit + 63) / 64
+    }
+    if cost > limits.cost { fail issue(b, path, "COST") }
+    if rows > limits.rows { fail issue(b, path, "ROWS") }
+    if statements > limits.queries { fail issue(b, path, "QUERIES") }
+    Plan { page: parents, children, cost, rows, statements, reader: reader.clone(), parent_fields: fields, child_fields: nested }
+}

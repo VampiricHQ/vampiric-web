@@ -1,0 +1,26 @@
+namespace vamp_openapi
+
+@derive(std.Json)
+priv struct Trial { schema: str, proposed: str, include: Vec<Publish> }
+
+@derive(std.Json)
+priv struct Evidence { docs: Reference, issue: Issue }
+
+test "publish a mounted Web contract twice and report a client break" {
+    provide { std.sys.SystemFs } {
+        if std.sys.Fs.exists("trial.json")? {
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow("trial.json", 262144)?
+            let trial = std.json.decode_bytes<Trial>(bytes.view_of())?
+            let docs = publish(trial.schema, "Trail notes", "1", trial.include)?
+            let repeat = publish(trial.schema, "Trail notes", "1", trial.include)?
+            assert docs.page == repeat.page && docs.specification == repeat.specification
+            let .Err(issue) = try check_client(trial.schema, trial.proposed, trial.include) else { fail std.NotFound {} }
+            let output = std.sys.Fs.open("result.json", .CreateNew)?
+            defer std.sys.Fs.close_quiet(move output)
+            std.sys.Fs.write_all(output, std.json.encode(Evidence { docs, issue }))?
+        } else {
+            let docs = publish(READER, "Guide", "1", [reader()])?
+            assert docs.specification == publish(READER, "Guide", "1", [reader()])?.specification
+        }
+    }
+}

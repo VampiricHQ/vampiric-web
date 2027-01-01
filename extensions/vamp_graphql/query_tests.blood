@@ -1,0 +1,88 @@
+namespace vamp_graphql
+
+@derive(std.Json, std.JsonSchema)
+priv struct Writer { id: i64, name: str, count: i64 }
+
+@derive(std.Json, std.JsonSchema)
+priv struct Story { id: i64, title: str, open: bool }
+
+@derive(std.Json, std.JsonSchema)
+priv struct Unsupported { tags: Vec<str> }
+
+priv fn names() -> Binding {
+    .{ operations: ["Shelf", "Cards"], root: "authors", parent: "Writer", relation: "posts", child: "Story",
+       declaration: "app/data/writer.blood" }
+}
+
+priv const SHELF: str = "query Shelf { authors(limit: 2, offset: 1) { name posts(limit: 4) { title open } count } }"
+
+test "selection order, public values and empty groups survive JSON rendering" {
+    let reader = bind<Writer, Story>(names())?
+    let rows: Vec<Row<Writer, Story>> = [
+        .{ parent: .{ id: 1, name: "Al", count: 100 }, children: [.{ id: 1, title: "Say \"hi\"", open: true }] },
+        .{ parent: .{ id: 2, name: "Sam", count: 0 } },
+    ]
+    let wire = render(reader.plan(SHELF)?, rows)?
+    assert wire == r#"{"data":{"authors":[{"name":"Al","posts":[{"title":"Say \"hi\"","open":true}],"count":100},{"name":"Sam","posts":[],"count":0}]}}"#
+    assert !wire.contains("\"id\"")
+    let cards = reader.plan("query Cards { authors(limit:1) { id } }")?
+    assert (try render(cards, rows)) is .Err
+    assert (try render(cards, [rows[0].clone()])) is .Err
+    assert render(cards, [rows[1].clone()])? == r#"{"data":{"authors":[{"id":2}]}}"#
+}
+
+test "an unexpected loader projection fails before returning any partial JSON" {
+    let reader = bind<Writer, Story>(names())?
+    let rows: Vec<Row<Writer, Writer>> = [
+        .{ parent: .{ id: 1, name: "Al", count: 1 }, children: [.{ id: 1, name: "Private", count: 0 }] },
+    ]
+    let plan = reader.plan(SHELF)?
+    let .Err(failure) = try render(plan, rows) else { fail std.NotFound {} }
+    assert failure.path == ["authors", "posts"] && failure.extensions.code == "RESULT"
+    assert !std.json.encode(Errors { errors: [failure] }).contains("Private")
+}
+
+test "only the declared operations, fields and one association are reachable" {
+    let reader = bind<Writer, Story>(names())?
+    let sdl = reader.sdl()
+    assert sdl.contains("app/data/writer.blood") && sdl.contains("count: Long!") && sdl.contains("open: Boolean!")
+    let page = reader.plan(SHELF)?
+    assert page.page == Page { limit: 2, offset: 1 } && page.children == .Some(Page { limit: 4 })
+    assert page.rows == 11 && page.statements == 2 && page.cost == 23
+    let cards = reader.plan("query Cards { # compact\n authors { id } }")?
+    assert cards.children is .None && cards.statements == 1
+    let .Err(err) = try reader.plan("query Shelf { authors { posts { draft } } }") else { fail std.NotFound {} }
+    assert err.path == ["authors", "posts", "draft"] && err.extensions.declaration == names().declaration
+    assert err.extensions.code == "FIELD"
+    assert (try bind<Writer, Unsupported>(names())) is .Err
+}
+
+test "reads reject alternate grammars, unknown fields and ambiguous input" {
+    let reader = bind<Writer, Story>(names())?
+    for raw in ["mutation Shelf { authors { id } }", "subscription Shelf { authors { id } }",
+        "query Staff { authors { id } }", "query Shelf { private { id } }", "query Shelf { __schema { types } }",
+        "query Shelf { authors { email } }", "query Shelf { authors { id id } }", "query Shelf { authors { } }",
+        "query Shelf { authors { posts { title { name } } } }", "query Shelf { authors { posts { } } }",
+        "query Shelf { authors(limit:2, limit:2) { id } }", "query Shelf { authors(team:4) { id } }",
+        "query Shelf { authors(offset:01) { id } }", "query Shelf { authors(limit:-1) { id } }",
+        "query Shelf { authors { id } } mutation Other { remove }", "query Shelf { authors { alias:name } }",
+        "query Shelf { authors { id ...F } }", "query Shelf { authors { posts { title } }"] {
+        assert (try reader.plan(raw)) is .Err
+    }
+}
+
+test "the plan reserves worst-case field, statement, depth and row budgets including skipped rows" {
+    let reader = bind<Writer, Story>(names())?
+    let policies: Vec<Limits> = [.{ document_bytes: 8 }, .{ depth: 2 }, .{ page_size: 3 }, .{ cost: 22 },
+        .{ rows: 10 }, .{ queries: 1 }]
+    let codes = ["DOCUMENT", "DEPTH", "PAGE", "COST", "ROWS", "QUERIES"]
+    for i in 0..policies.len() {
+        let .Err(issue) = try reader.plan(SHELF, policies[i]) else { fail std.NotFound {} }
+        assert issue.extensions.code == codes[i]
+    }
+    let broad = "query Shelf { authors(limit:65) { posts(limit:1) { title } } }"
+    assert (try reader.plan(broad, .{ page_size: 100 })) is .Err
+    assert reader.plan(broad, .{ page_size: 100, queries: 3 })?.statements == 3
+    assert (try reader.plan("query Shelf { authors(limit:101) { id } }", .{ page_size: 101 })) is .Err
+    assert (try reader.plan("query Shelf { authors(limit:1) { posts(offset:100000) { title } } }")) is .Err
+}

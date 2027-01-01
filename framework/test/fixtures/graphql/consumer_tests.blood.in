@@ -1,0 +1,212 @@
+namespace bookshop
+
+@derive(Copy)
+priv struct Viewer { tenant: i64, actor: i64 }
+
+@derive(std.Json, std.JsonSchema, sql.Row, Eq)
+priv struct Author { id: i64, name: str, total: i64 }
+@derive(std.Json, std.JsonSchema, Eq)
+priv struct Post { id: i64, title: str }
+@derive(sql.Row)
+priv struct Attached { author_id: i64, id: i64, title: str }
+
+priv const BOOKS: str = "query Books { authors(limit: 2) { id name total posts(limit: 4 offset: 3) { id title } } }"
+
+priv fn library() -> vamp_graphql.Reader fails { vamp_graphql.Issue } {
+    // Reserve 129 entries for the count probe and up to 128 for the
+    // association window per author. A larger shelf fails closed.
+    vamp_graphql.bind<Author, Post>(.{
+        root: "authors", parent: "Author", relation: "posts", child: "Post",
+        operations: ["Books", "Cards"], declaration: "bookshop.library", extra_rows_per_parent: 257,
+    })?
+}
+
+priv fn author_scope(viewer: Viewer) -> sql.Query {
+    sql"a.tenant = ${viewer.tenant} AND a.actor = ${viewer.actor} AND a.visible = 1"
+}
+
+priv fn post_scope(viewer: Viewer) -> sql.Query {
+    sql"p.tenant = ${viewer.tenant} AND p.actor = ${viewer.actor} AND p.visible = 1"
+}
+
+priv fn authors(viewer: Viewer, page: vamp_graphql.Page) -> Vec<Author> needs { sql.Db } fails { sql.Error } {
+    let parents = author_scope(viewer)
+    let children = post_scope(viewer)
+    let limit = page.limit.to_i64()
+    let offset = page.offset.to_i64()
+    let rows = sql"SELECT a.id, a.name, (SELECT COUNT(*) FROM
+        (SELECT p.id FROM posts p WHERE $children AND p.author_id = a.id LIMIT 129)) AS total
+        FROM authors a WHERE $parents ORDER BY a.id LIMIT $limit OFFSET $offset".query_as<Author>()?
+    for row in rows { if row.total > 128 { fail sql.Error.Usage } }
+    rows
+}
+
+// Rank visible posts independently for each parent. Never page a combined
+// list and split it afterwards. A denied parent cannot be read by direct URL.
+priv fn posts(viewer: Viewer, ids: [i64], page: vamp_graphql.Page) -> Vec<Vec<Post>>
+    needs { sql.Db } fails { sql.Error } {
+    let groups = Vec.new<Vec<Post>>()
+    let batch = vamp_web.association_page(ids) ?? fail sql.Error.Usage
+    for _id in batch.ids { groups.push([]) }
+    let parents = author_scope(viewer)
+    let children = post_scope(viewer)
+    let start = page.offset.to_i64()
+    let end = start + page.limit.to_i64()
+    for chunk in batch.chunks {
+        let membership = sql.in_list(sql.ident("author_id"), chunk)
+        let rows = sql"SELECT author_id, id, title FROM (
+            SELECT p.author_id, p.id, p.title,
+                ROW_NUMBER() OVER (PARTITION BY p.author_id ORDER BY p.id) AS entry
+            FROM posts p JOIN authors a ON a.tenant = p.tenant AND a.id = p.author_id
+            WHERE $parents AND $children AND $membership
+        ) WHERE entry > $start AND entry <= $end ORDER BY author_id, id".query_as<Attached>()?
+        for row in rows {
+            let index = batch.position(row.author_id) ?? fail sql.Error.Decode
+            groups[index].push(.{ id: row.id, title: row.title.clone() })
+        }
+    }
+    groups
+}
+
+priv fn resolve(viewer: Viewer, plan: vamp_graphql.Plan) -> str
+    needs { sql.Db } fails { sql.Error, vamp_graphql.Issue } {
+    let rows = Vec.new<vamp_graphql.Row<Author, Post>>()
+    let parents = authors(viewer, plan.page)?
+    for row in parents { rows.push(.{ parent: row.clone() }) }
+    if plan.children is .Some(page) {
+        let grouped = posts(viewer, [row.id for row in parents], page)?
+        for i in 0..rows.len() { rows[i].children = grouped[i].clone() }
+    }
+    vamp_graphql.render(plan, rows)?
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Document { query: str }
+
+priv fn graph(req: http.Request, viewer: Viewer, reader: vamp_graphql.Reader) -> http.Response needs { sql.Db } {
+    let body = req.body_bytes()
+    if body.len() > 8192 { return vamp_server.api_error(.Size) }
+    let _ = vamp_web.api_object(req.header("Content-Type") ?? "", body, ["query"]) ?? return vamp_server.api_error(.Input)
+    let input = std.json.decode_bytes<Document>(body) ?? return vamp_server.api_error(.Input)
+    let limits = vamp_graphql.Limits { page_size: 20, cost: 64, rows: 560, queries: 2 }
+    let plan = try { reader.plan(input.query, limits)? } catch {
+        error => return http.Response.json(400, vamp_graphql.Errors { errors: [error] }),
+    }
+    let wire = resolve(viewer, plan) ?? return vamp_server.api_error(.Internal)
+    http.Response.text(200, wire).with_content_type("application/json")
+}
+
+priv layer Library(viewer: Viewer, reader: vamp_graphql.Reader): http.App needs { sql.Db } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Post, "/graphql", 1)?
+        router.add(.Get, "/api/v1/authors", 2)?
+        router.add(.Get, "/api/v1/authors/{id}/posts", 3)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(response) { return response }
+        if req.route_id == 1 { return graph(req, viewer, reader) }
+        if vamp_server.api_guard(req, true) is .Some(response) { return response }
+        let query = std.bytes.to_str(req.query()) ?? return vamp_server.api_error(.Input)
+        let params = http.parse_query_pairs(query) ?? return vamp_server.api_error(.Input)
+        let window = vamp_web.api_page(params) ?? return vamp_server.api_error(.Input)
+        let page = vamp_graphql.Page { limit: window.limit.to_u64(), offset: window.offset.to_u64() }
+        if req.route_id == 2 {
+            let rows = authors(viewer, page) ?? return vamp_server.api_error(.Internal)
+            return http.Response.json(200, rows)
+        }
+        let id = vamp_web.positive_id(req.param(0) ?? "") ?? return vamp_server.api_error(.Input)
+        let groups = posts(viewer, [id], page) ?? return vamp_server.api_error(.Internal)
+        http.Response.json(200, groups[0])
+    }
+}
+
+priv fn setup() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"CREATE TABLE authors(tenant INTEGER, actor INTEGER, id INTEGER, name TEXT,
+        visible INTEGER, PRIMARY KEY(tenant, id))".exec()?
+    let _ = sql"CREATE TABLE posts(tenant INTEGER, actor INTEGER, id INTEGER, author_id INTEGER,
+        title TEXT, visible INTEGER, private_note TEXT, PRIMARY KEY(tenant, author_id, id))".exec()?
+    let _ = sql"CREATE INDEX public_posts ON posts(tenant, actor, visible, author_id, id)".exec()?
+    let _ = sql"INSERT INTO authors VALUES (1,7,1,'Ari',1), (1,7,2,'Bo',1)".exec()?
+    for id in 1i64..81 {
+        let _ = sql"INSERT INTO posts VALUES (1,7,$id,1,${"A$id"},1,'staff'), (1,7,$id,2,${"B$id"},1,'staff')".exec()?
+    }
+}
+
+priv fn ask(text: str) -> http.Response needs { http.App } {
+    http.call(.Post, "/graphql", "Content-Type: application/json\r\n", std.json.encode(Document { query: text.clone() }))
+}
+
+priv fn get(path: str) -> str needs { http.App, std.r#test.Asserts } fails { std.Malformed } {
+    let response = http.call(.Get, path)
+    assert response.status == 200
+    std.bytes.to_str(response.body.as_bytes())?
+}
+
+@derive(std.Json)
+priv struct Book { id: i64, name: str, total: i64, posts: Vec<Post> }
+@derive(std.Json)
+priv struct Shelf { authors: Vec<Book> }
+@derive(std.Json)
+priv struct ResultPage { data: Shelf }
+
+test "two authors and 160 posts use one scoped parent query and one association batch" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        setup()?
+        let viewer = Viewer { tenant: 1, actor: 7 }
+        let reader = library()?
+        let original = provide { sql.QueryBudget(2), Library(viewer, reader) } {
+            let response = ask(BOOKS)
+            assert response.status == 200 && sql.QueryBudgetCtrl.used() == 2
+            std.bytes.to_str(response.body.as_bytes())?
+        }
+        let _ = sql"INSERT INTO authors VALUES (1,7,3,'Hidden',0), (1,8,4,'Private',1), (2,7,1,'Other',1)".exec()?
+        let _ = sql"INSERT INTO posts VALUES (1,7,0,1,'Draft',0,'staff'), (1,8,0,2,'Wrong actor',1,'staff'),
+            (1,7,1,3,'Denied parent',1,'staff'), (2,7,0,1,'Other tenant',1,'staff')".exec()?
+        provide { sql.QueryBudget(2), Library(viewer, reader) } {
+            let response = ask(BOOKS)
+            assert response.status == 200 && sql.QueryBudgetCtrl.used() == 2
+            assert std.bytes.to_str(response.body.as_bytes())? == original && !original.contains("staff")
+        }
+        provide { Library(viewer, reader) } {
+            let items = std.json.decode<ResultPage>(original)?.data.authors
+            let rest = std.json.decode<Vec<Author>>(get("/api/v1/authors?limit=2")?)?
+            assert items.len() == 2 && rest.len() == 2
+            for i in 0..items.len() {
+                let item = items[i]
+                assert item.id == rest[i].id && item.name == rest[i].name && item.total == 80 && item.total == rest[i].total
+                let page = get("/api/v1/authors/${item.id}/posts?limit=4&offset=3")?
+                assert item.posts == std.json.decode<Vec<Post>>(page)?
+                assert item.posts.len() == 4 && item.posts[0].id == 4 && item.posts[3].id == 7
+            }
+            assert get("/api/v1/authors/3/posts")? == "[]"
+            let last = ask("query Cards { authors(limit:2 offset:2) { id } }")
+            assert std.bytes.to_str(last.body.as_bytes())? == r#"{"data":{"authors":[]}}"#
+            assert get("/api/v1/authors?limit=2&offset=2")? == "[]"
+        }
+    }
+}
+
+test "the HTTP boundary rejects bad documents before the first database call" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        setup()?
+        let reader = library()?
+        let viewer = Viewer { tenant: 1, actor: 7 }
+        provide { sql.QueryBudget(1), Library(viewer, reader) } {
+            for query in ["query Books { authors(limit:2) { posts(limit:20) { id title } } }",
+                          "query Books { authors(limit:21) { id } }", "query Books { authors(limit:3) { id } }",
+                          "query Books { authors(limit:1) { posts { id { text } } } }",
+                          "mutation Books { authors { id } }", "x".repeat(4100)] {
+                assert ask(query).status == 400
+            }
+            let denied = ask("query Books { authors { posts { private_note } } }")
+            let failure = std.json.decode_bytes<vamp_graphql.Errors>(denied.body.as_bytes())?.errors[0]
+            assert failure.path == ["authors", "posts", "private_note"] && failure.extensions.declaration == "bookshop.library"
+            assert sql.QueryBudgetCtrl.used() == 0
+            let cards = ask("query Cards { authors(limit:1 offset:1) { name } }")
+            assert std.bytes.to_str(cards.body.as_bytes())? == r#"{"data":{"authors":[{"name":"Bo"}]}}"#
+            assert sql.QueryBudgetCtrl.used() == 1
+        }
+    }
+}

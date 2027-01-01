@@ -1,0 +1,87 @@
+namespace vamp_reports
+
+priv fn fields() -> Vec<Column> {
+    [.{ heading: "Label", field: "title", kind: .Text(64) },
+        .{ heading: "Count", field: "units", kind: .Integer(1, 100) }]
+}
+
+priv fn viewer() -> Scope { Scope { tenant: 9, actor: 17 } }
+
+test "mapped logical records preserve embedded quotes, commas and line breaks" {
+    let source = "\u{FEFF}Count,Label\r\n7,\"Málaga, \"\"south\"\"\r\nhall\"\r\n8,desk"
+    let view = preview(source, fields())?
+    assert view.issues().is_empty()
+    let rows = view.rows()
+    assert rows.len() == 2 && rows[0].row == 2 && rows[1].row == 3
+    assert rows[0].value("title") == .Some("Málaga, \"south\"\r\nhall")
+    assert rows[0].value("units") == .Some("7") && rows[0].value("Count") is .None
+    let key = view.key(viewer())?
+    assert preview(source, fields())?.key(viewer())? == key
+    let first = view.batch(viewer(), key, 0, 1)?
+    let next = view.batch(viewer(), key, 1, 2)?
+    assert first.rows.len() == 1 && !first.done && next.done
+    assert next.rows[0].value("title") == .Some("desk")
+    let changed = preview(source.replace("desk", "new"), fields())?
+    assert (try changed.batch(viewer(), key, 0, 2)) is .Err(.Mismatch)
+    assert (try view.batch(.{ tenant: 8, actor: 17 }, key, 0, 2)) is .Err(.Mismatch)
+}
+
+test "invalid previews locate every field error without granting batch access" {
+    let view = preview("Count,Label\n0,\nnot-a-number,Desk\n4\n", fields())?
+    assert view.issues() == [Issue { row: 2, column: 1, problem: .Integer },
+        Issue { row: 2, column: 2, problem: .Required }, Issue { row: 3, column: 1, problem: .Integer },
+        Issue { row: 4, column: 2, problem: .Width }]
+    assert (try view.key(viewer())) is .Err(.InvalidPreview)
+    let injected = preview("Label,Label,tenant_id\nChair,x,10", fields())?
+    assert injected.issues() == [Issue { row: 1, column: 2, problem: .Duplicate },
+        Issue { row: 1, column: 3, problem: .Unknown }, Issue { row: 1, column: 2, problem: .Missing }]
+    assert injected.rows().is_empty()
+}
+
+test "malformed quote boundaries and empty sheets cannot be approved" {
+    for input in ["", "Label,Count", "Label,Count\n\"open,8", "Label,Count\n\"title\"x,4",
+        "Label,Count\nq\"uote,3", "Label,Count\rbad,8", "Label,Count\na\u{0},2"] {
+        let view = preview(input, fields())?
+        assert !view.issues().is_empty()
+        assert (try view.key(viewer())) is .Err(.InvalidPreview)
+    }
+    let duplicates = fields()
+    duplicates.push(.{ heading: "New", field: "units", kind: .Text(5) })
+    assert (try preview("a", duplicates)) is .Err(.Declaration)
+}
+
+test "export treats formula prefixes as text and an optional ZIP preserves exact CSV bytes" {
+    let csv = Csv.new(["Title", "Notes"])?
+    csv.append(["new, \"book\"", "first\nsecond"])?
+    csv.append(["  =1+2", "@task"])?
+    let expected = "\"Title\",\"Notes\"\r\n\"new, \"\"book\"\"\",\"first\nsecond\"\r\n\"'  =1+2\",\"'@task\"\r\n"
+    assert csv.text() == expected
+    let archive = zip.Archive.from_bytes(csv.archive("items.csv")?)?
+    let data = archive.bytes("items.csv", .{})?
+    assert std.text.from_utf8(data)? == expected
+    assert (try csv.archive("../items.csv")) is .Err(.Archive)
+    for prefix in ["=", "+", "-", "@", "\t", "\r", "\n", "  +", "\u{FEFF}=", "＝", "－", "＋", "＠"] {
+        let sheet = Csv.new(["Field"])?
+        sheet.append(["${prefix}x"])?
+        assert sheet.text().contains("\"'${prefix}x\"")
+    }
+}
+
+test "row, byte, width, cell and retention limits fail before returning truncated exports" {
+    let csv = Csv.new(["A"])?
+    assert (try csv.append(["one", "two"])) is .Err(.Declaration)
+    assert (try csv.append([std.text.repeat("x", MAX_CELL + 1)])) is .Err(.Limit)
+    let input = "Label,Count\n"
+    for _ in 0..MAX_ROWS {
+        input.push("ok,1\n")
+        csv.append(["x"])?
+    }
+    assert preview(input, fields())?.rows().len() == MAX_ROWS
+    input.push("overflow,1\n")
+    assert (try preview(input, fields())) is .Err(.Limit)
+    assert (try csv.append(["x"])) is .Err(.Limit)
+    assert (try preview(std.text.repeat("x", MAX_BYTES + 1), fields())) is .Err(.Limit)
+    assert expiry(100, 86400)? == 86500
+    assert (try expiry(100, 86401)) is .Err(.Limit)
+    assert (try expiry(9223372036854775807, 1)) is .Err(.Limit)
+}

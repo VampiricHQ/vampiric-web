@@ -1,0 +1,98 @@
+namespace vamp_graphql
+
+/// The application names one association and the operations allowed to read it.
+/// Field names come only from the two public JSON projections.
+pub struct Binding {
+    pub operations: Vec<str>
+    pub root: str
+    pub parent: str
+    pub relation: str
+    pub child: str
+    pub declaration: str
+    /// Reserve any additional bounded count or window scans in the loader.
+    pub extra_rows_per_parent: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct Trace { pub declaration: str, pub code: str }
+
+@derive(std.Json, Eq)
+pub struct Issue { pub message: str, pub path: Vec<str>, pub extensions: Trace }
+
+@derive(std.Json)
+pub struct Errors { pub errors: Vec<Issue> }
+
+priv fn issue(binding: Binding, path: [str], code: str) -> Issue {
+    .{ message: "Read rejected ($code)", path: path.to_vec(),
+        extensions: .{ declaration: binding.declaration.clone(), code: code.clone() } }
+}
+
+priv fn valid_name(text: str) -> bool {
+    if text.is_empty() || text.len() > 96 || text.starts_with("__") || std.text.is_ascii_digit(text.byte(0)) { return false }
+    for i in 0..text.len() {
+        if text.byte(i) != '_' && !std.text.is_ascii_alnum(text.byte(i)) { return false }
+    }
+    true
+}
+
+priv struct Field { name: str, scalar: str }
+
+pub struct Reader {
+    priv binding: Binding
+    priv parents: Vec<Field>
+    priv children: Vec<Field>
+}
+
+priv fn fields<T: std.JsonSchema>(binding: Binding, owner: str) -> Vec<Field> fails { Issue } {
+    let invalid = issue(binding, [owner.clone()], "PROJECTION")
+    let properties = std.JsonSchema.json_schema<T>().get("properties") ?? fail invalid
+    let .Object { keys, values } = properties else { fail invalid }
+    if keys.len() == 0 || keys.len() > 64 { fail invalid }
+    let result = Vec.new<Field>()
+    for i in 0..keys.len() {
+        let name = keys[i]
+        let unsupported = issue(binding, [owner.clone(), name.clone()], "PROJECTION")
+        if !valid_name(name) { fail unsupported }
+        let kind = (values[i].get("type") ?? fail unsupported).as_str() ?? fail unsupported
+        let scalar = match kind {
+            "string" => "String", "integer" => "Long", "boolean" => "Boolean",
+            _ => fail unsupported,
+        }
+        result.push(.{ name: name.clone(), scalar })
+    }
+    result
+}
+
+pub fn bind<P: std.JsonSchema, C: std.JsonSchema>(binding: Binding) -> Reader fails { Issue } {
+    let bad = issue(binding, [], "DECLARATION")
+    if binding.operations.is_empty() || binding.operations.len() > 64 || binding.declaration.trim().is_empty() ||
+        binding.extra_rows_per_parent > 1_000_000 ||
+        binding.declaration.contains("\n") || binding.declaration.contains("\r") ||
+        binding.parent == binding.child || !valid_name(binding.root) || !valid_name(binding.relation) { fail bad }
+    for name in [binding.parent.clone(), binding.child.clone()] {
+        if !valid_name(name) || name == "Query" || name == "Long" || name == "String" || name == "Boolean" ||
+            name == "Int" || name == "ID" || name == "Float" { fail bad }
+    }
+    let seen = Set.new<str>()
+    for operation in binding.operations {
+        if !valid_name(operation) || !seen.insert(operation.clone()) { fail bad }
+    }
+    let parents = fields<P>(binding, binding.parent)?
+    for field in parents { if field.name == binding.relation { fail bad } }
+    Reader { binding: binding.clone(), parents, children: fields<C>(binding, binding.child)? }
+}
+
+priv fn declarations(fields: [Field]) -> str {
+    let out = ""
+    for field in fields { out.push("  ${field.name}: ${field.scalar}!\n") }
+    out
+}
+
+pub fn Reader.sdl(reader: Reader) -> str {
+    let b = reader.binding
+    let args = "(limit: Int = 10, offset: Int = 0)"
+    let source = "# ${b.declaration}\nscalar Long\ntype Query { ${b.root}$args: [${b.parent}!]! }\n"
+    source.push("type ${b.parent} {\n${declarations(reader.parents)}  ${b.relation}$args: [${b.child}!]!\n}\n")
+    source.push("type ${b.child} {\n${declarations(reader.children)}}\n")
+    source
+}

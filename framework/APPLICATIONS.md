@@ -207,6 +207,39 @@ curl -i "$base/editor/posts/3/preview/"
 curl -i -b session=alice-token "$base/editor/posts/3/preview/"
 ```
 
+## Check a deployment plan before packaging
+
+The development CLI accepts a private version 1 contract in
+`config/deployment.json`. Derive it from the same [route plan](web/delivery.blood)
+used by the server and exporter. In the app's build step, declare the effects
+of each handler once by route ID, then regenerate the contract whenever
+routes, providers or locale mounts change.
+
+```blood
+let providers: Vec<vamp_web.RouteProviders> = [
+    .{ route: 3, stream: true },
+    .{ route: 4, durable: true, jobs: true },
+]
+let contract = plan.deployment(providers)?
+std.sys.write_text("config/deployment.json", std.json.encode(contract))?
+```
+
+The local static profile serves files with ordinary directory redirects.
+Application redirects, rewrites, custom headers and request handlers need
+additional capabilities. The native and container profiles assume a writable
+persistent volume and a configured worker. To check a more limited target,
+take `vamp_web.deployment_adapter(.Container)`, turn off the unavailable
+capabilities and call `contract.issues(adapter)` before staging. Each result
+names a mounted path and a missing capability. A file cannot run a handler.
+
+The CLI reads the contract when present. It cannot detect stale declarations
+or provision a volume. Keep it outside the public tree. The
+[local comparison](test/deployment_adapter_tests.blood) requires a local
+Docker daemon, the pinned P06 image and `VAMP_TEST_CONTAINER=1`. It uses the
+same UTF-8 export on a file host and two loopback servers and binds a fresh
+SQLite directory across container replacements. A separate process-per-call
+probe has a two-second local deadline. Hosted execution limits are untested.
+
 ## Serve JSON from a controller
 
 A controller route that returns JSON is an API endpoint. In a full-stack
@@ -248,6 +281,10 @@ curl -i 'http://127.0.0.1:3000/api/v1/posts?limit=0'
 
 Expect `200` with `[]`, `404` with `{"error":"not_found"}` and `400` with
 `{"error":"invalid_input"}`. Stop the server with Ctrl+C.
+
+The optional [OpenAPI exporter](../extensions/vamp_openapi/README.md)
+accepts the raw output of `vamp api schema`. Select public operations by their
+mounted method, path and operation ID before sharing a specification.
 
 ### Find the implementation by convention
 

@@ -1,0 +1,99 @@
+namespace theme_app
+
+@derive(std.Json, Eq)
+priv struct Asset { path: str, css: str }
+
+@derive(std.Json, Eq)
+priv struct Site {
+    path: str
+    label: str
+    markup: str
+    ink: str
+    paper: str
+    accent: str
+    assets: Vec<Asset>
+}
+
+priv fn base(revision: str) -> vamp_theme.Layer {
+    vamp_theme.Layer { name: "base", origin: "shared/layout.blood", revision: revision.clone(),
+        header: .Some(html"<strong>Shared $revision</strong>"), footer: .Some(html"<p>Collection $revision</p>"),
+        palette: .Some(.{ ink: .{ r: 24, g: 28, b: 30 }, paper: .{ r: 255, g: 255, b: 255 },
+            accent: .{ r: 36, g: 61, b: 124 } }) }
+}
+
+priv fn studio() -> vamp_theme.Layer {
+    vamp_theme.Layer { name: "studio", origin: "brands/studio.blood", parent: "base", revision: "1",
+        replace: [.Palette, .Header], header: .Some(html"<strong>Wood Studio</strong>"),
+        palette: .Some(.{ ink: .{ r: 36, g: 38, b: 36 }, paper: .{ r: 254, g: 250, b: 242 },
+            accent: .{ r: 109, g: 53, b: 26 } }),
+        styles: [.{ logical: "studio.css", css: "header { border-bottom: 2px solid var(--accent); }" }] }
+}
+
+priv fn campaign() -> vamp_theme.Layer {
+    vamp_theme.Layer { name: "campaign", origin: "brands/campaign.blood", parent: "base", revision: "1",
+        replace: [.Palette, .Header], header: .Some(html"<strong>Open Workshops</strong>"),
+        palette: .Some(.{ ink: .{ r: 230, g: 239, b: 242 }, paper: .{ r: 22, g: 36, b: 44 },
+            accent: .{ r: 166, g: 222, b: 196 } }),
+        styles: [.{ logical: "campaign.css", css: "header { border-bottom: 4px double var(--accent); }" }] }
+}
+
+// An app-owned edit remains separate from all shared layers.
+priv fn custom() -> vamp_theme.Layer {
+    vamp_theme.Layer { name: "local", origin: "app/views/header.blood", parent: "studio", revision: "user-2",
+        replace: [.Header], header: .Some(html"<strong>Birch &amp; Oak</strong>") }
+}
+
+priv fn rgba(colour: vamp_theme.Rgb) -> str { "rgba(${colour.r}, ${colour.g}, ${colour.b}, 1)" }
+
+priv fn publish(theme: vamp_theme.Theme, path: str, label: str) -> Site
+    needs { std.r#test.Asserts } fails { vamp_web.AssetError, vamp_theme.Issue, std.NotFound } {
+    let entries = Vec.new<vamp_web.AssetEntry>()
+    for sheet in theme.stylesheets() { entries.push(vamp_web.fingerprint(sheet.logical, sheet.css)?) }
+    entries.sort_by { a, b => a.logical.cmp(b.logical) }
+    let blank = vamp_web.AssetManifest {}
+    let next = blank.advance(move entries)?
+    let manifest = vamp_web.read_asset_manifest(std.json.encode(next))?
+    let links: Vec<vamp_theme.Link> = [.{ label: "Projects", path: "${path}#projects" },
+        .{ label: "Visit", path: "${path}#visit" }]
+    let body = html"""
+        <article id="projects"><h2>Projects</h2><p>Furniture and lighting.</p></article>
+        <section id="visit"><h2>Visit</h2>
+        <label for="email">Email for updates</label><input id="email" name="email" type="email"></section>
+        """
+    let page = vamp_theme.Page { title: "Winter collection", navigation: "Explore", links, body }
+    let markup = theme.render(page, |name| manifest.url(name))?
+    let assets = Vec.new<Asset>()
+    for sheet in theme.stylesheets() {
+        let href = manifest.url(sheet.logical) ?? fail std.NotFound {}
+        assert markup.as_str().contains("href=\"$href\"") && !markup.as_str().contains(sheet.logical)
+        assets.push(.{ path: href, css: sheet.css.clone() })
+    }
+    let palette = theme.palette()
+    assert vamp_theme.contrast(palette.ink, palette.paper) >= 4.5
+    assert vamp_theme.contrast(palette.accent, palette.paper) >= 4.5
+    Site { path: path.clone(), label: label.clone(), markup: markup.into_str(), assets,
+        ink: rgba(palette.ink), paper: rgba(palette.paper), accent: rgba(palette.accent) }
+}
+
+test "two editable sites survive a base upgrade and removing one brand preserves the other" {
+    provide { std.sys.SystemFs } {
+        let original = vamp_theme.resolve([studio(), campaign(), base("1"), custom()], "local")?
+        let first = publish(original, "/studio/", "Birch & Oak")?
+        let registry: Vec<vamp_theme.Layer> = [custom(), campaign(), base("2"), studio()]
+        let local = vamp_theme.resolve(registry, "local")?
+        assert local.sources().len() == 3
+        assert local.owner(.Header) is .Some(layer) && layer.origin == "app/views/header.blood"
+        assert local.owner(.Footer) is .Some(layer) && layer.revision == "2"
+        assert local.owner(.Palette) is .Some(layer) && layer.origin == "brands/studio.blood"
+        let second = publish(local, "/studio/", "Birch & Oak")?
+        let event = publish(vamp_theme.resolve(registry, "campaign")?, "/campaign/", "Open Workshops")?
+        assert first.markup.contains("Collection 1") && second.markup.contains("Collection 2")
+        assert first.markup.contains("Birch &amp; Oak") && second.markup.contains("Birch &amp; Oak")
+        assert first.assets == second.assets && second.assets != event.assets
+        assert !event.markup.contains("Birch") && !second.markup.contains("Workshops")
+        let remaining = vamp_theme.resolve([base("2"), studio(), custom()], "local")?
+        assert publish(remaining, "/studio/", "Birch & Oak")? == second
+        let sites: Vec<Site> = [second, event]
+        std.sys.write_text("result.json", std.json.encode(sites))?
+    }
+}

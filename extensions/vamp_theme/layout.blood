@@ -1,0 +1,80 @@
+namespace vamp_theme
+
+pub struct Link { pub label: str, pub path: str }
+
+/// The app supplies already authorized links and a typed body slot.
+pub struct Page {
+    pub title: str
+    pub navigation: str
+    pub links: Vec<Link>
+    pub body: html.Html
+    pub skip: str = "Skip to content"
+    pub language: str = "en"
+}
+
+priv fn linear(channel: u8) -> f64 {
+    let c = channel.to_f64() / 255.0
+    if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+priv fn luminance(c: Rgb) -> f64 {
+    0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+}
+
+/// WCAG contrast for opaque sRGB colours. Additional app CSS still needs
+/// checking in the browser, where cascade and inheritance take effect.
+pub fn contrast(a: Rgb, b: Rgb) -> f64 {
+    let x = luminance(a) + 0.05
+    let y = luminance(b) + 0.05
+    if x > y { x / y } else { y / x }
+}
+
+priv fn rgb(c: Rgb) -> str { "rgb(${c.r}, ${c.g}, ${c.b})" }
+
+priv fn stylesheet(palette: Palette) -> str {
+    """
+        :root { --ink: ${rgb(palette.ink)}; --paper: ${rgb(palette.paper)}; --accent: ${rgb(palette.accent)}; }
+        * { box-sizing: border-box; }
+        body { color: var(--ink); background: var(--paper); font: 1rem/1.6 system-ui, sans-serif;
+               max-width: 66rem; margin: auto; padding: clamp(1rem, 5vw, 4rem); overflow-wrap: anywhere; }
+        header, footer { padding-block: 1rem; }
+        nav { display: flex; gap: .75rem 1.5rem; flex-wrap: wrap; }
+        a { color: var(--accent); text-underline-offset: .2em; }
+        label { display: block; }
+        input, button { max-width: 100%; font: inherit; color: inherit; background: var(--paper);
+                        border: 1px solid var(--ink); padding: .45rem; }
+        :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+        """
+}
+
+/// Supply Web's asset manifest lookup. Never fall back to an unfingerprinted
+/// path when a stylesheet is absent from this build.
+pub fn Theme.render(theme: Theme, page: Page, url: str -> Option<str>) -> html.Html fails { Issue } {
+    let invalid = Issue { kind: .Markup, origin: page.title.clone() }
+    if page.title.trim().is_empty() || page.skip.trim().is_empty() || page.navigation.trim().is_empty() ||
+        page.language.trim().is_empty() || page.links.is_empty() { fail invalid }
+    let styles = Vec.new<html.Html>()
+    let paths = Set.new<str>()
+    for sheet in theme.styles {
+        let missing = Issue { kind: .Asset, origin: sheet.logical.clone() }
+        let path = url(sheet.logical) ?? fail missing
+        if !path.ends_with(".css") || !paths.insert(path.clone()) { fail missing }
+        let href = html.Url.parse_local(path) ?? fail missing
+        styles.push(html"<link rel=\"stylesheet\" href=\"$href\">")
+    }
+    let links = Vec.new<html.Html>()
+    for link in page.links {
+        if link.label.trim().is_empty() { fail invalid }
+        let href = html.Url.parse_local(link.path) ?? fail invalid
+        links.push(html"<a href=\"$href\">${link.label}</a>")
+    }
+    html"""
+        <!doctype html><html lang="${page.language}"><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>${page.title}</title>${html.Html.concat(styles)}</head><body>
+        <a href="#main">${page.skip}</a>
+        <header>${theme.header}<nav aria-label="${page.navigation}">${html.Html.concat(links)}</nav></header>
+        <main id="main" tabindex="-1"><h1>${page.title}</h1>${page.body}</main>
+        <footer>${theme.footer}</footer></body></html>
+        """
+}

@@ -1,0 +1,55 @@
+namespace vamp_graphql
+
+/// An application loads one page of parents and attaches one scoped batch
+/// of public children to each parent. Parent keys never enter child JSON.
+pub struct Row<P, C> { pub parent: P, pub children: Vec<C> = [] }
+
+priv fn checked<T: std.Json>(value: T, fields: [Field], bad: Issue) -> std.json.Value fails { Issue } {
+    let object = std.json.decode<std.json.Value>(std.json.encode(value)) ?? fail bad.clone()
+    if !object.is_object() || object.len() != fields.len() { fail bad.clone() }
+    for field in fields {
+        let data = object.get(field.name) ?? fail bad.clone()
+        if (field.scalar == "String" && !data.is_str()) || (field.scalar == "Long" && data.as_i64() is .None) ||
+            (field.scalar == "Boolean" && !data.is_bool()) { fail bad.clone() }
+    }
+    object
+}
+
+/// Project into the requested field order. A loader cannot leak extra rows,
+/// extra columns or a partial result by returning the wrong shape.
+pub fn render<P: std.Json, C: std.Json>(plan: Plan, rows: [Row<P, C>]) -> str fails { Issue } {
+    let b = plan.reader.binding
+    let bad = issue(b, [b.root.clone()], "RESULT")
+    let nested = issue(b, [b.root.clone(), b.relation.clone()], "RESULT")
+    if rows.len() > plan.page.limit { fail bad }
+    let limit = if plan.children is .Some(page) { page.limit } else { 0 }
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    writer.key("data")
+    writer.begin_object()
+    writer.key(b.root)
+    writer.begin_array()
+    for row in rows {
+        if row.children.len() > limit { fail nested }
+        let record = checked(row.parent, plan.reader.parents, bad)?
+        writer.begin_object()
+        for name in plan.parent_fields {
+            if name == b.relation {
+                writer.key(name)
+                writer.begin_array()
+                for child in row.children {
+                    let item = checked(child, plan.reader.children, nested)?
+                    writer.begin_object()
+                    for key in plan.child_fields { writer.field(key, item.get(key) ?? fail nested) }
+                    writer.end_object()
+                }
+                writer.end_array()
+            } else { writer.field(name, record.get(name) ?? fail bad) }
+        }
+        writer.end_object()
+    }
+    writer.end_array()
+    writer.end_object()
+    writer.end_object()
+    writer.finish()
+}

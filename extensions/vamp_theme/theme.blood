@@ -1,0 +1,173 @@
+namespace vamp_theme
+
+@derive(Eq, Copy, Show)
+pub enum Slot { Header, Footer, Palette }
+
+@derive(Eq, Copy, Show)
+pub enum Problem { Duplicate, Missing, Cycle, Origin, Override, Asset, Contrast, Markup, Limit }
+
+@derive(Eq, Show)
+pub struct Issue {
+    pub kind: Problem
+    pub origin: str
+    pub related: str = ""
+}
+
+@derive(Eq, Copy)
+pub struct Rgb { pub r: u8, pub g: u8, pub b: u8 }
+
+@derive(Eq, Copy)
+pub struct Palette { pub ink: Rgb, pub paper: Rgb, pub accent: Rgb }
+
+/// Stylesheets are trusted, developer-authored CSS inputs to Web's asset
+/// builder. A theme has no runtime access to files, routes or credentials.
+pub struct Stylesheet { pub logical: str, pub css: str }
+
+pub struct Layer {
+    pub name: str
+    pub origin: str
+    pub revision: str
+    pub parent: str = ""
+    pub replace: Vec<Slot> = []
+    pub header: Option<html.Html> = .None
+    pub footer: Option<html.Html> = .None
+    pub palette: Option<Palette> = .None
+    pub styles: Vec<Stylesheet> = []
+}
+
+@derive(Eq)
+pub struct Source {
+    pub name: str
+    pub origin: str
+    pub revision: str
+    pub slots: Vec<Slot>
+    pub assets: Vec<str>
+}
+
+pub struct Theme {
+    priv header: html.Html
+    priv footer: html.Html
+    priv palette: Palette
+    priv sources: Vec<Source>
+    priv styles: Vec<Stylesheet>
+}
+
+/// Base to application, including shadowed values. The last source to
+/// declare a slot owns its final value. Asset names cannot be shadowed.
+pub fn Theme.sources(theme: Theme) -> [Source] { theme.sources }
+pub fn Theme.stylesheets(theme: Theme) -> [Stylesheet] { theme.styles }
+pub fn Theme.palette(theme: Theme) -> Palette { theme.palette }
+
+pub fn Theme.owner(theme: Theme, slot: Slot) -> Option<Source> {
+    let index = theme.sources.len()
+    while index > 0 {
+        index -= 1
+        if theme.sources[index].slots.contains(slot) { return .Some(theme.sources[index].clone()) }
+    }
+    .None
+}
+
+// Only the selected parent chain contributes to a build. Editing a
+// different brand must not change this brand's output or fingerprint.
+priv fn chain(layers: [Layer], target: str) -> Vec<u64> fails { Issue } {
+    if layers.len() > 128 { fail Issue { kind: .Limit, origin: target.clone() } }
+    let names = Map.new<str, u64>()
+    for i in 0..layers.len() {
+        let layer = layers[i]
+        if layer.name.trim().is_empty() || layer.origin.trim().is_empty() || layer.revision.trim().is_empty() {
+            fail Issue { kind: .Origin, origin: layer.name.clone() }
+        }
+        if names.lookup(layer.name) is .Some(first) {
+            fail Issue { kind: .Duplicate, origin: layer.origin.clone(), related: layers[first].origin.clone() }
+        }
+        names.insert(layer.name.clone(), i)
+    }
+    let path = Vec.new<u64>()
+    let name = target.clone()
+    let from = target.clone()
+    loop {
+        let i = names.lookup(name) ?? fail Issue { kind: .Missing, origin: from, related: name }
+        let layer = layers[i]
+        if path.contains(i) { fail Issue { kind: .Cycle, origin: from, related: layer.origin.clone() } }
+        path.push(i)
+        if layer.parent.is_empty() { break }
+        name = layer.parent.clone()
+        from = layer.origin.clone()
+    }
+    path
+}
+
+priv fn valid_css(sheet: Stylesheet) -> bool {
+    let name = sheet.logical
+    if name.len() > 240 || !name.ends_with(".css") || sheet.css.is_empty() || sheet.css.len() > 4_194_304 { return false }
+    for part in name.split("/") {
+        if part.is_empty() || part.starts_with(".") || part.ends_with(".") { return false }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != '.' { return false }
+        }
+    }
+    true
+}
+
+pub fn resolve(layers: [Layer], target: str) -> Theme fails { Issue } {
+    let path = chain(layers, target)?
+    let header: Option<html.Html> = .None
+    let footer: Option<html.Html> = .None
+    let palette: Option<Palette> = .None
+    let sources = Vec.new<Source>()
+    let sheets = Vec.new<Stylesheet>()
+    let names = Map.new<str, str>()
+    names.insert("theme.css", "vamp_theme")
+    let remaining = path.len()
+    while remaining > 0 {
+        remaining -= 1
+        let layer = layers[path[remaining]]
+        let slots = Vec.new<Slot>()
+        if layer.header is .Some { slots.push(.Header) }
+        if layer.footer is .Some { slots.push(.Footer) }
+        if layer.palette is .Some { slots.push(.Palette) }
+        let invalid = Issue { kind: .Override, origin: layer.origin.clone() }
+        let seen = Vec.new<Slot>()
+        for slot in layer.replace {
+            if !slots.contains(slot) || seen.contains(slot) { fail invalid }
+            seen.push(slot)
+        }
+        for slot in slots {
+            let present = match slot {
+                .Header => header is .Some,
+                .Footer => footer is .Some,
+                .Palette => palette is .Some,
+            }
+            if present != seen.contains(slot) { fail invalid }
+        }
+        if layer.header is .Some(value) { header = .Some(value.clone()) }
+        if layer.footer is .Some(value) { footer = .Some(value.clone()) }
+        if layer.palette is .Some(value) {
+            if contrast(value.ink, value.paper) < 4.5 || contrast(value.accent, value.paper) < 4.5 {
+                fail Issue { kind: .Contrast, origin: layer.origin.clone() }
+            }
+            palette = .Some(value)
+        }
+        let assets = Vec.new<str>()
+        for sheet in layer.styles {
+            if !valid_css(sheet) || sheets.len() >= 255 {
+                fail Issue { kind: .Asset, origin: layer.origin.clone(), related: sheet.logical.clone() }
+            }
+            let key = sheet.logical.ascii_lower_str()
+            if names.lookup(key) is .Some(first) {
+                fail Issue { kind: .Asset, origin: layer.origin.clone(), related: first.clone() }
+            }
+            names.insert(key, layer.origin.clone())
+            assets.push(sheet.logical.clone())
+            sheets.push(sheet.clone())
+        }
+        sources.push(.{ name: layer.name.clone(), revision: layer.revision.clone(),
+            origin: layer.origin.clone(), slots, assets })
+    }
+    let missing = Issue { kind: .Missing, origin: target.clone() }
+    let colours = palette ?? fail missing
+    let styles: Vec<Stylesheet> = [.{ logical: "theme.css", css: stylesheet(colours) }]
+    for sheet in sheets { styles.push(sheet.clone()) }
+    Theme { header: header ?? fail missing, footer: footer ?? fail missing, palette: colours, sources, styles }
+}

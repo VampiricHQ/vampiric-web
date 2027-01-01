@@ -31,6 +31,8 @@ Only Image currently needs these local steps. Other extensions finish without a 
 
 ## Local source packages
 
+The [OpenAPI exporter](vamp_openapi/README.md) reads the compiled version 1 API contract and an explicit publication list. It builds an offline reference and checks for changes to client-visible fields.
+
 The [Markdown importer](vamp_content/README.md), [CMS adapter](vamp_cms/README.md), [feeds](vamp_feeds/README.md) and [search](vamp_search/README.md) live in this checkout. Each has its own manifest, lock and tests. They are awaiting separate releases and CLI review.
 
 Other local packages cover [feature flags](vamp_flags/README.md), [consent-based analytics](vamp_analytics/README.md), [document retrieval](vamp_retrieval/README.md) and [map directories](vamp_maps/README.md). The examples use in-process state, recorded responses or fictional data. See each package for its limits.
@@ -44,6 +46,8 @@ The [billing package](vamp_billing/README.md) keeps a dated subscription history
 The [notification package](vamp_notifications/README.md) separates inbox entries from queued email. The [Web trial](../framework/test/notification_tests.blood) checks current membership and consent before each recorded send.
 
 The [cart package](vamp_cart/README.md) quotes server-side prices and reserves inventory before checkout. The [stationery trial](../framework/test/cart_tests.blood) lets two buyers compete for a final item.
+
+Use [themes](vamp_theme/README.md) for shared layouts with editable overrides, [reports](vamp_reports/README.md) for resumable CSV imports and expiring downloads, and the [GraphQL reader](vamp_graphql/README.md) for bounded, read-only queries. Each package documents its supported subset.
 
 Run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen` and `blood test --frozen --engine native` inside the package. To exercise the Web consumers, run the corresponding [integration tests](../roadmap/17-extensions.md) from `framework/` with Blood 0.0.24. The tests copy sources from `../extensions` into temporary directories. In a combined CLI workspace set `VAMP_EXTENSION_SOURCES` to the absolute path of this directory.
 

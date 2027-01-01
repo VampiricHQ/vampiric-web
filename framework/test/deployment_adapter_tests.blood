@@ -1,0 +1,145 @@
+namespace vamp_test
+
+test "deployment requirements include inherited headers and all locale mounts" {
+    let guide = planned(1, "guide", "/guide/")
+    guide.export = true
+    let moved = planned(2, "moved", "/old/")
+    moved.rule.action = .Some(.Redirect("guide"))
+    let report = planned(3, "report", "/data/", .Authenticated)
+    let plan = vamp_web.route_plan([guide, moved, report], [.En, .Fr], [], [
+        .{ prefix: "/data", origin: "config/data.blood", rule: .{
+            headers: [.{ name: "Cache-Control", value: "no-store" }],
+        } },
+    ])?
+    let contract = plan.deployment([.{ route: 3, stream: true, durable: true, jobs: true }])?
+    let json = std.json.encode(contract)
+    assert !json.contains("no-store") && !json.contains("config/data.blood")
+    assert std.json.decode<vamp_web.DeploymentContract>(json)? == contract
+    let files = vamp_web.deployment_adapter(.Static)
+    let issues = contract.issues(files)
+    assert issues.len() == 14
+    for lang in ["en", "fr"] {
+        assert issues.contains("moved /$lang/old/ requires redirect")
+        assert issues.contains("moved /$lang/old/ requires server")
+        for missing in ["server", "headers", "streaming", "durable storage", "background work"] {
+            assert issues.contains("report /$lang/data/ requires $missing")
+        }
+    }
+    assert contract.issues(vamp_web.deployment_adapter(.Native)).is_empty()
+    let isolated = vamp_web.deployment_adapter(.Container)
+    assert contract.issues(isolated).is_empty()
+    isolated.durable = false
+    isolated.jobs = false
+    assert contract.issues(isolated).len() == 4
+    assert (try plan.deployment([.{ route: 4 }])) is .Err(_)
+    assert (try plan.deployment([.{ route: 1 }, .{ route: 1 }])) is .Err(_)
+    assert plan.deployment([.{ route: 1, jobs: true }])?.issues(vamp_web.deployment_adapter(.Native)).len() == 2
+}
+
+test "unknown contracts and unsupported routing fail before packaging" {
+    let current = planned(1, "current", "/guide/")
+    let archive = planned(2, "archive", "/archive/")
+    archive.rule.action = .Some(.Rewrite("current"))
+    let contract = vamp_web.route_plan([current, archive], [.En])?.deployment()?
+    let adapter = vamp_web.deployment_adapter(.Native)
+    adapter.rewrite = false
+    assert contract.issues(adapter) == ["archive /en/archive/ requires rewrite"]
+    contract.routes[1].routing = "new-mode"
+    contract.routes[0].artifact = "other"
+    assert contract.issues(adapter).len() == 2
+    contract.schema = 2
+    assert contract.issues(adapter) == ["unsupported deployment schema 2"]
+    assert (try std.json.decode<vamp_web.DeploymentContract>(r#"{"schema":1,"routes":[],"ignore":true}"#)) is .Err(_)
+}
+
+priv fn local_adapter(bin: str, dir: str, store: str, action: str) -> str
+    needs { std.sys.Process, std.sys.Stdio, std.r#test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, std.os.Errno } {
+    let cmd = std.sys.command(bin)
+    cmd.cwd = dir.clone()
+    cmd.env = .Some(["PATH=/missing/toolchain"])
+    cmd.args = [store.clone(), "0"]
+    let child = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+    defer child.abort()
+    let port = ready_port(mut child)?
+    cmd.args = [action.clone(), "$port"]
+    cmd.timeout_ns = 20_000_000_000
+    let result = container_ok("read local $action", cmd)?
+    stop(mut child)?
+    result
+}
+
+@timeout(ms: 1200000)
+test "one export retains its bytes, redirect and miss across a file host and two durable servers" {
+    provide { PublicationTest, std.sys.SystemStdio } {
+        if std.sys.Env.var("VAMP_TEST_CONTAINER") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_CONTAINER=1 with Docker and the pinned P06 image preloaded")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let package_dir = "$root/release"
+        let guide = planned(1, "guide", "/guide/")
+        guide.export = true
+        let plan = vamp_web.route_plan([guide], [.En])?
+        assert plan.deployment()?.issues(vamp_web.deployment_adapter(.Static)).is_empty()
+        let path = plan.pages()[0].output.page.file
+        assert path == "en/guide/index.html"
+        let body = "<h1>Café &amp; trails</h1>"
+        std.sys.Fs.make_dir_all("$package_dir/public/en/guide")?
+        std.sys.write_text("$package_dir/public/$path", body)?
+        let exe = "$package_dir/guide"
+        let _ = compiler_ok(".", ["build", "field_notes.adapter.main", "--dev", "--opt", "0",
+            "--slot", "deployment-adapter", "--frozen", "-o", exe.clone()])?
+        let prefix = "200 - $body\n307 /en/guide/ \n404 - \n"
+        assert local_adapter(exe, package_dir, "files", "read")? == "${prefix}404 -"
+        // Local function probe only. No warm process, network listener or persistent storage.
+        let function = std.sys.command(exe)
+        function.cwd = package_dir.clone()
+        function.env = .Some(["PATH=/missing/toolchain"])
+        function.args = ["invoke", "0"]
+        function.timeout_ns = 2_000_000_000
+        for _ in 0..3 {
+            let start = std.sys.Clock.now()
+            assert container_ok("single invocation", function)? == body
+            let elapsed = std.sys.Clock.now() - start
+            std.sys.Stdio.eprintln("local invocation cold_ns=$elapsed budget_ns=2000000000")
+            assert elapsed < 2_000_000_000
+        }
+        let store = "$root/native.sqlite3"
+        assert local_adapter(exe, package_dir, store, "read")? == "${prefix}200 - 0"
+        assert local_adapter(exe, package_dir, store, "write")? == "${prefix}200 - 1"
+        assert local_adapter(exe, package_dir, store, "read")? == "${prefix}200 - 1"
+
+        let image = "vamp-adapter-${std.enc.hex_str(std.sys.Random.bytes(10)?)}"
+        let recipe = """
+        FROM $LOCAL_BASE
+        WORKDIR /app
+        COPY --chown=65532:65532 public/ /app/public/
+        COPY --chown=65532:65532 guide /app/guide
+        USER 65532:65532
+        ENTRYPOINT ["/app/guide"]
+
+        """
+        std.sys.write_text("$root/Containerfile", recipe)?
+        let data = "$root/data"
+        std.sys.Fs.create_dir(data)?
+        let chmod = std.sys.command("chmod")
+        chmod.args = ["0777", data.clone()]
+        let _ = container_ok("prepare private test mount", chmod)?
+        let _ = container_ok("check local P06 image", docker_cmd(["image", "inspect", LOCAL_BASE, "--format", "{{.Id}}"]))?
+        defer rehearsal_cleanup(["image", "rm", image.clone()])
+        let _ = container_ok("package adapter", docker_cmd(["build", "--pull=false", "--network", "none",
+            "-t", image.clone(), "-f", "$root/Containerfile", package_dir.clone()]))?
+        defer rehearsal_cleanup(["rm", "--force", image.clone()])
+        for (action, expected) in [("read","0"), ("write","1"), ("read","1")] {
+            let _ = container_ok("launch isolated server", docker_cmd(["run", "--pull", "never", "-d", "--name",
+                image.clone(), "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                "--mount", "type=bind,src=$data,dst=/data", image.clone(), "/data/site.sqlite3", "3000"]))?
+            let receipt = container_ok("probe container", docker_cmd(["exec", image.clone(), "/app/guide", action.clone(), "3000"]))?
+            std.r#test.assert_eq("container $action expected $expected, received $receipt", receipt, "${prefix}200 - $expected")
+            stop_image(image, "0")?
+        }
+        assert std.sys.Fs.exists("$data/site.sqlite3")?
+    }
+}

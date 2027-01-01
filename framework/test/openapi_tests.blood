@@ -1,0 +1,105 @@
+namespace vamp_test
+
+@derive(std.Json, std.JsonSchema)
+priv struct TrailNote { id: i64, title: str }
+
+@derive(http.Api)
+priv service TrailNotes {
+    @http.get(path: "/notes")
+    fn list(limit: Option<i64>, offset: Option<i64>) -> Vec<TrailNote>
+    @http.get(path: "/notes/{id}")
+    fn detail(id: i64) -> TrailNote fails { std.NotFound }
+}
+
+@derive(std.Json)
+priv struct PublishedOperation {
+    method: str
+    path: str
+    operation: str
+    sample: Option<std.json.Value> = .None
+}
+
+@derive(std.Json)
+priv struct ApiTrial { schema: str, proposed: str, include: Vec<PublishedOperation> }
+@derive(std.Json)
+priv struct PublicDocs { specification: str, page: str }
+@derive(std.Json)
+priv struct ClientIssue { operation: str, path: str, field: str }
+@derive(std.Json)
+priv struct PublishedEvidence { docs: PublicDocs, issue: ClientIssue }
+
+priv fn trail_contract() -> vamp_web.ApiSchema fails { vamp_web.UnsupportedApi } {
+    let mount = vamp_web.EngineMount { prefix: "/api/v1", scope: "desk" }
+    let schema = vamp_server.api_schema<TrailNote>(TrailNotes.Http.contract(), "TrailNote")?
+    for row in note_api("/notes", "title").endpoints { schema.endpoints.push(row.clone()) }
+    let mounted = mount.api(schema)?
+    // A real private controller may also export metadata. Omit it at publication.
+    mounted.endpoints.push(.{ method: "GET", path: "/internal/staff", operation: "staff_report",
+        params: [], fields: [.{ name: "private_email", kind: "string" }], status: 200, response: "Staff" })
+    mounted
+}
+
+@timeout(ms: 840000)
+test "mounted route declarations match an authorized write and field failure in the public reference" {
+    provide { PublicationTest, sql.sqlite.Memory, WriteClock, WriteTokens,
+              vamp_web.Sessions.Memory(.{ secure: false }), VersionedNotes, http.Call.Loopback } {
+        let schema = trail_contract()?
+        let base = "/api/v1/notes"
+        let _ = sql"CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT, revision INTEGER, secret TEXT)".exec()?
+        let _ = sql"CREATE TABLE attempts (title TEXT)".exec()?
+        let visit = vamp_web.Sessions.rotate(vamp_web.Sessions.create()?.handle, .Some(7))?
+        let client = vamp_web.ApiSession { origin: "http://127.0.0.1:3000", handle: visit.handle, token: visit.form_token }
+        let title = "Lake route"
+        let change = CreateV1 { title: title.clone() }
+        let saved = std.json.decode<NoteV1>(vamp_server.write_json(client, .Create, base, change)?)?
+        assert saved.title == title && saved.lock_version == 1
+        let invalid = try vamp_server.write_json(client, .Create, base, CreateV1 { title: "" })
+        let .Err(.Validation(problem)) = invalid else { fail std.NotFound {} }
+        assert problem.field == "title" && problem.code == "blank"
+        let selection: Vec<PublishedOperation> = []
+        for row in schema.endpoints {
+            if !row.path.starts_with(base) { continue }
+            let sample: Option<std.json.Value> = .None
+            if row.method == "POST" { sample = .Some(std.json.Value.parse(std.json.encode(saved))?) }
+            selection.push(.{ method: row.method.clone(), path: row.path.clone(), operation: row.operation.clone(), sample })
+        }
+        let proposed = schema.clone()
+        proposed.endpoints[0].fields = [.{ name: "id", kind: "integer" }]
+        let request = ApiTrial { schema: std.json.encode(schema), proposed: std.json.encode(proposed), include: selection }
+        let trial = std.json.decode<PublishedEvidence>(extension_output("vamp_openapi", std.json.encode(request))?)?
+        let docs = trial.docs
+        assert trial.issue.operation == "desk_list" && trial.issue.path == base && trial.issue.field == "title"
+        for text in ["/internal", "staff_report", "private_email", "secret", client.handle.clone(), client.token.clone()] {
+            assert !docs.specification.contains(text) && !docs.page.contains(text)
+        }
+        assert docs.page.contains("Lake route") && docs.page.contains("desk_create") && docs.page.contains("422")
+        let spec = std.json.Value.parse(docs.specification)?
+        let paths = spec.get("paths")?
+        assert paths.len() == 2
+        for row in schema.endpoints {
+            if !row.path.starts_with(base) { continue }
+            let method = paths.get(row.path)?.get(row.method.ascii_lower_str())?
+            assert method.get("operationId")?.as_str() == .Some(row.operation.clone())
+            let codes = method.get("responses")?
+            let success = codes.get("${row.status}")?
+            for error in row.failures { assert codes.get("${error.status}")?.get("description")?.as_str() == .Some(error.error.clone()) }
+            if row.method == "GET" {
+                assert (try method.get("security")) is .Err(_)
+                if row.path == base {
+                    let fields = method.get("parameters")?
+                    assert fields.at(0)?.get("name")?.as_str() == .Some("limit")
+                    assert fields.at(1)?.get("name")?.as_str() == .Some("offset")
+                    assert fields.at(0)?.get("in")?.as_str() == .Some("query")
+                }
+            } else {
+                assert method.get("security")?.at(0)?.get("session")?.is_array()
+                if row.method == "POST" {
+                    let result = success.get("content")?.get("application/json")?.get("example")?
+                    assert std.json.decode<NoteV1>(result.encode())?.title == saved.title
+                    let fields = codes.get("422")?.get("content")?.get("application/json")?.get("schema")?.get("properties")?
+                    assert fields.get("code")?.get("enum")?.at(0)?.as_str() == .Some(problem.code.clone())
+                }
+            }
+        }
+    }
+}

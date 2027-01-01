@@ -1,0 +1,109 @@
+namespace vamp_theme
+
+priv fn starter() -> Layer {
+    Layer { name: "base", origin: "base/layout.blood", revision: "1",
+        header: .Some(html"<strong>Base</strong>"), footer: .Some(html"First footer"),
+        palette: .Some(.{ paper: .{ r: 255, g: 255, b: 255 }, ink: .{ r: 0, g: 0, b: 0 },
+            accent: .{ r: 13, g: 80, b: 64 } }) }
+}
+
+priv fn studio() -> Layer {
+    Layer { name: "studio", origin: "studio/layout.blood", revision: "7", parent: "base",
+        header: .Some(html"Studio"), replace: [.Header],
+        styles: [.{ logical: "brand.css", css: "header { font-weight: bold; }" }] }
+}
+
+priv fn draft() -> Page {
+    Page { title: "Art & Design", navigation: "Site links", links: [.{ label: "R&D", path: "/work/" }],
+        body: html"<article>Work</article>" }
+}
+
+priv fn published(name: str) -> Option<str> { .Some("/assets/build-$name") }
+
+test "named slots resolve in parent order and local edits survive upgrades" {
+    let local = Layer { name: "app", parent: "studio", origin: "app/header.blood", revision: "user",
+        header: .Some(html"<strong>Studio North</strong>"), replace: [.Header] }
+    let base = starter()
+    let first = resolve([local.clone(), base.clone(), studio()], "app")?
+    assert first.sources().len() == 3
+    assert first.sources()[0].name == "base" && first.sources()[1].name == "studio"
+    assert first.sources()[1].assets == ["brand.css"]
+    assert first.owner(.Header) is .Some(source) && source.origin == "app/header.blood"
+    let page = first.render(draft(), published)?
+    assert page.as_str().contains("Studio North") && page.as_str().contains("First footer")
+    assert page.as_str().contains("R&amp;D") && page.as_str().contains("Art &amp; Design")
+    assert page.as_str().contains("href=\"/assets/build-theme.css\"")
+    assert page.as_str().contains("href=\"/assets/build-brand.css\"")
+    assert !page.as_str().contains("<script")
+    base.footer = .Some(html"Updated footer")
+    base.revision = "2"
+    let second = resolve([base, studio(), local], "app")?
+    assert second.owner(.Footer) is .Some(source) && source.revision == "2"
+    let next = second.render(draft(), published)?
+    assert next.as_str().contains("Updated footer") && next.as_str().contains("Studio North")
+}
+
+test "ambiguous, missing and cyclic dependencies report their source" {
+    let other = studio()
+    other.name = "base"
+    assert (try resolve([starter(), other], "base")) is .Err(e) &&
+        e.kind == .Duplicate && e.origin == "studio/layout.blood" && e.related == "base/layout.blood"
+    assert (try resolve([studio()], "studio")) is .Err(e) && e.kind == .Missing && e.related == "base"
+    let base = starter()
+    base.parent = "studio"
+    assert (try resolve([base, studio()], "studio")) is .Err(e) && e.kind == .Cycle &&
+        e.origin == "base/layout.blood" && e.related == "studio/layout.blood"
+    assert (try resolve([starter()], "absent")) is .Err(e) && e.kind == .Missing
+}
+
+test "an override must identify one inherited slot and supply its replacement" {
+    let brand = studio()
+    brand.replace = []
+    assert (try resolve([starter(), brand.clone()], "studio")) is .Err(e) && e.kind == .Override
+    brand.replace = [.Header, .Header]
+    assert (try resolve([starter(), brand.clone()], "studio")) is .Err(e) && e.kind == .Override
+    brand.replace = [.Header, .Footer]
+    assert (try resolve([starter(), brand], "studio")) is .Err(e) && e.kind == .Override
+    let base = starter()
+    base.palette = .None
+    assert (try resolve([base], "base")) is .Err(e) && e.kind == .Missing
+}
+
+test "collisions, traversal, executable assets and missing manifest entries fail closed" {
+    let base = starter()
+    base.styles = [.{ logical: "Brand.css", css: "body{}" }]
+    assert (try resolve([base, studio()], "studio")) is .Err(e) &&
+        e.kind == .Asset && e.origin == "studio/layout.blood" && e.related == "base/layout.blood"
+    for bad in ["../base.css", "/base.css", "theme.css", "form.js", "font.woff", "bad//x.css"] {
+        let brand = studio()
+        brand.styles[0].logical = bad.clone()
+        assert (try resolve([starter(), brand], "studio")) is .Err(e) && e.kind == .Asset
+    }
+    let theme = resolve([starter(), studio()], "studio")?
+    assert (try theme.render(draft(), |_name| .None)) is .Err(e) && e.kind == .Asset
+    assert (try theme.render(draft(), |_name| .Some("/assets/repeated.css"))) is .Err(e) && e.kind == .Asset
+    assert (try theme.render(draft(), |_name| .Some("https://invalid.example/style.css"))) is .Err(e) && e.kind == .Asset
+}
+
+test "links stay local and labels are mandatory" {
+    let theme = resolve([starter()], "base")?
+    let page = draft()
+    page.links[0].path = "https://outside.example/"
+    assert (try theme.render(page, published)) is .Err(e) && e.kind == .Markup
+    page.links[0].path = "/"
+    page.links[0].label = " "
+    assert (try theme.render(page, published)) is .Err(e) && e.kind == .Markup
+}
+
+test "opaque text and accent contrast are compared before rounding" {
+    let white = Rgb { r: 255, g: 255, b: 255 }
+    let black = Rgb { r: 0, g: 0, b: 0 }
+    let muted = Rgb { r: 119, g: 119, b: 119 }
+    assert contrast(white, black) == 21.0 && contrast(white, white) == 1.0
+    assert contrast(white, muted) > 4.47 && contrast(white, muted) < 4.5
+    let base = starter()
+    base.palette = .Some(.{ paper: white, ink: black, accent: muted })
+    assert (try resolve([base.clone()], "base")) is .Err(e) && e.kind == .Contrast
+    base.palette = .Some(.{ paper: white, ink: muted, accent: black })
+    assert (try resolve([base], "base")) is .Err(e) && e.kind == .Contrast
+}

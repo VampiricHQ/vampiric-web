@@ -35,6 +35,8 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 
 ## X02 Share a theme between independently editable sites
 
+- [x] [Theme package](../extensions/vamp_theme/README.md) and [two-brand trial](../framework/test/theme_tests.blood) verified ordinary CSS, upgrade behavior and script-free Chromium at two widths.
+
 **Requires** P08 W02 I04
 
 **Files** New `vamp_theme` package, [CLI templates](https://github.com/VampiricHQ/cli), `framework/web/assets.blood`, new `framework/test/theme_tests.blood`.
@@ -135,6 +137,8 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 **Stop** No implicit email-based linking, custom cryptography or default live provider.
 
 ## X09 Describe a public HTTP API for outside clients
+
+- [x] The [source package](../extensions/vamp_openapi/README.md) and [mounted contract trial](../framework/test/openapi_tests.blood) produced identical exports, matched a write and its validation error, excluded private metadata and identified the consuming list operation when a field was removed.
 
 **Requires** W08
 
@@ -248,6 +252,8 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 
 ## X17 Import a spreadsheet extract and export a scoped report
 
+- [x] [Reports package](../extensions/vamp_reports/README.md) and [Web trial](../framework/test/report_tests.blood) verified with job checkpoints and expiring private downloads.
+
 **Requires** D10 B04 B06
 
 **Files** New `vamp_reports`, existing `vamp_archive`, `vamp_filters` and `vamp_pagination`, new `framework/test/report_tests.blood`.
@@ -344,6 +350,8 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 **Stop** Never require device location or a live provider for ordinary browsing.
 
 ## X24 Expose an optional GraphQL reader
+
+- [x] [Optional GraphQL reader](../extensions/vamp_graphql/README.md) and [Web trial](../framework/test/graphql_reader_tests.blood) verified query budgets and matching HTTP results.
 
 **Requires** W08 D10
 

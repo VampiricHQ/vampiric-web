@@ -1,0 +1,118 @@
+namespace field_notes.adapter
+
+// A local file host and two executions of the same packaged server. Only the
+// server has a database. The client can run in an isolated network namespace.
+priv fn guide() -> http.Response needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("public/en/guide/index.html") ?? return http.Response.status(404)
+    http.Response.ok(move text)
+}
+
+priv layer Files: http.App needs { std.sys.Fs } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Get, "/en/guide", 1)?
+        router.add(.Get, "/en/guide/", 2)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        if req.route_id == 1 { return http.Response.empty(307).with_header("Location", "/en/guide/") }
+        guide()
+    }
+}
+
+priv fn page(id: u32, method: str, name: str, path: str) -> vamp_web.NamedRoute {
+    let row = vamp_web.named_route(id, .{ method: method.clone(), name: name.clone(), pattern: path.clone(),
+        handler: name.clone(), origin: "adapter.blood" })
+    row.access = .Public
+    row
+}
+
+priv fn live_routes() -> vamp_web.RoutePlan fails { vamp_web.RouteIssue } {
+    let bare = page(1, "GET", "bare", "/guide")
+    bare.rule.action = .Some(.Redirect("guide"))
+    vamp_web.route_plan([bare, page(2, "GET", "guide", "/guide/"), page(3, "GET", "count", "/visits/"),
+        page(4, "POST", "visit", "/visits/")], [.En])?
+}
+
+priv layer Actions: vamp_server.RouteHandlers needs { sql.Db, std.sys.Fs } {
+    fn allowed(_req: http.Request, _row: vamp_web.PlannedRoute, _keys: [vamp_web.PathKey]) -> bool { false }
+    fn published(_file: str) -> http.Response { http.Response.status(404) }
+    fn render(_req: http.Request, row: vamp_web.PlannedRoute, _keys: [vamp_web.PathKey]) -> http.Response {
+        if row.route.id == 2 { return guide() }
+        if row.route.id == 4 {
+            let _ = sql"INSERT INTO visits(marker) VALUES (1)".exec() ?? return http.Response.status(500)
+        }
+        let count = sql"SELECT COUNT(*) FROM visits".scalar<i64>() ?? return http.Response.status(500)
+        http.Response.text(200, "$count")
+    }
+}
+
+priv fn listen(port: u16)
+    needs { std.sys.Stdio, std.sys.Signals, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks, http.App }
+    fails { std.sys.IoError, http.RouteConflict } {
+    provide { http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None, http.Exchange.FromApp } {
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer { let _ = try signals.close() }
+        let (server, handle) = vamp_server.bind(.{ port })?
+        defer handle.release()
+        vamp_server.serve(move server, signals)?
+    }
+}
+
+priv fn inspect(port: u16, action: str) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Clock }
+    fails { std.sys.IoError } {
+    let origin = "http://127.0.0.1:$port"
+    let deadline = std.sys.Clock.now() + 10_000_000_000
+    for path in ["/en/guide/", "/en/guide", "/en/missing/", "/en/visits/"] {
+        let post = path == "/en/visits/" && action == "write"
+        loop {
+            let request = if post { http.ClientRequest.post("$origin$path") } else { http.ClientRequest.get("$origin$path") }
+            let result: Option<http.ClientResponse> = try http.Client.execute(request.with_timeout(.{ total_ms: 3000 }))
+            if result is .Some(reply) {
+                let location = reply.headers.get("Location") ?? "-"
+                let body = if reply.status == 200 { reply.text() ?? return 1 } else { "" }
+                std.sys.Stdio.write_out_no_sigpipe("${reply.status} $location $body\n")?
+                break
+            }
+            if post || std.sys.Clock.now() > deadline { return 1 }
+            std.sys.Clock.sleep(std.time.millis(50))
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, sql.Error, http.RouteConflict, vamp_web.RouteIssue } {
+    let args = std.os.args()
+    if args.len() != 2 { return 2 }
+    let port = std.num.parse_u16(args[1]) ?? return 2
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Signals.Live,
+              std.sys.Net.Live, std.sys.Poll.Live, std.tasks.PoolTasks } {
+        if args[0] == "read" || args[0] == "write" {
+            provide { std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+                      http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+                return inspect(port, args[0])?
+            }
+        }
+        if args[0] == "files" {
+            provide { Files } { listen(port)? }
+        } else {
+            let plan = live_routes()?
+            if args[0] == "invoke" {
+                provide { sql.sqlite.Memory, Actions, vamp_server.PlannedApp(plan) } {
+                    let reply = http.call(.Get, "/en/guide/", "")
+                    if reply.status != 200 { return 1 }
+                    std.sys.Stdio.write_out_no_sigpipe(std.bytes.to_str(reply.body.as_bytes()) ?? return 1)?
+                    return 0
+                }
+            }
+            let requirements = plan.deployment([.{ route: 3, durable: true }, .{ route: 4, durable: true }])?
+            let target: vamp_web.AdapterTarget = if port == 0 { .Native } else { .Container }
+            if !requirements.issues(vamp_web.deployment_adapter(target)).is_empty() { return 1 }
+            provide { sql.sqlite.Open(args[0], .{}) } {
+                let _ = sql"CREATE TABLE IF NOT EXISTS visits(marker INTEGER NOT NULL)".exec()?
+                provide { Actions, vamp_server.PlannedApp(plan) } { listen(port)? }
+            }
+        }
+    }
+    0
+}

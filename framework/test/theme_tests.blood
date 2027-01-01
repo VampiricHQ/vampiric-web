@@ -1,0 +1,162 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct ThemeAsset { path: str, css: str }
+
+@derive(std.Json)
+priv struct ThemeBuild {
+    path: str
+    label: str
+    markup: str
+    ink: str
+    paper: str
+    accent: str
+    assets: Vec<ThemeAsset>
+}
+
+// Capture actual stylesheet requests, including unexpected paths. Do not
+// equate a link declaration with a successful browser load.
+priv layer ThemeSites(sites: Vec<ThemeBuild>, requests: std.sync.Channel<str>): http.Exchange {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add_with_plan(.Get, "/assets/{file}", 1, .Discard)?
+        for i in 0..sites.len() { router.add_with_plan(.Get, sites[i].path, 2 + i.to_u32(), .Discard)? }
+    }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id == 1 {
+            let path = std.bytes.to_str(req.path()) ?? return .Reply(http.Response.status(400))
+            if requests.try_send(path.clone()) is .Err(_) { return .Reply(http.Response.status(503)) }
+            for site in sites {
+                for file in site.assets {
+                    if file.path == path {
+                        return .Reply(http.Response.text(200, file.css.clone()).with_content_type("text/css; charset=utf-8")
+                            .with_header("Cache-Control", "no-store"))
+                    }
+                }
+            }
+            return .Reply(http.Response.status(404))
+        }
+        for i in 0..sites.len() {
+            if meta.route_id == 2 + i.to_u32() {
+                return .Reply(http.Response.text(200, sites[i].markup.clone()).with_content_type("text/html; charset=utf-8")
+                    .with_header("Cache-Control", "no-store"))
+            }
+        }
+        .Reply(http.Response.status(404))
+    }
+}
+
+priv fn theme_viewport(session: str, site: ThemeBuild, width: u64)
+    needs { http.Client, std.sys.Clock } fails { vamp_browser.BrowserError, http.ClientError } {
+    story_text(session, "header strong", site.label)?
+    story_text(session, "nav[aria-label=Explore] a:first-child", "Projects")?
+    story_text(session, "label[for=email]", "Email for updates")?
+    let body = vamp_browser.element(session, "body")?
+    let link = vamp_browser.element(session, "nav a:last-child")?
+    if vamp_browser.webdriver("GET", "$session/element/$body/css/background-color")? != .Str(site.paper.clone()) ||
+       vamp_browser.webdriver("GET", "$session/element/$body/css/color")? != .Str(site.ink.clone()) ||
+       vamp_browser.webdriver("GET", "$session/element/$link/css/color")? != .Str(site.accent.clone()) {
+        fail vamp_browser.BrowserError.Unexpected("${site.path} computed colours differ from the contrast-checked palette")
+    }
+    let current = body.clone()
+    for selector in ["a[href='#main']", "nav a:first-child", "nav a:last-child", "input#email"] {
+        let _ = vamp_browser.webdriver("POST", "$session/element/$current/value", "{\"text\":\"\\uE004\"}")?
+        let target = vamp_browser.element(session, selector)?
+        let bad = vamp_browser.BrowserError.Unexpected("${site.path} $selector focus or bounds at $width px")
+        if vamp_browser.element_id(vamp_browser.webdriver("GET", "$session/element/active")?)? != target ||
+           vamp_browser.webdriver("GET", "$session/element/$target/css/outline-style")? != .Str("solid") ||
+           vamp_browser.webdriver("GET", "$session/element/$target/css/outline-width")? != .Str("3px") ||
+           vamp_browser.webdriver("GET", "$session/element/$target/css/outline-color")? != .Str(site.accent.clone()) {
+            fail bad
+        }
+        let box = vamp_browser.webdriver("GET", "$session/element/$target/rect")?
+        let x = (box.get("x") ?? fail bad).as_f64() ?? fail bad
+        let w = (box.get("width") ?? fail bad).as_f64() ?? fail bad
+        if x < 6.0 || w <= 0.0 || x + w + 6.0 > width.to_f64() { fail bad }
+        current = target
+    }
+}
+
+priv fn theme_walk(session: str, port: u16, sites: [ThemeBuild], requests: std.sync.Channel<str>)
+    needs { http.Client, std.sys.Clock } fails { vamp_browser.BrowserError, http.ClientError } {
+    for width in [390u64, 1280u64] {
+        let device = """
+            {"cmd":"Emulation.setDeviceMetricsOverride","params":{"width":$width,"height":840,"deviceScaleFactor":1,"mobile":false}}
+            """
+        let _ = vamp_browser.webdriver("POST", "$session/goog/cdp/execute", device)?
+        for site in sites {
+            story_visit(session, "http://127.0.0.1:$port", site.path)?
+            theme_viewport(session, site, width)?
+            let seen = Set.new<str>()
+            while requests.try_recv() is .Ok(path) {
+                if !seen.insert(path.clone()) { fail vamp_browser.BrowserError.Unexpected("duplicate stylesheet $path") }
+            }
+            if seen.len() != site.assets.len() { fail vamp_browser.BrowserError.Unexpected("wrong asset request count") }
+            for file in site.assets {
+                if !seen.contains(file.path) { fail vamp_browser.BrowserError.Unexpected("missing stylesheet ${file.path}") }
+            }
+        }
+    }
+}
+
+@timeout(ms: 900_000)
+test "X02 two script-free brands keep local headers, visible keyboard focus and isolated fingerprinted CSS" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+              std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup, std.tasks.PoolTasks,
+              http.WorkerLane.None, http.Ticker.None, http.PipeLane.None, http.SseHub.None,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let temp = std.r#test.TempDir.new_in("/tmp", "theme")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let path = "$root/sites.json"
+        extension_consumer("vamp_theme", "theme", [], [], path)?
+        let sites = std.json.decode<Vec<ThemeBuild>>(std.sys.Fs.read_text(path)?)?
+        assert sites.len() == 2 && sites[0].paper != sites[1].paper
+        for site in sites {
+            assert site.assets.len() == 2 && !site.markup.contains("<script")
+            for file in site.assets {
+                let expected = vamp_web.fingerprint("style.css", file.css)?
+                assert file.path == "/assets/${expected.file}"
+            }
+        }
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? ""
+        let chrome = std.sys.which("chromedriver", .BinaryOnly) ?? ""
+        if browser.is_empty() || chrome.is_empty() {
+            if std.sys.Env.var("VAMP_TEST_BROWSER") == .Some("1") { fail std.NotFound {} }
+            std.r#test.skip("install matching Chromium and ChromeDriver for the theme trial")
+        }
+        let (driver, endpoint) = vamp_browser.start_driver(chrome, root)?
+        defer driver.abort()
+        let session = vamp_browser.open_session(endpoint, browser, "$root/profile", .Html)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", session) }
+        let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
+        defer handle.release()
+        let port = handle.port()
+        let requests = std.sync.Channel.new<str>(12)
+        defer requests.release()
+        let observed = provide { ThemeSites(sites, requests) } {
+            scope {
+                let client = fork {
+                    defer handle.shutdown()
+                    try {
+                        theme_walk(session, port, sites, requests)?
+                        HostResult.Observed
+                    } catch {
+                        vamp_browser.BrowserError.Unexpected(reason) => HostResult.Failed(reason),
+                        vamp_browser.BrowserError.Request(reason) => HostResult.Failed(reason),
+                        vamp_browser.BrowserError.Startup => HostResult.Failed("Chromium startup failed"),
+                        err => HostResult.Failed("theme browser test failed: $err"),
+                    }
+                }
+                try { server.run()? } catch {
+                    err => {
+                        let _ = std.tasks.Task.join_ok(move client)
+                        fail err
+                    },
+                }
+                std.tasks.Task.join_ok(move client)
+            }
+        }
+        if observed is .Failed(reason) { std.r#test.fail_msg(reason) }
+    }
+}

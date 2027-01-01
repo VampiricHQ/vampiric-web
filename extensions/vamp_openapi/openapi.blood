@@ -1,0 +1,324 @@
+namespace vamp_openapi
+
+/// Each mount has an explicit publication list. An operation disappearing or
+/// moving fails the export instead of silently documenting another controller.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Publish {
+    pub method: str
+    pub path: str
+    pub operation: str
+    /// One public response record, even when the operation returns a list.
+    pub sample: Option<std.json.Value> = .None
+}
+
+@derive(std.Json)
+pub struct Reference { pub specification: str, pub page: str }
+
+@derive(std.Json, Eq)
+pub struct Issue { pub operation: str, pub path: str, pub field: str }
+
+priv fn Publish.issue(item: Publish, field: str) -> Issue {
+    Issue { operation: item.operation.clone(), path: item.path.clone(), field: field.clone() }
+}
+
+priv fn property(value: std.json.Value, key: str, error: Issue) -> str fails { Issue } {
+    (value.get(key) ?? fail error.clone()).as_str() ?? fail error.clone()
+}
+
+priv fn records(value: std.json.Value, key: str, error: Issue) -> Vec<std.json.Value> fails { Issue } {
+    let .List { items } = value.get(key) ?? fail error.clone() else { fail error.clone() }
+    items.view_of().to_vec()
+}
+
+priv fn endpoints(text: str) -> Vec<std.json.Value> fails { Issue } {
+    let issue = Issue { operation: "", path: "", field: "schema" }
+    let schema = std.json.decode<std.json.Value>(text) ?? fail issue
+    if (schema.get("version") ?? fail issue).as_i64() != .Some(1) { fail issue }
+    records(schema, "endpoints", issue)?
+}
+
+priv fn select(routes: [std.json.Value], item: Publish) -> std.json.Value fails { Issue } {
+    let issue = item.issue("operation")
+    if !item.path.starts_with("/") || item.path.starts_with("//") || item.path.contains("?") ||
+       item.path.contains("#") || item.operation.trim().is_empty() { fail issue }
+    let found: Option<std.json.Value> = .None
+    for row in routes {
+        if property(row, "path", issue)? != item.path || property(row, "method", issue)? != item.method { continue }
+        if found is .Some || property(row, "operation", issue)? != item.operation { fail issue }
+        found = .Some(row.clone())
+    }
+    found ?? fail issue
+}
+
+priv fn escaped(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+priv fn obj(fields: [(str, std.json.Value)]) -> std.json.Value {
+    let out = std.json.object()
+    for pair in fields { out.push(pair.0, pair.1) }
+    out.finish()
+}
+
+priv fn keyed(keys: [str], values: [std.json.Value]) -> std.json.Value {
+    let out = std.json.object()
+    for i in 0..keys.len() { out.push(keys[i], values[i]) }
+    out.finish()
+}
+
+priv fn array(values: [std.json.Value]) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for value in values { items.push(value.clone()) }
+    .List { items }
+}
+
+priv fn string(text: str) -> std.json.Value { .Str { value: text.clone() } }
+
+priv fn kind(name: str, issue: Issue) -> str fails { Issue } {
+    match name {
+        "str" | "string" => "string",
+        "i64" | "integer" | "Option<i64>" => "integer",
+        "bool" | "boolean" => "boolean",
+        _ => fail issue.clone(),
+    }
+}
+
+priv fn object_type(names: Vec<str>, types: Vec<std.json.Value>, required: Vec<str>) -> std.json.Value {
+    obj([("type", string("object")), ("properties", keyed(names, types)),
+        ("required", array([string(key) for key in required]))])
+}
+
+priv fn projection(route: std.json.Value, item: Publish) -> std.json.Value fails { Issue } {
+    let issue = item.issue("response")
+    let many = property(route, "response", issue)?.starts_with("Vec<")
+    let names: Vec<str> = []
+    let types: Vec<std.json.Value> = []
+    for field in records(route, "fields", issue)? {
+        let name = property(field, "name", issue)?
+        if names.contains(name) || name.is_empty() { fail item.issue(name) }
+        let scalar = kind(property(field, "kind", issue)?, item.issue(name))?
+        names.push(name.clone())
+        types.push(obj([("type", string(scalar))]))
+        if item.sample is .Some(example) {
+            let value = example.get(name) ?? fail item.issue(name)
+            if (scalar == "integer" && value.as_i64() is .None) ||
+               (scalar == "string" && value.as_str() is .None) ||
+               (scalar == "boolean" && value.as_bool() is .None) { fail item.issue(name) }
+        }
+    }
+    if names.is_empty() { fail issue }
+    let shape = object_type(names, types, names)
+    let schema = if many { obj([("type", string("array")), ("items", shape)]) } else { shape.clone() }
+    let media = obj([("schema", schema.clone())])
+    if item.sample is .Some(sample) {
+        let .Object { keys, .. } = sample else { fail issue }
+        if keys.len() != names.len() { fail item.issue("example") }
+        let example = if many { array([sample.clone()]) } else { sample.clone() }
+        media = obj([("schema", schema), ("example", example)])
+    }
+    obj([("application/json", media)])
+}
+
+priv fn error_response(failure: std.json.Value, item: Publish) -> std.json.Value fails { Issue } {
+    let issue = item.issue("failures")
+    let message = property(failure, "error", issue)?
+    let names: Vec<str> = ["error"]
+    let properties: Vec<std.json.Value> = [obj([("type", string("string")), ("const", string(message))])]
+    if (try failure.get("field_errors")) is .Ok(_) {
+        let codes = records(failure, "field_errors", issue)?
+        if !codes.is_empty() {
+            for code in codes { if code.as_str() is .None { fail issue } }
+            names.push("field")
+            names.push("code")
+            properties.push(obj([("type", string("string"))]))
+            properties.push(obj([("type", string("string")), ("enum", array(codes))]))
+        }
+    }
+    let shape = object_type(names, properties, ["error"])
+    let media = obj([("application/json", obj([("schema", shape)]))])
+    obj([("description", string(message)), ("content", media)])
+}
+
+priv fn responses(route: std.json.Value, item: Publish) -> std.json.Value fails { Issue } {
+    let issue = item.issue("status")
+    let code = (route.get("status") ?? fail issue).as_i64() ?? fail issue
+    if code < 200 || code >= 300 { fail issue }
+    let statuses: Vec<str> = ["$code"]
+    let values: Vec<std.json.Value> = []
+    if code == 204 {
+        if item.sample is .Some || !records(route, "fields", issue)?.is_empty() { fail issue }
+        values.push(obj([("description", string("No content"))]))
+    } else {
+        values.push(obj([("description", string("Success")), ("content", projection(route, item)?)]))
+    }
+    if (try route.get("failures")) is .Ok(_) {
+        for failure in records(route, "failures", issue)? {
+            let status = (failure.get("status") ?? fail issue).as_i64() ?? fail issue
+            if status < 400 || status > 599 || statuses.contains("$status") { fail issue }
+            statuses.push("$status")
+            values.push(error_response(failure, item)?)
+        }
+    }
+    keyed(statuses, values)
+}
+
+priv fn operation(route: std.json.Value, item: Publish) -> (std.json.Value, str) fails { Issue } {
+    let issue = item.issue("params")
+    let parameters: Vec<std.json.Value> = []
+    let inputs: Vec<str> = []
+    let fields: Vec<str> = []
+    let required: Vec<str> = []
+    let shapes: Vec<std.json.Value> = []
+    let auth = ""
+    let path = item.path.clone()
+    for param in records(route, "params", issue)? {
+        let name = property(param, "name", issue)?
+        let source = property(param, "source", issue)?
+        let need = (param.get("required") ?? fail issue).as_bool() ?? fail issue
+        let wire = property(param, "kind", issue)?
+        let key = if source == "header" { name.ascii_lower_str() } else { name.clone() }
+        if name.is_empty() || inputs.contains("$source:$key") { fail item.issue(name) }
+        inputs.push("$source:$key")
+        if source == "header" && (key == "authorization" || key == "cookie") {
+            if !auth.is_empty() || !need { fail item.issue(name) }
+            if key == "authorization" && wire == "bearer" { auth = "bearer" }
+            else if key == "cookie" && wire == "str" { auth = "session" }
+            else { fail item.issue(name) }
+            continue
+        }
+        let scalar = kind(wire, item.issue(name))?
+        let shape = obj([("type", string(scalar))])
+        if source == "body" {
+            if item.method == "GET" { fail item.issue(name) }
+            fields.push(name.clone())
+            shapes.push(shape.clone())
+            if need { required.push(name.clone()) }
+            continue
+        }
+        if source == "path" {
+            let token = "{$name}"
+            if !need || !path.contains(token) { fail item.issue(name) }
+            path = path.replace(token, "")
+        } else if source == "header" {
+            if key != "origin" && key != "x-csrf-token" { fail item.issue(name) }
+        } else if source != "query" { fail item.issue(name) }
+        parameters.push(obj([("in", string(source)), ("name", string(name)), ("schema", shape),
+            ("required", .Bool { value: need })]))
+    }
+    if path.contains("{") || path.contains("}") { fail item.issue("path") }
+    let out = std.json.object()
+    out.push("operationId", string(item.operation))
+    out.push("parameters", array(parameters))
+    if !auth.is_empty() { out.push("security", array([obj([(auth.clone(), array([]))])])) }
+    if !fields.is_empty() {
+        let request = obj([("schema", object_type(fields, shapes, required))])
+        let content = obj([("application/json", request)])
+        out.push("requestBody", obj([("required", .Bool { value: true }), ("content", content)]))
+    }
+    out.push("responses", responses(route, item)?)
+    (out.finish(), auth)
+}
+
+/// Consume the raw CLI schema. The explicit selection controls publication order.
+pub fn publish(schema: str, title: str, version: str, include: [Publish]) -> Reference fails { Issue } {
+    let routes = endpoints(schema)?
+    if include.is_empty() || title.trim().is_empty() || version.trim().is_empty() {
+        fail Issue { operation: "", path: "", field: "publication" }
+    }
+    let paths: Vec<str> = []
+    let methods: Vec<str> = []
+    let names: Vec<str> = []
+    let operations: Vec<std.json.Value> = []
+    let session = false
+    let bearer = false
+    let page = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>${escaped(title)}</title><main><h1>${escaped(title)}</h1><p>${escaped(version)}</p>"
+    for item in include {
+        let key = "${item.method} ${item.path}"
+        if names.contains(item.operation) || methods.contains(key) { fail item.issue("duplicate") }
+        if item.method != "GET" && item.method != "POST" && item.method != "PATCH" &&
+           item.method != "PUT" && item.method != "DELETE" { fail item.issue("method") }
+        names.push(item.operation.clone())
+        methods.push(key.clone())
+        if !paths.contains(item.path) { paths.push(item.path.clone()) }
+        let row = select(routes, item)?
+        let (spec, auth) = operation(row, item)?
+        session = session || auth == "session"
+        bearer = bearer || auth == "bearer"
+        page.push("<section><h2>${escaped(key)}</h2><p>${escaped(item.operation)}</p>")
+        if auth == "session" { page.push("<p>Requires the vamp_session cookie.</p>") }
+        if auth == "bearer" { page.push("<p>Requires a bearer token.</p>") }
+        let issue = item.issue("params")
+        let inputs = records(row, "params", issue)?
+        if !inputs.is_empty() {
+            page.push("<h3>Inputs</h3><dl>")
+            for input in inputs {
+                let name = escaped(property(input, "name", issue)?)
+                let location = escaped(property(input, "source", issue)?)
+                let wire = property(input, "kind", issue)?
+                let scalar = if wire == "bearer" { "bearer" } else { kind(wire, issue)? }
+                let need = if (input.get("required") ?? fail issue).as_bool() == .Some(true) { "required" } else { "optional" }
+                page.push("<dt><code>$name</code></dt><dd>$location · $scalar · $need</dd>")
+            }
+            page.push("</dl>")
+        }
+        page.push("<h3>Responses</h3><ul>")
+        let .Object { keys, values } = spec.get("responses") ?? fail issue else { fail issue }
+        for i in 0..keys.len() {
+            let label = escaped(property(values[i], "description", issue)?)
+            page.push("<li><code>${keys[i]}</code> $label</li>")
+        }
+        page.push("</ul><details><summary>OpenAPI operation</summary><pre style=\"white-space:pre-wrap;overflow-wrap:anywhere\">${escaped(spec.encode())}</pre></details></section>")
+        operations.push(spec.clone())
+    }
+    let index = std.json.object()
+    for path in paths {
+        let entry = std.json.object()
+        for i in 0..include.len() {
+            if include[i].path == path { entry.push(include[i].method.ascii_lower_str(), operations[i]) }
+        }
+        index.push(path, entry.finish())
+    }
+    let doc = std.json.object()
+    doc.push("openapi", string("3.1.1"))
+    doc.push("info", obj([("title", string(title)), ("version", string(version))]))
+    doc.push("paths", index.finish())
+    if session || bearer {
+        let schemes = std.json.object()
+        if session {
+            schemes.push("session", obj([("type", string("apiKey")), ("in", string("cookie")), ("name", string("vamp_session"))]))
+        }
+        if bearer { schemes.push("bearer", obj([("type", string("http")), ("scheme", string("bearer"))])) }
+        doc.push("components", obj([("securitySchemes", schemes.finish())]))
+    }
+    Reference { specification: doc.finish().encode(), page: "$page</main></html>" }
+}
+
+/// Added response properties and optional parameters remain compatible.
+pub fn check_client(previous: str, proposed: str, include: [Publish]) fails { Issue } {
+    let old = endpoints(previous)?
+    let next = endpoints(proposed)?
+    for item in include {
+        let before = select(old, item)?
+        let after = select(next, item)?
+        for key in ["status", "response"] {
+            let error = item.issue(key)
+            if (before.get(key) ?? fail error) != (after.get(key) ?? fail error) { fail error }
+        }
+        for key in ["fields", "params"] {
+            let error = item.issue(key)
+            let prior = records(before, key, error)?
+            let current = records(after, key, error)?
+            for row in prior {
+                if !current.contains(row) { fail item.issue(property(row, "name", error)?) }
+            }
+            if key == "params" {
+                for row in current {
+                    if !prior.contains(row) && (row.get("required") ?? fail error).as_bool() != .Some(false) {
+                        fail item.issue(property(row, "name", error)?)
+                    }
+                }
+            }
+        }
+    }
+}

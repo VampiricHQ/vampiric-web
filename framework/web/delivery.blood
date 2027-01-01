@@ -124,6 +124,115 @@ pub struct RoutePlan {
 pub fn RoutePlan.rows(plan: RoutePlan) -> [PlannedRoute] { plan.rows }
 pub fn RoutePlan.pages(plan: RoutePlan) -> [PlannedPage] { plan.pages }
 
+/// The application declares effects that cannot be inferred from a method or a URL.
+/// A declaration covers every locale of a single registration.
+@derive(Copy)
+pub struct RouteProviders {
+    pub route: u32
+    pub stream: bool = false
+    pub durable: bool = false
+    pub jobs: bool = false
+}
+
+/// Private build input. No header values, storage locations or handler details.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct DeploymentRoute {
+    pub name: str
+    pub path: str
+    pub artifact: str
+    pub routing: str
+    pub headers: bool
+    pub stream: bool
+    pub durable: bool
+    pub jobs: bool
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct DeploymentContract {
+    pub schema: u32
+    pub routes: Vec<DeploymentRoute>
+}
+
+pub fn RoutePlan.deployment(plan: RoutePlan, providers: [RouteProviders] = []) -> DeploymentContract
+    fails { RouteIssue } {
+    let routes = Map.new<u32, bool>()
+    for row in plan.rows { let _ = routes.put(row.route.id, true) }
+    let effects = Map.new<u32, RouteProviders>()
+    for i in 0..providers.len() {
+        let item = providers[i]
+        if !routes.contains(item.route) || effects.contains(item.route) {
+            fail rule_issue("config/deployment.json", "unknown or duplicate provider route ${item.route}", i)
+        }
+        let _ = effects.put(item.route, item)
+    }
+    let rows: Vec<DeploymentRoute> = []
+    for row in plan.rows {
+        let route = row.route
+        let needs_app = effects.get(route.id) ?? RouteProviders { route: route.id }
+        let routing = match row.action { .Here => "direct", .Redirect(_) => "redirect", .Rewrite(_) => "rewrite" }
+        rows.push(.{ name: route.info.name.clone(), path: route.info.pattern.clone(),
+            artifact: if row.owner == .Static { "file" } else { "server" },
+            routing, headers: !row.headers.is_empty(),
+            stream: needs_app.stream, durable: needs_app.durable, jobs: needs_app.jobs })
+    }
+    DeploymentContract { schema: 1, routes: rows }
+}
+
+@derive(Copy)
+pub enum AdapterTarget { Static, Native, Container }
+
+/// Capabilities describe the selected installation, including any mounted volume
+/// and worker process. A file route can never execute a provider at request time.
+@derive(Copy)
+pub struct DeploymentAdapter {
+    pub files: bool = false
+    pub server: bool = false
+    pub redirect: bool = false
+    pub rewrite: bool = false
+    pub headers: bool = false
+    pub stream: bool = false
+    pub durable: bool = false
+    pub jobs: bool = false
+}
+
+pub fn deployment_adapter(target: AdapterTarget) -> DeploymentAdapter {
+    match target {
+        .Static => DeploymentAdapter { files: true },
+        .Native | .Container => DeploymentAdapter { files: true, server: true, redirect: true, rewrite: true,
+            headers: true, stream: true, durable: true, jobs: true },
+    }
+}
+
+/// Return every issue in registry order so a single failed build locates all
+/// incompatible routes. Reject a future contract even when it contains no rows.
+pub fn DeploymentContract.issues(contract: DeploymentContract, adapter: DeploymentAdapter) -> Vec<str> {
+    let problems: Vec<str> = []
+    if contract.schema != 1 { return ["unsupported deployment schema ${contract.schema}"] }
+    if contract.routes.is_empty() { return ["empty deployment contract"] }
+    for row in contract.routes {
+        let label = "${row.name} ${row.path}"
+        let file = row.artifact == "file"
+        if row.name.trim().is_empty() || !row.path.starts_with("/") { problems.push("$label invalid route") }
+        if file {
+            if !adapter.files { problems.push("$label requires public files") }
+        } else if row.artifact == "server" {
+            if !adapter.server { problems.push("$label requires server") }
+        } else { problems.push("$label unknown artifact") }
+        if row.routing == "redirect" {
+            if file || !adapter.redirect { problems.push("$label requires redirect") }
+        } else if row.routing == "rewrite" {
+            if file || !adapter.rewrite { problems.push("$label requires rewrite") }
+        } else if row.routing != "direct" { problems.push("$label unknown routing") }
+        if row.headers && !adapter.headers { problems.push("$label requires headers") }
+        if row.stream && (file || !adapter.stream) { problems.push("$label requires streaming") }
+        if row.durable && (file || !adapter.durable) { problems.push("$label requires durable storage") }
+        if row.jobs && (file || !adapter.jobs) { problems.push("$label requires background work") }
+    }
+    problems
+}
+
 /// A deferred page is still owned by a server. It never puts an old
 /// document in the public tree. The renderer sees only typed public
 /// route input and the release identity, without a viewer or session.

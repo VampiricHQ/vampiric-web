@@ -1,0 +1,246 @@
+namespace vamp_reports
+
+pub const MAX_BYTES: u64 = 524288
+pub const MAX_ROWS: u64 = 1000
+pub const MAX_COLUMNS: u64 = 32
+pub const MAX_CELL: u64 = 4096
+
+@derive(Copy, Eq)
+pub enum Error { Limit, Declaration, InvalidPreview, Mismatch, Scope, Archive }
+
+@derive(Copy, Eq)
+pub enum Problem { Syntax, Unknown, Duplicate, Missing, Width, Required, Text, Integer }
+
+/// Logical record and original input column. Headings occupy record one.
+@derive(Copy, Eq)
+pub struct Issue { pub row: u64, pub column: u64, pub problem: Problem }
+
+@derive(Copy, Eq, std.Json)
+pub enum Kind { Text(u64), Integer(i64, i64) }
+
+@derive(std.Json)
+pub struct Column { pub heading: str, pub field: str, pub kind: Kind }
+
+@derive(Copy, Eq)
+pub struct Scope { pub tenant: i64, pub actor: i64 }
+
+pub struct Record { pub row: u64, priv fields: Vec<(str, str)> = [] }
+
+pub fn Record.value(record: Record, field: str) -> Option<str> {
+    for pair in record.fields {
+        if pair.0 == field { return .Some(pair.1.clone()) }
+    }
+    .None
+}
+
+pub struct Preview {
+    priv records: Vec<Record> = []
+    priv errors: Vec<Issue> = []
+    priv digest: str
+}
+
+pub fn Preview.issues(view: Preview) -> Vec<Issue> { view.errors.clone() }
+pub fn Preview.rows(view: Preview) -> Vec<Record> { view.records.clone() }
+
+priv fn declared(columns: [Column]) fails { Error } {
+    if columns.is_empty() || columns.len() > MAX_COLUMNS { fail .Declaration }
+    let names: Vec<str> = []
+    let headings: Vec<str> = []
+    for column in columns {
+        let name = column.field
+        let heading = column.heading
+        if name.is_empty() || name.len() > 64 || heading.trim().is_empty() || heading.len() > 128 ||
+            names.contains(name) || headings.contains(heading) { fail .Declaration }
+        for i in 0..name.len() {
+            let b = name.byte(i)
+            if b >= 'a' && b <= 'z' { continue }
+            if i == 0 || (b != '_' && !std.text.is_ascii_digit(b)) { fail .Declaration }
+        }
+        match column.kind {
+            .Text(n) => { if n == 0 || n > MAX_CELL { fail .Declaration } },
+            .Integer(low, high) => { if low > high { fail .Declaration } },
+        }
+        names.push(name.clone())
+        headings.push(heading.clone())
+    }
+}
+
+priv fn issue(mut view: Preview, row: u64, column: u64, problem: Problem) {
+    view.errors.push(.{ row, column, problem })
+}
+
+/// One logical record at a time. Recognize doubled quotes and retain all
+/// line breaks inside quoted cells. Bare CR and trailing quote data fail.
+priv fn record(source: str, mut offset: u64, number: u64, mut view: Preview) -> Vec<str> fails { Error } {
+    let cells: Vec<str> = []
+    loop {
+        if cells.len() == MAX_COLUMNS { fail .Limit }
+        let quoted = offset < source.len() && source.byte(offset) == '"'
+        if quoted { offset += 1 }
+        let data: Vec<u8> = []
+        while offset < source.len() {
+            let b = source.byte(offset)
+            if quoted && b == '"' {
+                offset += 1
+                if offset == source.len() || source.byte(offset) != '"' {
+                    quoted = false
+                    break
+                }
+            } else if !quoted && (b == ',' || b == '\r' || b == '\n') {
+                break
+            } else if (!quoted && b == '"') || b == 0 {
+                issue(mut view, number, cells.len() + 1, .Syntax)
+                return []
+            }
+            if data.len() == MAX_CELL { fail .Limit }
+            data.push(b)
+            offset += 1
+        }
+        cells.push(std.text.from_utf8(data) ?? fail Error.InvalidPreview)
+        if quoted {
+            issue(mut view, number, cells.len(), .Syntax)
+            return []
+        }
+        if offset == source.len() { break }
+        let delimiter = source.byte(offset)
+        offset += 1
+        if delimiter == ',' { continue }
+        if delimiter == '\n' { break }
+        if delimiter == '\r' && offset < source.len() && source.byte(offset) == '\n' {
+            offset += 1
+            break
+        }
+        issue(mut view, number, cells.len(), .Syntax)
+        return []
+    }
+    cells
+}
+
+priv fn invalid(kind: Kind, value: str) -> Option<Problem> {
+    if value.trim().is_empty() { return .Some(.Required) }
+    match kind {
+        .Text(n) => { if value.len() > n { return .Some(.Text) } },
+        .Integer(low, high) => {
+            let n = value.parse_i64() ?? return .Some(.Integer)
+            if n < low || n > high || "$n" != value { return .Some(.Integer) }
+        },
+    }
+    .None
+}
+
+/// The field names and validation rules are server declarations, never CSV values.
+pub fn preview(source: str, columns: [Column]) -> Preview fails { Error } {
+    declared(columns)?
+    if source.len() > MAX_BYTES { fail .Limit }
+    let schema = std.json.encode(columns.to_vec())
+    let digest = std.enc.hex_32(std.crypto.sha256("${schema.len()}:$schema$source"))
+    let view = Preview { digest }
+    let offset = if source.starts_with("\u{FEFF}") { 3u64 } else { 0u64 }
+    let headings = record(source, mut offset, 1, mut view)?
+    if headings.is_empty() { return view }
+    let order: Vec<u64> = []
+    for i in 0..headings.len() {
+        let index: Option<u64> = .None
+        for j in 0..columns.len() {
+            if headings[i] == columns[j].heading { index = .Some(j) }
+        }
+        if index is .Some(found) {
+            if order.contains(found) { issue(mut view, 1, i + 1, .Duplicate) }
+            order.push(found)
+        } else { issue(mut view, 1, i + 1, .Unknown) }
+    }
+    for j in 0..columns.len() {
+        if !order.contains(j) { issue(mut view, 1, j + 1, .Missing) }
+    }
+    if !view.errors.is_empty() { return view }
+    let number = 1u64
+    while offset < source.len() {
+        if number > MAX_ROWS { fail .Limit }
+        number += 1
+        let cells = record(source, mut offset, number, mut view)?
+        if cells.is_empty() { break }
+        if cells.len() != order.len() {
+            issue(mut view, number, std.num.min<u64>(cells.len(), order.len()) + 1, .Width)
+            continue
+        }
+        let row = Record { row: number }
+        for i in 0..cells.len() {
+            let column = columns[order[i]]
+            if invalid(column.kind, cells[i]) is .Some(problem) {
+                issue(mut view, number, i + 1, problem)
+            }
+            row.fields.push((column.field.clone(), cells[i].clone()))
+        }
+        view.records.push(row)
+    }
+    if number == 1 { issue(mut view, 2, 1, .Required) }
+    view
+}
+
+/// Store the approved key on the server, bound to a trusted tenant and actor.
+/// A digest detects changes. It does not establish membership.
+pub fn Preview.key(view: Preview, scope: Scope) -> str fails { Error } {
+    if scope.tenant <= 0 || scope.actor <= 0 { fail .Scope }
+    if !view.errors.is_empty() || view.records.is_empty() { fail .InvalidPreview }
+    "import:${scope.tenant}:${scope.actor}:${view.digest}"
+}
+
+pub struct Batch { pub rows: Vec<Record> = [], pub done: bool = false }
+
+pub fn Preview.batch(view: Preview, scope: Scope, approved: str, cursor: i64, limit: i64) -> Batch fails { Error } {
+    if view.key(scope)? != approved { fail .Mismatch }
+    if cursor < 0 || cursor.to_u64() >= view.records.len() || limit < 1 || limit > 1000 { fail .Limit }
+    let end = std.num.min<u64>(cursor.to_u64() + limit.to_u64(), view.records.len())
+    let result = Batch { done: end == view.records.len() }
+    for index in cursor.to_u64()..end { result.rows.push(view.records[index].clone()) }
+    result
+}
+
+pub fn expiry(now: i64, lifetime: i64) -> i64 fails { Error } {
+    if now < 0 || lifetime <= 0 || lifetime > 86400 || now > 9223372036854775807 - lifetime { fail .Limit }
+    now + lifetime
+}
+
+pub struct Csv { priv body: str = "", priv width: u64, priv count: u64 = 0 }
+
+/// The apostrophe is part of the exported data. CSV quotes alone do not
+/// prevent spreadsheets from interpreting the cell as a formula.
+priv fn cell(value: str) -> str fails { Error } {
+    if value.len() > MAX_CELL || value.contains("\u{0}") { fail .Limit }
+    let trimmed = value.trim()
+    let prefix = ""
+    if value.starts_with("\t") || value.starts_with("\r") || value.starts_with("\n") ||
+        trimmed.starts_with("=") || trimmed.starts_with("+") || trimmed.starts_with("-") ||
+        trimmed.starts_with("@") || trimmed.starts_with("\u{FEFF}") || trimmed.starts_with("＝") ||
+        trimmed.starts_with("＋") || trimmed.starts_with("－") || trimmed.starts_with("＠") { prefix = "'" }
+    let escaped = value.replace("\"", "\"\"")
+    "\"$prefix$escaped\""
+}
+
+priv fn line(values: [str]) -> str fails { Error } {
+    let fields: Vec<str> = []
+    for value in values { fields.push(cell(value)?) }
+    "${std.text.join(fields, ",")}\r\n"
+}
+
+pub fn Csv.new(headings: [str]) -> Csv fails { Error } {
+    if headings.is_empty() || headings.len() > MAX_COLUMNS { fail .Declaration }
+    Csv { width: headings.len(), body: line(headings)? }
+}
+
+pub fn Csv.append(mut output: Csv, values: [str]) fails { Error } {
+    if values.len() != output.width { fail .Declaration }
+    if output.count == MAX_ROWS { fail .Limit }
+    let next = line(values)?
+    if output.body.len() + next.len() > MAX_BYTES { fail .Limit }
+    output.body.push(next)
+    output.count += 1
+}
+
+pub fn Csv.text(output: Csv) -> str { output.body.clone() }
+
+pub fn Csv.archive(output: Csv, filename: str) -> Vec<u8> fails { Error } {
+    if !filename.ends_with(".csv") { fail .Archive }
+    vamp_archive.export_zip([vamp_archive.File { name: filename.clone(), content: output.body.clone() }])
+        ?? fail Error.Archive
+}

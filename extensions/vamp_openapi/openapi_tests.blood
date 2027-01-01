@@ -1,0 +1,54 @@
+namespace vamp_openapi
+
+priv const READER: str = r#"{"version":1,"endpoints":[{"method":"GET","path":"/v1/plants/{id}","operation":"plants_detail","params":[{"source":"path","name":"id","required":true,"kind":"i64"}],"fields":[{"name":"name","kind":"string"}],"status":200,"response":"Plant"},{"method":"GET","path":"/internal/report","operation":"staff"}]}"#
+
+priv fn reader() -> Publish { Publish { method: "GET", path: "/v1/plants/{id}", operation: "plants_detail" } }
+
+test "publish only reviewed paths, keep order and escape offline text" {
+    let item = reader()
+    item.sample = .Some(std.json.Value.parse(r#"{"name":"<script>"}"#)?)
+    let saved = publish(READER, "Plants & seeds", "1", [item.clone()])?
+    assert saved.specification == publish(READER, "Plants & seeds", "1", [item.clone()])?.specification
+    let value = std.json.Value.parse(saved.specification)?
+    assert value.get("openapi")?.as_str() == .Some("3.1.1")
+    assert value.get("paths")?.len() == 1 && !saved.specification.contains("internal")
+    assert !saved.page.contains("<script>") && saved.page.contains("&lt;script&gt;") && saved.page.contains("Plants &amp; seeds")
+    assert !saved.specification.contains("securitySchemes")
+}
+
+test "bad public examples and unsupported scalar declarations identify the operation" {
+    let item = reader()
+    for sample in [r#"{"name":"Iris","internal":"draft"}"#, r#"{"name":4}"#, r#"{"other":2}"#] {
+        item.sample = .Some(std.json.Value.parse(sample)?)
+        assert (try publish(READER, "Plants", "1", [item.clone()])) is .Err(_)
+    }
+    let bad = READER.replace("string", "file")
+    let .Err(reason) = try publish(bad, "Plants", "1", [reader()]) else { fail std.NotFound {} }
+    assert reason.operation == "plants_detail" && reason.path == "/v1/plants/{id}" && reason.field == "name"
+}
+
+test "future schemas, duplicate ids and a moved route fail closed" {
+    for bad in ["{}", READER.replace("version\":1", "version\":9"), READER.replace("{id}", "{slug}"),
+                READER.replace("required\":true", "required\":false"), READER.replace("plants_detail", "other")] {
+        assert (try publish(bad, "Plants", "1", [reader()])) is .Err(_)
+    }
+    assert (try publish(READER, "Plants", "1", [reader(), reader()])) is .Err(_)
+    assert (try publish(READER, "Plants", "1", [])) is .Err(_)
+}
+
+test "a new projection is compatible and a removed client field identifies the consumer" {
+    let next = READER.replace(r#""fields":["#, r#""fields":[{"name":"region","kind":"string"},"#)
+    check_client(READER, next, [reader()])?
+    let .Err(reason) = try check_client(next, READER, [reader()]) else { fail std.NotFound {} }
+    assert reason.operation == "plants_detail" && reason.field == "region"
+}
+
+test "declare bearer authorization explicitly and reject an ambiguous header" {
+    let auth = READER.replace(r#""params":["#, r#""params":[{"name":"Authorization","source":"header","required":true,"kind":"bearer"},"#)
+    let result = publish(auth, "Plants", "1", [reader()])?
+    let doc = std.json.Value.parse(result.specification)?
+    let schemes = doc.get("components")?.get("securitySchemes")?
+    assert schemes.get("bearer")?.get("scheme")?.as_str() == .Some("bearer")
+    assert doc.get("paths")?.get(reader().path)?.get("get")?.get("security")?.at(0)?.get("bearer")?.is_array()
+    assert (try publish(auth.replace("bearer", "str"), "Plants", "1", [reader()])) is .Err(_)
+}

@@ -2,7 +2,7 @@
 
 **Goal** — Make Vampiric the first choice for a full-stack Blood app, whether it publishes static files, serves requests or does both. Keep the familiar [Rails workflows](https://guides.rubyonrails.org/) and one predictable place to edit a rule. A maintainer or coding agent should be able to find it, change it and prove the result without reading the entire app.
 
-**Today** — **143 of 172 tasks are verified.** See the [remaining work](#work-remaining) and [local checks](roadmap/PROGRESS.md). The verified work includes checks for [Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) and [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
+**Today** — **148 of 172 tasks are verified.** See the [remaining work](#work-remaining) and [local checks](roadmap/PROGRESS.md). The verified work includes checks for [Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) and [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
 
 **Start here** — Try the [mixed publication guide](framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview) or the [opt-in island starter](framework/web/ISLANDS.md). See the [feature comparison](roadmap/BLOOD-WEB.md) and [paired benchmarks](BENCHMARKS.md#blood-web-comparison) for tradeoffs.
 
@@ -37,11 +37,11 @@ The expanded roadmap covers **24 framework features**, **24 extension projects**
 | If you use… | Build on verified work | Next workflows to prove |
 | --- | --- | --- |
 | [Rails](https://guides.rubyonrails.org/) | Models, schema rollout, scoped reports, reservation retries, jobs, mail and tenant isolation | [Full-stack workflows](roadmap/15-full-stack.md) including account recovery, queue controls and cross-process updates |
-| [Gatsby](https://www.gatsbyjs.com/docs/content-and-data/) | Static routes, [typed collections](roadmap/16-modern-web.md#v08-build-pages-from-typed-content-collections), images, incremental rebuilds, SEO, [Markdown, feeds and search](extensions/README.md#local-source-packages) | [Headless publishing](roadmap/18-applications.md) and shared themes |
+| [Gatsby](https://www.gatsbyjs.com/docs/content-and-data/) | [Bilingual handbook](examples/handbook/README.md), [typed collections](roadmap/16-modern-web.md#v08-build-pages-from-typed-content-collections), images, incremental rebuilds, SEO, [Markdown, feeds and search](extensions/README.md#local-source-packages) | [Headless newsroom](roadmap/18-applications.md#e03-run-a-newsroom-with-a-headless-cms) |
 | [Next.js](https://nextjs.org/docs/app/getting-started/layouts-and-pages) | Mixed releases, [on-demand regeneration](roadmap/16-modern-web.md#v10-generate-public-pages-on-demand-and-refresh-them), revision previews, streamed panels, dialogs, [shared reads](framework/web/ISLANDS.md#share-a-read-across-a-layout-and-two-islands) and a [client workspace](framework/probes/workspace/README.md) | [Offline access](roadmap/16-modern-web.md#i10-install-a-public-field-guide-and-reopen-it-offline) |
-| [Nuxt](https://nuxt.com/docs/4.x/guide/concepts/rendering) | Shared views, [route rules](roadmap/16-modern-web.md#v09-resolve-delivery-rules-for-each-named-route), server endpoints and localized pages | [Theme layers](roadmap/17-extensions.md#x02-share-a-theme-between-independently-editable-sites) and deployment adapters |
+| [Nuxt](https://nuxt.com/docs/4.x/guide/concepts/rendering) | Shared views, [theme layers](extensions/vamp_theme/README.md), [route rules](roadmap/16-modern-web.md#v09-resolve-delivery-rules-for-each-named-route), server endpoints, localized pages and [local deployment checks](framework/APPLICATIONS.md#check-a-deployment-plan-before-packaging) | [Two branded sites with lead capture](roadmap/18-applications.md#e01-launch-two-marketing-sites-from-one-portfolio) |
 
-**First builds** — For the [marketing site](roadmap/18-applications.md#e01-launch-two-marketing-sites-from-one-portfolio), start with X02 on the verified V09 route plan. For the [partner API](roadmap/18-applications.md#e08-integrate-a-partner-through-an-api-only-service), build X09 on the verified W08 writer and pair it with X10. These two trials exercise static pages, live forms and an API-only service with few new prerequisites. V08 supports the publishing extensions, A05 supports the multi-tenant apps and X01 covers shared extension maintenance.
+**First builds** — For the [marketing site](roadmap/18-applications.md#e01-launch-two-marketing-sites-from-one-portfolio), combine the [theme package](extensions/vamp_theme/README.md) with the V09 route plan. For the [partner API](roadmap/18-applications.md#e08-integrate-a-partner-through-an-api-only-service), combine the [OpenAPI exporter](extensions/vamp_openapi/README.md) and [delivery queue](extensions/vamp_webhooks/README.md). Both trials have verified prerequisites. V08 supports the publishing extensions, A05 supports the multi-tenant apps and X01 covers shared extension maintenance.
 
 ### Earlier work still open
 
@@ -108,6 +108,11 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 
 ## Verified work
 
+- [x] [P10 · Check deployment adapters against route requirements](roadmap/16-modern-web.md#p10-check-deployment-adapters-against-route-requirements)
+- [x] [X02 · Share a theme while keeping brand and application overrides editable](extensions/vamp_theme/README.md)
+- [x] [X24 · Bounded GraphQL reads over permission-scoped data](extensions/vamp_graphql/README.md)
+- [x] [X09 · Describe a public HTTP API for outside clients](roadmap/17-extensions.md#x09-describe-a-public-http-api-for-outside-clients)
+- [x] [X17 · Preview CSV imports, resume approved changes and restrict report downloads](extensions/vamp_reports/README.md)
 - [x] [X12 · Quote carts and reserve inventory before sandbox checkout](extensions/vamp_cart/README.md)
 - [x] [E02 · Bilingual handbook and blog with static search and incremental exports](examples/handbook/README.md)
 - [x] [E12 · Knowledge desk with scoped citations and revocation during a reply](examples/knowledge_desk/README.md)

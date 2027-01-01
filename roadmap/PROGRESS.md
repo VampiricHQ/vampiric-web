@@ -1,6 +1,6 @@
 # Progress and completion notes
 
-The [verified checklist](../ROADMAP.md#verified-work) covers **143 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
+The [verified checklist](../ROADMAP.md#verified-work) covers **148 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
 
 ## January 1, 2027 · Local application trials
 
@@ -13,6 +13,11 @@ These checks used newly generated applications. A local example still needs a CL
 ## January 1, 2027 · Local extension trials
 
 The source packages under [extensions](../extensions/README.md) have independent manifests and locks. These checks used Blood 0.0.24 and temporary consumers. No package was published or added to the CLI registry.
+
+- **X02** — Six tests passed on both engines. A [two-brand Web trial](../framework/test/theme_tests.blood) checked real fingerprinted asset requests, contrast, labels and keyboard focus at 390 and 1280 pixels. An edited header survived an upgrade and removing one brand preserved the other byte for byte. CLI catalog registration remains separate.
+- **X24** — Five tests passed on both engines. The [Web trial](../framework/test/fixtures/graphql/consumer_tests.blood.in) queried two authors and 160 visible posts in two SQLite queries. Hidden, foreign and unauthorized rows left pages and totals unchanged. Rejected requests issued no queries. The reader accepts named queries, literal pagination and one list relationship. Variables, directives, introspection, writes and subscriptions remain out of scope.
+
+- **X17** — Five package tests passed on both engines. The [stock report](../framework/test/fixtures/report/consumer_tests.blood.in) resumed after rollback and a lost lease. Filtered pages and formula-safe CSV agreed on a total of 19. The trial checked multiline fields, quoted text and ZIP contents. The private UTF-8 file uses text/plain. Membership loss and expiry blocked downloads before purge.
 
 - **X12** — Four package tests passed on both engines. In the [stationery trial](../framework/test/fixtures/cart/consumer_tests.blood.in), a nested form accepted two variants and rejected client prices. Two buyers competed for one remaining item. Only one hold committed. The signed event and replay produced one fulfillment. The package tests also checked cancellation, expiry and late payment. No live order was created.
 
@@ -37,6 +42,8 @@ The source packages under [extensions](../extensions/README.md) have independent
 
 ## January 1, 2027 · Local framework checks
 
+- **P10** — Nine native Web cases passed with VAMP_TEST_CONTAINER=1, zero skips and clean lint. Ten CLI release cases also passed. Static, native and isolated container runs agreed on UTF-8 bytes, a 307 destination and a 404. SQLite counts were 0, 1 and 1 on each dynamic target across replacements. Three local cold invocations took 8.24, 6.31 and 7.30 ms under a 2 s deadline. The same server could not link for wasm32-unknown-unknown because clock and file imports were unavailable. The CLI consumes an opt-in private route contract. Deployment profiles assume configured workers and storage. No hosted serverless or edge runtime was exercised.
+- **X09** — All six native and five pure VM cases passed in the optional package. The combined Web suite passed nine native cases, including a mounted schema from the same version 1 declarations exported by the CLI. An authenticated SQLite write returned the published example. Blank input matched the declared 422 code. Two exports matched exactly, rejected extra example fields and omitted an internal controller. No registry change or publication.
 - **I09** — The [workspace test](../framework/test/browser/workspace_tests.blood) kept one document across filtered task links and Back. It also checked direct entry, reload, unknown routes, blocked startup, account change, denied edits, successful completion, revocation and exit to a page with no scripts. One [cache-disabled Chromium 159 run](../framework/probes/workspace/README.md#reproduce) transferred 84,151 initial bytes and 758 task bytes for the island, compared with 121,471 and 347 for the workspace. Timings include WebDriver. Blood 0.0.24 frozen check, lint, 26 native cases and all three I08 and V12 regression cases passed locally.
 - **D13** — All 19 native model, form and nested editor cases passed. Both generated ownership tests passed in a fresh project, including the scheduling step and an unchanged normalized edit. The scheduling example leaves the default two-column schema alone. Applications declare editable fields, validation order, status transitions and storage. Eight CLI mail and API tests also passed against the combined development workspace.
 - **W08** — A frozen writer accepted an optional response field and rejected an in-place rename. Both versions used one SQLite record over loopback. Authorization, CSRF, revision checks, error fields and the public projection held. A lost acknowledgement after commit produced one attempt. All 14 native cases passed. A fresh CLI-generated project passed check, lint and all three generated API cases. Production writes remain disabled until the app supplies its providers.

@@ -132,6 +132,8 @@ See [verified work](../ROADMAP.md#verified-work) for completed trials. Use Blood
 
 ## P10 Check deployment adapters against route requirements
 
+- [x] All [adapter and route tests](../framework/test/deployment_adapter_tests.blood) passed locally, including Docker, a file host, the native server and a separate cold process probe. See [the deployment contract](../framework/APPLICATIONS.md#check-a-deployment-plan-before-packaging). No hosted claim.
+
 **Requires** V09 P06
 
 **Files** `framework/web/delivery.blood`, `framework/test/container_smoke_tests.blood`, new `framework/test/deployment_adapter_tests.blood` and the CLI release builder.

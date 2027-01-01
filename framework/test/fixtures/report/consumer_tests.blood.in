@@ -1,0 +1,254 @@
+namespace report_app
+
+priv fn editor() -> vamp_reports.Scope { vamp_reports.Scope { tenant: 12, actor: 8 } }
+priv fn columns() -> Vec<vamp_reports.Column> {
+    [.{ heading: "Product", field: "name", kind: .Text(80) },
+        .{ heading: "Stock", field: "units", kind: .Integer(1, 999) }]
+}
+
+priv fn install() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([
+        sql.Migration { version: 1, name: "jobs", up: vamp_web.job_schema(false) },
+        sql.Migration { version: 2, name: "steps", up: vamp_web.checkpoint_schema() },
+        sql.Migration { version: 3, name: "storage", up: vamp_web.storage_schema(false) },
+    ])?
+    let _ = sql"CREATE TABLE members (tenant BIGINT, actor BIGINT, active BIGINT, PRIMARY KEY(tenant, actor))".exec()?
+    let _ = sql"INSERT INTO members VALUES (12, 8, 1), (13, 8, 1), (12, 9, 1)".exec()?
+    let _ = sql"CREATE TABLE imports (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant BIGINT, actor BIGINT, source TEXT,
+        approved_key TEXT UNIQUE, expires BIGINT)".exec()?
+    let _ = sql"CREATE TABLE stock (tenant BIGINT, actor BIGINT, import_id BIGINT, ordinal BIGINT, name TEXT,
+        units BIGINT, PRIMARY KEY(tenant, import_id, ordinal))".exec()?
+    let _ = sql"INSERT INTO stock VALUES (13, 8, 42, 2, 'foreign', 800), (12, 9, 43, 2, 'private', 700)".exec()?
+    let _ = sql"CREATE TABLE exports (blob_id BIGINT PRIMARY KEY, tenant BIGINT, actor BIGINT, expires BIGINT)".exec()?
+}
+
+priv fn allowed(tx: sql.Tx, scope: vamp_reports.Scope) -> bool needs { sql.Db } fails { sql.Error } {
+    tx.scalar_opt<i64>(sql"SELECT active FROM members WHERE tenant = ${scope.tenant} AND actor = ${scope.actor}")? == .Some(1)
+}
+
+priv fn jobs() -> Vec<vamp_web.JobKind> { [.{ name: "ImportStock" }] }
+
+/// The app owns approval. Persist only a preview bound to this actor, schema and exact bytes.
+priv fn approve(scope: vamp_reports.Scope, source: str, reviewed: str, now: i64)
+    needs { sql.Db, vamp_web.Events } fails { sql.Error } {
+    let view = vamp_reports.preview(source, columns()) ?? fail sql.Error.Usage
+    let key = view.key(scope) ?? fail sql.Error.Usage
+    if key != reviewed { fail .Usage }
+    let expires = vamp_reports.expiry(now, 600) ?? fail sql.Error.Usage
+    let changes = sql.tx_write(|mut tx: sql.Tx| -> vamp_web.PendingChanges {
+        if !allowed(tx, scope)? { fail sql.Error.NotFound }
+        let _ = tx.exec(sql"INSERT INTO imports (tenant, actor, source, approved_key, expires)
+            VALUES (${scope.tenant}, ${scope.actor}, $source, $key, $expires)
+            ON CONFLICT (approved_key) DO NOTHING")?
+        let id = tx.scalar<i64>(sql"SELECT id FROM imports WHERE approved_key = $key")?
+        let pending = vamp_web.PendingChanges {}
+        let job = vamp_web.record_job("ImportStock", id, key: .Some("stock:$id:$key"))
+        let _ = vamp_server.enqueue_in(tx, jobs(), job, mut pending) ?? fail sql.Error.Transaction
+        pending
+    })?
+    changes.dispatch()
+}
+
+@derive(sql.Row)
+priv struct Source { tenant: i64, actor: i64, source: str, approved_key: str }
+
+/// The same field list, typed validation and current write policy serve all edits.
+priv fn add_item(tx: sql.Tx, scope: vamp_reports.Scope, id: i64, record: vamp_reports.Record)
+    needs { sql.Db } fails { sql.Error } {
+    let plan = vamp_web.change_plan(["name", "units"], [.Text(80), .Integer(1, 999)]) ?? fail sql.Error.Usage
+    let values = [("name", record.value("name") ?? fail sql.Error.Usage),
+        ("units", record.value("units") ?? fail sql.Error.Usage)]
+    let changes = plan.form(values) ?? fail sql.Error.Usage
+    let .Text(name) = changes.values[0] else { fail .Usage }
+    let .Integer(units) = changes.values[1] else { fail .Usage }
+    vamp_web.required_text("name", name, 80) ?? fail sql.Error.Usage
+    let inserted = tx.exec(sql"INSERT INTO stock (tenant, actor, import_id, ordinal, name, units)
+        SELECT tenant, actor, $id, ${record.row.to_i64()}, $name, $units FROM members
+        WHERE tenant = ${scope.tenant} AND actor = ${scope.actor} AND active = 1")?
+    if inserted != 1 { fail .NotFound }
+}
+
+priv fn process(lease: vamp_server.JobLease, now: i64, rollback: bool) -> bool needs { sql.Db } fails { sql.Error } {
+    let job = lease.record(jobs()) ?? fail sql.Error.Usage
+    let flow = vamp_web.Workflow { version: 1, steps: [.{ name: "stock", batch_size: 2 }] }
+    sql.tx_write(|mut tx: sql.Tx| -> bool {
+        let access = vamp_server.begin_batch(tx, lease, flow, now)?
+        if access is .Done { return true }
+        let .Ready(step) = access else { fail sql.Error.Usage }
+        let source = tx.query_opt<Source>(sql"SELECT tenant, actor, source, approved_key FROM imports
+            WHERE id = ${job.record_id} AND expires > $now")? ?? fail sql.Error.NotFound
+        let scope = vamp_reports.Scope { tenant: source.tenant, actor: source.actor }
+        if !allowed(tx, scope)? { fail sql.Error.NotFound }
+        let view = vamp_reports.preview(source.source, columns()) ?? fail sql.Error.Usage
+        let batch = view.batch(scope, source.approved_key, step.cursor, step.limit) ?? fail sql.Error.Usage
+        for row in batch.rows { add_item(tx, scope, job.record_id, row)? }
+        let done = vamp_server.finish_batch(tx, lease, flow, step, batch.rows.len().to_i64(), batch.done, now)?
+        if done { let _ = tx.exec(sql"UPDATE imports SET source = '' WHERE id = ${job.record_id}")? }
+        if rollback { fail sql.Error.Transaction }
+        done
+    })?
+}
+
+@derive(sql.Row)
+priv struct Stock { import_id: i64, ordinal: i64, name: str, units: i64 }
+priv struct Positioned { item: Stock, cursor: vamp_pagination.Cursor }
+priv fn cursor(row: Positioned) -> vamp_pagination.Cursor { row.cursor.clone() }
+priv struct Report { page: html.Html, csv: vamp_reports.Csv }
+
+/// The same scoped keyset supplies every table row, exported cell and total.
+priv fn report(tx: sql.Tx, scope: vamp_reports.Scope, pairs: [(str, str)]) -> Report
+    needs { sql.Db } fails { sql.Error } {
+    if !allowed(tx, scope)? { fail .NotFound }
+    let filter = vamp_filters.parse(pairs, [.AtLeast("units")]) ?? fail sql.Error.Usage
+    let minimum = filter.at_least("units") ?? 0
+    if minimum < 0 { fail .Usage }
+    let binding = "stock/asc/${scope.tenant}/${scope.actor}/$minimum"
+    let rows: Vec<html.Html> = []
+    let csv = vamp_reports.Csv.new(["Product", "Stock"]) ?? fail sql.Error.Usage
+    let total = 0i64
+    let params: Vec<(str, str)> = []
+    loop {
+        let window = vamp_pagination.keyset(params, key: "after", limit: 1) ?? fail sql.Error.Usage
+        let import_id = 0i64
+        let ordinal = 0i64
+        if window.after is .Some(raw) {
+            let (_, key) = vamp_web.report_resume(binding, (raw.value.clone(), raw.id.clone()), 2) ?? fail sql.Error.Usage
+            import_id = key[0]
+            ordinal = key[1]
+        }
+        let page = tx.query_as<Stock>(sql"SELECT import_id, ordinal, name, units FROM stock
+            WHERE tenant = ${scope.tenant} AND actor = ${scope.actor} AND units >= $minimum
+              AND (import_id, ordinal) > ($import_id, $ordinal)
+            ORDER BY import_id, ordinal LIMIT ${window.fetch}")?
+        let positioned: Vec<Positioned> = []
+        for item in page {
+            let key = vamp_web.report_position(binding, item.import_id, [item.import_id, item.ordinal]) ?? fail sql.Error.Usage
+            positioned.push(.{ item: item.clone(), cursor: .{ value: key.0, id: key.1 } })
+        }
+        let links = vamp_pagination.finish(window, mut positioned, cursor) ?? fail sql.Error.Usage
+        for row in positioned {
+            let item = row.item
+            csv.append([item.name.clone(), "${item.units}"]) ?? fail sql.Error.Usage
+            rows.push(html"<tr><td>${item.name}</td><td>${item.units}</td></tr>")
+            total += item.units
+        }
+        let after = links.next ?? break
+        params = [("after", after)]
+    }
+    csv.append(["Total", "$total"]) ?? fail sql.Error.Usage
+    let page = html"<table><tbody>${html.Html.concat(rows)}</tbody><tfoot><tr><th>Total</th><td>$total</td></tr></tfoot></table>"
+    Report { page, csv }
+}
+
+priv layer Sessions: vamp_web.Sessions needs { vamp_web.Sessions } {
+    fn actor(handle: str) -> Option<u64> fails { vamp_web.SessionError } {
+        match handle { "staff" => .Some(8), "other" => .Some(9), _ => .None }
+    }
+    ..
+}
+
+priv layer Identities: vamp_web.Identities needs { vamp_web.Identities } {
+    fn active(actor: u64) -> bool { actor == 8 || actor == 9 }
+    ..
+}
+
+priv layer Policy: vamp_web.AccessPolicy {
+    fn allows(actor: u64, owner: u64, operation: vamp_web.Access) -> bool {
+        actor == owner && operation == .Download
+    }
+}
+
+priv fn store(scope: vamp_reports.Scope, csv: vamp_reports.Csv, now: i64) -> i64
+    needs { sql.Db, std.sys.Random, vamp_server.BlobStorage } fails { sql.Error, vamp_web.StorageIssue } {
+    let expires = vamp_reports.expiry(now, 60) ?? fail sql.Error.Usage
+    let file = vamp_web.Upload { filename: "stock.csv", content_type: "text/plain",
+        bytes: std.bytes.of_str(csv.text()) }
+    let blob = vamp_server.stage_blob(file, now)?
+    sql.tx_write(|mut tx: sql.Tx| {
+        if !allowed(tx, scope)? { fail sql.Error.NotFound }
+        vamp_server.attach_blob(tx, blob, scope.actor, "reports", true)?
+        let _ = tx.exec(sql"INSERT INTO exports VALUES (${blob.id}, ${scope.tenant}, ${scope.actor}, $expires)")?
+    })?
+    blob.id
+}
+
+priv fn download(handle: str, tenant: i64, id: i64, now: i64) -> Option<Vec<u8>>
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy, vamp_server.BlobStorage }
+    fails { sql.Error, vamp_web.StorageIssue } {
+    let owner = vamp_web.owner_scope(handle, .Download) ?? return .None
+    let access = sql"SELECT e.blob_id FROM exports e JOIN members m ON m.tenant = e.tenant AND m.actor = e.actor
+        WHERE e.blob_id = $id AND e.tenant = $tenant AND e.actor = ${owner.to_i64()}
+        AND m.active = 1 AND e.expires > $now".scalar_opt<i64>()?
+    if access is .None { return .None }
+    vamp_server.download_blob(handle, owner, id)?
+}
+
+priv fn expire(id: i64, now: i64) needs { sql.Db, vamp_web.Events } fails { sql.Error, vamp_web.JobIssue } {
+    let changes = sql.tx_write(|mut tx: sql.Tx| -> vamp_web.PendingChanges {
+        let pending = vamp_web.PendingChanges {}
+        let _ = tx.exec(sql"DELETE FROM imports WHERE expires <= $now")?
+        let actor = tx.scalar_opt<i64>(sql"SELECT actor FROM exports WHERE blob_id = $id AND expires <= $now")?
+        if actor is .Some(owner) {
+            if !vamp_server.detach_blob(tx, owner, "reports", id, mut pending)? { fail sql.Error.Transaction }
+            let _ = tx.exec(sql"DELETE FROM exports WHERE blob_id = $id")?
+        }
+        pending
+    })?
+    changes.dispatch()
+}
+
+test "approved stock edits resume after lease loss with no repeat and the private export matches HTML" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled,
+              vamp_server.BlobStorage.Memory, vamp_web.Sessions.Disabled, vamp_web.Identities.Disabled,
+              Sessions, Identities, Policy } {
+        install()?
+        let scope = editor()
+        let input = "Stock,Product\r\n9,\"Blue, \"\"new\"\"\r\nset\"\r\n1,small\r\n10,=SUM(A1)\r\n"
+        let invalid = vamp_reports.preview("Stock,Product\n0,\n", columns())?
+        assert invalid.issues().len() == 2
+        let preview = vamp_reports.preview(input, columns())?
+        assert preview.issues().is_empty() && preview.rows().len() == 3
+        let key = preview.key(scope)?
+        assert (try approve(scope, input.replace("small", "new"), key, 100)) is .Err(.Usage)
+        approve(scope, input, key, 100)?
+        approve(scope, input, key, 100)?
+        assert sql"SELECT COUNT(*) FROM vamp_jobs".scalar<i64>()? == 1
+        let first = vamp_server.claim_job("default", 100)? ?? fail sql.Error.NotFound
+        assert !process(first, 100, false)?
+        let second = vamp_server.claim_job("default", 101)? ?? fail sql.Error.NotFound
+        assert (try process(second, 101, true)) is .Err(.Transaction)
+        assert sql"SELECT COUNT(*) FROM stock WHERE tenant = 12 AND actor = 8".scalar<i64>()? == 2
+        assert sql"SELECT cursor FROM vamp_checkpoints".scalar<i64>()? == 2
+        let retry = vamp_server.claim_job("default", 161)? ?? fail sql.Error.NotFound
+        let _ = sql"UPDATE members SET active = 0 WHERE tenant = 12 AND actor = 8".exec()?
+        assert (try process(retry, 161, false)) is .Err(.NotFound)
+        let _ = sql"UPDATE members SET active = 1 WHERE tenant = 12 AND actor = 8".exec()?
+        assert process(retry, 162, false)?
+        assert vamp_server.finish_job(retry, .Complete, 162)?
+        assert sql"SELECT COUNT(*) FROM stock WHERE tenant = 12 AND actor = 8".scalar<i64>()? == 3
+        assert sql"SELECT source FROM imports".scalar<str>()? == ""
+
+        let summary = sql.tx_write(|mut tx: sql.Tx| -> Report { report(tx, scope, [("units_gteq", "5")])? })?
+        let table = summary.page.as_str()
+        assert table.contains("Blue,") && table.contains("=SUM(A1)") && table.contains("<td>19</td>")
+        assert !table.contains("small") && !table.contains("private") && !table.contains("foreign")
+        let expected = "\"Product\",\"Stock\"\r\n\"Blue, \"\"new\"\"\nset\",\"9\"\r\n\"'=SUM(A1)\",\"10\"\r\n\"Total\",\"19\"\r\n"
+        assert summary.csv.text() == expected
+        assert summary.csv.archive("stock.csv")?.len() > 0
+        let id = store(scope, summary.csv, 200)?
+        assert download("staff", 12, id, 201)? == .Some(std.bytes.of_str(expected))
+        assert download("other", 12, id, 202)? is .None
+        assert download("staff", 13, id, 202)? is .None
+        let _ = sql"DELETE FROM members WHERE actor = 8 AND tenant = 12".exec()?
+        assert download("staff", 12, id, 203)? is .None
+        let _ = sql"INSERT INTO members VALUES (12, 8, 1)".exec()?
+        assert download("staff", 12, id, 259)? is .Some(_)
+        assert download("staff", 12, id, 260)? is .None
+        expire(id, 700)?
+        let purge = vamp_server.claim_job("default", 700)? ?? fail sql.Error.NotFound
+        assert purge.kind == "PurgeBlob" && vamp_server.purge_blob(id)?
+        assert vamp_server.finish_job(purge, .Complete, 700)?
+        assert sql"SELECT COUNT(*) FROM vamp_blobs".scalar<i64>()? == 0
+        assert sql"SELECT COUNT(*) FROM imports".scalar<i64>()? == 0
+    }
+}
