@@ -59,6 +59,8 @@ Every item below starts with `vamp`. Commands are grouped here for lookup. The i
 | [`docs interactivity`](https://github.com/VampiricHQ/cli/blob/main/README.md#find-and-check-an-editor-behavior) | H10 behavior generation, focused checks and HTML fallback |
 | `credentials check`, `credentials edit` | A03 |
 | `jobs work [--once]`, `jobs list`, `jobs retry ID`, `jobs tick`, `mail preview NAME ACTION`, `cache clear` | B02–B05, B10 |
+| `jobs status`, `jobs pause`, `jobs resume`, `jobs retry ID`, `jobs cancel ID` | [B13 queue controls](../framework/web/JOBS.md#queue-control) in matching development builds. The app authorizes and audits changes. |
+| `extension upgrade image`, `extension remove image` | [X01 Image maintenance](../extensions/README.md#upgrade-or-remove-image) in development builds. Use `--dry-run` to preview changes and `--offline` to use cached packages. |
 | `build --release`, `plugin SLUG COMMAND`, `app update` | P02–P05 |
 | `ci`, `test --parallel N`, `test system` | T01, T05 |
 
