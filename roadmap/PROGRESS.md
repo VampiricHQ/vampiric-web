@@ -1,6 +1,6 @@
 # Progress and completion notes
 
-The [verified checklist](../ROADMAP.md#verified-work) covers **141 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
+The [verified checklist](../ROADMAP.md#verified-work) covers **143 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
 
 ## January 1, 2027 · Local application trials
 
@@ -13,6 +13,8 @@ These checks used newly generated applications. A local example still needs a CL
 ## January 1, 2027 · Local extension trials
 
 The source packages under [extensions](../extensions/README.md) have independent manifests and locks. These checks used Blood 0.0.24 and temporary consumers. No package was published or added to the CLI registry.
+
+- **X12** — Four package tests passed on both engines. In the [stationery trial](../framework/test/fixtures/cart/consumer_tests.blood.in), a nested form accepted two variants and rejected client prices. Two buyers competed for one remaining item. Only one hold committed. The signed event and replay produced one fulfillment. The package tests also checked cancellation, expiry and late payment. No live order was created.
 
 - **X13** — Four package tests passed on both engines. The [consumer](../framework/test/fixtures/notification/consumer_tests.blood.in) replayed one event and kept five entries and four jobs. It used the latest French destination, retained inbox access after a 503 and suppressed delivery after opt-out or membership revocation. No email left the HTTP stub.
 
@@ -35,6 +37,7 @@ The source packages under [extensions](../extensions/README.md) have independent
 
 ## January 1, 2027 · Local framework checks
 
+- **I09** — The [workspace test](../framework/test/browser/workspace_tests.blood) kept one document across filtered task links and Back. It also checked direct entry, reload, unknown routes, blocked startup, account change, denied edits, successful completion, revocation and exit to a page with no scripts. One [cache-disabled Chromium 159 run](../framework/probes/workspace/README.md#reproduce) transferred 84,151 initial bytes and 758 task bytes for the island, compared with 121,471 and 347 for the workspace. Timings include WebDriver. Blood 0.0.24 frozen check, lint, 26 native cases and all three I08 and V12 regression cases passed locally.
 - **D13** — All 19 native model, form and nested editor cases passed. Both generated ownership tests passed in a fresh project, including the scheduling step and an unchanged normalized edit. The scheduling example leaves the default two-column schema alone. Applications declare editable fields, validation order, status transitions and storage. Eight CLI mail and API tests also passed against the combined development workspace.
 - **W08** — A frozen writer accepted an optional response field and rejected an in-place rename. Both versions used one SQLite record over loopback. Authorization, CSRF, revision checks, error fields and the public projection held. A lost acknowledgement after commit produced one attempt. All 14 native cases passed. A fresh CLI-generated project passed check, lint and all three generated API cases. Production writes remain disabled until the app supplies its providers.
 - **W09** — All six [response-policy cases](../framework/test/browser/response_policy_tests.blood) and 30 regressions passed with Blood 0.0.24, frozen check and zero lint findings. Chromium read JSON across localhost and 127.0.0.1, blocked a second read, saw a denied form write and hydrated the filter with the pinned Blood DOM host at `6c5bf35`. The suite also checked the registered route for preflight, cache variants, missing host diagnostics, error headers and session denial despite an allowed Origin. The [opt-in policy layer](../framework/web/CONFIG.md#declare-browser-policy-per-route) covers buffered application responses. No hosted deployment was tested.

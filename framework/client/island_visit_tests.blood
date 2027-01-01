@@ -1,5 +1,56 @@
 namespace vamp_client
 
+priv fn board_page() -> BoardPage {
+    BoardPage { routes: .{ board: "/teams/blue", first: "/teams/blue/tasks/1", second: "/teams/blue/tasks/2",
+                  finish: "/teams/blue/tasks/1/finish" },
+        index: 0, open_only: false, completed: false, title: "Blue", key: "member" }
+}
+
+test "a workspace follows only declared routes, retains selection and clears state on access loss" {
+    let page = board_page()
+    let board = BoardShell.new(std.json.encode(page)) ?? fail std.NotFound {}
+    for path in ["/teams/blue/tasks/3", "//outside.example/", "/teams/blue?open=0", "/teams/blue/tasks/1/finish"] {
+        assert board.begin(path, .Visit) is .None
+    }
+    assert board.begin(page.routes.finish, .Finish) is .None
+    let a = board.begin(page.routes.first, .Visit) ?? fail std.NotFound {}
+    let b = board.begin("${page.routes.second}?open=1", .Restore) ?? fail std.NotFound {}
+    assert b.cancel == a.request
+    page.index = 2
+    page.open_only = true
+    assert board.accept(b.request, 200, std.json.encode(page)) == .Render
+    assert board.accept(a.request, 403, "") == .Ignore
+    assert board.selection() == 2
+    let home = board.begin("${page.routes.board}?open=1", .Visit) ?? fail std.NotFound {}
+    page.index = 0
+    assert board.accept(home.request, 200, std.json.encode(page)) == .Render
+    assert board.selection() == 2
+    let task = board.begin(page.routes.first, .Visit) ?? fail std.NotFound {}
+    page.index = 1
+    page.open_only = false
+    assert board.accept(task.request, 200, std.json.encode(page)) == .Render
+    let action = board.begin(page.routes.finish, .Finish) ?? fail std.NotFound {}
+    assert board.begin(page.routes.finish, .Finish) is .None
+    assert board.accept(action.request, 403, "") == .Clear
+    assert board.page() is .None && board.selection() == 0
+    assert board.begin(page.routes.board, .Visit) is .None
+}
+
+test "a workspace rejects account changes, altered route tables and stale replies after exit" {
+    let page = board_page()
+    let wire = std.json.encode(page)
+    let board = BoardShell.new(wire) ?? fail std.NotFound {}
+    let next = board.begin(page.routes.first, .Visit) ?? fail std.NotFound {}
+    assert board.exit() == next.request && board.exit() == 0
+    assert board.accept(next.request, 200, wire) == .Ignore
+    let mismatch = BoardShell.new(wire) ?? fail std.NotFound {}
+    let check = mismatch.begin(page.routes.board, .Restore) ?? fail std.NotFound {}
+    page.key = "other"
+    assert mismatch.accept(check.request, 200, std.json.encode(page)) == .Clear
+    page.routes.first = "//outside.example"
+    assert BoardShell.new(std.json.encode(page)) is .None
+}
+
 test "oversized previews, stale revisions and unsolicited confirmations never replace a note" {
     let reads = VisitReads.new(note_reply(1, 5, "Current"), 128) ?? fail std.NotFound {}
     let next = ReadLink { path: "/notes/2", record: 2, policy: .PublicRead, max_bytes: 20 }

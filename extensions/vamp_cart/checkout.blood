@@ -1,0 +1,79 @@
+namespace vamp_cart
+
+@derive(Copy, Eq)
+pub enum Outcome { Fulfilled, Cancelled, Expired, Unchanged }
+
+pub struct Payment {
+    pub session: str
+    pub reference: str
+    pub currency: str
+    pub amount: i64
+    pub paid: bool
+    pub live: bool
+}
+
+pub fn Cart.reference(cart: Cart) -> str { "cart-${cart.shop}-${cart.order}" }
+
+/// Link a newly opened sandbox session only while its reservation remains active.
+pub fn attach(cart: Cart, session: str, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    if now < 0 || !session.starts_with("cs_test_") || session.len() <= 8 || session.len() > 255 { return false }
+    sql"UPDATE cart_holds SET session_id = $session WHERE shop = ${cart.shop} AND buyer = ${cart.buyer}
+        AND order_id = ${cart.order} AND state = 'held' AND until_time > $now
+        AND (session_id IS NULL OR session_id = $session)".exec()? == 1
+}
+
+@derive(sql.Row)
+priv struct Hold { quote: str, until_time: i64, session_id: Option<str> }
+
+priv enum Trigger { Confirm(Payment), Cancel(str), Sweep }
+
+priv fn resolve(cart: Cart, trigger: Trigger, now: i64)
+    -> Outcome needs { sql.Db } fails { sql.Error, Issue } {
+    if now < 0 { fail .Invalid }
+    sql.tx_write(|mut tx: sql.Tx| -> Outcome {
+        let scope = sql"shop = ${cart.shop} AND buyer = ${cart.buyer} AND order_id = ${cart.order} AND state = 'held'"
+        let row = tx.returning_opt<Hold>(sql"UPDATE cart_holds SET state = state WHERE $scope
+            RETURNING quote, until_time, session_id")? ?? return .Unchanged
+        let expected = std.json.decode<Quote>(row.quote) ?? fail sql.Error.Transaction
+        let expired = now >= row.until_time
+        match trigger {
+            .Sweep => { if !expired { return .Unchanged } },
+            .Cancel(session) => {
+                if row.session_id != .Some(session.clone()) { fail Issue.Payment }
+            },
+            .Confirm(payment) => {
+                if payment.live || !payment.paid || payment.reference != cart.reference() ||
+                    row.session_id != .Some(payment.session.clone()) || payment.currency != expected.currency ||
+                    payment.amount != expected.total { fail Issue.Payment }
+                if !expired {
+                    let _ = tx.exec(sql"INSERT INTO cart_fulfillments (shop, order_id, session_id)
+                        VALUES (${cart.shop}, ${cart.order}, ${payment.session})")?
+                    let _ = tx.exec(sql"UPDATE cart_holds SET state = 'fulfilled' WHERE $scope")?
+                    return .Fulfilled
+                }
+            },
+        }
+        for item in expected.items {
+            if tx.exec(sql"UPDATE cart_variants SET stock = stock + ${item.item.quantity}
+                WHERE shop = ${cart.shop} AND id = ${item.item.variant}")? != 1 { fail sql.Error.Transaction }
+        }
+        let state = if expired { "expired" } else { "cancelled" }
+        let _ = tx.exec(sql"UPDATE cart_holds SET state = $state WHERE $scope")?
+        if expired { Outcome.Expired } else { Outcome.Cancelled }
+    })?
+}
+
+/// Supply independently verified sandbox payment details, never client assertions.
+pub fn confirm(cart: Cart, payment: Payment, now: i64)
+    -> Outcome needs { sql.Db } fails { sql.Error, Issue } {
+    resolve(cart, .Confirm(payment.clone()), now)?
+}
+
+pub fn cancel(cart: Cart, session: str, now: i64)
+    -> Outcome needs { sql.Db } fails { sql.Error, Issue } {
+    resolve(cart, .Cancel(session.clone()), now)?
+}
+
+pub fn expire(cart: Cart, now: i64) -> Outcome needs { sql.Db } fails { sql.Error, Issue } {
+    resolve(cart, .Sweep, now)?
+}

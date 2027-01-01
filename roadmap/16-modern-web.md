@@ -102,6 +102,8 @@ See [verified work](../ROADMAP.md#verified-work) for completed trials. Use Blood
 
 ## I09 Run a client-rendered workspace behind ordinary links
 
+- [x] [Workspace comparison](../framework/probes/workspace/README.md) and [Chromium trial](../framework/test/browser/workspace_tests.blood) verified navigation, ordinary links, account changes and revoked access.
+
 **Requires** I08
 
 **Files** `framework/client/island_visit.blood`, new `framework/probes/workspace/` and new `framework/test/browser/workspace_tests.blood`.

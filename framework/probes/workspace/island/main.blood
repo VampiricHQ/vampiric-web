@@ -1,0 +1,60 @@
+namespace board_filter
+
+// This small island owns only the list filter. Detail links remain native.
+priv struct Filter { paths: Vec<str>, open_only: bool, completed: bool, mounted: bool = false }
+
+@export("bw_open_entry")
+pub fn bw_open_entry(entry: [u8], state: [u8]) -> u64 {
+    if (std.bytes.to_str(entry) ?? "") != "filter" || state.len() > 4096 { return 0 }
+    let fields = (std.bytes.to_str(state) ?? return 0).split("|")
+    if fields.len() != 5 { return 0 }
+    for i in 0..3 {
+        if !fields[i].starts_with("/") || fields[i].starts_with("//") || fields[i].contains("\\") { return 0 }
+    }
+    std.hot.box_new(Filter { paths: fields.clone(), open_only: fields[3] == "true", completed: fields[4] == "true" })
+}
+
+@export("bw_mount")
+pub fn bw_mount(handle: u64, mut out: [u8]) -> u32 {
+    let view = std.hot.try_box_take<Filter>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move view) }
+    if view.mounted { return 0 }
+    view.mounted = true
+    let f = island_dom.Frame.new()
+    f.ops.push_bytes([13, 21, 13, 22, 13, 23, 9, 21, 1, 1])
+    f.write(mut out)
+}
+
+@export("bw_resume")
+pub fn bw_resume(handle: u64, mut out: [u8]) -> u32 { bw_mount(handle, mut out) }
+
+@export("bw_event")
+pub fn bw_event(handle: u64, slot: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let view = std.hot.try_box_take<Filter>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move view) }
+    if slot != 1 || (std.bytes.to_str(payload) ?? "") != "0,0" { return 0 }
+    let f = island_dom.Frame.new()
+    f.ops.push_byte(25)
+    view.open_only = !view.open_only
+    let query = if view.open_only { "?open=1" } else { "" }
+    f.text(21, if view.open_only { "Show all" } else { "Only open" })
+    f.ops.push_bytes([4, 21])
+    f.string("href")
+    if view.open_only { f.string(view.paths[0]) } else { f.string("${view.paths[0]}?open=1") }
+    for node in 2u8..4u8 {
+        f.ops.push_bytes([4, node + 20])
+        f.string("href")
+        f.string("${view.paths[node.to_u64() - 1]}$query")
+        let hide = view.open_only && (node == 3 || view.completed)
+        f.ops.push_bytes([if hide { 17u8 } else { 5u8 }, node + 20])
+        f.string("hidden")
+    }
+    f.command(5, 0, "${view.paths[0]}$query")
+    f.write(mut out)
+}
+
+@export("bw_notify")
+pub fn bw_notify(_handle: u64, _kind: u32, _token: u32, _payload: [u8], mut _out: [u8]) -> u32 { 0 }
+
+@export("bw_close")
+pub fn bw_close(handle: u64) { std.hot.box_drop<Filter>(handle) }

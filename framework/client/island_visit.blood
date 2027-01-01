@@ -1,5 +1,123 @@
 namespace vamp_client
 
+/// The server expands these concrete paths from the application's named
+/// routes. The workspace never infers support from a URL prefix.
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct BoardRoutes {
+    pub board: str
+    pub first: str
+    pub second: str
+    pub finish: str
+}
+
+pub fn BoardRoutes.path(routes: BoardRoutes, index: u8, open_only: bool) -> Option<str> {
+    let path = match index {
+        0 => routes.board.clone(), 1 => routes.first.clone(), 2 => routes.second.clone(),
+        3 => routes.finish.clone(), _ => return .None,
+    }
+    .Some(if open_only { "$path?open=1" } else { path })
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct BoardPage {
+    pub routes: BoardRoutes
+    pub index: u8
+    pub open_only: bool
+    pub completed: bool
+    pub title: str
+    pub key: str
+}
+
+priv fn decode_board(wire: str) -> Option<BoardPage> {
+    if wire.len() > 8192 { return .None }
+    let page = std.json.decode<BoardPage>(wire) ?? return .None
+    if page.index > 2 || page.title.is_empty() || page.key.is_empty() { return .None }
+    let paths: Vec<str> = []
+    for id in 0u8..4u8 {
+        let path = page.routes.path(id, false) ?? return .None
+        if !visit_path(path) || path.contains("?") || paths.contains(path) { return .None }
+        paths.push(path)
+    }
+    .Some(page)
+}
+
+@derive(Copy, Eq)
+pub enum BoardAction { Visit, Restore, Finish }
+
+@derive(Copy)
+pub struct BoardCall {
+    pub request: u32
+    pub cancel: u32
+    pub action: BoardAction
+    priv index: u8
+    priv filter: bool
+}
+
+/// One in-memory selection per mounted board. Reload reconstructs the
+/// filter and active task from the URL. No credentials enter browser storage.
+pub struct BoardShell {
+    priv current: Option<BoardPage>
+    priv selected: u8
+    priv serial: u32 = 0
+    priv pending: Option<BoardCall> = .None
+}
+
+pub fn BoardShell.new(wire: str) -> Option<BoardShell> {
+    let page = decode_board(wire) ?? return .None
+    let selected = page.index
+    .Some(BoardShell { current: .Some(page), selected })
+}
+
+pub fn BoardShell.page(shell: BoardShell) -> Option<BoardPage> { shell.current.clone() }
+pub fn BoardShell.selection(shell: BoardShell) -> u8 { shell.selected }
+
+pub fn BoardShell.exit(mut shell: BoardShell) -> u32 {
+    let cancel = if shell.pending is .Some(old) && old.action != .Finish { old.request } else { 0u32 }
+    shell.pending = .None
+    shell.current = .None
+    shell.selected = 0
+    cancel
+}
+
+pub fn BoardShell.begin(mut shell: BoardShell, path: str, action: BoardAction) -> Option<BoardCall> {
+    let page = shell.current ?? return .None
+    if shell.serial == 4294967295u32 { return .None }
+    if shell.pending is .Some(old) && (old.action == .Finish || action == .Finish) { return .None }
+    let filter = path.ends_with("?open=1")
+    let index = 0u8
+    if action == .Finish {
+        if page.index != 1 || page.completed || page.open_only != filter ||
+            page.routes.path(3, filter) != .Some(path.clone()) { return .None }
+        index = 1
+    } else {
+        if page.routes.path(1, filter) == .Some(path.clone()) { index = 1 }
+        else if page.routes.path(2, filter) == .Some(path.clone()) { index = 2 }
+        else if page.routes.path(0, filter) != .Some(path.clone()) { return .None }
+    }
+    let cancel = if shell.pending is .Some(prior) { prior.request } else { 0u32 }
+    shell.serial += 1
+    let call = BoardCall { request: shell.serial, cancel, action, index, filter }
+    shell.pending = .Some(call)
+    .Some(call)
+}
+
+pub fn BoardShell.accept(mut shell: BoardShell, request: u32, status: u16, wire: str) -> ReadChange {
+    let call = shell.pending ?? return .Ignore
+    if request != call.request { return .Ignore }
+    shell.pending = .None
+    if status == 200 && shell.current is .Some(prior) && decode_board(wire) is .Some(fresh) &&
+        fresh.routes == prior.routes && fresh.key == prior.key && fresh.index == call.index &&
+        fresh.open_only == call.filter && (call.action != .Finish || fresh.completed) {
+        if fresh.index != 0 { shell.selected = fresh.index }
+        shell.current = .Some(fresh.clone())
+        return .Render
+    }
+    let _ = shell.exit()
+    .Clear
+}
+
 /// Application route metadata, independent of any user-supplied URL.
 @derive(Copy, Eq)
 pub enum ReadPolicy { PublicRead, ViewerRead, Write }

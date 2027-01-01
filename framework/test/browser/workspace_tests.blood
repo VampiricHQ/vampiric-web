@@ -1,0 +1,147 @@
+namespace vamp_test
+
+/// One cache-disabled visit per mode. The observation includes the same
+/// WebDriver click and visible-text round trips in both cases.
+priv fn measure_board(session: str, base: str, enhanced: bool)
+    needs { http.Client, std.sys.Clock, std.sys.Stdio, std.r#test.Asserts }
+    fails { http.ClientError, vamp_browser.BrowserError, std.sys.IoError } {
+    let mode = if enhanced { "workspace" } else { "island" }
+    story_visit(session, base, "/$mode")?
+    story_text(session, "#$mode[data-bw-hydrated] #filter", "Only open")?
+    let initial = vamp_browser.island_traffic(session, base)?
+    assert initial.modules == 1 && initial.scripts == 1 && initial.wasm > 0 && initial.html > 0 && initial.host > 0
+    let root = vamp_browser.element(session, "html")?
+    let filter = std.sys.Clock.now()
+    warm_click(session, "#filter")?
+    story_text(session, "#filter", "Show all")?
+    let filter_ns = std.sys.Clock.now() - filter
+    let _ = vamp_browser.element(session, "#second[hidden]")?
+    assert vamp_browser.webdriver("GET", "$session/url")? == .Str("$base/$mode?open=1")
+    assert vamp_browser.element(session, "html")? == root
+    let start = std.sys.Clock.now()
+    warm_click(session, "#first")?
+    story_text(session, "h1", "Review map")?
+    let detail_ns = std.sys.Clock.now() - start
+    let url = "$base/$mode/tasks/1?open=1"
+    assert vamp_browser.webdriver("GET", "$session/url")? == .Str(url.clone())
+    assert (vamp_browser.element(session, "html")? == root) == enhanced
+    let transfer = vamp_browser.transferred(session, url, enhanced) ?? fail vamp_browser.BrowserError.Unexpected("no completed task response for $mode")
+    assert transfer > 0 && filter_ns > 0 && detail_ns > 0
+    let bytes = initial.html + initial.host + initial.wasm
+    std.sys.Stdio.write_out("$mode initial_bytes=$bytes task_bytes=$transfer filter_ns=$filter_ns task_ns=$detail_ns\n")?
+}
+
+priv fn check_board_history(session: str, base: str)
+    needs { http.Client, std.sys.Clock, std.r#test.Asserts } fails { http.ClientError, vamp_browser.BrowserError } {
+    let root = vamp_browser.element(session, "html")?
+    warm_click(session, "#board")?
+    story_text(session, "#status", "Selected Review map")?
+    story_text(session, "#filter", "Show all")?
+    let _ = vamp_browser.webdriver("POST", "$session/back")?
+    story_text(session, "#heading", "Review map")?
+    story_text(session, "#status", "Open")?
+    assert vamp_browser.element(session, "html")? == root
+    assert vamp_browser.webdriver("GET", "$session/url")? == .Str("$base/workspace/tasks/1?open=1")
+    vamp_browser.navigate(session, "$session/refresh")?
+    story_text(session, "#heading", "Review map")?
+    assert island_attribute(session, "#board", "href")? == "/workspace?open=1"
+    let _ = vamp_browser.webdriver("POST", "$session/se/log", r#"{"type":"performance"}"#)?
+    story_click(session, "#exit")?
+    story_text(session, "h1", "About")?
+    let exit = vamp_browser.island_traffic(session, base)?
+    assert exit.html > 0 && exit.scripts == 0 && exit.modules == 0
+    story_click(session, "#enter")?
+    story_text(session, "#heading", "Task board")?
+    story_text(session, "#status", "No selection")?
+}
+
+priv fn check_board_access(session: str, port: u16, base: str)
+    needs { http.Client, std.sys.Clock, std.r#test.Asserts } fails { http.ClientError, vamp_browser.BrowserError } {
+    story_click(session, "#switch")?
+    story_text(session, "#heading", "Task board")?
+    story_text(session, "#account", "Guest board")?
+    warm_click(session, "#first")?
+    story_text(session, "#heading", "Review map")?
+    warm_click(session, "#finish")?
+    story_text(session, "#screen", "Board unavailable")?
+    let cleared = vamp_browser.webdriver("GET", "$session/source")?.as_str() ?? ""
+    assert !cleared.contains("Guest board") && !cleared.contains("Review map") && !cleared.contains("guest-2")
+    assert fetch(port, "/fixture/metrics", 200)? == "reads=5 writes=0"
+    block_story_requests(session, ["*/workspace.wasm"])?
+    story_click(session, "#switch")?
+    story_text(session, "#screen > h1:not([id])", "Task board")?
+    story_click(session, "#first")?
+    story_text(session, "#screen > h1:not([id])", "Review map")?
+    story_text(session, "#account", "Amber board")?
+    block_story_requests(session, [])?
+    vamp_browser.navigate(session, "$session/refresh")?
+    story_text(session, "#heading", "Review map")?
+    warm_click(session, "#finish")?
+    story_text(session, "#status", "Completed")?
+    warm_click(session, "#board")?
+    story_text(session, "#status", "Selected Review map")?
+    warm_click(session, "#filter")?
+    story_text(session, "#filter", "Show all")?
+    let _ = vamp_browser.element(session, "#first[hidden]")?
+    assert fetch(port, "/fixture/metrics", 200)? == "reads=7 writes=1"
+    assert http.Client.execute(http.ClientRequest.post("$base/fixture/revoke"))?.status == 204
+    warm_click(session, "#filter")?
+    story_text(session, "#screen", "Board unavailable")?
+    assert fetch(port, "/fixture/metrics", 200)? == "reads=7 writes=1"
+}
+
+@timeout(ms: 1_900_000)
+test "the optional task workspace keeps one document and enforces the same read and edit policy as HTML" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+              std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let source = std.sys.Env.var("VAMP_BLOOD_WEB") ?? ""
+        if source.is_empty() { std.r#test.skip("set VAMP_BLOOD_WEB to the pinned Blood Web checkout") }
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? ""
+        let driver = std.sys.which("chromedriver", .BinaryOnly) ?? ""
+        assert !browser.is_empty() && !driver.is_empty()
+        let temp = std.r#test.TempDir.new_in("/tmp", "board-proof")?
+        defer temp.close_quiet()
+        let child = dom_fixture(source, temp.join("board")?, temp.join("workspace.wasm")?,
+            "workspace", "board_workspace", "i09", "board_filter")?
+        defer child.abort()
+        let port = ready_port(mut child)?
+        let base = "http://127.0.0.1:$port"
+        assert !fetch(port, "/workspace", 403)?.contains("Review map")
+        let member = http.ClientRequest.get("$base/workspace/tasks/1?open=1").with_header("Cookie", "board=member")?
+        let detail = http.Client.execute(member)?
+        assert detail.status == 200 && detail.text()?.contains("Review map")
+        for path in ["/workspace/unknown", "/workspace/tasks/3", "/workspace/tasks/01", "/workspace?bad=1"] {
+            let get = http.ClientRequest.get("$base$path").with_header("Cookie", "board=member")?
+            assert http.Client.execute(get)?.status == 404
+        }
+        let fake = http.ClientRequest.post("$base/workspace/tasks/1/finish").with_text_body("key=guest-2")
+            .with_header("Origin", base)?.with_header("Cookie", "board=member")?
+        assert http.Client.execute(fake)?.status == 403
+        let (service, endpoint) = vamp_browser.start_driver(driver, temp.path())?
+        defer service.abort()
+        let session = vamp_browser.open_session(endpoint, browser, temp.join("profile")?, .MeasureScripts)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", session) }
+        let _ = island_cdp(session, "Network.setCacheDisabled", r#"{"cacheDisabled":true}"#)?
+        let failure = try {
+            story_visit(session, base, "/fixture/login")?
+            story_text(session, "h1", "About")?
+            let initial = vamp_browser.island_traffic(session, base)?
+            assert initial.modules == 0 && initial.scripts == 0
+            measure_board(session, base, false)?
+            measure_board(session, base, true)?
+            check_board_history(session, base)?
+            check_board_access(session, port, base)?
+            ""
+        } catch {
+            vamp_browser.BrowserError.Startup => "ChromeDriver startup failed",
+            vamp_browser.BrowserError.Request(reason) => "WebDriver request failed $reason",
+            vamp_browser.BrowserError.Unexpected(reason) => reason,
+            _ => ?,
+        }
+        if !failure.is_empty() { std.r#test.fail_msg(failure) }
+        assert http.Client.execute(member)?.status == 403
+        stop(mut child)?
+    }
+}

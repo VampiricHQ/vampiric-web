@@ -1,0 +1,118 @@
+namespace vamp_cart
+
+priv layer Offers(discount: i64, delivery: i64): Pricing {
+    fn adjustments(tx: sql.Tx, cart: Cart, subtotal: i64) -> Adjustments fails { sql.Error } {
+        Adjustments { discount, delivery }
+    }
+}
+
+priv fn shop() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([sql.Migration { version: 1, name: "shop", up: schema() }])?
+    let _ = sql"INSERT INTO cart_variants (shop, id, price_id, unit, currency, stock, listed) VALUES
+        (1, 1, 'price_blue', 1200, 'cad', 4, 1), (1, 2, 'price_ink', 75, 'cad', 2, 1),
+        (1, 3, 'price_red', 800, 'usd', 1, 1), (1, 4, 'price_book', 900, 'cad', 2, 0)".exec()?
+}
+
+priv fn cart() -> Cart { Cart { shop: 1, buyer: 4, order: 8 } }
+
+priv fn estimate(lines: [Line]) -> Quote needs { sql.Db, Pricing } fails { sql.Error, Issue } {
+    sql.tx_write(|mut tx: sql.Tx| -> Quote { quote(tx, cart(), lines, 10)? })?
+}
+
+priv fn payment() -> Payment {
+    Payment { session: "cs_test_cart", reference: "cart-1-8", amount: 1200, currency: "cad", live: false, paid: true }
+}
+
+test "quote only listed variants once in one currency and bound arithmetic" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Offers(200, 90) } {
+        shop()?
+        let pair = estimate([.{ variant: 1, quantity: 2 }, .{ variant: 2, quantity: 1 }])?
+        assert pair.subtotal == 2475 && pair.total == 2365 && pair.currency == "cad"
+        let first = Line { variant: 1, quantity: 1 }
+        let empty: Option<Quote> = try estimate([])
+        let repeated: Option<Quote> = try estimate([first, first])
+        let mixed: Option<Quote> = try estimate([first, .{ variant: 3, quantity: 1 }])
+        let hidden: Option<Quote> = try estimate([.{ variant: 4, quantity: 1 }])
+        assert empty is .None && repeated is .None && mixed is .None && hidden is .None
+        for quantity in [-1i64, 0, 5, 100, 9223372036854775807] {
+            let invalid: Option<Quote> = try estimate([.{ variant: 1, quantity }])
+            assert invalid is .None
+        }
+        provide { Offers(1201, 0) } {
+            let over: Option<Quote> = try estimate([first])
+            assert over is .None
+        }
+    }
+}
+
+test "changed discounts, prices, sold out variants and expired quotes leave no partial hold" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Offers(0, 0) } {
+        shop()?
+        let offer = estimate([.{ variant: 1, quantity: 4 }, .{ variant: 2, quantity: 2 }])?
+        let expired = try { let _ = reserve(offer, 10, 40)?; false } catch { Issue.Expired => true, _ => ? }
+        assert expired
+        provide { Offers(50, 0) } {
+            let changed = try { let _ = reserve(offer, 1, 10)?; false } catch { Issue.Changed => true, _ => ? }
+            assert changed
+        }
+        let _ = sql"UPDATE cart_variants SET unit = 99 WHERE id = 2".exec()?
+        let stale = try { let _ = reserve(offer, 1, 10)?; false } catch { Issue.Changed => true, _ => ? }
+        assert stale
+        let _ = sql"UPDATE cart_variants SET stock = 1 WHERE id = 2".exec()?
+        let short = try { let _ = reserve(offer, 1, 10)?; false } catch { Issue.Unavailable => true, _ => ? }
+        assert short
+        assert sql"SELECT COUNT(*) FROM cart_holds".scalar<i64>()? == 0
+        assert sql"SELECT stock FROM cart_variants WHERE id = 1".scalar<i64>()? == 4
+    }
+}
+
+test "only a matching test confirmation creates a fulfillment row once" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Offers(0, 0) } {
+        shop()?
+        let offer = estimate([.{ variant: 1, quantity: 1 }])?
+        assert reserve(offer, 2, 30)? && !reserve(offer, 3, 30)?
+        assert !attach(cart(), "cs_live_4", 4)?
+        assert attach(cart(), "cs_test_cart", 4)? && !attach(cart(), "cs_test_other", 5)?
+        for i in 0..6 {
+            let evidence = payment()
+            match i {
+                0 => { evidence.live = true },
+                1 => { evidence.paid = false },
+                2 => { evidence.reference = "cart-1-9" },
+                3 => { evidence.session = "cs_test_other" },
+                4 => { evidence.amount = 1201 },
+                _ => { evidence.currency = "usd" },
+            }
+            let wrong = try { let _ = confirm(cart(), evidence, 5)?; false } catch { Issue.Payment => true, _ => ? }
+            assert wrong
+        }
+        assert sql"SELECT COUNT(*) FROM cart_fulfillments".scalar<i64>()? == 0
+        assert confirm(cart(), payment(), 6)? == .Fulfilled
+        assert confirm(cart(), payment(), 7)? == .Unchanged
+        assert cancel(cart(), "cs_test_cart", 8)? == .Unchanged
+        assert expire(cart(), 31)? == .Unchanged
+        assert sql"SELECT COUNT(*) FROM cart_fulfillments".scalar<i64>()? == 1
+        assert sql"SELECT stock FROM cart_variants WHERE id = 1".scalar<i64>()? == 3
+    }
+}
+
+test "expiry and cancellation put stock back at most once, even on a late payment" {
+    for action in ["cancel", "sweep", "late"] {
+        provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Offers(0, 0) } {
+            shop()?
+            let offer = estimate([.{ variant: 1, quantity: 1 }])?
+            assert reserve(offer, 2, 30)? && attach(cart(), "cs_test_cart", 4)?
+            assert expire(cart(), 29)? == .Unchanged
+            match action {
+                "cancel" => { assert cancel(cart(), "cs_test_cart", 29)? == .Cancelled },
+                "sweep" => { assert expire(cart(), 30)? == .Expired },
+                _ => { assert confirm(cart(), payment(), 30)? == .Expired },
+            }
+            assert confirm(cart(), payment(), 31)? == .Unchanged
+            assert cancel(cart(), "cs_test_cart", 31)? == .Unchanged
+            assert expire(cart(), 31)? == .Unchanged
+            assert sql"SELECT COUNT(*) FROM cart_fulfillments".scalar<i64>()? == 0
+            assert sql"SELECT stock FROM cart_variants WHERE id = 1".scalar<i64>()? == 4
+        }
+    }
+}

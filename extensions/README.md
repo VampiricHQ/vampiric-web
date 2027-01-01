@@ -43,6 +43,8 @@ The [billing package](vamp_billing/README.md) keeps a dated subscription history
 
 The [notification package](vamp_notifications/README.md) separates inbox entries from queued email. The [Web trial](../framework/test/notification_tests.blood) checks current membership and consent before each recorded send.
 
+The [cart package](vamp_cart/README.md) quotes server-side prices and reserves inventory before checkout. The [stationery trial](../framework/test/cart_tests.blood) lets two buyers compete for a final item.
+
 Run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen` and `blood test --frozen --engine native` inside the package. To exercise the Web consumers, run the corresponding [integration tests](../roadmap/17-extensions.md) from `framework/` with Blood 0.0.24. The tests copy sources from `../extensions` into temporary directories. In a combined CLI workspace set `VAMP_EXTENSION_SOURCES` to the absolute path of this directory.
 
 ## Extension catalog

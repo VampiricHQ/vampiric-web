@@ -179,6 +179,8 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 
 ## X12 Quote a cart and reserve inventory
 
+- [x] [Cart package](../extensions/vamp_cart/README.md) and [checkout trial](../framework/test/cart_tests.blood) verified using SQLite, a last-item race and a stubbed Stripe session.
+
 **Requires** D11 W07 X10
 
 **Files** New `vamp_cart`, existing `vamp_stripe`, new `framework/test/cart_tests.blood` and a fictional product catalog.

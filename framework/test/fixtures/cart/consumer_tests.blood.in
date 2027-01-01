@@ -1,0 +1,167 @@
+namespace stationery
+
+priv layer Shop: vamp_cart.Pricing, vamp_webhooks.Queue needs { sql.Db } {
+    fn adjustments(tx: sql.Tx, cart: vamp_cart.Cart, subtotal: i64) -> vamp_cart.Adjustments fails { sql.Error } {
+        vamp_cart.Adjustments { discount: if subtotal >= 2500 { 100 } else { 0 }, delivery: 300 }
+    }
+    fn enqueue(tx: sql.Tx, receipt: i64) fails { sql.Error } {
+        let pending = vamp_web.PendingChanges {}
+        let job = vamp_web.record_job("CheckOrder", receipt, .{ key: .Some("confirm-$receipt") })
+        let _ = vamp_server.enqueue_in(tx, [.{ name: "CheckOrder" }], job, mut pending) ?? fail sql.Error.Transaction
+    }
+}
+
+priv fn install() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([
+        sql.Migration { version: 1, name: "jobs", up: vamp_web.job_schema(false) },
+        sql.Migration { version: 2, name: "hooks", up: vamp_webhooks.schema(false) },
+        sql.Migration { version: 3, name: "shop", up: vamp_cart.schema() }
+    ])?
+    let _ = sql"INSERT INTO cart_variants (shop, id, price_id, unit, currency, stock, listed) VALUES
+        (1, 1, 'price_ink', 200, 'cad', 8, 1), (1, 2, 'price_maple', 2000, 'cad', 1, 1)".exec()?
+}
+
+priv fn editor() -> vamp_web.NestedForm {
+    vamp_web.NestedForm { parent: ["memo"], collection: "lines", fields: ["variant", "quantity"],
+        integers: ["variant", "quantity"], limit: 16 }
+}
+
+priv fn estimate(buyer: i64) -> vamp_cart.Quote
+    needs { sql.Db, vamp_cart.Pricing } fails { sql.Error, vamp_cart.Issue, vamp_web.FormError } {
+    let edits = editor().decode_form([("token", "csrf"), ("_method", "PATCH"), ("lock_version", "3"),
+        ("memo", "Stationery"), ("lines[a][variant]", "1"), ("lines[a][quantity]", "3"),
+        ("lines[b][variant]", "2"), ("lines[b][quantity]", "1")])?
+    let lines = Vec.new<vamp_cart.Line>()
+    for row in edits.rows {
+        if row.operation != .Add { fail vamp_cart.Issue.Invalid }
+        lines.push(.{ variant: row.values[0].parse_i64() ?? fail vamp_cart.Issue.Invalid,
+            quantity: row.values[1].parse_i64() ?? fail vamp_cart.Issue.Invalid })
+    }
+    let cart = vamp_cart.Cart { shop: 1, buyer, order: buyer + 100 }
+    sql.tx_write(|mut tx: sql.Tx| -> vamp_cart.Quote { vamp_cart.quote(tx, cart, lines, 11)? })?
+}
+
+priv fn client() -> vamp_stripe.Client {
+    vamp_stripe.Client { key: "sk_test_shop", account: .Connected { id: "acct_abc" } }
+}
+
+priv fn offer(path: str, gate: std.sync.Barrier, quote: vamp_cart.Quote) -> i64
+    needs { std.sys.Fs, std.sys.Clock } {
+    let _ = gate.wait()
+    let result: Option<i64> = try {
+        provide { sql.sqlite.Open(path, busy_ms: 5000), Shop } {
+            try {
+                if vamp_cart.reserve(quote, 5, 35)? { quote.cart.buyer } else { -1 }
+            } catch { vamp_cart.Issue.Unavailable => 0, _ => ? }
+        }
+    }
+    result ?? -1
+}
+
+// The fictional test catalog has a third price for discounted shipping.
+priv fn open_checkout(quote: vamp_cart.Quote)
+    needs { sql.Db, http.Client } fails { sql.Error, vamp_stripe.ApiError } {
+    let items = Vec.new<vamp_stripe.Item>()
+    for row in quote.items { items.push(.{ price: row.price_id.clone(), quantity: row.item.quantity.to_u64() }) }
+    if quote.adjustments.delivery - quote.adjustments.discount != 200 { fail sql.Error.Usage }
+    items.push(.{ price: "price_delivery_200" })
+    let reference = quote.cart.reference()
+    let session = client().create_checkout(.{ mode: .Payment, items, reference: reference.clone(),
+        success_url: "https://example.org/orders", cancel_url: "https://example.org/cart" }, reference)?
+    if !vamp_cart.attach(quote.cart, session.id, 6)? { fail sql.Error.Transaction }
+}
+
+priv fn notice() -> vamp_webhooks.Receipt needs { sql.Db, vamp_webhooks.Queue } fails { sql.Error, vamp_webhooks.Issue } {
+    let body = r#"{"id":"evt_23","object":"event","type":"checkout.session.completed","livemode":false,"account":"acct_abc","data":{"object":{"id":"cs_test_12"}}}"#
+    vamp_webhooks.stripe("acct_abc", .Connect, false, "whsec_example",
+        "t=1700000000,v1=e057f54be06b5b5551d1eab178a877ad27ddbebf9eee3ade9cd7db15c1a7b9f1", body, 1700000000)?
+}
+
+priv fn settle(receipt: i64, cart: vamp_cart.Cart, now: i64) -> vamp_cart.Outcome
+    needs { sql.Db, http.Client } fails { sql.Error, vamp_stripe.ApiError, vamp_cart.Issue } {
+    let body = sql"SELECT payload FROM webhook_inbox WHERE id = $receipt AND provider = 'stripe'
+        AND account = 'acct_abc'".scalar<str>()?
+    let event = std.json.Cursor.new(body)
+    let kind = event.field("type") ?? fail sql.Error.Usage
+    if (kind.as_str() ?? "") != "checkout.session.completed" { fail sql.Error.Usage }
+    let data = event.field("data") ?? fail sql.Error.Usage
+    let object = data.field("object") ?? fail sql.Error.Usage
+    let id = object.field("id") ?? fail sql.Error.Usage
+    let checkout = client().retrieve_checkout(id.as_str() ?? fail sql.Error.Usage)?
+    let amount = checkout.amount_total ?? fail sql.Error.Usage
+    if amount > 9223372036854775807 { fail sql.Error.Usage }
+    vamp_cart.confirm(cart, .{ session: checkout.id.clone(), reference: checkout.client_reference_id ?? "",
+        paid: checkout.status == "complete" && checkout.payment_status == .Some("paid"), live: checkout.livemode,
+        currency: checkout.currency ?? "", amount: amount.to_i64() }, now)?
+}
+
+@timeout(ms: 60_000)
+test "only the winner of a last-variant race starts checkout and an acknowledgement loss repeats no effect" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks, http.Client.Stub(.{}) } {
+        let dir = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "store")?
+        defer dir.close_quiet()
+        let path = dir.join("shop.sqlite3")?
+        let (left, right) = provide { sql.sqlite.Open(path, .{}), Shop } {
+            install()?
+            assert (try editor().decode_form([("token", "csrf"), ("_method", "PATCH"), ("lock_version", "3"),
+                ("memo", "Stationery"), ("lines[a][variant]", "1"), ("lines[a][quantity]", "1"),
+                ("lines[a][unit]", "1")])) is .Err(_)
+            let stale = estimate(7)?
+            let _ = sql"UPDATE cart_variants SET unit = 2100 WHERE id = 2".exec()?
+            let changed = try { let _ = vamp_cart.reserve(stale, 3, 30)?; false }
+                catch { vamp_cart.Issue.Changed => true, _ => ? }
+            assert changed
+            (estimate(7)?, estimate(8)?)
+        }
+        let gate = std.sync.Barrier.new(2)
+        let (a, b) = scope {
+            let first = fork { offer(path, gate, left) }
+            let second = fork { offer(path, gate, right) }
+            (std.tasks.Task.join_ok(move first), std.tasks.Task.join_ok(move second))
+        }
+        assert (a == 7 && b == 0) || (a == 0 && b == 8)
+        let winner = if a == 7 { left } else { right }
+        let reference = winner.cart.reference()
+        provide { sql.sqlite.Open(path, .{}), Shop } {
+            assert winner.subtotal == 2700 && winner.total == 2900
+            assert sql"SELECT stock FROM cart_variants WHERE id = 1".scalar<i64>()? == 5
+            assert sql"SELECT stock FROM cart_variants WHERE id = 2".scalar<i64>()? == 0
+            assert sql"SELECT COUNT(*) FROM cart_holds".scalar<i64>()? == 1
+            let opened = "{\"id\":\"cs_test_12\",\"object\":\"checkout.session\",\"livemode\":false,\"status\":\"open\",\"client_reference_id\":\"$reference\",\"url\":\"https://checkout.stripe.com/c/pay/test\"}"
+            let paid = "{\"id\":\"cs_test_12\",\"object\":\"checkout.session\",\"livemode\":false,\"status\":\"complete\",\"client_reference_id\":\"$reference\",\"payment_status\":\"paid\",\"amount_total\":2900,\"currency\":\"cad\"}"
+            http.ClientStubCtrl.on_post("/v1/checkout/sessions", 200, opened)
+            http.ClientStubCtrl.on_get("/v1/checkout/sessions/cs_test_12", 200, paid)
+            open_checkout(winner)?
+            let delivery = notice()?
+            assert delivery.created && !notice()?.created
+            let lease = vamp_server.claim_job("default", 10)? ?? fail sql.Error.Transaction
+            let record = lease.record([.{ name: "CheckOrder" }])?
+            assert record.record_id == delivery.id
+            assert settle(record.record_id, winner.cart, 12)? == .Fulfilled
+            assert settle(record.record_id, winner.cart, 13)? == .Unchanged
+            assert vamp_server.finish_job(lease, .Complete, 14)?
+            assert sql"SELECT COUNT(*) FROM cart_fulfillments".scalar<i64>()? == 1
+            assert http.ClientStubCtrl.requests()[0].headers.get("Idempotency-Key") == .Some(reference)
+        }
+    }
+}
+
+test "a paid callback after the last reservation second returns inventory and requires manual review" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, http.Client.Stub(.{}), Shop } {
+        install()?
+        let quote = estimate(7)?
+        assert vamp_cart.reserve(quote, 3, 30)?
+        http.ClientStubCtrl.on_post("/v1/checkout/sessions", 200,
+            r#"{"id":"cs_test_12","object":"checkout.session","livemode":false,"status":"open","client_reference_id":"cart-1-107","url":"https://checkout.stripe.com/c/pay/test"}"#)
+        http.ClientStubCtrl.on_get("/v1/checkout/sessions/cs_test_12", 200,
+            r#"{"id":"cs_test_12","object":"checkout.session","livemode":false,"status":"complete","client_reference_id":"cart-1-107","payment_status":"paid","amount_total":2800,"currency":"cad"}"#)
+        open_checkout(quote)?
+        let receipt = notice()?
+        assert settle(receipt.id, quote.cart, 30)? == .Expired
+        assert settle(receipt.id, quote.cart, 31)? == .Unchanged
+        assert vamp_cart.expire(quote.cart, 32)? == .Unchanged
+        assert sql"SELECT stock FROM cart_variants WHERE id = 1".scalar<i64>()? == 8
+        assert sql"SELECT stock FROM cart_variants WHERE id = 2".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM cart_fulfillments".scalar<i64>()? == 0
+    }
+}

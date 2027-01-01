@@ -1,0 +1,121 @@
+namespace vamp_cart
+
+@derive(Copy, Eq, Show)
+pub enum Issue { Invalid, Unavailable, Changed, Expired, Conflict, Payment }
+
+@derive(Copy, Eq, std.Json)
+pub struct Line { pub variant: i64, pub quantity: i64 }
+
+@derive(Copy, Eq, std.Json)
+pub struct Cart { pub shop: i64, pub buyer: i64, pub order: i64 }
+
+@derive(Copy, Eq, std.Json)
+pub struct Adjustments { pub discount: i64 = 0, pub delivery: i64 = 0 }
+
+/// Resolve the buyer's delivery and promotion rules from trusted application data.
+pub service Pricing {
+    fn adjustments(tx: sql.Tx, cart: Cart, subtotal: i64) -> Adjustments fails { sql.Error }
+}
+
+@derive(Eq, std.Json)
+pub struct PricedLine { pub item: Line, pub unit: i64, pub price_id: str }
+
+@derive(Eq, std.Json)
+pub struct Quote {
+    pub cart: Cart
+    pub items: Vec<PricedLine>
+    pub currency: str
+    pub subtotal: i64
+    pub adjustments: Adjustments
+    pub total: i64
+    pub expires: i64
+}
+
+@derive(sql.Row)
+priv struct Variant { unit: i64, currency: str, price_id: str, stock: i64 }
+
+pub fn schema() -> str {
+    "CREATE TABLE cart_variants (
+        shop BIGINT NOT NULL, id BIGINT NOT NULL, price_id TEXT NOT NULL,
+        unit BIGINT NOT NULL CHECK (unit >= 0), currency TEXT NOT NULL,
+        stock BIGINT NOT NULL CHECK (stock >= 0), listed INTEGER NOT NULL,
+        PRIMARY KEY (shop, id), UNIQUE (shop, price_id));
+    CREATE TABLE cart_holds (
+        shop BIGINT NOT NULL, buyer BIGINT NOT NULL, order_id BIGINT NOT NULL,
+        quote TEXT NOT NULL, until_time BIGINT NOT NULL, session_id TEXT,
+        state TEXT NOT NULL DEFAULT 'held',
+        PRIMARY KEY (shop, order_id), UNIQUE (shop, session_id));
+    CREATE INDEX cart_expiry ON cart_holds (state, until_time);
+    CREATE TABLE cart_fulfillments (
+        shop BIGINT NOT NULL, order_id BIGINT NOT NULL, session_id TEXT NOT NULL,
+        PRIMARY KEY (shop, order_id), UNIQUE (shop, session_id),
+        FOREIGN KEY (shop, order_id) REFERENCES cart_holds (shop, order_id))"
+}
+
+priv fn currency_code(currency: str) -> bool {
+    if currency.len() != 3 { return false }
+    for i in 0..3 {
+        let b = currency.byte(i)
+        if b < 'a' || b > 'z' { return false }
+    }
+    true
+}
+
+/// All arithmetic is in minor units. The caps bound multiplication and the sum.
+pub fn quote(tx: sql.Tx, cart: Cart, lines: [Line], expires: i64)
+    -> Quote needs { sql.Db, Pricing } fails { sql.Error, Issue } {
+    if cart.shop <= 0 || cart.buyer <= 0 || cart.order <= 0 || lines.len == 0 || lines.len > 16 || expires <= 0 { fail .Invalid }
+    let currency = ""
+    let items = Vec.new<PricedLine>()
+    let subtotal = 0i64
+    for line in lines {
+        if line.quantity <= 0 || line.quantity > 99 || line.variant <= 0 { fail .Invalid }
+        for old in items { if old.item.variant == line.variant { fail .Invalid } }
+        let offer = tx.query_opt<Variant>(sql"SELECT unit, currency, price_id, stock FROM cart_variants
+            WHERE shop = ${cart.shop} AND id = ${line.variant} AND listed = 1")? ?? fail Issue.Unavailable
+        if offer.stock < line.quantity { fail .Unavailable }
+        if !currency_code(offer.currency) || offer.unit < 0 || offer.unit > 1_000_000_000 || offer.price_id.is_empty() {
+            fail .Invalid
+        }
+        if currency.is_empty() { currency = offer.currency.clone() }
+        if currency != offer.currency { fail .Invalid }
+        subtotal += offer.unit * line.quantity
+        items.push(.{ item: line, unit: offer.unit, price_id: offer.price_id.clone() })
+    }
+    let adjustments = Pricing.adjustments(tx, cart, subtotal)?
+    if adjustments.discount < 0 || adjustments.discount > subtotal ||
+        adjustments.delivery < 0 || adjustments.delivery > 1_000_000_000 { fail .Invalid }
+    let total = subtotal - adjustments.discount + adjustments.delivery
+    Quote { cart, items, currency, subtotal, adjustments, total, expires }
+}
+
+/// Use a server-held quote and order ID. A retry of the same reservation
+/// returns false without taking more stock, even if stock has since sold out.
+pub fn reserve(expected: Quote, now: i64, until: i64) -> bool needs { sql.Db, Pricing } fails { sql.Error, Issue } {
+    let cart = expected.cart
+    let original = std.json.encode(expected)
+    sql.tx_write(|mut tx: sql.Tx| -> bool {
+        if now < 0 || until <= now || until - now > 3600 || expected.expires <= now { fail Issue.Expired }
+        if tx.exec(sql"INSERT INTO cart_holds (shop, buyer, order_id, quote, until_time)
+            VALUES (${cart.shop}, ${cart.buyer}, ${cart.order}, $original, $until)
+            ON CONFLICT (shop, order_id) DO NOTHING")? == 0 {
+            if tx.scalar<i64>(sql"SELECT COUNT(*) FROM cart_holds WHERE shop = ${cart.shop} AND order_id = ${cart.order}
+                AND buyer = ${cart.buyer} AND quote = $original AND until_time = $until AND state = 'held'")? != 1 {
+                fail Issue.Conflict
+            }
+            return false
+        }
+        let lines = Vec.new<Line>()
+        for item in expected.items { lines.push(item.item) }
+        if quote(tx, cart, lines, expected.expires)? != expected { fail Issue.Changed }
+        for item in expected.items {
+            let quantity = item.item.quantity
+            if tx.exec(sql"UPDATE cart_variants SET stock = stock - $quantity WHERE shop = ${cart.shop}
+                AND id = ${item.item.variant} AND listed = 1 AND price_id = ${item.price_id}
+                AND unit = ${item.unit} AND currency = ${expected.currency} AND stock >= $quantity")? != 1 {
+                fail Issue.Unavailable
+            }
+        }
+        true
+    })?
+}

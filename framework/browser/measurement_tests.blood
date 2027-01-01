@@ -22,6 +22,11 @@ priv fn log_message(content: str) -> str {
 }
 
 test "document transfer comes only from the matching completed navigation" {
+    let json = log_message(r#"{"method":"Network.responseReceived","params":{"type":"Fetch","requestId":"j","response":{"url":"http://127.0.0.1/board","status":200}}}"#)
+    let done = log_message(r#"{"method":"Network.loadingFinished","params":{"requestId":"j","encodedDataLength":482}}"#)
+    let visit = std.json.Value.parse("[$json,$done]")?
+    assert document_transfer(visit, "http://127.0.0.1/board") is .None
+    assert document_transfer(visit, "http://127.0.0.1/board", "Fetch") == .Some(482)
     let response = log_message(r#"{"method":"Network.responseReceived","params":{"type":"Document","requestId":"a","response":{"url":"http://127.0.0.1:9090/posts/1","status":200}}}"#)
     let unrelated = log_message(r#"{"method":"Network.loadingFinished","params":{"requestId":"b","encodedDataLength":314159}}"#)
     let complete = log_message(r#"{"method":"Network.loadingFinished","params":{"requestId":"a","encodedDataLength":2048}}"#)

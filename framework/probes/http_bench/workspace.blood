@@ -1,0 +1,199 @@
+namespace http_bench.workspace
+
+// Two presentations of the same tiny board. Fixture memberships and
+// deterministic form keys stay on this disposable loopback server.
+priv const LOGIN: u32 = 20
+priv const SWITCH: u32 = 22
+priv const REVOKE: u32 = 23
+priv const METRICS: u32 = 24
+priv const ABOUT: u32 = 25
+priv const HOST: u32 = 26
+priv const MODULE: u32 = 27
+priv const FILTER: u32 = 28
+
+priv fn routes_for(prefix: str, offset: u32) -> Vec<vamp_web.NamedRoute> {
+    let origin = "probes/http_bench/workspace.blood"
+    [
+        vamp_web.named_route(offset + 1, .{ method: "GET", pattern: "/$prefix", name: "${prefix}_board",
+                                           handler: "board", origin: origin.clone() }),
+        vamp_web.named_route(offset + 2, .{ method: "GET", pattern: "/$prefix/tasks/{id}", name: "${prefix}_task",
+                                           handler: "detail", origin: origin.clone() }),
+        vamp_web.named_route(offset + 3, .{ method: "POST", pattern: "/$prefix/tasks/{id}/finish", name: "${prefix}_finish",
+                                           handler: "finish", origin }),
+    ]
+}
+
+@derive(std.Json)
+priv struct Paths { board: str, first: str, second: str, finish: str }
+
+priv fn paths(routes: [vamp_web.NamedRoute]) -> Paths fails { vamp_web.InvalidPath } {
+    Paths { board: routes[0].path([])?, first: routes[1].path([.Id(1)])?,
+        second: routes[1].path([.Id(2)])?, finish: routes[2].path([.Id(1)])? }
+}
+
+@derive(std.Json)
+priv struct Page { routes: Paths, index: u8, open_only: bool, completed: bool, title: str, key: str }
+
+priv fn list(page: Page, baseline: bool) -> html.Html {
+    let query = if page.open_only { "?open=1" } else { "" }
+    let change = if page.open_only { page.routes.board.clone() } else { "${page.routes.board}?open=1" }
+    let filter = if page.open_only { "Show all" } else { "Only open" }
+    let first = if page.open_only && page.completed {
+        html"<a data-b=\"22\" id=\"first\" href=\"${page.routes.first}$query\" hidden>Review map</a>"
+    } else { html"<a data-b=\"22\" id=\"first\" href=\"${page.routes.first}$query\">Review map</a>" }
+    let second = if page.open_only {
+        html"<a data-b=\"23\" id=\"second\" href=\"${page.routes.second}$query\" hidden>Archive notes</a>"
+    } else { html"<a data-b=\"23\" id=\"second\" href=\"${page.routes.second}$query\">Archive notes</a>" }
+    let links = html"<a id=\"filter\" data-b=\"21\" href=\"$change\">$filter</a> $first $second"
+    if !baseline { return links }
+    let state = "${page.routes.board}|${page.routes.first}|${page.routes.second}|${page.open_only}|${page.completed}"
+    html"""
+        <nav id="island" data-bw-island="filter" data-bw-entry="filter" data-bw-src="/filter.wasm"
+             data-bw-on="load" data-bw-state="$state">$links</nav>
+        """
+}
+
+priv fn detail(page: Page) -> html.Html {
+    let query = if page.open_only { "?open=1" } else { "" }
+    let action = if page.index == 1 && !page.completed {
+        html"""
+            <form method="post" action="${page.routes.finish}$query">
+              <input type="hidden" name="key" value="${page.key}"><button type="submit" id="finish">Complete task</button>
+            </form>
+            """
+    } else { html"" }
+    html"<a id=\"board\" href=\"${page.routes.board}$query\">Back to board</a>$action"
+}
+
+priv fn render(page: Page, baseline: bool) -> http.Response {
+    let title = match page.index { 1 => "Review map", 2 => "Archive notes", _ => "Task board" }
+    let status = if page.index == 0 { "No selection" } else if page.index == 2 || page.completed { "Completed" } else { "Open" }
+    let controls = if page.index == 0 { list(page, baseline) } else { detail(page) }
+    let content = html"""
+        <h1>$title</h1><p id="account">${page.title}</p><p id="status">$status</p>
+        $controls
+        """
+    let footer = html"""
+        <p><a id="exit" data-b="2" href="/about">Exit board</a></p>
+        <form action="/fixture/switch" method="post"><button type="submit" id="switch" data-b="3">Switch account</button></form>
+        """
+    let main = if baseline { html"$content$footer" } else {
+        let wire = std.json.encode(page)
+        html"""
+            <section id="workspace" data-bw-island="workspace" data-bw-entry="workspace" data-bw-src="/workspace.wasm"
+                     data-bw-on="load" data-bw-state="$wire">
+              <div data-b="1" id="screen">$content</div>
+              $footer
+            </section>
+            """
+    }
+    let host = if !baseline || page.index == 0 { html"<script type=\"module\" src=\"/dom.js\"></script>" } else { html"" }
+    let doc = html"""
+        <!doctype html><html lang="en"><head><title>$title</title><link rel="icon" href="data:,">$host</head>
+        <body><main>$main</main></body></html>
+        """
+    http.Response.html(200, move doc).with_header("Cache-Control", "no-store")
+}
+
+priv fn redirect(location: str, account: str) -> http.Response {
+    http.Response.empty(303).with_header("Location", location)
+        .with_header("Set-Cookie", "board=$account; HttpOnly; Path=/; SameSite=Strict")
+}
+
+priv layer Boards(files: http_bench.browser.Assets): http.Exchange {
+    let completed: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+    let revoked: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+    let writes: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let reads: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        for group in [routes_for("workspace", 0), routes_for("island", 10)] {
+            for route in group {
+                router.add(if route.info.method == "GET" { .Get } else { .Post }, route.info.pattern, route.id)?
+            }
+        }
+        router.add(.Get, "/fixture/login", LOGIN)?
+        router.add(.Post, "/fixture/switch", SWITCH)?
+        router.add(.Post, "/fixture/revoke", REVOKE)?
+        router.add(.Get, "/fixture/metrics", METRICS)?
+        router.add(.Get, "/about", ABOUT)?
+        router.add(.Get, "/dom.js", HOST)?
+        router.add(.Get, "/workspace.wasm", MODULE)?
+        router.add(.Get, "/filter.wasm", FILTER)?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(error) { return .Reply(error) }
+        let id = meta.route_id
+        if id == HOST { return .Reply(http.Response.bytes(200, files.host.clone()).with_content_type("text/javascript")) }
+        if id == MODULE { return .Reply(http.Response.bytes(200, files.wasm.clone()).with_content_type("application/wasm")) }
+        if id == FILTER { return .Reply(http.Response.bytes(200, files.baseline.clone()).with_content_type("application/wasm")) }
+        if id == LOGIN { return .Reply(redirect("/about", "member")) }
+        if id == ABOUT {
+            return .Reply(http.Response.html(200, html"""
+                <!doctype html><html lang="en"><head><title>About</title><link rel="icon" href="data:,"></head>
+                <body><h1>About</h1><a id="enter" href="/workspace">Open board</a></body></html>
+                """))
+        }
+        if id == REVOKE { revoked.store(true, .Release); return .Reply(http.Response.empty(204)) }
+        if id == METRICS {
+            return .Reply(http.Response.text(200, "reads=${reads.load(.Acquire)} writes=${writes.load(.Acquire)}"))
+        }
+        let cookie = req.header("Cookie") ?? ""
+        let member = cookie == "board=member"
+        if (!member && cookie != "board=guest") || revoked.load(.Acquire) { return .Reply(http.Response.status(403)) }
+        if req.method() == .Post {
+            let host = req.header("Host") ?? ""
+            if !host.starts_with("127.0.0.1:") || req.header("Origin") != .Some("http://$host") {
+                return .Reply(http.Response.status(403))
+            }
+        }
+        if id == SWITCH { return .Reply(redirect("/workspace", if member { "guest" } else { "member" })) }
+        let baseline = id >= 11
+        let action = if baseline { id - 10 } else { id }
+        let named = if baseline { routes_for("island", 10) } else { routes_for("workspace", 0) }
+        let links = paths(named) ?? return .Reply(http.Response.status(500))
+        let index = if action == 1 { 0u8 } else {
+            match req.param(0) ?? "" { "1" => 1u8, "2" => 2u8, _ => return .Reply(http.Response.status(404)) }
+        }
+        let query = std.bytes.to_str(req.query()) ?? return .Reply(http.Response.status(400))
+        if !query.is_empty() && query != "open=1" { return .Reply(http.Response.status(404)) }
+        let open_only = query == "open=1"
+        let key = if member { "member-1" } else { "guest-2" }
+        let mode = req.header("Vamp-Board") ?? ""
+        if !mode.is_empty() && (baseline || mode != (if action == 3 { "action" } else { "read" })) {
+            return .Reply(http.Response.status(400))
+        }
+        if action == 3 {
+            if index != 1 { return .Reply(http.Response.status(404)) }
+            if !member || (std.bytes.to_str(req.body_bytes()) ?? "") != "key=$key" {
+                return .Reply(http.Response.status(403))
+            }
+            if !completed.swap(true, .AcqRel) { let _ = writes.fetch_add(1, .AcqRel) }
+            if mode.is_empty() {
+                let path = if open_only { "${links.first}?open=1" } else { links.first.clone() }
+                return .Reply(http.Response.empty(303).with_header("Location", path))
+            }
+        } else if !mode.is_empty() { let _ = reads.fetch_add(1, .AcqRel) }
+        let page = Page { routes: links, index, open_only, completed: completed.load(.Acquire),
+                          title: if member { "Amber board" } else { "Guest board" }, key }
+        if mode.is_empty() { return .Reply(render(page, baseline)) }
+        .Reply(http.Response.text(200, std.json.encode(page)).with_content_type("application/json")
+            .with_header("Cache-Control", "no-store"))
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, http.RouteConflict, vamp_web.RouteIssue } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.tasks.PoolTasks, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+        let files = http_bench.browser.assets(true)?
+        vamp_web.validate_routes(routes_for("workspace", 0))?
+        vamp_web.validate_routes(routes_for("island", 10))?
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer { let _ = try signals.close() }
+        let (server, handle) = vamp_server.bind(.{ drain_ms: 200 })?
+        defer handle.release()
+        provide { Boards(files) } { vamp_server.serve(move server, signals)? }
+    }
+    0
+}
