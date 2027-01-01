@@ -1,0 +1,57 @@
+namespace dispatch_recipe
+
+priv fn insert(source: str, marker: str, addition: str) -> str fails { std.sys.IoError } {
+    if source.count(marker) != 1 || source.contains(addition) {
+        fail std.sys.io(.Invalid, "expected one unused registration at $marker")
+    }
+    source.replace(marker, "$marker$addition")
+}
+
+/// Run against a freshly generated API app in a private staging directory.
+/// Never overwrite existing application files or repeat a registration.
+priv fn install(web: str, root: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let package = std.sys.Fs.read_text("$root/package.blood")?
+    if !package.contains("name: \"dispatch\"") || !std.sys.Fs.exists("$root/config/api_only.blood")? ||
+       std.sys.Fs.exists("$root/app")? || std.sys.Fs.exists("$root/vendor")? {
+        fail std.sys.io(.Invalid, "use a fresh vamp new dispatch --api project")
+    }
+    let workspace = insert(std.sys.Fs.read_text("$root/workspace.blood")?, "members: [", "\"vendor/*\", ")?
+    let dependencies = insert(package, "deps: [", "
+        Dep { name: \"vamp_webhooks\", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] },
+        Dep { name: \"vamp_openapi\", caps: [] },")?
+    let routes = insert(std.sys.Fs.read_text("$root/config/routes.blood")?, "// vamp:begin routes",
+        "\n    resources.push(shipment_routes())")?
+    routes = insert(routes, "// vamp:begin handlers", "\n        if resource == \"Shipment\" { return shipments(req, action) }")?
+    let changes = insert(std.sys.Fs.read_text("$root/database/migrations.blood")?, "// vamp:begin migrations",
+        "\n        shipments_001(), deliveries_002(),")?
+    for dir in ["app/actions", "app/data", "config/routes", "database/changes", "test"] {
+        std.sys.Fs.make_dir_all("$root/$dir")?
+    }
+    for file in ["app/actions/shipments.blood", "app/data/shipment.blood", "config/routes/shipments.blood",
+                 "database/changes/001_create_shipments.blood", "database/changes/002_create_deliveries.blood",
+                 "test/shipments_tests.blood", "reference.blood"] {
+        let _ = std.sys.Fs.copy_file_with("$web/examples/dispatch/$file", "$root/$file", .{ overwrite: .FailIfExists })?
+    }
+    for name in ["vamp_openapi", "vamp_webhooks"] {
+        let dest = "$root/vendor/$name"
+        std.sys.Fs.make_dir_all(dest)?
+        let source = "$web/extensions/$name"
+        for entry in std.sys.Fs.list(source)? {
+            let file = entry.name
+            if entry.kind != .File || !file.ends_with(".blood") || file.ends_with("_tests.blood") || file == "workspace.blood" { continue }
+            let _ = std.sys.Fs.copy_file_with("$source/$file", "$dest/$file", .{ overwrite: .FailIfExists })?
+        }
+    }
+    std.sys.write_text("$root/config/routes.blood", routes)?
+    std.sys.write_text("$root/database/migrations.blood", changes)?
+    std.sys.write_text("$root/workspace.blood", workspace)?
+    std.sys.write_text("$root/package.blood", dependencies)?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    if args.len() != 2 { return 2 }
+    provide { std.sys.SystemFs } { install(args[0], args[1])? }
+    std.sys.Stdio.write_out_no_sigpipe("Registered shipments and deliveries. Resolve the app lock offline.\n")?
+    0
+}

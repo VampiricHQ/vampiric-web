@@ -8,6 +8,8 @@ Checked trials link to their implementation and results. Other files and checks 
 
 ## E01 Launch two marketing sites from one portfolio
 
+- [x] The [portfolio](../examples/portfolio/README.md) and [script-free browser trial](../framework/test/browser/portfolio_tests.blood) verified two branded mounts, validation and private lead capture.
+
 **Requires** X02 V09
 
 **Files** New `examples/portfolio/` and `framework/test/browser/portfolio_tests.blood`.
@@ -100,6 +102,8 @@ Checked trials link to their implementation and results. Other files and checks 
 **Stop** Use fixture coordinates. Defer payouts and marketplace fees.
 
 ## E08 Integrate a partner through an API-only service
+
+- [x] The [Dispatch recipe](../examples/dispatch/README.md) and [partner trial](../framework/test/partner_service_tests.blood) passed against a moved API-only release and two isolated SQLite databases on loopback.
 
 **Requires** X09 X10
 

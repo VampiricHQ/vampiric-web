@@ -1,0 +1,96 @@
+namespace portfolio.site
+
+// Each brand has an independent static output set and a matching set of
+// server handlers. The English locale precedes the configured brand key.
+priv fn brand_plan(brand: Brand) -> vamp_web.RoutePlan fails { vamp_web.RouteIssue } {
+    let routes = Vec.new<vamp_web.NamedRoute>()
+    let paths: Vec<str> = ["", "projects/arc/", "enquiry/", "enquiry/", "thanks/"]
+    let names: Vec<str> = ["home", "project", "enquiry", "submit", "thanks"]
+    for i in 0..paths.len() {
+        let route = vamp_web.named_route(i.to_u32() + 1, .{ name: names[i].clone(), handler: names[i].clone(),
+            method: if i == 3 { "POST" } else { "GET" }, pattern: "/${brand.key}/${paths[i]}",
+            origin: "config/static.blood" })
+        route.access = .Public
+        route.rule.owner = .Some(if i < 2 { .Static } else { .Server })
+        routes.push(route)
+    }
+    vamp_web.route_plan(routes, [.En])?
+}
+
+priv struct Site { brand: Brand, plan: vamp_web.RoutePlan }
+
+priv layer Portfolio(sites: Vec<Site>, origin: str): http.Exchange needs { std.sys.Fs, sql.Db } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        for i in 0..sites.len() {
+            let base = i.to_u32() * 10
+            let site = sites[i]
+            for row in site.plan.rows() {
+                let id = base + row.route.id
+                if row.route.info.method == "POST" {
+                    router.add_with_plan(.Post, row.route.info.pattern, id, .Buffer { max_bytes: .Some(8192) })?
+                } else { router.add_with_plan(.Get, row.route.info.pattern, id, .Discard)? }
+            }
+            router.add_with_plan(.Get, "${brand_mount(site.brand)}assets/{file}", base + 6, .Discard)?
+        }
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(response) { return .Reply(response) }
+        let site = sites[(meta.route_id / 10).to_u64()]
+        let brand = site.brand
+        let id = meta.route_id % 10
+        if id == 3 { return .Reply(brand_form(brand, .{}, false)) }
+        if id == 4 { return .Reply(submit(brand, req, origin)) }
+        if id == 5 {
+            let body = html"<p>Your enquiry was sent to ${brand.name}.</p>"
+            let page = brand_layout(brand, "Thank you", body) ?? return .Reply(http.Response.status(500))
+            return .Reply(response(200, page))
+        }
+        let root = std.path.OsPath.from_str("public")
+        if id == 6 {
+            let path = std.bytes.to_str(req.path()) ?? return .Reply(http.Response.status(400))
+            let file = http.serve_file(root, path, req)
+            if path.ends_with(".svg") { return .Reply(file.with_content_type("image/svg+xml")) }
+            return .Reply(file)
+        }
+        for page in site.plan.pages() {
+            if page.output.route_id == id {
+                return .Reply(http.serve_file(root, "/${page.output.page.file}", req))
+            }
+        }
+        .Reply(http.Response.status(404))
+    }
+}
+
+priv fn serve() needs { std.sys.Fs, std.sys.Stdio, std.sys.Signals, std.sys.Clock,
+    std.sys.Net, std.sys.Poll, std.tasks.Tasks, sql.Db }
+    fails { sql.Error, std.sys.IoError, http.RouteConflict, vamp_web.RouteIssue } {
+    let _ = sql"CREATE TABLE IF NOT EXISTS leads (id INTEGER PRIMARY KEY, brand TEXT NOT NULL,
+        recipient TEXT NOT NULL, email TEXT NOT NULL, message TEXT NOT NULL)".exec()?
+    let sites = Vec.new<Site>()
+    for brand in brands() { sites.push(.{ brand: brand.clone(), plan: brand_plan(brand)? }) }
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer { let _ = try signals.close() }
+    let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 250 })?
+    defer handle.release()
+    provide { Portfolio(sites, "http://127.0.0.1:${handle.port()}"), http.Ticker.None, http.SseHub.None,
+              http.WorkerLane.None, http.PipeLane.None } { vamp_server.serve(move server, signals)? }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio }
+    fails { sql.Error, std.sys.IoError, http.RouteConflict, vamp_web.RouteIssue, vamp_web.AssetError, vamp_theme.Issue } {
+    let args = std.os.args()
+    provide { std.sys.SystemFs } {
+        if args == ["export"] {
+            std.sys.Fs.create_dir("public")?
+            for brand in brands() { brand_export(brand, "public")? }
+            return 0
+        }
+        if args != ["serve"] { return 2 }
+        provide { std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+                  std.tasks.PoolTasks, sql.sqlite.Open("leads.sqlite", .{ busy_ms: 500 }) } {
+            serve()?
+        }
+    }
+    0
+}

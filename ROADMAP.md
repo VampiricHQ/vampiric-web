@@ -2,7 +2,7 @@
 
 **Goal** — Make Vampiric the first choice for a full-stack Blood app, whether it publishes static files, serves requests or does both. Keep the familiar [Rails workflows](https://guides.rubyonrails.org/) and one predictable place to edit a rule. A maintainer or coding agent should be able to find it, change it and prove the result without reading the entire app.
 
-**Today** — **152 of 172 tasks are verified.** See the [remaining work](#work-remaining) and [local checks](roadmap/PROGRESS.md). The verified work includes checks for [Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) and [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
+**Today** — **154 of 172 tasks are verified.** See the [remaining work](#work-remaining) and [local checks](roadmap/PROGRESS.md). The verified work includes checks for [Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) and [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
 
 **Start here** — Try the [mixed publication guide](framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview) or the [opt-in island starter](framework/web/ISLANDS.md). See the [feature comparison](roadmap/BLOOD-WEB.md) and [paired benchmarks](BENCHMARKS.md#blood-web-comparison) for tradeoffs.
 
@@ -39,9 +39,9 @@ The expanded roadmap covers **24 framework features**, **24 extension projects**
 | [Rails](https://guides.rubyonrails.org/) | Models, schema rollout, scoped reports, reservation retries, jobs, mail and tenant isolation | [Full-stack workflows](roadmap/15-full-stack.md) including account recovery, queue controls and cross-process updates |
 | [Gatsby](https://www.gatsbyjs.com/docs/content-and-data/) | [Bilingual handbook](examples/handbook/README.md), [typed collections](roadmap/16-modern-web.md#v08-build-pages-from-typed-content-collections), images, incremental rebuilds, SEO, [Markdown, feeds and search](extensions/README.md#local-source-packages) | [Headless newsroom](roadmap/18-applications.md#e03-run-a-newsroom-with-a-headless-cms) |
 | [Next.js](https://nextjs.org/docs/app/getting-started/layouts-and-pages) | Mixed releases, [on-demand regeneration](roadmap/16-modern-web.md#v10-generate-public-pages-on-demand-and-refresh-them), revision previews, streamed panels, dialogs, [shared reads](framework/web/ISLANDS.md#share-a-read-across-a-layout-and-two-islands) and a [client workspace](framework/probes/workspace/README.md) | [Offline access](roadmap/16-modern-web.md#i10-install-a-public-field-guide-and-reopen-it-offline) |
-| [Nuxt](https://nuxt.com/docs/4.x/guide/concepts/rendering) | Shared views, [theme layers](extensions/vamp_theme/README.md), [route rules](roadmap/16-modern-web.md#v09-resolve-delivery-rules-for-each-named-route), server endpoints, localized pages and [local deployment checks](framework/APPLICATIONS.md#check-a-deployment-plan-before-packaging) | [Two branded sites with lead capture](roadmap/18-applications.md#e01-launch-two-marketing-sites-from-one-portfolio) |
+| [Nuxt](https://nuxt.com/docs/4.x/guide/concepts/rendering) | Shared views, [theme layers](extensions/vamp_theme/README.md), [route rules](roadmap/16-modern-web.md#v09-resolve-delivery-rules-for-each-named-route), [two branded sites with lead capture](examples/portfolio/README.md) and [local deployment checks](framework/APPLICATIONS.md#check-a-deployment-plan-before-packaging) | [Class marketplace](roadmap/18-applications.md#e07-book-a-class-through-a-provider-marketplace) |
 
-**First builds** — For the [marketing site](roadmap/18-applications.md#e01-launch-two-marketing-sites-from-one-portfolio), combine the [theme package](extensions/vamp_theme/README.md) with the V09 route plan. For the [partner API](roadmap/18-applications.md#e08-integrate-a-partner-through-an-api-only-service), combine the [OpenAPI exporter](extensions/vamp_openapi/README.md) and [delivery queue](extensions/vamp_webhooks/README.md). Both trials have verified prerequisites. V08 supports the publishing extensions, A05 supports the multi-tenant apps and X01 covers shared extension maintenance.
+**Try a generated app** — The [marketing portfolio](examples/portfolio/README.md) combines the theme package with a public export and a server-side form. The [partner API](examples/dispatch/README.md) uses the [OpenAPI exporter](extensions/vamp_openapi/README.md) and a [delivery queue](extensions/vamp_webhooks/README.md). The [knowledge desk](examples/knowledge_desk/README.md) demonstrates answers with access-controlled citations.
 
 ### Earlier work still open
 
@@ -110,6 +110,8 @@ When a trial passes, add a checked note under its task heading and a row under *
 
 ## Verified work
 
+- [x] [E01 · Publish two branded sites with one lead endpoint](examples/portfolio/README.md)
+- [x] [E08 · Integrate a partner through an API-only service](roadmap/18-applications.md#e08-integrate-a-partner-through-an-api-only-service)
 - [x] [X14 · Route signed multipart replies into private conversations](extensions/vamp_mail_ingress/README.md)
 - [x] [X19 · Share cache entries and request limits across processes](extensions/vamp_redis/README.md)
 - [x] [X18 · Show active collaborators across tabs](extensions/vamp_presence/README.md)

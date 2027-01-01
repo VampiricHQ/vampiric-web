@@ -1,0 +1,164 @@
+namespace vamp_test
+
+/// This client lives outside the packaged app. It only receives its public
+/// specification, one loopback port and a randomly provisioned partner token.
+priv struct ShippingClient {
+    port: u16
+    token: str
+    paths: std.json.Value
+}
+
+priv fn ShippingClient.request(client: ShippingClient, operation: str, body: str = "", url: str = "") -> http.ClientResponse
+    needs { http.Client } fails { std.NotFound, http.ClientError, http.InvalidHeader } {
+    let .Object { keys, values } = client.paths else { fail std.NotFound {} }
+    for i in 0..keys.len() {
+        let .Object { keys: verbs, values: routes } = values[i] else { fail std.NotFound {} }
+        for j in 0..verbs.len() {
+            let entry = routes[j]
+            if entry.get("operationId")?.as_str() != .Some(operation.clone()) { continue }
+            if !entry.get("security")?.at(0)?.get("bearer")?.is_array() { fail std.NotFound {} }
+            let path = keys[i].clone()
+            if operation == "detail" {
+                // Only follow a Location that instantiates this exact path template.
+                let prefix = path.strip_suffix("{id}") ?? fail std.NotFound {}
+                let id = vamp_web.positive_id(url.strip_prefix(prefix) ?? "") ?? fail std.NotFound {}
+                if url != "$prefix$id" { fail std.NotFound {} }
+                path = url.clone()
+            }
+            let target = "http://127.0.0.1:${client.port}$path"
+            let req = if verbs[j] == "get" { http.ClientRequest.get(target) } else {
+                http.ClientRequest.post(target).with_text_body(body).with_header("Content-Type", "application/json")?
+            }
+            let reply = http.Client.execute(req.with_header("Authorization", "Bearer ${client.token}")?.with_timeout(.{ total_ms: 5000 }))?
+            let _ = entry.get("responses")?.get("${reply.status}")?
+            return reply
+        }
+    }
+    fail std.NotFound {}
+}
+
+@derive(std.Json)
+priv struct TrackingEvent { id: i64, event: str, attempt: i64, shipment: i64, status: str }
+
+priv fn acknowledge(client: ShippingClient, delivery: TrackingEvent) -> u16
+    needs { http.Client } fails { std.NotFound, http.ClientError, http.InvalidHeader } {
+    let reply = client.request("ack", "{\"id\":${delivery.id},\"attempt\":${delivery.attempt}}")?
+    reply.status
+}
+
+/// The receiver commits the receipt and effect together in a different database.
+priv fn accept_delivery(delivery: TrackingEvent) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> bool {
+        let applied = tx.exec(sql"INSERT INTO receipts(event_id) VALUES (${delivery.event})
+            ON CONFLICT (event_id) DO NOTHING")?
+        if applied == 0 { return false }
+        let _ = tx.exec(sql"INSERT INTO changes(shipment, state) VALUES (${delivery.shipment}, ${delivery.status})")?
+        true
+    })?
+}
+
+priv fn grant_shipping(token: str, account: str, role: str) needs { sql.Db } fails { sql.Error } {
+    let fingerprint = std.enc.hex_str(std.crypto.sha256(token))
+    let _ = sql"INSERT INTO dispatch_grants(fingerprint, account, role) VALUES ($fingerprint, $account, $role)".exec()?
+}
+
+priv fn carrier_scan(port: u16, token: str) -> u16
+    needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let req = http.ClientRequest.post("http://127.0.0.1:$port/carrier/shipments/1")
+        .with_header("Authorization", "Bearer $token")?.with_header("Content-Type", "application/json")?
+        .with_text_body(r#"{"scan":"dock-8"}"#).with_timeout(.{ total_ms: 5000 })
+    http.Client.execute(req)?.status
+}
+
+@timeout(ms: 3600000)
+test "a partner uses a moved API release, retries a scan and receives one effect after an acknowledgement loss" {
+    provide { PublicationTest, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let root = temp.join("dispatch")?
+        let web = std.sys.Fs.resolve("..")?
+        let _ = scaffold_ok(cli, temp.path(), ["new", "dispatch", "--api", "--local", "$web/framework/web"])?
+        let _ = compiler_ok("$web/tools/dispatch", ["run", "main.blood", "--", web.clone(), root.clone()])?
+        let _ = compiler_ok(root, ["pkg", "lock", "--offline"])?
+        let checks = compiler_ok(root, ["test", "--engine", "native", "--frozen", "--json", "test/shipments_tests.blood"])?
+        std.r#test.assert_eq(checks, passed_trial(checks), true)
+        let reference = temp.join("reference")?
+        let _ = compiler_ok(root, ["build", "dispatch.reference.main", "--slot", "partner", "--dev", "--opt", "0",
+            "--frozen", "-o", reference.clone()])?
+        let published = std.sys.Process.run_status(release_process(reference, temp.path(), []))?
+        assert published.status == .Code(0)
+        assert !published.stdout.contains("carrier") && !published.stdout.contains("fingerprint")
+        let spec = std.json.Value.parse(published.stdout)?
+        let paths = spec.get("paths")?
+        let receipt = std.json.decode<BuildDocument>(scaffold_ok(cli, root, ["build", "--release", "--json"])?)?
+        assert receipt.ok && receipt.data.binary.starts_with("tmp/releases/")
+        let folder = receipt.data.binary.strip_suffix("/bin/dispatch")?
+        let payload = temp.join("deployed")?
+        std.sys.Fs.rename("$root/$folder", payload)?
+        let bin = "$payload/bin/dispatch"
+        assert !std.sys.Fs.exists("$payload/public")? && !std.sys.Fs.exists("$payload/app")?
+        let db = temp.join("shipments.sqlite3")?
+        let prepared = std.sys.Process.run_status(release_process(bin, payload, ["db", "prepare", "--database", db.clone()]))?
+        std.r#test.assert_eq(prepared.stderr, prepared.status, .Code(0))
+        let north = std.enc.hex_str(std.sys.Random.bytes(32)?)
+        let south = std.enc.hex_str(std.sys.Random.bytes(32)?)
+        let carrier = std.enc.hex_str(std.sys.Random.bytes(32)?)
+        provide { sql.sqlite.Open(db, .{}) } {
+            grant_shipping(north, "pine", "partner")?
+            grant_shipping(south, "elm", "partner")?
+            grant_shipping(carrier, "pine", "carrier")?
+            let _ = sql"INSERT INTO webhook_destinations(account, destination, enabled)
+                VALUES ('pine','partner',1), ('elm','partner',1)".exec()?
+        }
+        let cmd = release_process(bin, payload, ["server", "--port", "0", "--database", db.clone(), "--workers", "2"])
+        let server = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+        defer server.abort()
+        let port = ready_port(mut server)?
+        let a = ShippingClient { port, token: north.clone(), paths: paths.clone() }
+        let b = ShippingClient { port, token: south.clone(), paths: paths.clone() }
+        let rejected = a.request("create", r#"{"address":" "}"#)?
+        assert rejected.status == 422
+        let issue = std.json.decode<vamp_web.ApiFieldProblem>(rejected.text()?)?
+        let responses = paths.get("/api/v1/shipments")?.get("post")?.get("responses")?
+        let failure = responses.get("422")?.get("content")?.get("application/json")?.get("schema")?.get("properties")?
+        assert failure.get("error")?.get("const")?.as_str() == .Some(issue.error.clone())
+        assert issue.field == "address" && failure.get("code")?.get("enum")?.at(0)?.as_str() == .Some(issue.code.clone())
+        assert a.request("create", r#"{"account":"elm","address":"Fake"}"#)?.status == 400
+        let created = a.request("create", r#"{"address":"6 Cedar Walk"}"#)?
+        let path = created.headers.get("Location") ?? fail std.NotFound {}
+        assert created.status == 201 && path == "/api/v1/shipments/1"
+        let seen = a.request("detail", "", path)?
+        assert seen.status == 200 && seen.text()? == created.text()?
+        assert !seen.text()?.contains("pine") && seen.text()?.contains("6 Cedar Walk")
+        assert b.request("detail", "", path)?.status == 404 && carrier_scan(port, north)? == 403
+        assert carrier_scan(port, carrier)? == 204
+        let first = std.json.decode<TrackingEvent>(a.request("claim")?.text()?)?
+        assert first.attempt == 1 && first.status == "collected" && first.shipment == 1
+        assert b.request("claim")?.status == 404 && acknowledge(b, first)? == 409
+        let receiver = temp.join("partner.sqlite3")?
+        provide { sql.sqlite.Open(receiver, .{}) } {
+            let _ = sql"CREATE TABLE receipts(event_id TEXT PRIMARY KEY)".exec()?
+            let _ = sql"CREATE TABLE changes(shipment INTEGER, state TEXT)".exec()?
+            assert accept_delivery(first)?
+        }
+        // The receiver's first acknowledgement never arrives. Expire the
+        // private fixture's lease instead of sleeping for thirty seconds.
+        assert carrier_scan(port, carrier)? == 204
+        provide { sql.sqlite.Open(db, .{}) } {
+            assert sql"SELECT COUNT(*) FROM shipment_changes".scalar<i64>()? == 1
+            assert sql"UPDATE webhook_outbox SET due = 0 WHERE state = 'sending'".exec()? == 1
+        }
+        let retry = std.json.decode<TrackingEvent>(a.request("claim")?.text()?)?
+        assert retry.event == first.event && retry.id == first.id && retry.attempt == 2
+        provide { sql.sqlite.Open(receiver, .{}) } {
+            assert !accept_delivery(retry)?
+            assert sql"SELECT COUNT(*) FROM changes".scalar<i64>()? == 1
+        }
+        assert acknowledge(a, first)? == 409 && acknowledge(a, retry)? == 204
+        assert a.request("claim")?.status == 404 && b.request("claim")?.status == 404
+        assert a.request("detail", "", path)?.text()?.contains("collected")
+        stop(mut server)?
+    }
+}

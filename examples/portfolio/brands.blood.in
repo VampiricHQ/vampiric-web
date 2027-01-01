@@ -1,0 +1,129 @@
+namespace portfolio.site
+
+priv struct Brand {
+    key: str
+    name: str
+    title: str
+    intro: str
+    contact: str
+    project_link: str
+    enquiry_link: str
+    description: str
+    image_alt: str
+    palette: vamp_theme.Palette
+}
+
+priv fn brands() -> Vec<Brand> {
+    [
+        .{ key: "studio", name: "Birch Studio", title: "Lighting from the workshop",
+           intro: "We make small batches of lamps in bent ash.", contact: "studio@birch.example",
+           project_link: "View the lamp", enquiry_link: "Ask the studio",
+           description: "The ash shade is steam-bent around a single oak form.",
+           image_alt: "A brass lamp with a curved amber shade",
+           palette: .{ ink: .{ r: 43, g: 33, b: 28 }, paper: .{ r: 255, g: 250, b: 240 },
+               accent: .{ r: 114, g: 51, b: 30 } } },
+        .{ key: "campaign", name: "Open Workshop", title: "Make a lamp this winter",
+           intro: "Join a public weekend class at the makers’ hall.", contact: "classes@open.example",
+           project_link: "Explore the class", enquiry_link: "Ask about dates",
+           description: "Build a reading lamp with our tutors on Saturday and take it home on Sunday.",
+           image_alt: "Three pendant lights above the workshop table",
+           palette: .{ ink: .{ r: 233, g: 239, b: 240 }, paper: .{ r: 15, g: 35, b: 46 },
+               accent: .{ r: 188, g: 233, b: 217 } } },
+    ]
+}
+
+priv fn brand_mount(brand: Brand) -> str { vamp_web.Locale.En.mount("/${brand.key}/") }
+priv fn brand_project(brand: Brand) -> str { "${brand_mount(brand)}projects/arc/" }
+priv fn brand_enquiry(brand: Brand) -> str { "${brand_mount(brand)}enquiry/" }
+
+priv fn brand_theme(brand: Brand) -> vamp_theme.Theme fails { vamp_theme.Issue } {
+    let base = vamp_theme.Layer { name: "workshop", revision: "1", origin: "app/pages/brands.blood",
+        header: .Some(html"<strong>Workshop</strong>"), footer: .Some(html"Workshop"),
+        styles: [.{ logical: "cards.css", css: """
+            img { display: block; max-width: 100%; height: auto; }
+            article { display: grid; gap: .8rem; max-width: 45rem; }
+            form { display: grid; gap: .5rem; max-width: 32rem; }
+            textarea { font: inherit; min-height: 8rem; }
+            """ }] }
+    let site = vamp_theme.Layer { name: brand.key.clone(), parent: "workshop", origin: "brands/${brand.key}",
+        revision: "1", replace: [.Header, .Footer], palette: .Some(brand.palette),
+        header: .Some(html"<strong>${brand.name}</strong>"),
+        footer: .Some(html"<address>${brand.contact}</address>") }
+    vamp_theme.resolve([base, site], brand.key)?
+}
+
+priv fn brand_manifest(brand: Brand) -> vamp_web.AssetManifest fails { vamp_theme.Issue, vamp_web.AssetError } {
+    let theme = brand_theme(brand)?
+    let entries = Vec.new<vamp_web.AssetEntry>()
+    for sheet in theme.stylesheets() { entries.push(vamp_web.fingerprint(sheet.logical, sheet.css)?) }
+    entries.sort_by { a, b => a.logical.cmp(b.logical) }
+    let initial = vamp_web.AssetManifest {}
+    initial.advance(move entries)?
+}
+
+priv fn brand_layout(brand: Brand, title: str, body: html.Html) -> html.Html fails { vamp_theme.Issue, vamp_web.AssetError } {
+    let theme = brand_theme(brand)?
+    let manifest = brand_manifest(brand)?
+    let home = brand_mount(brand)
+    let prefix = home.strip_suffix("/") ?? ""
+    let view = vamp_theme.Page { title: title.clone(), navigation: brand.name.clone(),
+        links: [.{ label: brand.project_link.clone(), path: brand_project(brand) },
+            .{ label: brand.enquiry_link.clone(), path: brand_enquiry(brand) },
+            .{ label: "Home", path: home.clone() }], body: body.clone() }
+    theme.render(view, |key| {
+        let path = manifest.url(key) ?? return .None
+        .Some("$prefix$path")
+    })?
+}
+
+priv fn poster(brand: Brand) -> str {
+    let shapes = if brand.key == "studio" {
+        """
+            <rect width="640" height="320" fill="#eacba1"/>
+            <path d="M205 270h230M320 270V140" stroke="#492d22" stroke-width="16"/>
+            <path d="M160 165a160 130 0 0 1 320 0Z" fill="#b45e2c"/>
+            <path d="M174 150h292" stroke="#f2b955" stroke-width="14"/>
+            """
+    } else {
+        """
+            <rect width="640" height="320" fill="#225462"/>
+            <path d="M135 0v115M320 0v85M505 0v115" stroke="#d7ede3" stroke-width="6"/>
+            <path d="M50 165l85-80 85 80ZM235 135l85-80 85 80ZM420 165l85-80 85 80Z" fill="#f2b955"/>
+            <path d="M20 254h600M80 254v66M560 254v66" stroke="#b5dcca" stroke-width="20"/>
+            """
+    }
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"640\" height=\"320\" viewBox=\"0 0 640 320\">$shapes</svg>"
+}
+
+priv fn card(brand: Brand, detail: bool) -> html.Html {
+    let image = "${brand_mount(brand)}assets/${brand.key}.svg"
+    let link = if detail { brand_enquiry(brand) } else { brand_project(brand) }
+    let label = if detail { brand.enquiry_link.clone() } else { brand.project_link.clone() }
+    let description = if detail { brand.description.clone() } else { brand.intro.clone() }
+    html"""
+        <article><img src="$image" width="640" height="320" alt="${brand.image_alt}">
+        <p>$description</p><a href="$link">$label</a></article>
+        """
+}
+
+priv fn brand_export(brand: Brand, root: str) needs { std.sys.Fs }
+    fails { std.sys.IoError, vamp_web.RouteIssue, vamp_theme.Issue, vamp_web.AssetError } {
+    let plan = brand_plan(brand)?
+    for page in plan.pages() {
+        let target = "$root/${page.output.page.file}"
+        std.sys.Fs.make_dir_all(std.path.parent(target) ?? root)?
+        let detail = page.output.page.url == brand_project(brand)
+        let body = card(brand, detail)
+        let content = if detail { brand_layout(brand, "Arc reading lamp", body)? }
+            else { brand_layout(brand, brand.title, body)? }
+        std.sys.write_text(target, content.as_str())?
+    }
+    let assets = "$root${brand_mount(brand)}assets"
+    std.sys.Fs.make_dir_all(assets)?
+    std.sys.write_text("$assets/${brand.key}.svg", poster(brand))?
+    let theme = brand_theme(brand)?
+    for sheet in theme.stylesheets() {
+        let entry = vamp_web.fingerprint(sheet.logical, sheet.css)?
+        std.sys.write_text("$assets/${entry.file}", sheet.css)?
+    }
+}

@@ -1,0 +1,53 @@
+namespace dispatch
+
+priv fn shipment_routes() -> ResourceRoutes {
+    let base = "/api/v1/shipments"
+    let schema = vamp_web.ApiSchema {}
+    let endpoints: Vec<Endpoint> = []
+    for (operation, method, path) in [
+        ("create", http.Method.Post, base.clone()),
+        ("detail", http.Method.Get, "$base/{id}"),
+        ("claim", http.Method.Post, "/api/v1/notifications"),
+        ("ack", http.Method.Post, "/api/v1/acknowledgements"),
+        ("scan", http.Method.Post, "/carrier/shipments/{id}"),
+    ] {
+        let params: Vec<vamp_web.ApiParam> = [.{ name: "Authorization", source: "header", kind: "bearer", required: true }]
+        let errors: Vec<vamp_web.ApiFailure> = [.{ status: 403, error: "forbidden" }, .{ status: 500, error: "internal_error" }]
+        if path.contains("{id}") { params.push(.{ name: "id", source: "path", kind: "i64", required: true }) }
+        if operation == "create" || operation == "scan" {
+            let field = if operation == "scan" { "scan" } else { "address" }
+            params.push(.{ name: field, source: "body", kind: "str", required: true })
+            errors.push(.{ status: 422, error: "invalid_fields", field_errors: ["blank"] })
+        }
+        if operation == "ack" {
+            for key in ["id", "attempt"] { params.push(.{ name: key.clone(), source: "body", kind: "i64", required: true }) }
+            errors.push(.{ status: 409, error: "conflict" })
+        }
+        if operation != "claim" { errors.push(.{ status: 400, error: "invalid_input" }) }
+        if operation == "detail" || operation == "claim" || operation == "scan" {
+            errors.push(.{ status: 404, error: "not_found" })
+        }
+        let fields: Vec<vamp_web.ApiField> = []
+        let response = "void"
+        let status: u16 = 204
+        if operation == "create" || operation == "detail" {
+            response = "Shipment"
+            status = if operation == "create" { 201 } else { 200 }
+            fields = [.{ name: "id", kind: "integer" }, .{ name: "address", kind: "string" }, .{ name: "status", kind: "string" }]
+        }
+        if operation == "claim" {
+            response = "Delivery"
+            status = 200
+            fields = [.{ name: "id", kind: "integer" }, .{ name: "event", kind: "string" },
+                .{ name: "attempt", kind: "integer" }, .{ name: "shipment", kind: "integer" }, .{ name: "status", kind: "string" }]
+        }
+        schema.endpoints.push(.{ method: method.name(), path: path.clone(), operation: operation.clone(), params, status, response, fields, failures: errors })
+        endpoints.push(.{ method, name: operation.clone(), pattern: path.clone(), handler: "shipments", output: "json" })
+    }
+    ResourceRoutes { endpoints, origin: "config/routes/shipments.blood", contract: .Some(.Ok(schema)),
+        resource: .{ name: "Shipment", model: "app/data/shipment.blood", reader: "shipment",
+            controller: "app/actions/shipments.blood", view: "", migrations: [migration_path(shipments_001()), migration_path(deliveries_002())],
+            request_test: "test/shipments_tests.blood" } }
+}
+
+pub fn partner_schema() -> vamp_web.ApiSchema fails { vamp_web.UnsupportedApi } { app_api()? }

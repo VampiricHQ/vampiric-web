@@ -1,0 +1,46 @@
+namespace dispatch
+
+@derive(sql.Row, std.Json)
+priv struct Shipment { id: i64, address: str, status: str }
+@derive(sql.Row)
+priv struct PartnerGrant { account: str, role: str }
+@derive(std.Json)
+priv struct Update { shipment: i64, status: str }
+@derive(std.Json)
+priv struct Delivery { id: i64, event: str, attempt: i64, shipment: i64, status: str }
+
+priv fn partner_grant(header: str) -> Option<PartnerGrant> needs { sql.Db } fails { sql.Error } {
+    let token = header.strip_prefix("Bearer ") ?? return .None
+    if token.len() != 64 { return .None }
+    let digest = std.enc.hex_str(std.crypto.sha256(token))
+    sql"SELECT account, role FROM dispatch_grants WHERE fingerprint = $digest".query_opt<PartnerGrant>()?
+}
+
+priv fn shipment(account: str, id: i64) -> Option<Shipment> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, address, status FROM shipments WHERE account = $account AND id = $id".query_opt<Shipment>()?
+}
+
+priv fn create_shipment(account: str, address: str) -> Shipment needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> Shipment {
+        tx.returning_opt<Shipment>(sql"INSERT INTO shipments (account, address) VALUES ($account, $address)
+            RETURNING id, address, status")? ?? fail sql.Error.Transaction
+    })?
+}
+
+/// Only one transition is allowed in this example. A replay must identify the
+/// original scan. Both the state change and the outbox roll back on failure.
+priv fn receive_scan(account: str, id: i64, scan: str) -> bool needs { sql.Db }
+    fails { sql.Error, vamp_webhooks.Issue } {
+    sql.tx_write(|mut tx: sql.Tx| -> bool {
+        if tx.exec(sql"UPDATE shipments SET status = 'collected', scan = $scan
+            WHERE account = $account AND id = $id AND status = 'created'")? == 0 {
+            return tx.scalar<i64>(sql"SELECT COUNT(*) FROM shipments
+                WHERE account = $account AND id = $id AND scan = $scan AND status = 'collected'")? == 1
+        }
+        let event = "collected-$id"
+        let payload = std.json.encode(Update { shipment: id, status: "collected" })
+        let _ = tx.exec(sql"INSERT INTO shipment_changes VALUES ($id, $event)")?
+        let _ = vamp_webhooks.schedule(tx, account, "partner", .{ event_id: event, payload })?
+        true
+    })?
+}

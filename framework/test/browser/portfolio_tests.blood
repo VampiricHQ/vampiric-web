@@ -1,0 +1,148 @@
+namespace vamp_test
+
+priv fn build_portfolio(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts }
+    fails { std.sys.IoError } {
+    let cli = "$root/vamp"
+    stage_cli(cli)?
+    let web = std.sys.Fs.resolve("web")?
+    let _ = scaffold_ok(cli, root, ["new", "portfolio", "--static", "--no-wasm", "--no-seo", "--local", web, "--json"])?
+    let examples = std.sys.Fs.resolve(std.sys.Env.var("VAMP_EXAMPLE_SOURCES") ?? "../examples")?
+    let extensions = std.sys.Fs.resolve(std.sys.Env.var("VAMP_EXTENSION_SOURCES") ?? "../extensions")?
+    let app = "$root/portfolio"
+    let _ = compiler_ok("$examples/portfolio", ["run", "prepare.blood", "--", app.clone(), "$extensions/vamp_theme"])?
+    let bundle = "$root/bundle"
+    std.sys.Fs.create_dir(bundle)?
+    let _ = compiler_ok(app, ["build", "portfolio.site.main", "--frozen", "--dev", "--opt", "0", "-o", "$bundle/site"])?
+    let _ = scaffold_ok("$bundle/site", bundle, ["export"])?
+}
+
+priv fn portfolio_snapshot(bundle: str) -> Vec<str> needs { std.sys.Fs, std.r#test.Asserts }
+    fails { std.sys.IoError, std.Malformed } {
+    let root = "$bundle/public"
+    let files = Vec.new<str>()
+    orchard_files(root, "", mut files)?
+    files.sort()
+    let snapshot = Vec.new<str>()
+    assert files.len() == 10
+    for file in files {
+        let data = std.sys.Fs.read_text("$root/$file")?
+        assert !data.contains("<form") && !data.contains("reader@example.test") && !data.contains("FIRST-ENQUIRY")
+        assert !data.contains("leads.sqlite") && !data.contains("<script")
+        if file.ends_with(".html") {
+            let campaign = file.starts_with("en/campaign/")
+            let mount = if campaign { "campaign" } else { "studio" }
+            let other = if campaign { "studio" } else { "campaign" }
+            assert data.contains("href=\"/en/$mount/enquiry/\"") && !data.contains("/en/$other/")
+            assert data.contains("src=\"/en/$mount/assets/$mount.svg\"")
+            assert data.contains(if campaign { "classes@open.example" } else { "studio@birch.example" })
+            assert !data.contains(if campaign { "studio@birch.example" } else { "classes@open.example" })
+        } else { assert file.ends_with(".svg") || file.ends_with(".css") }
+        snapshot.push("$file\n$data")
+    }
+    snapshot
+}
+
+priv fn portfolio_tab(session: str, source: str, selector: str) -> str
+    needs { http.Client } fails { http.ClientError, vamp_browser.BrowserError } {
+    let _ = vamp_browser.webdriver("POST", "$session/element/$source/value", "{\"text\":\"\\uE004\"}")?
+    let expected = vamp_browser.element(session, selector)?
+    if vamp_browser.element_id(vamp_browser.webdriver("GET", "$session/element/active")?)? != expected {
+        fail vamp_browser.BrowserError.Unexpected("tab did not reach $selector")
+    }
+    expected
+}
+
+priv fn portfolio_nav(session: str, enquiry: bool)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let skip = portfolio_tab(session, vamp_browser.element(session, "body")?, "a[href='#main']")?
+    let project = portfolio_tab(session, skip, "nav a:first-child")?
+    let target = if enquiry { portfolio_tab(session, project, "nav a:nth-child(2)")? } else { project.clone() }
+    frame_send(session, target, false, "\\uE007")?
+}
+
+priv fn portfolio_journey(session: str, port: u16)
+    needs { http.Client, std.sys.Clock, std.r#test.Asserts }
+    fails { http.ClientError, vamp_browser.BrowserError } {
+    let base = "http://127.0.0.1:$port"
+    story_visit(session, base, "/en/studio/")?
+    story_text(session, "h1", "Lighting from the workshop")?
+    story_text(session, "nav a:first-child", "View the lamp")?
+    story_text(session, "address", "studio@birch.example")?
+    story_visit(session, base, "/en/campaign/")?
+    story_text(session, "h1", "Make a lamp this winter")?
+    story_text(session, "nav a:first-child", "Explore the class")?
+    let img = vamp_browser.element(session, "img[src='/en/campaign/assets/campaign.svg']")?
+    let size = vamp_browser.webdriver("GET", "$session/element/$img/property/naturalWidth")?
+    assert (size.as_f64() ?? 0.0) > 0.0
+    portfolio_nav(session, false)?
+    story_text(session, "h1", "Arc reading lamp")?
+    story_text(session, "address", "classes@open.example")?
+    portfolio_nav(session, true)?
+    story_text(session, "h1", "Ask about dates")?
+    story_text(session, "label[for=email]", "email")?
+    story_text(session, "label[for=message]", "message")?
+    behavior_input_key(session, "#email", "reader")?
+    behavior_input_key(session, "#message", "FIRST-ENQUIRY & follow-up")?
+    let button = portfolio_tab(session, vamp_browser.element(session, "#message")?, "button[type=submit]")?
+    frame_send(session, button, false, "\\uE007")?
+    story_text(session, "[role=alert] a[href='#email']", "Enter a valid email address.")?
+    let email = vamp_browser.element(session, "input#email[aria-invalid=true][aria-describedby=email-error]")?
+    let _ = vamp_browser.element(session, "#email-error")?
+    assert vamp_browser.element_id(vamp_browser.webdriver("GET", "$session/element/active")?)? == email
+    let message = vamp_browser.element(session, "#message")?
+    assert vamp_browser.webdriver("GET", "$session/element/$email/property/value")? == .Str("reader")
+    assert vamp_browser.webdriver("GET", "$session/element/$message/property/value")? == .Str("FIRST-ENQUIRY & follow-up")
+    let _ = vamp_browser.webdriver("POST", "$session/element/$email/value", "{\"text\":\"\\uE010@example.test\"}")?
+    let area = portfolio_tab(session, email, "#message")?
+    let send = portfolio_tab(session, area, "button[type=submit]")?
+    frame_send(session, send, false, "\\uE007")?
+    story_text(session, "h1", "Thank you")?
+    story_text(session, "main p", "Your enquiry was sent to Open Workshop.")?
+    assert vamp_browser.webdriver("GET", "$session/url")? == .Str("$base/en/campaign/thanks/")
+}
+
+@timeout(ms: 1_800_000)
+test "E01 script-free portfolio and campaign share projects but keep enquiries in the right server inbox" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+              std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        if std.sys.Env.var("VAMP_TEST_BROWSER") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_BROWSER=1 with Chromium and ChromeDriver on PATH")
+        }
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? fail std.NotFound {}
+        let chrome = std.sys.which("chromedriver", .BinaryOnly) ?? fail std.NotFound {}
+        let work = std.r#test.TempDir.new()?
+        defer work.close_quiet()
+        let root = work.path()
+        build_portfolio(root)?
+        let bundle = "$root/bundle"
+        let original = portfolio_snapshot(bundle)?
+        let cmd = std.sys.command("$bundle/site")
+        cmd.cwd = bundle.clone()
+        cmd.env = .Some(["PATH=/unavailable"])
+        cmd.args = ["serve"]
+        cmd.timeout_ns = 180_000_000_000
+        let server = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit,
+            own_group: true, reset_sigpipe: true })?
+        defer server.abort()
+        let port = ready_port(mut server, 15_000_000_000)?
+        let home = std.r#test.TempDir.new_in("/tmp", "portfolio")?
+        defer home.close_quiet()
+        let (driver, endpoint) = vamp_browser.start_driver(chrome, home.path())?
+        defer driver.abort()
+        let session = vamp_browser.open_session(endpoint, browser, "${home.path()}/profile", .Html)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", session) }
+        portfolio_journey(session, port)?
+        let _ = fetch(port, "/leads.sqlite", 404)?
+        stop(mut server)?
+        provide { sql.sqlite.Open("$bundle/leads.sqlite", .{ busy_ms: 500 }) } {
+            assert sql"SELECT COUNT(*) FROM leads".scalar<i64>()? == 1
+            assert sql"SELECT brand FROM leads".scalar<str>()? == "campaign"
+            assert sql"SELECT recipient FROM leads".scalar<str>()? == "classes@open.example"
+            assert sql"SELECT email FROM leads".scalar<str>()? == "reader@example.test"
+            assert sql"SELECT message FROM leads".scalar<str>()? == "FIRST-ENQUIRY & follow-up"
+        }
+        assert portfolio_snapshot(bundle)? == original
+    }
+}

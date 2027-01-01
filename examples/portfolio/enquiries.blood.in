@@ -1,0 +1,59 @@
+namespace portfolio.site
+
+priv struct Enquiry { email: str = "", message: str = "" }
+
+priv fn valid_email(value: str) -> bool {
+    let parts = value.split("@")
+    if parts.len() != 2 || value.len() > 254 || parts[0].is_empty() || !parts[1].contains(".") { return false }
+    for part in parts {
+        if part.starts_with(".") || part.ends_with(".") || part.contains("..") { return false }
+        for i in 0..part.len() {
+            let c = part.byte(i)
+            if !std.text.is_ascii_alnum(c) && c != '.' && c != '-' && c != '_' && c != '+' { return false }
+        }
+    }
+    true
+}
+
+priv fn response(status: u16, page: html.Html) -> http.Response {
+    http.Response.text(status, page.as_str().to_owned()).with_content_type(vamp_web.HTML_CONTENT_TYPE)
+        .with_header("Cache-Control", "no-store")
+}
+
+priv fn brand_form(brand: Brand, input: Enquiry, rejected: bool) -> http.Response {
+    let action = brand_enquiry(brand)
+    let invalid = rejected && !valid_email(input.email)
+    let blank = rejected && input.message.trim().is_empty()
+    let failure = http.Response.status(500)
+    let email = vamp_web.form_control("email", .Text, input.email, invalid, "",
+        .ServerLine("Enter a valid email address.")) ?? return failure
+    let message = vamp_web.form_control("message", .Text, input.message, blank, "",
+        .ServerArea("Enter your message.")) ?? return failure
+    let errors = Vec.new<html.Html>()
+    if invalid { errors.push(html"<li><a href=\"#email\">Enter a valid email address.</a></li>") }
+    if blank { errors.push(html"<li><a href=\"#message\">Enter your message.</a></li>") }
+    let summary = if rejected { html"<div role=\"alert\"><ul>${html.Html.concat(errors)}</ul></div>" }
+        else { html.Html.empty() }
+    let body = html"""
+        $summary<form method="post" action="$action" novalidate>
+        $email$message<button type="submit">Send enquiry</button></form>
+        """
+    let page = brand_layout(brand, brand.enquiry_link, body) ?? return failure
+    response(if rejected { 422 } else { 200 }, page)
+}
+
+// Only the matched server route can select the destination. The form
+// never supplies an organization, recipient, filename or redirect.
+priv fn submit(brand: Brand, req: http.Request, origin: str) -> http.Response needs { sql.Db } {
+    if req.header("Origin") != .Some(origin.clone()) { return http.Response.status(403) }
+    let text = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? return http.Response.status(415)
+    let pairs = http.parse_query_pairs(text) ?? return http.Response.status(400)
+    let values = vamp_web.checked_fields(pairs, ["email", "message"]) ?? return http.Response.status(400)
+    let input = Enquiry { email: values[0].trim().clone(), message: values[1].clone() }
+    if !valid_email(input.email) || input.message.trim().is_empty() {
+        return brand_form(brand, input, true)
+    }
+    let _ = sql"INSERT INTO leads (brand, recipient, email, message) VALUES
+        (${brand.key}, ${brand.contact}, ${input.email}, ${input.message})".exec() ?? return http.Response.status(503)
+    http.Response.status(303).with_header("Location", "${brand_mount(brand)}thanks/").with_header("Cache-Control", "no-store")
+}

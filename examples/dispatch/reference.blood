@@ -1,0 +1,16 @@
+namespace dispatch.reference
+
+/// Build-time entry. Only the partner's explicitly selected operations cross the boundary.
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, vamp_openapi.Issue, vamp_web.UnsupportedApi } {
+    let contract = dispatch.partner_schema()?
+    let operations: Vec<vamp_openapi.Publish> = []
+    for row in contract.endpoints {
+        if row.operation == "create" || row.operation == "detail" || row.operation == "claim" || row.operation == "ack" {
+            operations.push(.{ method: row.method.clone(), path: row.path.clone(), operation: row.operation.clone() })
+        }
+    }
+    if operations.len() != 4 { return 1 }
+    let docs = vamp_openapi.publish(std.json.encode(contract), "Partner shipments", "1", operations)?
+    std.sys.Stdio.write_out_no_sigpipe(docs.specification)?
+    0
+}

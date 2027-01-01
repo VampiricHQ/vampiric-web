@@ -1,0 +1,23 @@
+namespace dispatch
+
+test "a disabled destination rolls back a scan and a replay creates no extra notification" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let saved = create_shipment("pine", "6 Cedar Walk")?
+        assert shipment("elm", saved.id)? is .None
+        assert !receive_scan("elm", saved.id, "scan-1")?
+        let result: Option<bool> = try receive_scan("pine", saved.id, "scan-1")
+        assert result is .None
+        assert sql"SELECT status FROM shipments".scalar<str>()? == "created"
+        sql.tx_write(|mut tx: sql.Tx| { vamp_webhooks.register(tx, "pine", "partner", true)? })?
+        assert receive_scan("pine", saved.id, "scan-1")?
+        assert receive_scan("pine", saved.id, "scan-1")?
+        assert !receive_scan("pine", saved.id, "scan-2")?
+        assert sql"SELECT COUNT(*) FROM shipment_changes".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM webhook_outbox".scalar<i64>()? == 1
+        assert vamp_webhooks.claim("elm", "partner", 1)? is .None
+        let attempt = vamp_webhooks.claim("pine", "partner", 1)? ?? fail sql.Error.Transaction
+        assert !attempt.payload.contains("address") && !attempt.payload.contains("Cedar")
+        assert vamp_webhooks.finish(attempt, .Accepted, 2)?
+    }
+}
