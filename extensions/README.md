@@ -13,6 +13,35 @@ Run `vamp docs extensions` to see the reviewed names. `vamp add stripe` and `vam
 
 For a manual install without a starter, `vamp docs stripe` shows the exact command and grants. For example, use `blood pkg add github:VampiricHQ/vamp_stripe@v0.0.1 --caps Clock,Fs,Net,Process,Random,Scheduler`. Review native code separately before accepting `--allow-ffi`. Use `blood pkg remove vamp_stripe` after removing its call sites. Keep applied migrations intact.
 
+## Build a documentation site
+
+[Vampiric Docs](https://vampiric.dev/ecosystem/docs/) adds grouped navigation, an outline, Markdown, callouts, steps, code tabs, cards and previous and next links. Use [Markdown alone](https://github.com/VampiricHQ/vamp_markdown/tree/v0.0.1) for a fragment inside your existing layout. Docs supplies the whole reading experience, including an optional search form for a server route.
+
+Install the [tagged package](https://github.com/VampiricHQ/vamp_docs/tree/v0.0.1) with Blood 0.0.24. It needs no host grants, FFI, setup script execution or browser JavaScript. The install below uses Blood directly. Vamp CLI 0.0.21 has no Docs starter.
+
+```sh
+vamp new guide --static --no-seo --no-wasm
+cd guide
+blood pkg add github:VampiricHQ/vamp_docs@v0.0.1
+blood pkg why vamp_docs
+```
+
+In this fresh app, replace the generated sample in `app/pages/pages.blood` with the [Field Notes pages](https://github.com/VampiricHQ/vamp_docs/blob/v0.0.1/examples/pages.blood.in) and save the [app tests](https://github.com/VampiricHQ/vamp_docs/blob/v0.0.1/examples/docs_tests.blood.in) as `test/docs_tests.blood`. In an existing project, merge the example into your own routes and namespace. Run `vamp check`, `vamp lint`, `vamp test`, `vamp build --release` and `vamp preview`.
+
+### Documentation best practices
+
+- Order pages by the reader's next task. Group related pages together. Supply this one ordered list to the live routes, static exporter and renderer.
+- Use durable section IDs. Link to a typed section with a card when a broken destination should stop publication. Check ordinary Markdown links separately.
+- Use steps for a sequence and code tabs for alternatives. Include an expected result for each command. Keep essential instructions visible outside expandable answers.
+- Apply access rules before creating a site. An excluded page must also be absent from navigation, search and exported files. Leave `search_path` empty on static hosts. The [guide](https://vampiric.dev/ecosystem/docs/#guide) shows how to handle search on a server.
+- Check both a wide viewport and the mobile menu. With scripts disabled, navigate from Quickstart to Pack a bag, switch between JSON and CSV with the keyboard, and follow Blue markers to its heading. Rename the destination without updating its card and check for `.MissingTarget`.
+
+To repeat the [browser trial](../framework/test/browser/docs_tests.blood) on Linux, keep the built app and its `dist` together. With Chromium, ChromeDriver and Vamp CLI on PATH, run this from `framework/` using the absolute path to that app's export.
+
+```sh
+VAMP_DOCS_DIST=/absolute/path/to/guide/dist blood test --frozen --engine native test/browser/docs_tests.blood
+```
+
 ## Local setup
 
 Check `vamp help add` for `--setup`. In a build with this option, try `vamp add image --dry-run` in an HTML app to see what will change. Run `vamp add image` to download, check and install the package and starter. At the setup prompt, press **Enter** or type `y` to create `app/images/` for public originals, `tmp/bin/` for the worker and `storage/` for private files. Type `n` to skip. ImageMagick and worker builds remain separate steps.

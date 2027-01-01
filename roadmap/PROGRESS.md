@@ -2,6 +2,14 @@
 
 The [verified checklist](../ROADMAP.md#verified-work) covers **171 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
 
+## January 1, 2027 · Vampiric Docs
+
+- **Package release** — [Vampiric Docs 0.0.1](https://github.com/VampiricHQ/vamp_docs/releases/tag/v0.0.1) is an independent Blood package. Its frozen check and lint passed on Blood 0.0.24. All 12 tests passed on the VM and native engines. The full document uses Blood's typed stylesheet writer. The initial attempt to open a style element directly failed strict HTML validation.
+- **Web trial** — The [Field Notes recipe](../extensions/README.md#build-a-documentation-site) passed check, lint and 13 tests in each of two generated static apps with Vamp CLI 0.0.21 on Linux. Installing the public tag resolved commit `3192a702f5c436aa8366890cbca4b7579777fd7b` without host grants or FFI. Its four exported files matched the local package build byte for byte. A renamed card destination returned `.MissingTarget`.
+- **Browser** — The [Chromium trial](../framework/test/browser/docs_tests.blood) passed on the tagged export with scripts disabled, including keyboard selection of CSV, the page outline, the card link to Blue markers, previous navigation, the mobile menu and overflow checks. This used Chromium 159 and mobile emulation. Other browsers and physical phones remain unverified.
+- **Catalog** — All 49 site tests passed. The [deployment](https://github.com/VampiricHQ/vampiric.dev/actions/runs/53148734070) used the site's pinned CLI 0.0.19. The production directory linked to [Vampiric Docs](https://vampiric.dev/ecosystem/docs/), and its page matched the local release export, including the pinned guide and best practices.
+- **Scope** — Use `blood pkg add` for this release. CLI 0.0.21 has no Docs starter. Search matches page metadata and section headings in a server app. The static example leaves it disabled.
+
 ## January 1, 2027 · R04 mobile readers
 
 - **Build** — Frozen check and lint passed. The [stager](../tools/story_android/README.md#forward-android-lifecycle-events) passed all eight cases on each engine. The Linux driver passed three release runs, including resize before resume without another focus event. Two clean ARM64 stages from separate source directories produced identical locks, headers, host archives, libraries and 867,226-byte unsigned APKs. The generated header passed the NDK check. The debug APK passed alignment and signature verification. Rebuilding after the Simulator changes produced the same unsigned APK.

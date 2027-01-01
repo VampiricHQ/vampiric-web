@@ -8,6 +8,8 @@
 
 **Plan a new app** — [Choose an application](#choose-an-application) · [Full-stack features](roadmap/15-full-stack.md) · [Rendering and navigation](roadmap/16-modern-web.md) · [Extension roadmap](roadmap/17-extensions.md)
 
+**Documentation sites** — The [Vampiric Docs extension](extensions/README.md#build-a-documentation-site) uses the page list from a generated static app for a linked guide and reference. See the [desktop and mobile trial](framework/test/browser/docs_tests.blood) and [release notes](roadmap/PROGRESS.md#january-1-2027--vampiric-docs).
+
 ## Web and CLI 0.0.19 release
 
 - [x] Default new static and full-stack apps to [per-page enhancement](framework/web/ISLANDS.md). Keep explicit HTML, Preact and first-generation Wasm starters available.

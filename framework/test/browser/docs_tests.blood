@@ -1,0 +1,76 @@
+namespace vamp_test
+
+priv fn docs_width(session: str, selector: str, property: str) -> f64
+    needs { http.Client } fails { http.ClientError, vamp_browser.BrowserError } {
+    let id = vamp_browser.element(session, selector)?
+    let value = vamp_browser.webdriver("GET", "$session/element/$id/property/$property")?
+    value.as_f64() ?? fail vamp_browser.BrowserError.Unexpected("Missing $selector.$property")
+}
+
+priv fn docs_viewport(session: str, mobile: bool)
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, vamp_browser.BrowserError } {
+    let width = docs_width(session, "html", "clientWidth")?
+    assert width > 0.0 && width <= (if mobile { 390.0 } else { 1280.0 })
+    assert docs_width(session, "html", "scrollWidth")? == width
+    assert (docs_width(session, ".vd-menu", "offsetWidth")? > 0.0) == mobile
+    for selector in [".vd-sidebar", ".vd-outline"] {
+        assert (docs_width(session, selector, "offsetWidth")? > 0.0) == !mobile
+    }
+}
+
+priv fn docs_sample(session: str, selected: str)
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, vamp_browser.BrowserError } {
+    let _ = vamp_browser.element(session, ".vd-tabs input:${selected}-of-type:checked")?
+    assert docs_width(session, ".vd-tabs input:checked + label + .vd-panel", "offsetWidth")? > 0.0
+    assert docs_width(session, ".vd-tabs input:not(:checked) + label + .vd-panel", "offsetWidth")? == 0.0
+}
+
+@timeout(ms: 90_000)
+test "the exported docs guide supports keyboard samples, section links and a mobile menu without scripts" {
+    provide { PublicationTest, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let dist = std.sys.Env.var("VAMP_DOCS_DIST") ?? ""
+        if dist.is_empty() {
+            std.r#test.skip("set VAMP_DOCS_DIST to the built Field Notes app's dist directory with Chromium and ChromeDriver on PATH")
+        }
+        let temp = std.r#test.TempDir.new_in("/tmp", "vamp-docs")?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        let preview = std.sys.command(cli)
+        preview.cwd = std.sys.Fs.resolve(dist)?.strip_suffix("/dist") ?? fail std.sys.io(.Invalid, "Expected a dist directory")
+        preview.args = ["preview", "--port", "0", "--json"]
+        let server = std.sys.spawn_io(preview, .{ stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+        defer server.abort()
+        let port = island_preview(mut server)?
+        let chrome = std.sys.which("chromium", .BinaryOnly) ?? fail std.NotFound {}
+        let binary = std.sys.which("chromedriver", .BinaryOnly) ?? fail std.NotFound {}
+        let (driver, endpoint) = vamp_browser.start_driver(binary, temp.path())?
+        defer driver.abort()
+        let session = vamp_browser.open_session(endpoint, chrome, temp.join("profile")?, .Measure)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", session) }
+
+        story_visit(session, "http://127.0.0.1:$port", "/")?
+        story_text(session, ".vd-sidebar [aria-current=page]", "Quickstart")?
+        docs_viewport(session, false)?
+        let outline = vamp_browser.element(session, ".vd-outline a[href='#pack']")?
+        frame_send(session, outline, true, "\\uE007")?
+        story_text(session, "h2#pack:target", "Pack a bag")?
+        docs_sample(session, "first")?
+        let radio = vamp_browser.element(session, ".vd-tabs input:checked")?
+        frame_send(session, radio, true, "\\uE014")?
+        docs_sample(session, "last")?
+        story_click(session, ".vd-card[href='/signs#blue']")?
+        story_text(session, "h2#blue:target", "Blue markers")?
+        story_click(session, ".vd-pager a[rel=prev]")?
+
+        vamp_browser.mobile_touch(session)?
+        story_text(session, "main h1", "Quickstart")?
+        docs_viewport(session, true)?
+        let menu = vamp_browser.element(session, ".vd-menu:not([open]) summary")?
+        frame_send(session, menu, true, "\\uE007")?
+        story_text(session, ".vd-menu[open] [aria-current=page]", "Quickstart")?
+        docs_viewport(session, true)?
+        story_click(session, ".vd-mobile a[href='/signs']")?
+        story_text(session, "main h1", "Trail signs")?
+    }
+}
