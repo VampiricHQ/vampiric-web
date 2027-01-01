@@ -101,6 +101,24 @@ test "a fully verified checklist reports completion with no ready tasks" {
     assert queue == "1/4 verified\nS01 Sample  [F01]\nJ01 Sample  [F01]"
 }
 
+test "completion totals, task notes and the reviewed checklist agree" {
+    let tasks = []
+    add_chapter(mut tasks, sample("F01", "none").replace("**Requires", "- [x] Checked\n\n**Requires"))?
+    add_chapter(mut tasks, sample("H01", "F01").replace("**Requires", "**Verified on Linux**\n\n**Requires"))?
+    add_chapter(mut tasks, sample("X01", "H01"))?
+    let log = "**2 of 3 tasks are verified.**\n## Verified work\n- [x] [F01 · Base](one.md)\n- [x] H01\n"
+    let progress = "Checked **2 of 3 tasks**.\n## Yesterday\nChecked **1 of 3 tasks**."
+    check_completion(tasks, log, progress)?
+    assert (try check_completion(tasks, log.replace("2 of 3", "3 of 3"), progress)) is .Err
+    assert (try check_completion(tasks, log, progress.replace("2 of 3", "1 of 3"))) is .Err
+    assert (try check_completion(tasks, log.replace("H01", "X01"), progress)) is .Err
+    let all = log.replace("2 of 3", "3 of 3")
+    assert (try check_completion(tasks, "${all}- [x] X01\n",
+        progress.replace("2 of 3", "3 of 3"))) is .Err
+    assert (try check_completion(tasks, log.replace("2 of 3", "1 of 3").replace("- [x] H01\n", ""),
+        progress.replace("2 of 3", "1 of 3"))) is .Err
+}
+
 test "every task has one owner and a check, including unfinished work" {
     let tasks = fixture()?
     let guide = "| Tasks | Owner | Check |\n| --- | --- | --- |\n| F01 J01 | App | journal |\n| S01 S02 | Server | loopback |\n"

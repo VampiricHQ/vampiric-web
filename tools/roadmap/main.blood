@@ -164,7 +164,7 @@ fn render(tasks: Vec<Task>, args: Vec<str>) -> str fails { Problem } {
 }
 
 /// Use only the reviewed checklist. Ignore examples and unchecked proposals.
-fn next_queue(tasks: Vec<Task>, log: str) -> str fails { Problem } {
+fn completed_ids(tasks: Vec<Task>, log: str) -> Vec<str> fails { Problem } {
     let inside = false
     let done: Vec<str> = []
     for line in log.lines() {
@@ -182,11 +182,44 @@ fn next_queue(tasks: Vec<Task>, log: str) -> str fails { Problem } {
         done.push(id.clone())
     }
     if !inside { fail Problem { message: "Missing Verified work section in ROADMAP.md" } }
+    for id in done {
+        let task = lookup(tasks, id)?
+        if !ready(task, done) { fail Problem { message: "$id has an unverified prerequisite" } }
+    }
+    done
+}
+
+fn next_queue(tasks: Vec<Task>, log: str) -> str fails { Problem } {
+    let done = completed_ids(tasks, log)?
     let query: Vec<str> = ["--ready"]
     for id in done { query.push(id.clone()) }
     let queue = render(tasks, query)?
     let header = "${done.len()}/${tasks.len()} verified"
     if queue.is_empty() { header } else { "$header\n$queue" }
+}
+
+// Compare the summaries against the actual checklist. Ignore older dated
+// totals and checked substeps outside the status paragraph of each brief.
+fn check_total(file: str, text: str, done: u64, total: u64) fails { Problem } {
+    let headline = text.split_once("\n## ") ?? fail Problem { message: "Missing sections in $file" }
+    if !headline.before.contains("**$done of $total tasks") {
+        fail Problem { message: "$file must report $done of $total tasks in its introduction" }
+    }
+}
+
+fn check_completion(tasks: Vec<Task>, log: str, progress: str) fails { Problem } {
+    let done = completed_ids(tasks, log)?
+    check_total("ROADMAP.md", log, done.len(), tasks.len())?
+    check_total("roadmap/PROGRESS.md", progress, done.len(), tasks.len())?
+    for task in tasks {
+        let heading = task.body.split_once("\n") ?? fail Problem { message: "Missing brief for ${task.id}" }
+        let status = heading.after.trim().lines().get(0) ?? ""
+        // Earlier browser trials use a bold platform-specific verification statement.
+        let verified = status.starts_with("- [x] ") || status.starts_with("**Verified ")
+        if verified != done.contains(task.id) {
+            fail Problem { message: "${task.id} completion differs between its brief and ROADMAP.md" }
+        }
+    }
 }
 
 // The review spans both completed work and experiments. A new brief needs
@@ -226,6 +259,10 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             let guide = std.sys.Fs.read_text("roadmap/ARCHITECTURE.md") ??
                 fail Problem { message: "Cannot read roadmap/ARCHITECTURE.md" }
             check_ownership(tasks, guide)?
+            let log = std.sys.Fs.read_text("ROADMAP.md") ?? fail Problem { message: "Cannot read ROADMAP.md" }
+            let progress = std.sys.Fs.read_text("roadmap/PROGRESS.md") ??
+                fail Problem { message: "Cannot read roadmap/PROGRESS.md" }
+            check_completion(tasks, log, progress)?
         }
         if !result.is_empty() { std.sys.Stdio.write_out("$result\n")? }
         0

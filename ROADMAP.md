@@ -57,7 +57,7 @@ Completed briefs preserve the original build steps and file paths. For a path li
 
 ## Choose an application
 
-Run `blood run tools/roadmap/main.blood -- --path E06` for the storefront, or replace E06 with another row's ID. The path includes verified prerequisites. Use `--next` to find open work you can start now. The [bilingual handbook](examples/handbook/README.md) and [knowledge desk](examples/knowledge_desk/README.md) already run from fresh projects. A passing example can become a reusable CLI recipe.
+Run `blood run tools/roadmap/main.blood -- --path E06` for the storefront, or replace E06 with another row's ID. The path includes verified prerequisites. Use `--next` to find open work you can start now. Each verified [application brief](roadmap/18-applications.md) links to a fresh project and its checks. A passing example can become a reusable CLI recipe.
 
 | App trial | Delivery | What must work end to end |
 | --- | --- | --- |
@@ -102,9 +102,11 @@ Each brief supplies prerequisites, target files, ordered changes, checks, expect
 | Bring real-time updates to a generated app | `blood run tools/roadmap/main.blood -- --path S12` |
 | Find the next tasks after accepting F01 | `blood run tools/roadmap/main.blood -- --ready F01` |
 | Hand off the worker experiment | `blood run tools/roadmap/main.blood -- S01` |
-| Check dependencies and [feature ownership](roadmap/ARCHITECTURE.md) | `blood run tools/roadmap/main.blood -- --check` |
+| Check dependencies, [feature ownership](roadmap/ARCHITECTURE.md) and completion totals | `blood run tools/roadmap/main.blood -- --check` |
 
 The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated by spaces. With no IDs it prints F01. It never marks work complete or executes proposed commands. A goal path is ordered by dependencies. Independent branches can progress together. Coordinate edits to shared files such as the workspace manifest, lock and command registry.
+
+When a trial passes, add a checked note under its task heading and a row under **Verified work**. Record the checks and limits in the [progress log](roadmap/PROGRESS.md). Update both opening totals. Run `--check` to catch missing prerequisites, mismatched checkmarks and stale counts.
 
 ## Verified work
 
