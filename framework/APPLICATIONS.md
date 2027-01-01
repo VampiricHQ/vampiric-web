@@ -1,13 +1,12 @@
 # One resource in a static site, a server or a JSON API
 
 Start with the output you want to deploy. Follow the [installation guide](https://github.com/VampiricHQ/cli#install-for-your-user)
-for [Vamp CLI 0.0.17](https://github.com/VampiricHQ/cli/releases/tag/v0.0.17)
+for [Vamp CLI 0.0.18](https://github.com/VampiricHQ/cli/releases/tag/v0.0.18)
 and install Blood 0.0.24. The CLI copies Web and Server into
 `framework/vamp_web/` and `framework/vamp_server/` in each new app. Use
 `--local /absolute/path/to/framework/web` to try a matching development checkout.
-For [mixed releases](#keep-the-archive-static-and-add-a-private-preview)
-and [island starters](web/ISLANDS.md), first build both [development
-sources at 0.0.18](https://github.com/VampiricHQ/cli#build-from-source).
+The release supports [mixed delivery](#keep-the-archive-static-and-add-a-private-preview)
+and [island starters](web/ISLANDS.md). Islands also need a pinned DOM host.
 The `--local` option selects the runtime source. It leaves the installed
 CLI executable unchanged.
 
@@ -112,7 +111,7 @@ grants return 404. Both responses are private and uncacheable. No
 preview files enter the public tree.
 
 In an app that implements the same `<app>.mixed.main` contract, the
-matching development CLI reads one marker in `config/mixed.blood`.
+matching CLI reads one marker in `config/mixed.blood`.
 Switch from a static detail to a live detail with this one edit.
 Reverse the edit to return to snapshots.
 
@@ -141,10 +140,9 @@ flow or production session clock.
 
 ### Add the preview to a public-only app
 
-Start in `framework/` on Linux with Bash, Blood 0.0.24 and the matching
-development `vamp` on PATH. This walkthrough used 0.0.18. The published
-0.0.17 CLI lacks the mixed build. Use a fresh static starter for its
-framework packages, then copy only the public Field Notes sources.
+Start in `framework/` on Linux with Bash, Blood 0.0.24 and Vamp CLI
+0.0.18 on PATH. Use a fresh static starter for its framework packages,
+then copy only the public Field Notes sources.
 
 ```bash
 root=$PWD

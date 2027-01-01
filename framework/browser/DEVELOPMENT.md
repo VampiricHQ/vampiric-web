@@ -1,6 +1,6 @@
 # Keep a public filter while editing
 
-The development CLI can update one existing Chromium session after an
+Vamp CLI 0.0.18 can update one existing Chromium session after an
 application restart. It still waits for a successful server build and
 readiness announcement. Without a session, the ordinary restart loop
 works as before.
@@ -11,8 +11,8 @@ Use a disposable ChromeDriver session with scripts enabled. Point
 `VAMP_DEV_SESSION` at that session, on the same machine as the CLI.
 Choose a fixed port. For registered islands, install `wasm-validate`
 and check out [Blood Web at the pinned revision](https://github.com/anomalyco/blood-web/tree/6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa)
-for the DOM host and license. Use the matching development build of
-`vamp` and Blood 0.0.24.
+for the DOM host and license. Use Vamp CLI 0.0.18
+and Blood 0.0.24.
 
 ```sh
 export VAMP_BLOOD_WEB=/path/to/blood-web

@@ -1,8 +1,8 @@
 # Choosing Vampiric for a static site or a server
 
-## Development update
+## Web 0.0.18
 
-The 0.0.18 sources now package [one static and server release](../framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview) and generate [optional islands](../framework/web/ISLANDS.md) for both build modes. Generated island apps use Blood Web's unmodified, pinned DOM host. Plain pages have no such dependency. The [paired experiments](../BENCHMARKS.md#blood-web-comparison) found lower median full-export times for Vampiric. With prepared SQLite reads on both sides, Blood Web served 10,054 requests/s to Vampiric's 9,719. Using the Blood Web adapter's default SQL policy reversed the ranking. Both readers picked up a withdrawal without restarting. See [what remains](../ROADMAP.md#work-remaining) and the [checks behind each completed task](../ROADMAP.md#verified-work).
+Vamp CLI 0.0.18 can package [one static and server release](../framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview) and generate [optional islands](../framework/web/ISLANDS.md) for both build modes. Generated island apps use Blood Web's unmodified, pinned DOM host. Plain pages have no such dependency. The [paired experiments](../BENCHMARKS.md#blood-web-comparison) found lower median full-export times for Vampiric. With prepared SQLite reads on both sides, Blood Web served 10,054 requests/s to Vampiric's 9,719. Using the Blood Web adapter's default SQL policy reversed the ranking. Both readers picked up a withdrawal without restarting. See [what remains](../ROADMAP.md#work-remaining) and the [checks behind each completed task](../ROADMAP.md#verified-work).
 
 ### What to choose with 0.0.18
 
