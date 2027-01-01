@@ -6,8 +6,8 @@ priv layer RetryOperator: vamp_web.QueueOperator {
     }
 }
 
-priv fn race_claim(path: str) -> Option<JobLease> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
-    provide { sql.sqlite.Open(path, busy_ms: 5000) } {
+priv fn race_claim(path: str) -> Option<JobLease> needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db, std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 5000) } {
         claim_job("default", 100)?
     }
 }
@@ -17,20 +17,30 @@ test "two SQLite workers race on disk, an expired lease is replaced and late com
         let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "job-race")?
         defer temp.close_quiet()
         let path = temp.join("jobs.sqlite3")?
-        provide { sql.sqlite.Open(path, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
             install_test_jobs()?
             let _ = enqueue(test_job_kinds(), test_job())?
         }
         scope {
-            let a = fork { try race_claim(path) }
-            let b = fork { try race_claim(path) }
+            let a = fork {
+                let held: Option<std.Result<Option<JobLease>, sql.Error>> = try {
+                    provide { std.sys.Random.Live, sql.sqlite.Memory } { try race_claim(path) }
+                }
+                held ?? .Err(.Busy)
+            }
+            let b = fork {
+                let held: Option<std.Result<Option<JobLease>, sql.Error>> = try {
+                    provide { std.sys.Random.Live, sql.sqlite.Memory } { try race_claim(path) }
+                }
+                held ?? .Err(.Busy)
+            }
             let result_a = std.tasks.Task.join_ok(move a)
             let result_b = std.tasks.Task.join_ok(move b)
             let .Ok(left) = result_a else { fail sql.Error.Busy }
             let .Ok(right) = result_b else { fail sql.Error.Busy }
             assert (left is .Some) != (right is .Some)
             let won = left ?? right ?? fail sql.Error.NotFound
-            provide { sql.sqlite.Open(path, .{}) } {
+            provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
                 assert claim_job("default", 105)? is .None
                 assert renew_job(won, 120)?
                 assert claim_job("default", 160)? is .None
@@ -85,7 +95,7 @@ test "repeated worker crashes consume attempts and expired tokens cannot renew e
 }
 
 test "queue lists cap history at fifty newest metadata rows and omit all arguments and keys" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, vamp_web.Events.Disabled } {
         install_test_jobs()?
         let kinds = test_job_kinds()
         let pending = sql.tx_write(|mut tx: sql.Tx| -> vamp_web.PendingChanges {

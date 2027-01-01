@@ -26,7 +26,7 @@ Routes in `config/routes.blood` connect URLs to actions in `app/actions/`. An ac
 
 [Website](https://vampiric.dev/) · [Documentation](https://vampiric.dev/docs/) · [Install Vamp CLI](https://vampiric.dev/cli/#install) · [Try Night Journal](https://vampiric.dev/demo/) · [Website source](https://github.com/VampiricHQ/vampiric.dev/tree/main/site)
 
-[Vampiric Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) supports [mixed static and server releases](framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview), [optional Wasm islands](framework/web/ISLANDS.md) and [gzip negotiation](framework/server/ENCODING.md). See the [roadmap](ROADMAP.md#work-remaining) for verified scope and the [Blood Web comparison](BENCHMARKS.md#blood-web-comparison) for paired measurements. [Subscriptions, SQLite sync and mobile delivery](roadmap/12-connected-apps.md) remain experimental. Blood itself is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.24). Use fictional data locally and keep the [recorded support boundaries](roadmap/PROGRESS.md) in mind.
+[Vampiric Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) supports [mixed static and server releases](framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview), [optional Wasm islands](framework/web/ISLANDS.md) and [gzip negotiation](framework/server/ENCODING.md). See the [roadmap](ROADMAP.md#work-remaining) for verified scope and the [Blood Web comparison](BENCHMARKS.md#blood-web-comparison) for paired measurements. [Subscriptions, SQLite sync and mobile delivery](roadmap/12-connected-apps.md) remain experimental. Blood itself is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.30). Use fictional data locally and keep the [recorded support boundaries](roadmap/PROGRESS.md) in mind.
 
 [Automatic enhancement](framework/web/ISLANDS.md) is the default for new static and full-stack apps. A fresh Hemocortex blog loads one small script on the archive and none on home or article pages. Add a typed Blood component when a page needs Wasm. Existing apps keep their frontend when you update Web.
 
@@ -34,7 +34,7 @@ Routes in `config/routes.blood` connect URLs to actions in `app/actions/`. An ac
 
 [Vamp CLI](https://vampiric.dev/cli/) is a separate toolkit for Blood and Vampiric projects. Its goal is to be the [Vite+](https://viteplus.dev/guide/) of the Blood ecosystem. Today it can create, test and build Web apps. Managing Blood versions and deploying to Vampiric Cloud are [on the CLI roadmap](https://github.com/VampiricHQ/cli/blob/main/ROADMAP.md).
 
-On Linux x86-64, install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24), Git and Clang 16 or newer. Then run the [Vamp CLI installer](https://vampiric.dev/cli/#install).
+On Linux x86-64, install [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30), Git and Clang 16 or newer. Then run the [Vamp CLI installer](https://vampiric.dev/cli/#install).
 
 ```sh
 curl -fsSL https://vampiric.dev/cli/install.sh | bash
@@ -60,7 +60,7 @@ and withdrawal. To edit posts and images locally and serve files from a CDN,
 
 ## Run a relational example locally
 
-Each link opens the setup instructions in a separate public repository. With Git and Blood 0.0.24 you can run the app with [Hemocortex](https://github.com/VampiricHQ/hemocortex) embedded on your computer. Each guide also covers running the database as a separate local server.
+Each link opens the setup instructions in a separate public repository. With Git and Blood 0.0.30 you can run the app with [Hemocortex](https://github.com/VampiricHQ/hemocortex) embedded on your computer. Each guide also covers running the database as a separate local server.
 
 - [Nightwire](https://github.com/VampiricHQ/nightwire#run-locally) lets you submit stories, vote on the front page and reply in a thread.
 - [Coven](https://github.com/VampiricHQ/coven#run-locally) lets you switch between friends and see which posts each person can read.
@@ -72,7 +72,7 @@ The [application examples](examples/README.md) pair each project with a runnable
 
 ## Work on the framework
 
-This repository contains the [framework library](framework/web/), server, browser code, example apps and tests. Use Blood 0.0.24 and Clang 16 or later. From the checkout root, check the [implementation roadmap](ROADMAP.md) or build the [Night Journal server](framework/README.md#run-night-journal-on-loopback) directly.
+This repository contains the [framework library](framework/web/), server, browser code, example apps and tests. Use Blood 0.0.30 and Clang 16 or later. From the checkout root, check the [implementation roadmap](ROADMAP.md) or build the [Night Journal server](framework/README.md#run-night-journal-on-loopback) directly.
 
 ```sh
 blood run tools/roadmap/main.blood -- --next
@@ -118,7 +118,7 @@ Open [the online demo](https://vampiric.dev/demo/) in any browser. Publish the p
 
 ### Run it in Blood
 
-With [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) on your path, run these commands from the repository root.
+With [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30) on your path, run these commands from the repository root.
 
 ```sh
 cd examples/visibility
@@ -143,7 +143,7 @@ Local HTTP and browser measurements are recorded in [BENCHMARKS.md](BENCHMARKS.m
 
 ## What the framework would do
 
-We’ll borrow the [Rails scaffold workflow](https://guides.rubyonrails.org/command_line.html#generating-scaffolds) and build on Blood’s [HTTP](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/README.md) and [SQL](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/sql/README.md) packages. Blood already supplies routing, form parsing and migrations. The opportunity is to connect them with a predictable layout, typed views, useful form errors and tests that exercise a request without a live server.
+We’ll borrow the [Rails scaffold workflow](https://guides.rubyonrails.org/command_line.html#generating-scaffolds) and build on Blood’s [HTTP](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/http/README.md) and [SQL](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/sql/README.md) packages. Blood already supplies routing, form parsing and migrations. The opportunity is to connect them with a predictable layout, typed views, useful form errors and tests that exercise a request without a live server.
 
 1. **Build the journal by hand.** Persist a draft in SQLite. Show a validation error for a blank title without losing the body. Keep the editor local.
 2. **Test the actual responses.** Check both URLs across all three states. A hidden post must leave no text in the response body. Break the detail lookup and make the failure easy to understand.

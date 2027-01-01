@@ -5,7 +5,7 @@ publishes draft events. It renders the saved selection with `vamp_admin`,
 checks `vamp_permissions` at each use, and commits a Web queue checkpoint,
 the event updates and the history in one SQLite transaction.
 
-This is a local Blood 0.0.24 package. Copy `audit.blood` and `package.blood`
+This is a local Blood 0.0.30 package. Copy `audit.blood` and `package.blood`
 into a workspace member such as `vendor/vamp_audit`. Add
 `Dep { name: "vamp_audit", caps: [.Clock, .Fs, .Stdio] }` to the app,
 use the [workspace grants](workspace.blood) for SQLite, and run
@@ -54,6 +54,6 @@ covers local SQL effects. It makes no guarantee for external side effects.
 ## Verify locally
 
 Run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen` and
-`blood test --frozen --engine native` in this directory. With Blood 0.0.24
+`blood test --frozen --engine native` in this directory. With Blood 0.0.30
 first on PATH, run `blood test --frozen --engine native test/admin_audit_tests.blood`
 from `framework/` for the [queue trial](../../framework/test/admin_audit_tests.blood).

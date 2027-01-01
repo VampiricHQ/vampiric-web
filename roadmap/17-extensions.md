@@ -18,7 +18,7 @@ Use the [Rails engine](https://guides.rubyonrails.org/engines.html), [Gatsby plu
 
 Each row's last column is a backlog of **independent** follow-ups. Give each adapter a consumer, explicit grants and a failure case when promoting it to a numbered brief. Reuse Blood's libraries first, including `sql.pg`. Keep the existing test runner and explicit registration. Exercise optional database adapters against the same model tests where their capabilities overlap.
 
-Use Blood 0.0.24. Test each package in isolation, then with a disposable consumer. Run the integration suites from `framework/`. Use fictional data, local services or recorded responses. Report native dependencies, unsupported targets and hosted trials separately. Passing a fixture never enables a production provider.
+Use Blood 0.0.30. Test each package in isolation, then with a disposable consumer. Run the integration suites from `framework/`. Use fictional data, local services or recorded responses. Report native dependencies, unsupported targets and hosted trials separately. Passing a fixture never enables a production provider.
 
 Browser trials need matching Chromium and ChromeDriver binaries. For X06 and X18 set `VAMP_BLOOD_WEB` to the absolute path of the [pinned Blood Web checkout](../framework/web/ISLANDS.md#build-the-island-examples). Check for skipped cases when a dependency or service is missing.
 

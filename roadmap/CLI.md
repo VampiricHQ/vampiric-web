@@ -26,7 +26,7 @@ Use matching Web and CLI builds. `vamp new journal --yes` picks a static Hemocor
 
 ## Commands in 0.0.18
 
-Use [Vamp CLI 0.0.18](https://github.com/VampiricHQ/cli/releases/tag/v0.0.18) with Blood 0.0.24. Its Linux x64 bundle includes Web and Server 0.0.18.
+Use [Vamp CLI 0.0.18](https://github.com/VampiricHQ/cli/releases/tag/v0.0.18) with Blood 0.0.30. Its Linux x64 bundle includes Web and Server 0.0.18.
 
 | Run from the indicated location | What it exercises |
 | --- | --- |

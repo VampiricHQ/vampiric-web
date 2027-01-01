@@ -52,11 +52,11 @@ test "named PostgreSQL writer matches a clean data-free replay and reports drift
         let database = edition_group()?
         let writer = database.endpoint(.Schema)?
         let registry = edition_registry()
-        let expected = provide { sql.pg.Open(rollout_pool(replay, writer)?) } {
+        let expected = provide { crypto.Unaudited, tls.Unaudited, sql.pg.Open(rollout_pool(replay, writer)?) } {
             assert sql.migrate(registry.slice(0, 4))? == 4
             vamp_server.postgres_schema(database, writer)?
         }
-        provide { sql.pg.Open(rollout_pool(pg, writer)?) } {
+        provide { crypto.Unaudited, tls.Unaudited, sql.pg.Open(rollout_pool(pg, writer)?) } {
             assert sql.migrate(registry.slice(0, 4))? == 4
             let _ = sql"INSERT INTO authors (tenant, id) VALUES (1, 2)".exec()?
             let _ = sql"INSERT INTO editions (tenant, author, id, title) VALUES (1, 2, 8, 'Private story')".exec()?
@@ -164,12 +164,12 @@ test "expand, resume after rollback, reconcile overlapping writers and contract 
         let registry = edition_registry()
         let database = edition_group()?
         let writer = database.endpoint(.Schema)?
-        let expected = provide { sql.pg.Open(rollout_pool(clean, writer)?) } {
+        let expected = provide { crypto.Unaudited, tls.Unaudited, sql.pg.Open(rollout_pool(clean, writer)?) } {
             assert sql.migrate(registry)? == 5
             assert sql"SELECT COUNT(*) FROM editions".scalar<i64>()? == 0
             vamp_server.postgres_schema(database, writer)?
         }
-        provide { sql.pg.Open(rollout_pool(pg, writer)?) } {
+        provide { crypto.Unaudited, tls.Unaudited, sql.pg.Open(rollout_pool(pg, writer)?) } {
             assert sql.migrate(registry.slice(0, 3))? == 3
             let _ = sql"INSERT INTO authors VALUES (7, 20)".exec()?
             let _ = sql"INSERT INTO writers VALUES (1)".exec()?

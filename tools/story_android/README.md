@@ -13,12 +13,12 @@ point use the [separate Simulator build](../story_ios/README.md).
 ## Reproduce the build
 
 Start in the Web checkout on Linux x86-64. Have the framework dependencies
-cached for Blood 0.0.24. Set `ANDROID_NDK_HOME` to a complete NDK root and
+cached for Blood 0.0.30. Set `ANDROID_NDK_HOME` to a complete NDK root and
 `VAMP_ANDROID_FRAMEWORK` to the absolute path of an API 33 or newer
 `android.jar` or `framework-res.apk`. Put AAPT2 on PATH.
 
 ```sh
-export PATH="$HOME/.blood/toolchains/v0.0.24:$PATH"
+export PATH="$HOME/.blood/toolchains/v0.0.30:$PATH"
 unset BLOOD_CC
 out=$(mktemp -d)
 (
@@ -44,7 +44,7 @@ The staging tool creates a new directory and refuses to overwrite one.
 It copies the current shared rules and Android reader, omits tests and
 gets the host paths from `blood pkg info --frozen --json` for `ui` and
 `ui.android`. Only the staged package receives the six C23 sources listed
-in the [upstream guide](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/ui/android/README.md#native-host-c23),
+in the [upstream guide](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/ui/android/README.md#native-host-c23),
 their headers and the Vulkan bootstrap. The staging tool runs
 `blood pkg lock --offline` and compares each resolved entry with
 the framework lock. The full workspace and its Linux builds stay unchanged.
@@ -89,7 +89,7 @@ the activity's table. It cancels delivery before pause or removal of the
 current window. It starts suspended, requires an active, configured
 renderer after resume or attachment and requests a redraw so the first
 poll can start without a tap. Callback arguments do not outlive the call.
-The adapter depends on private Blood UI 0.0.24 fields and is specific to
+The adapter depends on private Blood UI 0.0.30 fields and is specific to
 this experiment. Recheck both the layout and callback order before
 changing the NDK or host. A failed renderer setup leaves delivery suspended.
 
@@ -181,7 +181,7 @@ generated header with the pinned UI contract on Linux, run from `$out/app`.
 
 ## Local evidence
 
-Two builds with `--live-port 48327`, Blood 0.0.24, Android NDK
+Two builds with `--live-port 48327`, Blood 0.0.30, Android NDK
 27.0.12077973, build tools 34.0.0 and API 34 produced identical headers,
 locks and the following files. The [display edit](../../framework/probes/connected/MOBILE.md#change-one-rule)
 in a disposable copy changed the APK to 866,544 bytes with the same
@@ -213,7 +213,7 @@ window each time. The retained-window sequence ran in the Linux driver only.
 
 ### Earlier build without a worker
 
-Two fresh staging directories used the same dependency cache, Blood 0.0.24,
+Two fresh staging directories used the same dependency cache, Blood 0.0.30,
 [AOSP NDK r27](https://android.googlesource.com/toolchain/prebuilts/ndk/r27/+/c1f08c69904869adc0759667e0ffa683d57025fa)
 (27.0.12077973, Clang 18.0.1), Debian AAPT2 2.19 and API 33 resources.
 The app targets API 34, with API 28 as its minimum. The generated headers,

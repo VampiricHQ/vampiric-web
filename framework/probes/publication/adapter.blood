@@ -88,7 +88,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio }
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Signals.Live,
               std.sys.Net.Live, std.sys.Poll.Live, std.tasks.PoolTasks } {
         if args[0] == "read" || args[0] == "write" {
-            provide { std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+            provide { tls.Unaudited, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
                       http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
                 return inspect(port, args[0])?
             }
@@ -98,7 +98,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio }
         } else {
             let plan = live_routes()?
             if args[0] == "invoke" {
-                provide { sql.sqlite.Memory, Actions, vamp_server.PlannedApp(plan) } {
+                provide { std.sys.Random.Live, sql.sqlite.Memory, Actions, vamp_server.PlannedApp(plan) } {
                     let reply = http.call(.Get, "/en/guide/", "")
                     if reply.status != 200 { return 1 }
                     std.sys.Stdio.write_out_no_sigpipe(std.bytes.to_str(reply.body.as_bytes()) ?? return 1)?
@@ -108,7 +108,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio }
             let requirements = plan.deployment([.{ route: 3, durable: true }, .{ route: 4, durable: true }])?
             let target: vamp_web.AdapterTarget = if port == 0 { .Native } else { .Container }
             if !requirements.issues(vamp_web.deployment_adapter(target)).is_empty() { return 1 }
-            provide { sql.sqlite.Open(args[0], .{}) } {
+            provide { std.sys.Random.Live, sql.sqlite.Open(args[0], .{}) } {
                 let _ = sql"CREATE TABLE IF NOT EXISTS visits(marker INTEGER NOT NULL)".exec()?
                 provide { Actions, vamp_server.PlannedApp(plan) } { listen(port)? }
             }

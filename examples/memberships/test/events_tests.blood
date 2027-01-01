@@ -17,7 +17,7 @@ priv fn event_body(response: http.Response) -> str {
 }
 
 test "the public events cursor resumes after the last visible tie inside the same host" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
         event_fixtures()?
         let first = http.call(.Get, "/events", ORCHARD_HOST)
         assert first.status == 200
@@ -38,7 +38,7 @@ test "the public events cursor resumes after the last visible tie inside the sam
 }
 
 test "the host scopes the same slug on detail and calendar requests" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
         event_fixtures()?
         let detail = http.call(.Get, "/events/open-house", ORCHARD_HOST)
         assert detail.status == 200 && event_body(detail).contains("Orchard &amp; garden")
@@ -60,7 +60,7 @@ test "the host scopes the same slug on detail and calendar requests" {
 }
 
 test "search filters retain the tenant scope and survive the next-page link" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
         event_fixtures()?
         let path = "/events?q%5Btitle_cont%5D=workshop"
         let matches = http.call(.Get, path, ORCHARD_HOST)
@@ -78,7 +78,7 @@ test "search filters retain the tenant scope and survive the next-page link" {
 }
 
 test "all three public routes reject unknown and inactive organizations" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
         event_fixtures()?
         let _ = sql"UPDATE organizations SET active = 0 WHERE host = 'orchard.test'".exec()?
         for path in ["/events", "/events/open-house", "/events/open-house/calendar"] {
@@ -90,7 +90,7 @@ test "all three public routes reject unknown and inactive organizations" {
 }
 
 test "hidden, discarded, draft, undated and ended events match missing records" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
         event_fixtures()?
         for change in [
             sql"UPDATE events SET visibility = 'members'",

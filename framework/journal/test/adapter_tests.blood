@@ -38,10 +38,10 @@ priv fn exercise_journal() needs { sql.Db, std.sys.Clock, std.r#test.Asserts } f
 
 test "Journal models and commit visibility agree on memory and file databases" {
     provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemEnv } {
-        provide { sql.sqlite.Memory } { exercise_journal()? }
+        provide { std.sys.Random.Live, sql.sqlite.Memory } { exercise_journal()? }
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
-        provide { sql.sqlite.Open(temp.join("journal.sqlite3")?, .{}) } { exercise_journal()? }
+        provide { std.sys.Random.Live, sql.sqlite.Open(temp.join("journal.sqlite3")?, .{}) } { exercise_journal()? }
     }
 }
 
@@ -58,7 +58,7 @@ test "Journal mirrors its migration, models and after-commit contract on loopbac
         defer fixture.stop_quiet()
         let pool = journal_pool(fixture.config_path)?
         assert pool.max_size == 4 && pool.acquire_timeout_ms == 500
-        provide { sql.pg.Open(pool) } { exercise_journal()? }
+        provide { crypto.Unaudited, tls.Unaudited, sql.pg.Open(pool) } { exercise_journal()? }
         fixture.stop()?
     }
 }

@@ -1,14 +1,14 @@
 namespace story_replica
 
 test "a queued change never follows a session or membership change to another matching record" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory } {
         seed_authority()?
         let first = download(1)?
         let other = download(2)?
         let harbour = fresh(3)?
         let a = first.scope
         let b = other.scope
-        let queued = provide { sql.sqlite.Memory } {
+        let queued = provide { std.sys.Random.Live, sql.sqlite.Memory } {
             initialize()?
             select_account(.Some(a))?
             merge(a, first)?
@@ -48,7 +48,7 @@ priv fn open_review(initial: Transfer, delta: Transfer, title: str) -> Review ne
 }
 
 test "keep and retry reject a reused operation and revision after switching actor, tenant or draft" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory } {
         seed_authority()?
         let first = download(1)?
         let second = download(2)?
@@ -59,7 +59,7 @@ test "keep and retry reject a reused operation and revision after switching acto
         let moved = download(1)?
         assert submit(3, .{ scope: authenticated(3)?, id: 1, base: 1, operation: "change", title: "Saved" })? == .Accepted(1)
         let moved_change = download(1, 0)?
-        provide { sql.sqlite.Memory } {
+        provide { std.sys.Random.Live, sql.sqlite.Memory } {
             initialize()?
             let original = open_review(first, first_change, "Draft")?
             for case in ["draft", "actor", "tenant"] {
@@ -79,7 +79,7 @@ test "keep and retry reject a reused operation and revision after switching acto
 }
 
 test "a withdrawal confirmation applies only to the revision that the user actually saw" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory } {
         seed_authority()?
         let start = download(1)?
         let a = start.scope
@@ -88,7 +88,7 @@ test "a withdrawal confirmation applies only to the revision that the user actua
         let reviewed = download(1, 0)?
         assert submit(2, .{ scope: b, id: 1, base: 2, operation: "title-2", title: "Peak west" })? == .Accepted(2)
         let advanced = download(1, 1)?
-        let confirmation = provide { sql.sqlite.Memory } {
+        let confirmation = provide { std.sys.Random.Live, sql.sqlite.Memory } {
             initialize()?
             select_account(.Some(a))?
             merge(a, start)?
@@ -115,7 +115,7 @@ test "a withdrawal confirmation applies only to the revision that the user actua
         let phone = download(2)?
         assert submit(1, confirmation)? == .Accepted(3)
         let removal = download(2, 2)?
-        let stale = provide { sql.sqlite.Memory } {
+        let stale = provide { std.sys.Random.Live, sql.sqlite.Memory } {
             initialize()?
             select_account(.Some(b))?
             merge(b, phone)?
@@ -135,7 +135,7 @@ test "a withdrawal confirmation applies only to the revision that the user actua
 }
 
 test "malformed edits and truncated replay preserve the cursor and receipts outlive replay history" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory } {
         seed_authority()?
         let initial = download(1)?
         let scope = initial.scope
@@ -161,7 +161,7 @@ test "malformed edits and truncated replay preserve the cursor and receipts outl
         assert submit(1, .{ scope, id: 1, base: 2, operation: "second", title: "North ridge" })? == .Accepted(2)
         let both = download(1, 0)?
         let expected = fresh(1)?
-        provide { sql.sqlite.Memory } {
+        provide { std.sys.Random.Live, sql.sqlite.Memory } {
             let proposal = queued_replica(initial)?
             for problem in ["tail", "empty", "mixed", "revision", "overlap", "title"] {
                 let bad = both.clone()

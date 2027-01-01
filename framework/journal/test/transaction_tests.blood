@@ -27,7 +27,7 @@ priv fn nested_edits(ops: [Query], abort: bool) needs { sql.Db, vamp_web.Events 
 }
 
 test "inner rollback discards its notifications and lets the caller retain a separate write" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true) } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true) } {
         seed_posts(false)?
         nested_edits([.Publish(42), .Publish(999)], false)?
         assert visible_posts(.Some(42))?.is_empty()
@@ -37,7 +37,7 @@ test "inner rollback discards its notifications and lets the caller retain a sep
 }
 
 test "outer rollback after a successful savepoint cannot publish and a later commit notifies once" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true) } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true) } {
         seed_posts(false)?
         assert (try nested_edits([.Publish(42)], true)) is .Err(.Transaction)
         assert visible_posts(.Some(42))?.is_empty() && Observed.sent() == 0
@@ -48,7 +48,7 @@ test "outer rollback after a successful savepoint cannot publish and a later com
 }
 
 test "competing inserts on a declared unique title report only the known field" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true), std.tasks.PoolTasks, vamp_web.Instrumentation.Silent, LocalHealth } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true), std.tasks.PoolTasks, vamp_web.Instrumentation.Silent, LocalHealth } {
         let _ = sql.migrate(migrations())?
         let _ = sql"CREATE UNIQUE INDEX single_title ON posts(title)".exec()?
         let queue = std.sync.Channel.new<StoreJob>(2)
@@ -58,6 +58,7 @@ test "competing inserts on a declared unique title report only the known field" 
             defer std.tasks.Task.join_ok(move owner)
             defer queue.close()
             provide { QueuedStore(queue, .None) } {
+                scope {
                 let a = fork { try Store.query(.SavePost { id: .None, draft: .{ title: "Snow", body: "A" } }) }
                 let b = fork { try Store.query(.SavePost { id: .None, draft: .{ title: "Snow", body: "B" } }) }
                 let results = [std.tasks.Task.join_ok(move a), std.tasks.Task.join_ok(move b)]
@@ -76,6 +77,7 @@ test "competing inserts on a declared unique title report only the known field" 
                     }
                 }
                 assert saved == 1 && taken == 1
+                }
             }
         }
         assert sql"SELECT COUNT(*) FROM posts".scalar<i64>()? == 1
@@ -98,7 +100,7 @@ priv layer BrokenSavepoint: sql.Db needs { sql.Db } {
 }
 
 test "a failed savepoint rollback aborts the outer transaction without a notification" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true) } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true) } {
         seed_posts(false)?
         provide { BrokenSavepoint } {
             assert (try nested_edits([.Publish(42), .Publish(999)], false)) is .Err(.Transaction)

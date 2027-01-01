@@ -14,12 +14,12 @@ the loopback worker and receive explicit scene events.
 
 ## Build and run
 
-From `framework/`, use Blood 0.0.24 with the pinned dependencies available.
+From `framework/`, use Blood 0.0.30 with the pinned dependencies available.
 The Linux run used system Clang 23.1.5. A user-local compiler put its
 headers outside Blood's permitted system paths for the UI package.
 
 ```sh
-export PATH="$HOME/.blood/toolchains/v0.0.24:/usr/bin:$PATH"
+export PATH="$HOME/.blood/toolchains/v0.0.30:/usr/bin:$PATH"
 export BLOOD_CC=/usr/bin/clang
 export BLOOD_JOBS=2
 blood check --frozen probes/connected/

@@ -100,7 +100,7 @@ priv fn desk_readers(port: u16, west: str, east: str)
 
 @timeout(ms: 2_100_000)
 test "a relocated knowledge desk suppresses answers, history and citations after revocation" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks,
+    provide { tls.Unaudited, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks,
               std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
               std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
               http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
@@ -130,7 +130,7 @@ test "a relocated knowledge desk suppresses answers, history and citations after
         let server = std.sys.spawn_io(command, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
         defer server.abort()
         let port = ready_port(mut server)?
-        provide { sql.sqlite.Open(db, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(db, .{}) } {
             desk_readers(port, std.enc.hex_str(std.sys.Random.bytes(32)?), std.enc.hex_str(std.sys.Random.bytes(32)?))?
         }
         stop(mut server)?

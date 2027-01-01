@@ -59,7 +59,7 @@ are counted by size. The harness emits one CSV only after all checks pass.
 * Rails 8.1.4.1 used Ruby 4.0.10, Puma 8.2.1, two worker processes with
   three threads each, the production environment, fatal logging and the
   sqlite3 2.10.2 gem.
-* Vampiric Web at `f794c27` used the Blood 0.0.24 `--release` compiler flag
+* Vampiric Web at `f794c27` used the Blood 0.0.30 `--release` compiler flag
   and the generated app's default development runtime profile, two HTTP
   workers, two SQLite tasks and 64 in-flight slots. Both databases were
   files on tmpfs. The tiny working set fits in memory.

@@ -4,7 +4,7 @@ A fictional carrier marks a shipment collected. A partner creates and reads its 
 
 ## Generate a local trial
 
-Use the development Vamp CLI built against this checkout, Blood 0.0.24 and a populated package cache. Start in the Web checkout with a fresh working directory.
+Use the development Vamp CLI built against this checkout, Blood 0.0.30 and a populated package cache. Start in the Web checkout with a fresh working directory.
 
 ```sh
 web="$PWD"

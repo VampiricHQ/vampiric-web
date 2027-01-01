@@ -102,7 +102,7 @@ priv fn live_agrees(readers: LiveReaders, port: u16, title: str, body: str)
 }
 
 priv fn exercise_live(bin: str, db: str, index: str, detail: str)
-    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.r#test.Asserts, http.Client }
+    needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db, std.sys.Process, std.sys.Clock, std.sys.Fs, std.r#test.Asserts, http.Client }
     fails { std.sys.IoError, std.json.Bad, std.os.Errno, std.NotFound, http.ClientError, http.InvalidHeader,
             vamp_browser.BrowserError, sql.Error } {
     let server = live_server(bin, db, 0)?
@@ -147,7 +147,7 @@ priv fn exercise_live(bin: str, db: str, index: str, detail: str)
         let _ = vamp_browser.webdriver("POST", "$session/timeouts", "{\"implicit\":5000}")?
         let _ = vamp_browser.element(session, "main[data-vamp-live=retrying]")?
     }
-    provide { sql.sqlite.Open(db, .{ busy_ms: 500 }) } {
+    provide { std.sys.Random.Live, sql.sqlite.Open(db, .{ busy_ms: 500 }) } {
         let _ = sql"UPDATE posts SET title='Thaw', body='Longer days', published=1 WHERE id=1".exec()?
     }
     // This server has no editor. Even a previously hidden story must lose its draft.
@@ -181,9 +181,10 @@ priv fn exercise_live(bin: str, db: str, index: str, detail: str)
 @timeout(ms: 900_000)
 test "two WebKit readers reconcile Journal posts, recover a missed event and close streams on navigation" {
     provide {
+    tls.Unaudited,
         std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
         std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
-        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup, sql.sqlite.Memory,
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
     } {
         if std.sys.Env.var("VAMP_TEST_WEBKIT") != .Some("1") {
@@ -205,7 +206,7 @@ test "two WebKit readers reconcile Journal posts, recover a missed event and clo
         webkit_build("vamp_host_extension.main", "$extension/libvamp.so", true, "live-host")?
         let migrate = std.sys.Process.run_status(journal_command(bin, ["db", "migrate", "--database", db.clone()]))?
         std.r#test.assert_eq(migrate.stderr, migrate.status, .Code(0))
-        provide { sql.sqlite.Open(db, .{ busy_ms: 500 }) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(db, .{ busy_ms: 500 }) } {
             let _ = sql"INSERT INTO posts (id, title, body, published) VALUES (1,'First snow','Cold morning',1),(2,'Unchanged','Still here',1)".exec()?
         }
         let list_home = std.r#test.TempDir.new_in("/tmp", "vamp-list")?

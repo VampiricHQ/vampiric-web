@@ -29,7 +29,7 @@ priv layer Recorder(accept: bool): vamp_web.Events, Observed needs { sql.Db } {
 }
 
 test "only committed changes to the reader projection invalidate posts" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true), InlineStore } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true), InlineStore } {
         seed_posts(false)?
         let _ = Store.query(.SavePost { id: .None, draft: .{ title: "Private", body: "Hidden" } })?
         let _ = Store.query(.SavePost { id: .Some(42), draft: .{ title: "New", body: "Hidden" } })?
@@ -61,7 +61,7 @@ priv layer FailedCommit: sql.Db needs { sql.Db } {
 }
 
 test "failed commit rolls back publication without sending a refresh" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true) } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true) } {
         seed_posts(false)?
         provide { FailedCommit, InlineStore } {
             assert (try Store.query(.Publish(42))) is .Err(.Transaction)
@@ -72,7 +72,7 @@ test "failed commit rolls back publication without sending a refresh" {
 }
 
 test "a dropped notification leaves the successful editor response and write intact" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(false), Journal(editor_fixture()) } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(false), Journal(editor_fixture()) } {
         seed_posts(false)?
         let _ = editor_post("/editor/posts/42/publish", "token=test-token", 303)
         assert post_for_editor(42)?.published
@@ -82,7 +82,7 @@ test "a dropped notification leaves the successful editor response and write int
 }
 
 test "queued writes finish commit and notify before the worker receives a reply" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true), std.tasks.PoolTasks, vamp_web.Instrumentation.Silent, LocalHealth } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder(true), std.tasks.PoolTasks, vamp_web.Instrumentation.Silent, LocalHealth } {
         seed_posts(false)?
         let queue = std.sync.Channel.new<StoreJob>(2)
         defer queue.close_drain(drop_job)

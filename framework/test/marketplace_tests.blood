@@ -90,7 +90,7 @@ priv fn marketplace(port: u16, left: str, right: str, river: str, hill: str)
 
 @timeout(ms: 2_400_000)
 test "a class stays at ten local time while two people book, cancel and transfer the last seat" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks,
+    provide { tls.Unaudited, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks,
               std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
               std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
               http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
@@ -106,7 +106,7 @@ test "a class stays at ten local time while two people book, cancel and transfer
         let server = start_trial(app)?
         defer server.abort()
         let port = ready_port(mut server)?
-        provide { sql.sqlite.Open(app.db, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(app.db, .{}) } {
             marketplace(port, std.enc.hex_str(std.sys.Random.bytes(32)?), std.enc.hex_str(std.sys.Random.bytes(32)?),
                 std.enc.hex_str(std.sys.Random.bytes(32)?), std.enc.hex_str(std.sys.Random.bytes(32)?))?
         }

@@ -19,7 +19,7 @@ priv fn assert_publication(released: bool) needs { http.App, std.r#test.Asserts 
 test "noon is inclusive on the list and detail even without a timer notification" {
     let config = AppConfig { editor: .Some(LocalEditor { host: "127.0.0.1:3000", token: "local" }) }
     let headers = "Host: 127.0.0.1:3000\r\nOrigin: http://127.0.0.1:3000\r\nContent-Type: application/x-www-form-urlencoded\r\n"
-    provide { std.sys.Clock.Test, sql.sqlite.Memory, Application(config, app_routes(true)) } {
+    provide { std.sys.Random.Live, std.sys.Clock.Test, sql.sqlite.Memory, Application(config, app_routes(true)) } {
         let history = migrations()
         assert sql.migrate(history.slice(0, 2))? == 2
         let _ = sql"INSERT INTO posts (title, body, published) VALUES ('Archive', 'Always visible', 1), ('Noon bell', 'Twelve strokes', 0), ('Never publish', 'Secret note', 0)".exec()?
@@ -68,14 +68,14 @@ priv fn at_boundary() needs { sql.Db, std.sys.Clock.TestControl } fails { sql.Er
 }
 
 test "inclusive list boundary" {
-    provide { std.sys.Clock.Test, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+    provide { std.sys.Random.Live, std.sys.Clock.Test, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
         at_boundary()?
         assert public_body("/posts", 200).contains("href=\"/posts/1\"")
     }
 }
 
 test "inclusive detail boundary" {
-    provide { std.sys.Clock.Test, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+    provide { std.sys.Random.Live, std.sys.Clock.Test, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
         at_boundary()?
         assert public_body("/posts/1", 200).contains("Public at noon")
     }

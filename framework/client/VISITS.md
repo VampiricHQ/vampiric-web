@@ -11,7 +11,7 @@ same policy from this directory when compiling its native extension.
 
 ## Run the decisions
 
-From `framework/` with Blood 0.0.24, run both commands.
+From `framework/` with Blood 0.0.30, run both commands.
 
 ```sh
 blood test --engine vm client/visit_tests.blood --skip-tag visit-trace

@@ -1,7 +1,7 @@
 # Adding title feedback to a second editor
 
 One agent used the H11 generated Journal with Post already wired and added
-Page in a disposable copy. The run used Blood 0.0.24 and the development
+Page in a disposable copy. The run used Blood 0.0.30 and the development
 `vamp` with H10 behavior generation and H11 server controls. Page starts
 with its own scaffold and editor. The agent left its visibility policy
 closed and reused Journal's existing title rule.

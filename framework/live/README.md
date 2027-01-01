@@ -15,7 +15,7 @@ This design replaces the whole read-only document and can coalesce several chang
 
 ## Run the two-reader tests
 
-Use Blood 0.0.24 and matching Chromium and ChromeDriver executables on Linux. Put [Nightwire](https://github.com/VampiricHQ/nightwire), [Coven](https://github.com/VampiricHQ/coven) and [Fangmates](https://github.com/VampiricHQ/fangmates) under the same directory. In each app, substitute its lowercase name for APP and build both binaries.
+Use Blood 0.0.30 and matching Chromium and ChromeDriver executables on Linux. Put [Nightwire](https://github.com/VampiricHQ/nightwire), [Coven](https://github.com/VampiricHQ/coven) and [Fangmates](https://github.com/VampiricHQ/fangmates) under the same directory. In each app, substitute its lowercase name for APP and build both binaries.
 
 ```sh
 mkdir -p tmp

@@ -60,14 +60,14 @@ priv fn schema_ready() -> bool needs { sql.Db } fails { sql.Error } {
 }
 
 priv fn database_action(action: Action, path: str, db: str = "primary") -> vamp_web.DatabaseReport
-    needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.sqlite.Sqlite, sql.Db } fails { sql.Error } {
     if db != "primary" && (db != "archive" || action == .Seed) { fail sql.Error.Usage }
     let present = std.sys.Fs.exists(path) ?? fail sql.Error.Connection
     let entries = if db == "archive" { archive_migrations() } else { migrations() }
     let pending = migration_status(entries, [])?
     if action == .Status {
         if !present { return vamp_web.DatabaseReport { exists: false, migrations: pending } }
-        provide { sql.sqlite.Open(path, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
             return vamp_web.DatabaseReport { migrations: migration_history(entries)? }
         }
     }
@@ -76,13 +76,13 @@ priv fn database_action(action: Action, path: str, db: str = "primary") -> vamp_
     let lock = std.sys.Fs.try_lock_path(path) ?? fail sql.Error.Connection
     let .Some(guard) = lock else { fail .Busy }
     defer guard.release()
-    provide { sql.sqlite.Open(path, .{}) } {
+    provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
         database_commands(action, entries)?
     }
 }
 
 priv fn dispatch_database(options: BootOptions) -> u8
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, sql.sqlite.Sqlite, sql.Db } fails { std.sys.IoError } {
     let report = try {
         database_action(options.action, options.database, options.db)?
     } catch {

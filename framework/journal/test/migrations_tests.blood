@@ -1,6 +1,6 @@
 namespace journal
 
-bundle TestDatabase = { std.sys.Clock.Fixed, sql.sqlite.Memory, vamp_web.Events.Disabled }
+bundle TestDatabase = { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled }
 
 test "a fresh database applies each migration once" {
     provide { TestDatabase } {
@@ -25,11 +25,11 @@ test "later versions upgrade a journal file without losing existing posts" {
         let dir = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "journal")?
         defer std.r#test.TempDir.close(move dir)?
         let path = dir.join("upgrade.sqlite3")?
-        provide { sql.sqlite.Open(path, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
             assert sql.migrate([create_posts_001()])? == 1
             let _ = save_draft(.None, Draft { title: "First snow", body: "By morning" })?
         }
-        provide { sql.sqlite.Open(path, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
             assert sql.migrate(migrations())? == 2
             assert sql.migrate(migrations())? == 0
             assert sql"SELECT count(*) FROM pages".scalar<i64>()? == 0

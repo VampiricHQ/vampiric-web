@@ -1,6 +1,6 @@
 # Request-scoped flags
 
-This local Blood 0.0.24 package has no setup actions or runtime grants.
+This local Blood 0.0.30 package has no setup actions or runtime grants.
 For an app, copy `flags.blood` and `package.blood` into `vendor/vamp_flags/`,
 include that path in the workspace members and declare
 `Dep { name: "vamp_flags", caps: [] }` in the app. Refresh the app lock
@@ -44,6 +44,6 @@ variant. There is no network, storage, analytics or permissions provider.
 Run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen`
 and `blood test --frozen --engine native` here. The [Web trial](../../framework/test/rollout_tests.blood)
 exercises real request handling and validator policy with an independent
-analytics package. To run it from `framework/`, put the Blood 0.0.24
+analytics package. To run it from `framework/`, put the Blood 0.0.30
 binary directory first on PATH and run
 `blood test --frozen --engine native test/rollout_tests.blood`.

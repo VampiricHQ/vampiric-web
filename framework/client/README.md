@@ -16,7 +16,7 @@ for constructor and allocation rules. The module imports nothing. Blood also
 exports `memory`, `__wasm_call_ctors`, `blood_alloc`, `blood_free` and
 `__blood_last_trap_ptr`.
 
-Run from `framework/` with Blood 0.0.24.
+Run from `framework/` with Blood 0.0.30.
 
 ```sh
 blood test client/
@@ -31,7 +31,7 @@ Keep the package files in sync with the capability-free declarations in
 
 The native tests cover the shared examples, UTF-8 errors and byte limits.
 The boundary test copies production Blood sources into a temporary workspace
-containing only `client` and `journal_rules`. Blood 0.0.24 can resolve sibling
+containing only `client` and `journal_rules`. Blood 0.0.30 can resolve sibling
 namespaces in a larger workspace. Use the isolated build to enforce this
 boundary. It must build cleanly before the test injects forbidden references
 to the server, storage and CLI and attempts filesystem and environment access.

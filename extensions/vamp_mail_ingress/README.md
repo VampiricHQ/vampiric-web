@@ -1,6 +1,6 @@
 # Route an inbound reply
 
-This Blood 0.0.24 package accepts a small subset of MIME. It works with a verified provider delivery, an application-owned list of conversation grants and the [Web mailbox](../../framework/web/MAILBOX.md). It has no HTTP handler, credential store or outbound mail transport.
+This Blood 0.0.30 package accepts a small subset of MIME. It works with a verified provider delivery, an application-owned list of conversation grants and the [Web mailbox](../../framework/web/MAILBOX.md). It has no HTTP handler, credential store or outbound mail transport.
 
 ## Trust and delivery
 

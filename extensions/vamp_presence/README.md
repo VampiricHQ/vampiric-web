@@ -1,6 +1,6 @@
 # Room presence
 
-An opt-in Blood 0.0.24 package for ephemeral rosters. One application-owned `Room` tracks one tenant and room. Its only public wire projection is a list of display labels and typing flags. It has no storage, network or clock capabilities.
+An opt-in Blood 0.0.30 package for ephemeral rosters. One application-owned `Room` tracks one tenant and room. Its only public wire projection is a list of display labels and typing flags. It has no storage, network or clock capabilities.
 
 ## Use a room
 

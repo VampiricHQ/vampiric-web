@@ -1,6 +1,6 @@
 # Installing Vampiric extensions
 
-A runtime extension is a Blood package. Install it from the generated application's root with Blood 0.0.24. Each repository has its own tests, license, version and installation guide. Select the features you need. For example, to add [Stripe](https://github.com/VampiricHQ/vamp_stripe/tree/v0.0.1) to a fresh app, run
+A runtime extension is a Blood package. Install it from the generated application's root with Blood 0.0.30. Each repository has its own tests, license, version and installation guide. Select the features you need. For example, to add [Stripe](https://github.com/VampiricHQ/vamp_stripe/tree/v0.0.1) to a fresh app, run
 
 ```sh
 vamp add stripe --dry-run --json
@@ -74,7 +74,7 @@ The [media companion](vamp_media/README.md) resumes private uploads and serves a
 
 Use [themes](vamp_theme/README.md) for shared layouts with editable overrides, [reports](vamp_reports/README.md) for resumable CSV imports and expiring downloads, and the [GraphQL reader](vamp_graphql/README.md) for bounded, read-only queries. Each package documents its supported subset.
 
-Run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen` and `blood test --frozen --engine native` inside the package. To exercise the Web consumers, run the corresponding [integration tests](../roadmap/17-extensions.md) from `framework/` with Blood 0.0.24. The tests copy sources from `../extensions` into temporary directories. In a combined CLI workspace set `VAMP_EXTENSION_SOURCES` to the absolute path of this directory.
+Run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen` and `blood test --frozen --engine native` inside the package. To exercise the Web consumers, run the corresponding [integration tests](../roadmap/17-extensions.md) from `framework/` with Blood 0.0.30. The tests copy sources from `../extensions` into temporary directories. In a combined CLI workspace set `VAMP_EXTENSION_SOURCES` to the absolute path of this directory.
 
 ## Extension catalog
 

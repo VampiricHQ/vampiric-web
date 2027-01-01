@@ -8,11 +8,11 @@ has its own host requirements. Installed behavior remains experimental.
 
 ## Inputs
 
-- Use Blood 0.0.24 with the committed package lock. Put
+- Use Blood 0.0.30 with the committed package lock. Put
   [AAPT2](https://developer.android.com/tools/aapt2) on PATH and supply an
   API 33 or newer platform `android.jar` or equivalent `framework-res.apk`.
 - Supply a trusted local build of `libreader.so`. The
-  [pinned host contract](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/ui/android/README.md#native-host-c23)
+  [pinned host contract](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/ui/android/README.md#native-host-c23)
   requires an Android NDK, the upstream C23 NativeActivity and Vulkan host,
   and the Blood application callbacks. The generator supplies the views.
   This tool never downloads or adds host code to your project.

@@ -136,7 +136,7 @@ priv fn board_editors(a: str, b: str, base: str, ari: BoardLogin, bea: BoardLogi
 
 @timeout(ms: 2_400_000)
 test "two profiles review one conflict on a relocated board and a revoked reader loses all data on reconnect" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+    provide { tls.Unaudited, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
               std.sys.Clock.Live, std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
               http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
         let source = std.sys.Env.var("VAMP_BLOOD_WEB") ?? ""
@@ -172,7 +172,7 @@ test "two profiles review one conflict on a relocated board and a revoked reader
         defer two.abort()
         let b = vamp_browser.open_session(second, browser, temp.join("bea")?, .Scripts)?
         defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", b) }
-        provide { sql.sqlite.Open(db, busy_ms: 2000) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(db, busy_ms: 2000) } {
             let ari = board_login(1)?
             let bea = board_login(2)?
             board_editors(a, b, base, ari, bea)?

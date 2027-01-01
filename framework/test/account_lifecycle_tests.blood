@@ -8,7 +8,7 @@ priv fn account_schema() needs { sql.Db } fails { sql.Error } {
 }
 
 test "the default provider cannot enroll or activate anyone" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, vamp_web.AccountProvider.Disabled, vamp_web.Attempts.Disabled } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, vamp_web.AccountProvider.Disabled, vamp_web.Attempts.Disabled } {
         account_schema()?
         assert !vamp_server.enroll_account("Lee")?
         assert !vamp_server.activate_account("Lee", "fixture")?
@@ -49,14 +49,26 @@ priv layer TrialAccounts: vamp_web.AccountProvider, vamp_web.SessionTokens, vamp
 priv layer AccountBudget(path: str, limit: i64): vamp_web.Attempts
     needs { std.sys.Fs, std.sys.Clock, vamp_web.SessionClock } {
     fn claim() -> bool {
-        let budget: Option<vamp_throttle.Decision> = try {
-            provide { sql.sqlite.Open(path, busy_ms: 5000) } {
-                let subject = std.crypto.sha256("fictional shared trial")
-                let seconds = (vamp_web.SessionClock.now_ms() / 1000).to_i64()
-                vamp_throttle.consume(.{ name: "accounts", limit, seconds: 60 }, "demo", subject, seconds)?
+        let file = "$path.budget"
+        let locked = std.sys.Fs.try_lock_path(file) ?? return false
+        let .Some(guard) = locked else { return false }
+        defer guard.release()
+        let now = (vamp_web.SessionClock.now_ms() / 1000).to_i64()
+        let window = now - (now % 60)
+        let start = window
+        let count = 0i64
+        if std.sys.Fs.exists(file) ?? false {
+            let text = std.sys.Fs.read_text(file) ?? return false
+            let parts = text.split(" ")
+            if parts.len() == 2 {
+                start = parts[0].parse_i64() ?? window
+                count = parts[1].parse_i64() ?? limit
             }
         }
-        if budget is .Some(decision) { decision.allowed } else { false }
+        if start != window { start = window; count = 0 }
+        if count >= limit { return false }
+        let saved: Option<()> = try std.sys.write_text(file, "$start ${count + 1}")
+        saved is .Some
     }
 }
 
@@ -67,9 +79,9 @@ priv fn recovery_code(mail: vamp_web.RecordingMail, i: u64) -> str {
 }
 
 priv fn redeem_on_worker(path: str, gate: std.sync.Barrier, code: str) -> Option<bool>
-    needs { std.sys.Fs, std.sys.Clock, vamp_web.SessionClock, vamp_web.AccountProvider, vamp_web.Attempts } {
+    needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db,  std.sys.Fs, std.sys.Clock, vamp_web.SessionClock, vamp_web.AccountProvider, vamp_web.Attempts } {
     try {
-        provide { sql.sqlite.Open(path, busy_ms: 5000) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 5000) } {
             let _ = gate.wait()
             vamp_server.redeem_account("Lee", "factor", code)?
         }
@@ -81,12 +93,12 @@ test "shared counters cover unknown accounts and stay exhausted across worker re
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let path = temp.join("accounts.sqlite3")?
-        provide { sql.sqlite.Open(path, busy_ms: 5000), AccountBudget(path, 2) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 5000), AccountBudget(path, 2) } {
             account_schema()?
             assert !vamp_server.enroll_account("unknown")?
             assert vamp_server.enroll_account("Lee")?
         }
-        provide { sql.sqlite.Open(path, busy_ms: 5000), AccountBudget(path, 2) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 5000), AccountBudget(path, 2) } {
             assert !vamp_server.activate_account("Lee", "verified")?
             assert !vamp_server.enroll_account("Sam")?
             TrialTime.set(60_000)
@@ -103,7 +115,7 @@ test "recovery requires a verified active account, enrolled factor and one atomi
         let policy = vamp_web.SessionPolicy { idle_ms: 2_000_000 }
         let mail = vamp_web.RecordingMail.new()
         let sender = "help@example.test"
-        provide { sql.sqlite.Open(path, busy_ms: 5000), AccountBudget(path, 100) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 5000), AccountBudget(path, 100) } {
             account_schema()?
             assert vamp_server.enroll_account("Lee")? && !vamp_server.enroll_account("Lee")?
             let pending: Option<vamp_web.SessionVisit> = try vamp_server.sign_in_device("Lee", "login", policy)
@@ -134,8 +146,18 @@ test "recovery requires a verified active account, enrolled factor and one atomi
             assert still_active.len() == 2
             let gate = std.sync.Barrier.new(2)
             let (a, b) = scope {
-                let left = fork { redeem_on_worker(path, gate, code) }
-                let right = fork { redeem_on_worker(path, gate, code) }
+                let left = fork {
+                    let held: Option<Option<bool>> = try {
+                        provide { std.sys.Random.Live, sql.sqlite.Memory } { redeem_on_worker(path, gate, code) }
+                    }
+                    held ?? .None
+                }
+                let right = fork {
+                    let held: Option<Option<bool>> = try {
+                        provide { std.sys.Random.Live, sql.sqlite.Memory } { redeem_on_worker(path, gate, code) }
+                    }
+                    held ?? .None
+                }
                 (std.tasks.Task.join_ok(move left), std.tasks.Task.join_ok(move right))
             }
             assert a is .Some && b is .Some && a != b
@@ -187,7 +209,7 @@ test "device controls bind the current account, CSRF proof, trusted origin, life
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let path = temp.join("accounts.sqlite3")?
-        provide { sql.sqlite.Open(path, busy_ms: 5000), AccountBudget(path, 100), DevicePage("localhost:3000") } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 5000), AccountBudget(path, 100), DevicePage("localhost:3000") } {
             account_schema()?
             for subject in ["Lee", "Sam"] {
                 assert vamp_server.enroll_account(subject)?
@@ -255,7 +277,7 @@ priv fn device_check(port: u16, first: DeviceBrowser, second: DeviceBrowser, pha
 
 @timeout(ms: 300_000)
 test "two Chromium profiles keep isolated device sessions across listener and database restarts" {
-    provide { PublicationTest, std.tasks.PoolTasks, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    provide { tls.Unaudited, PublicationTest, std.tasks.PoolTasks, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
               http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None, TrialAccounts } {
         let driver_path = std.sys.which("chromedriver", .BinaryOnly) ?? ""
         let browser = std.sys.which("chromium", .BinaryOnly) ?? ""
@@ -263,7 +285,7 @@ test "two Chromium profiles keep isolated device sessions across listener and da
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let path = temp.join("devices.sqlite3")?
-        let (one, two) = provide { sql.sqlite.Open(path, busy_ms: 5000), AccountBudget(path, 10) } {
+        let (one, two) = provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 5000), AccountBudget(path, 10) } {
             account_schema()?
             assert vamp_server.enroll_account("Lee")?
             assert vamp_server.activate_account("Lee", "verified")?
@@ -281,7 +303,7 @@ test "two Chromium profiles keep isolated device sessions across listener and da
         let first = DeviceBrowser { session: a.clone(), handle: one.handle }
         let second = DeviceBrowser { session: b.clone(), handle: two.handle }
         for phase in [0u32, 1u32, 2u32] {
-            provide { sql.sqlite.Open(path, busy_ms: 5000) } {
+            provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 5000) } {
                 let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
                 defer handle.release()
                 let port = handle.port()

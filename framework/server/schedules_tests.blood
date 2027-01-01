@@ -12,7 +12,7 @@ priv fn install_tick_schema() needs { sql.Db } fails { sql.Error } {
 }
 
 test "a skipped notification or a reversed clock cannot duplicate a committed schedule slot" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, MissedJobWake } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, MissedJobWake } {
         install_tick_schema()?
         assert tick_jobs(test_job_kinds(), tick_rules(), 99)?.enqueued == 0
         assert tick_jobs(test_job_kinds(), tick_rules(), 100)?.enqueued == 1
@@ -27,7 +27,7 @@ test "a skipped notification or a reversed clock cannot duplicate a committed sc
 }
 
 test "an invalid later rule or failed cursor write leaves no queue row or wake" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, MissedJobWake } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, MissedJobWake } {
         install_tick_schema()?
         let rules = tick_rules()
         rules.push(.{ name: "bad", start: 0, interval: 0, job: vamp_web.record_job("PublishPost", 42) })
@@ -45,9 +45,9 @@ test "an invalid later rule or failed cursor write leaves no queue row or wake" 
     }
 }
 
-priv fn tick_file(path: str) -> u64 needs { std.sys.Fs, std.sys.Clock, vamp_web.Events } {
+priv fn tick_file(path: str) -> u64 needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db,  std.sys.Fs, std.sys.Clock, vamp_web.Events } {
     let result: Option<vamp_web.JobReport> = try {
-        provide { sql.sqlite.Open(path, busy_ms: 5000) } { tick_jobs(test_job_kinds(), tick_rules(), 100)? }
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 5000) } { tick_jobs(test_job_kinds(), tick_rules(), 100)? }
     }
     if result is .Some(report) { report.enqueued } else { 2 }
 }
@@ -57,15 +57,21 @@ test "concurrent ticks share one durable slot and a restart coalesces intervenin
         let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "tick")?
         defer temp.close_quiet()
         let path = temp.join("jobs.sqlite3")?
-        provide { sql.sqlite.Open(path, .{}) } { install_tick_schema()? }
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } { install_tick_schema()? }
         scope {
-            let a = fork { tick_file(path) }
-            let b = fork { tick_file(path) }
+            let a = fork {
+                let held: Option<u64> = try { provide { std.sys.Random.Live, sql.sqlite.Memory } { tick_file(path) } }
+                held ?? 2
+            }
+            let b = fork {
+                let held: Option<u64> = try { provide { std.sys.Random.Live, sql.sqlite.Memory } { tick_file(path) } }
+                held ?? 2
+            }
             let left = std.tasks.Task.join_ok(move a)
             let right = std.tasks.Task.join_ok(move b)
             assert left + right == 1
         }
-        provide { sql.sqlite.Open(path, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
             let report = tick_jobs(test_job_kinds(), tick_rules(), 196)?
             assert report.enqueued == 1 && report.skipped == 8
             assert sql"SELECT COUNT(*) FROM vamp_jobs".scalar<i64>()? == 2

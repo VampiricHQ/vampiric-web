@@ -10,7 +10,7 @@ select Wetlands again.
 
 ## Create a clean project
 
-Use Blood 0.0.24, Vamp CLI 0.0.19 and the
+Use Blood 0.0.30, Vamp CLI 0.0.19 and the
 [pinned Blood Web host](../../framework/web/ISLANDS.md#build-the-island-examples).
 Set `VAMP_CLI` to the absolute path of the CLI executable. Set
 `VAMP_BLOOD_WEB` to the directory with `LICENSE` and `js/blood-dom.min.js`.
@@ -19,7 +19,7 @@ The preparation tool replaces the generated package, workspace, lock
 and static entry point.
 
 ```sh
-export BLOOD_TOOLCHAIN=0.0.24 BLOOD_TOOLCHAIN_AUTO=0
+export BLOOD_TOOLCHAIN=0.0.30 BLOOD_TOOLCHAIN_AUTO=0
 WEB="$PWD"
 WORK="$(mktemp -d)"
 cd "$WORK"

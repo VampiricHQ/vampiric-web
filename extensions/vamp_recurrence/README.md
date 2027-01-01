@@ -1,6 +1,6 @@
 # Weekly appointments in a venue time zone
 
-This local companion to [vamp_calendar](https://github.com/VampiricHQ/vamp_calendar) expands weekly local appointments into standalone calendar events and UTC reminder slots. Use Blood 0.0.24 and a system with current IANA time-zone data, including `America/Toronto` for the tests. The application must authorize the series before export.
+This local companion to [vamp_calendar](https://github.com/VampiricHQ/vamp_calendar) expands weekly local appointments into standalone calendar events and UTC reminder slots. Use Blood 0.0.30 and a system with current IANA time-zone data, including `America/Toronto` for the tests. The application must authorize the series before export.
 
 ## Supported rules
 

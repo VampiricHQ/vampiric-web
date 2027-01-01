@@ -103,7 +103,7 @@ priv fn portfolio_journey(session: str, port: u16)
 
 @timeout(ms: 1_800_000)
 test "E01 script-free portfolio and campaign share projects but keep enquiries in the right server inbox" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+    provide { tls.Unaudited, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
               std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
               std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
               http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
@@ -136,7 +136,7 @@ test "E01 script-free portfolio and campaign share projects but keep enquiries i
         portfolio_journey(session, port)?
         let _ = fetch(port, "/leads.sqlite", 404)?
         stop(mut server)?
-        provide { sql.sqlite.Open("$bundle/leads.sqlite", .{ busy_ms: 500 }) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open("$bundle/leads.sqlite", .{ busy_ms: 500 }) } {
             assert sql"SELECT COUNT(*) FROM leads".scalar<i64>()? == 1
             assert sql"SELECT brand FROM leads".scalar<str>()? == "campaign"
             assert sql"SELECT recipient FROM leads".scalar<str>()? == "classes@open.example"

@@ -30,7 +30,7 @@ For an extension that needs local work, give `SUMMARY` a single line describing 
 - Use app-relative paths. Check parents, symlinks and conflicting files before the first write. Preserve existing contents and use owner-only permissions for private data.
 - For generated code or configuration, recognize the exact input you support, write atomically and preserve unrelated edits. A second run should leave a configured app alone. Fail with the affected path when a safe edit is impossible.
 - Keep dependency grants and required starter files in the CLI’s staged install. Explain how to handle credentials, migrations, system packages and optional services separately. Document the manual steps for users who skip setup or use `blood pkg add`.
-- Test a fresh app, a second run after a user edit, a conflicting path and interrupted setup. Run `blood check`, `blood lint` and `blood test` in the extension with Blood 0.0.24.
+- Test a fresh app, a second run after a user edit, a conflicting path and interrupted setup. Run `blood check`, `blood lint` and `blood test` in the extension with Blood 0.0.30.
 
 Submit setup changes for [CLI review](https://github.com/VampiricHQ/cli#maintain-extension-setup) alongside the extension change. Include the reviewed source revision. Maintainers regenerate the bundled scripts and check the diff. Test the [prompt, explicit flags and saved setting](extensions/README.md#local-setup) with that build. Publishing a package alone never authorizes code to run. Update the extension’s README and [Vampiric.dev listing](https://github.com/VampiricHQ/vampiric.dev/blob/main/site/ecosystem/README.md#extension-setup) with what runs and how to verify it.
 
@@ -43,10 +43,10 @@ Follow the [Markdown guide import instructions](https://github.com/VampiricHQ/va
 ## Run framework tests
 
 Select the workspace version before starting the compiler. With the Blood
-launcher and 0.0.24 already installed, run the following from the checkout root.
+launcher and 0.0.30 already installed, run the following from the checkout root.
 
 ```sh
-export BLOOD_TOOLCHAIN=0.0.24 BLOOD_TOOLCHAIN_AUTO=0
+export BLOOD_TOOLCHAIN=0.0.30 BLOOD_TOOLCHAIN_AUTO=0
 blood --version
 cd framework
 blood check --frozen
@@ -54,7 +54,7 @@ blood lint --frozen
 blood test --frozen --engine native web/engine_tests.blood web/static_site_tests.blood
 ```
 
-Check that the reported version is 0.0.24. A global launcher can otherwise
+Check that the reported version is 0.0.30. A global launcher can otherwise
 select another version even when `workspace.blood` records a pin. If using a
 standalone binary, put the matching version on `PATH` for child builds too.
 Use [the ownership guide](roadmap/ARCHITECTURE.md) to select additional

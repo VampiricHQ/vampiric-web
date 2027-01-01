@@ -6,19 +6,19 @@ These completed briefs describe the initial workspace. For current builds, use t
 
 ## F01 Bootstrap a pinned Blood workspace
 
-- [x] Implemented and verified in Blood 0.0.24. Both entry points report the shared version. See [build instructions](../framework/README.md).
+- [x] Implemented and verified in Blood 0.0.30. Both entry points report the shared version. See [build instructions](../framework/README.md).
 
 **Requires** none
 
 **Files** `framework/workspace.blood`, `framework/{web,vamp,journal,test}/package.blood`, `framework/web/version{,_tests}.blood`, `framework/{vamp,journal}/main.blood`, `.gitignore`, `framework/README.md`. Read `examples/visibility/{main,package}.blood` first.
 
-1. From the repo root record `git status --short`, `blood --version`, `clang --version`. Use the [0.0.24 release](https://github.com/anomalyco/blood/releases/tag/v0.0.24) and Clang 16+. If the compiler is absent give the exact platform and missing command. Run `(cd examples/visibility && blood check && blood test && blood run)` and `(cd examples/effects && blood test)` for a baseline.
-2. Create `framework/` below this checkout. The outer repo also hosts the site. Keep both examples outside the new workspace. Use this [workspace manifest](https://github.com/anomalyco/blood/blob/v0.0.24/docs/guide/packages.md#workspace-and-tests).
+1. From the repo root record `git status --short`, `blood --version`, `clang --version`. Use the [0.0.30 release](https://github.com/anomalyco/blood/releases/tag/v0.0.30) and Clang 16+. If the compiler is absent give the exact platform and missing command. Run `(cd examples/visibility && blood check && blood test && blood run)` and `(cd examples/effects && blood test)` for a baseline.
+2. Create `framework/` below this checkout. The outer repo also hosts the site. Keep both examples outside the new workspace. Use this [workspace manifest](https://github.com/anomalyco/blood/blob/v0.0.30/docs/guide/packages.md#workspace-and-tests).
 
    ```text
    Workspace {
        members: ["web", "vamp", "journal", "test"]
-       toolchain: "0.0.24"
+       toolchain: "0.0.30"
    }
    ```
 
@@ -38,7 +38,7 @@ These completed briefs describe the initial workspace. For current builds, use t
 
 **Files** Under `framework/journal/` add `db/migrate/001_create_posts.blood`, `db/migrations.blood`, `app/data/post.blood`, `test/post_model_tests.blood`. Update its manifest, workspace grants and lock.
 
-1. Inspect [SQL tables and migrations](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/sql/README.md) and [SQLite providers](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/sql/sqlite/README.md). Use `blood pkg add sql` and `blood pkg add sql.sqlite` from the member to obtain the matching dependency and grant lines. Put grants in the workspace, reconcile duplicates and lock. Check actual names with `blood show sql.Migration sql.sqlite.Memory sql.Db`.
+1. Inspect [SQL tables and migrations](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/sql/README.md) and [SQLite providers](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/sql/sqlite/README.md). Use `blood pkg add sql` and `blood pkg add sql.sqlite` from the member to obtain the matching dependency and grant lines. Put grants in the workspace, reconcile duplicates and lock. Check actual names with `blood show sql.Migration sql.sqlite.Memory sql.Db`.
 2. Write a test helper that supplies a fixed UTC clock and fresh `sql.sqlite.Memory` per test, runs the app's ordered migration list and disposes both on return. Test migration twice. Expect one applied version then zero.
 3. Define migration 1 with a unique Blood symbol in the numeric filename. Create `posts(id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0 CHECK(published IN (0,1)))`. Keep SQL in the migration. The registry returns the ordered values for `sql.migrate`.
 4. Define a typed Post row and a separate draft input containing only title and body. Reject trimmed empty title as a field error before writing. Save new rows as drafts. For editing, update title and body by bound ID and explicitly reset visibility on save as draft. Add separate publish and withdraw operations. Return missing for unknown IDs.
@@ -57,7 +57,7 @@ These completed briefs describe the initial workspace. For current builds, use t
 
 **Files** `framework/web/{response,request_test}.blood`, `framework/journal/config/routes.blood`, `framework/journal/app/{controllers,views}/posts.blood`, `framework/journal/test/posts_tests.blood`, affected manifests and lock.
 
-1. Add [HTTP](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/README.md#http11-server) and [HTML](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/html/README.md) where directly used. Apply suggested grants at workspace root. Inspect `blood show http.App http.RouterBuilder http.call http.Response`. Use the supported request test path without a socket.
+1. Add [HTTP](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/http/README.md#http11-server) and [HTML](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/html/README.md) where directly used. Apply suggested grants at workspace root. Inspect `blood show http.App http.RouterBuilder http.call http.Response`. Use the supported request test path without a socket.
 2. Write two failing request tests for hidden and published fixture 42. Each request must exercise routing, parameter parsing, data lookup, HTML rendering and response headers. Supply the J01 database and clock. Include method, path, expected and actual status in the assertion label.
 3. In `config/routes.blood` implement the app's `http.App` layer with named handlers for `GET /posts` and `GET /posts/{id}`. Preserve Blood's unmatched and method handling. Parse positive decimal IDs with checked conversions. Return the same neutral 404 for bad IDs, missing rows and hidden rows.
 4. In the controller call the single J01 query, passing no ID for index and a parsed ID for show. Convert storage failures to a generic 500. In the views accept typed rows and return HTML with escaped title, body and generated links. Centralize HTML content type and generic errors in web. Do not expose raw errors to readers.
@@ -95,7 +95,7 @@ These completed briefs describe the initial workspace. For current builds, use t
 **Files** `framework/journal/main.blood`, `framework/journal/config/app.blood`, `framework/journal/db/migrations.blood`, `framework/test/journal_smoke_tests.blood`, `framework/README.md`.
 
 1. Split the program into typed configuration, boot and dispatch. Accept `server --port 0 --database PATH --editor` and `db migrate --database PATH` as internal arguments. Reject unknown options, invalid ports and missing paths before binding. Reuse the same application and migrations as in tests. No automatic destructive operations at boot.
-2. Open a single file-backed SQLite provider for the app lifetime. Migrate only on the explicit command. Fail boot with an actionable message if schema versions are pending. Bind 127.0.0.1 only, support ephemeral ports, emit a flushed machine-readable readiness line with resolved port after successful bind. Use [BoundServer and signal handling](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/README.md#http11-server). Do not assume a port is free.
+2. Open a single file-backed SQLite provider for the app lifetime. Migrate only on the explicit command. Fail boot with an actionable message if schema versions are pending. Bind 127.0.0.1 only, support ephemeral ports, emit a flushed machine-readable readiness line with resolved port after successful bind. Use [BoundServer and signal handling](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/http/README.md#http11-server). Do not assume a port is free.
 3. In a native Blood test use a temporary directory, build `journal.main` in it, run the binary via an argument list, migrate twice, start it and wait for readiness with a finite deadline. Capture the editor token from the form, send a same-origin draft, follow the redirect, and record the assigned ID. Test the assigned ID instead of assuming 42.
 4. Signal shutdown and wait with a deadline, then start again with the same file. Confirm the editor still shows the draft and both reader responses remain private. Publish, verify both responses, withdraw, verify both again. Stop children in a finally block and remove only the test directory.
 5. Test boot before migration, bind collision and editor disabled. Note the exact startup line and shutdown behavior in the README. Keep a shared callable boot path for later runtime and CLI adapters.

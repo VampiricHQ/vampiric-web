@@ -46,10 +46,10 @@ priv fn client() -> vamp_stripe.Client {
 }
 
 priv fn offer(path: str, gate: std.sync.Barrier, quote: vamp_cart.Quote) -> i64
-    needs { std.sys.Fs, std.sys.Clock } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.sqlite.Sqlite, sql.Db } {
     let _ = gate.wait()
     let result: Option<i64> = try {
-        provide { sql.sqlite.Open(path, busy_ms: 5000), Shop } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 5000), Shop } {
             try {
                 if vamp_cart.reserve(quote, 5, 35)? { quote.cart.buyer } else { -1 }
             } catch { vamp_cart.Issue.Unavailable => 0, _ => ? }
@@ -101,7 +101,7 @@ test "only the winner of a last-variant race starts checkout and an acknowledgem
         let dir = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "store")?
         defer dir.close_quiet()
         let path = dir.join("shop.sqlite3")?
-        let (left, right) = provide { sql.sqlite.Open(path, .{}), Shop } {
+        let (left, right) = provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}), Shop } {
             install()?
             assert (try editor().decode_form([("token", "csrf"), ("_method", "PATCH"), ("lock_version", "3"),
                 ("memo", "Stationery"), ("lines[a][variant]", "1"), ("lines[a][quantity]", "1"),
@@ -114,15 +114,17 @@ test "only the winner of a last-variant race starts checkout and an acknowledgem
             (estimate(7)?, estimate(8)?)
         }
         let gate = std.sync.Barrier.new(2)
-        let (a, b) = scope {
-            let first = fork { offer(path, gate, left) }
-            let second = fork { offer(path, gate, right) }
-            (std.tasks.Task.join_ok(move first), std.tasks.Task.join_ok(move second))
+        let (a, b) = provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 5000), Shop } {
+            scope {
+                let first = fork { offer(path, gate, left) }
+                let second = fork { offer(path, gate, right) }
+                (std.tasks.Task.join_ok(move first), std.tasks.Task.join_ok(move second))
+            }
         }
         assert (a == 7 && b == 0) || (a == 0 && b == 8)
         let winner = if a == 7 { left } else { right }
         let reference = winner.cart.reference()
-        provide { sql.sqlite.Open(path, .{}), Shop } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}), Shop } {
             assert winner.subtotal == 2700 && winner.total == 2900
             assert sql"SELECT stock FROM cart_variants WHERE id = 1".scalar<i64>()? == 5
             assert sql"SELECT stock FROM cart_variants WHERE id = 2".scalar<i64>()? == 0
@@ -147,7 +149,7 @@ test "only the winner of a last-variant race starts checkout and an acknowledgem
 }
 
 test "a paid callback after the last reservation second returns inventory and requires manual review" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, http.Client.Stub(.{}), Shop } {
+    provide { std.sys.Random.Live, std.sys.Clock.Fixed, sql.sqlite.Memory, http.Client.Stub(.{}), Shop } {
         install()?
         let quote = estimate(7)?
         assert vamp_cart.reserve(quote, 3, 30)?

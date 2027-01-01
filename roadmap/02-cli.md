@@ -11,7 +11,7 @@ These completed tasks record how the Web commands began. [Vamp CLI](https://gith
 **Files** `framework/vamp/{main,commands,output,commands_tests,output_tests}.blood`, package manifest and lock, `framework/test/cli_smoke_tests.blood`.
 
 1. Make one typed registry with command path, usage, description, argument spec, app requirement, mutating flag, examples and handler. Use a sorted projection for discovery and reject duplicate keys during tests. Register only `version`, `help [COMMAND]` and `commands`. Map `--version`, `--help` and per-command help to those handlers.
-2. Verify [cli.Command](https://github.com/anomalyco/blood/blob/v0.0.24/skills/blood/examples/cli/main.blood) with the pinned compiler. Add its dependency via `blood pkg add cli` if required. Pass an argv vector to a pure dispatch function. Resolve the longest registered path, handle global flags once, then parse typed leaf arguments. Do not require app boot for help.
+2. Verify [cli.Command](https://github.com/anomalyco/blood/blob/v0.0.30/skills/blood/examples/cli/main.blood) with the pinned compiler. Add its dependency via `blood pkg add cli` if required. Pass an argv vector to a pure dispatch function. Resolve the longest registered path, handle global flags once, then parse typed leaf arguments. Do not require app boot for help.
 3. Define one result type and two renderers. In JSON mode print exactly one UTF-8 JSON document plus newline on stdout. No colors, banners, timestamps or prompts. Example successful result follows.
 
    ```json
@@ -69,7 +69,7 @@ These completed tasks record how the Web commands began. [Vamp CLI](https://gith
 **Files** `framework/vamp/{commands,db,db_tests}.blood`, `framework/web/migrate.blood`, `framework/journal/{main,db/migrations,db/seeds}.blood`, `framework/test/cli_smoke_tests.blood`.
 
 1. Implement `db create`, `db status`, `db migrate`, `db prepare` and `db seed`. Resolve environment and database once as in J04. Normalize project-relative paths and keep test files separate. Use app dispatch to read the real migration registry. Report the effective environment before a write.
-2. Status must not create a missing database. Return the ordered migration ID, name and state for each registration. Detect missing, duplicate, reordered or changed applied entries before any write. Inspect [sql.migrate](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/sql/README.md#migrations) and preserve its mismatch errors.
+2. Status must not create a missing database. Return the ordered migration ID, name and state for each registration. Detect missing, duplicate, reordered or changed applied entries before any write. Inspect [sql.migrate](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/sql/README.md#migrations) and preserve its mismatch errors.
 3. Make create idempotent and prepare mean create if absent then apply pending versions. Run seed only by explicit command with idempotent fictional rows. For concurrent prepare attempts serialize on the database and recheck state, or fail one cleanly with a retry hint.
 4. Exercise a failing second migration, verify the first is still applied, then correct only the unapplied version. Support status checks against a fresh disposable target for safe generator reversal.
 

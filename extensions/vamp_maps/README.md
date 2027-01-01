@@ -1,13 +1,13 @@
 # Nearby listings
 
-`vamp_maps` builds a server-rendered directory and optional SVG map from one authorized page of venues. It works with Blood 0.0.24, ordinary links and an application-supplied gazetteer. A search needs no device position, map service, JavaScript, runtime capability grants or setup actions. The package is a local candidate for the extension catalog.
+`vamp_maps` builds a server-rendered directory and optional SVG map from one authorized page of venues. It works with Blood 0.0.30, ordinary links and an application-supplied gazetteer. A search needs no device position, map service, JavaScript, runtime capability grants or setup actions. The package is a local candidate for the extension catalog.
 
 ## Run the checks
 
 From this package directory, with the locked HTML, Filters and Pagination packages available, run
 
 ```sh
-export BLOOD_TOOLCHAIN=0.0.24 BLOOD_TOOLCHAIN_AUTO=0
+export BLOOD_TOOLCHAIN=0.0.30 BLOOD_TOOLCHAIN_AUTO=0
 blood check --frozen
 blood lint --frozen
 blood test --frozen

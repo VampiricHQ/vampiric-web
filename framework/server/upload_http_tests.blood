@@ -38,15 +38,15 @@ priv fn post_image(handle: http.ServerHandle, host: str, visit: vamp_web.Session
     while !handle.is_ready() {
         if handle.wait_timeout(1_000_000) || std.sys.Clock.now() >= deadline { return 0 }
     }
-    let body = std.bytes.Writer.new()
+    let body = Vec.new<u8>()
     body.push_bytes("--Frame\r\nContent-Disposition: form-data; name=\"token\"\r\n\r\n${visit.form_token}\r\n")
     body.push_bytes(b"--Frame\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n")
     // This exercises transport and header validation. The variant worker owns pixel decoding.
     let length = body.len() + vamp_web.VARIANT_INPUT_BYTES
     body.push_bytes(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\0\0\0\0")
-    body.resize(length, 0)
+    body.resize_u8(length, 0)
     body.push_bytes(b"\r\n--Frame--\r\n")
-    let req = http.ClientRequest.post("http://$host/upload").with_bytes_body(body.into_vec())
+    let req = http.ClientRequest.post("http://$host/upload").with_bytes_body(body)
     let typed = req.with_header("Content-Type", IMAGE_MEDIA) ?? return 0
     let same_site = typed.with_header("Origin", "http://$host") ?? return 0
     let request = same_site.with_header("Cookie", "vamp_session=${visit.handle}") ?? return 0
@@ -55,7 +55,7 @@ priv fn post_image(handle: http.ServerHandle, host: str, visit: vamp_web.Session
 }
 
 test "a full size multipart upload reaches a worker route through the default listener" {
-    provide { Runtime, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup, http.ClientFetch(LOCAL),
+    provide { tls.Unaudited, Runtime, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup, http.ClientFetch(LOCAL),
               ImageSessionClock, ImageSessionTokens, vamp_web.Sessions.Memory(.{}) } {
         let anonymous = vamp_web.Sessions.create()?
         let visit = vamp_web.Sessions.rotate(anonymous.handle, .Some(7))?

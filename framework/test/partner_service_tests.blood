@@ -72,7 +72,7 @@ priv fn carrier_scan(port: u16, token: str) -> u16
 
 @timeout(ms: 3600000)
 test "a partner uses a moved API release, retries a scan and receives one effect after an acknowledgement loss" {
-    provide { PublicationTest, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+    provide { tls.Unaudited, PublicationTest, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let cli = temp.join("vamp")?
@@ -105,7 +105,7 @@ test "a partner uses a moved API release, retries a scan and receives one effect
         let north = std.enc.hex_str(std.sys.Random.bytes(32)?)
         let south = std.enc.hex_str(std.sys.Random.bytes(32)?)
         let carrier = std.enc.hex_str(std.sys.Random.bytes(32)?)
-        provide { sql.sqlite.Open(db, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(db, .{}) } {
             grant_shipping(north, "pine", "partner")?
             grant_shipping(south, "elm", "partner")?
             grant_shipping(carrier, "pine", "carrier")?
@@ -138,7 +138,7 @@ test "a partner uses a moved API release, retries a scan and receives one effect
         assert first.attempt == 1 && first.status == "collected" && first.shipment == 1
         assert b.request("claim")?.status == 404 && acknowledge(b, first)? == 409
         let receiver = temp.join("partner.sqlite3")?
-        provide { sql.sqlite.Open(receiver, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(receiver, .{}) } {
             let _ = sql"CREATE TABLE receipts(event_id TEXT PRIMARY KEY)".exec()?
             let _ = sql"CREATE TABLE changes(shipment INTEGER, state TEXT)".exec()?
             assert accept_delivery(first)?
@@ -146,13 +146,13 @@ test "a partner uses a moved API release, retries a scan and receives one effect
         // The receiver's first acknowledgement never arrives. Expire the
         // private fixture's lease instead of sleeping for thirty seconds.
         assert carrier_scan(port, carrier)? == 204
-        provide { sql.sqlite.Open(db, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(db, .{}) } {
             assert sql"SELECT COUNT(*) FROM shipment_changes".scalar<i64>()? == 1
             assert sql"UPDATE webhook_outbox SET due = 0 WHERE state = 'sending'".exec()? == 1
         }
         let retry = std.json.decode<TrackingEvent>(a.request("claim")?.text()?)?
         assert retry.event == first.event && retry.id == first.id && retry.attempt == 2
-        provide { sql.sqlite.Open(receiver, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(receiver, .{}) } {
             assert !accept_delivery(retry)?
             assert sql"SELECT COUNT(*) FROM changes".scalar<i64>()? == 1
         }

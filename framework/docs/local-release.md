@@ -1,6 +1,6 @@
 # Rehearse a rollback on Linux x64
 
-Run the test from `framework/` with Blood 0.0.24, a local Docker daemon,
+Run the test from `framework/` with Blood 0.0.30, a local Docker daemon,
 a working native linker and room for two temporary images. It creates a
 fictional application in a private directory. Never mount an existing database.
 The native release test and the container exercise are separate results.
@@ -56,7 +56,7 @@ and temporary directory on exit. It never prunes unrelated Docker resources.
 ## Limits
 
 This exercise covers a local restart. It does not authorize a live deployment.
-[Blood's HTTP package warning](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/README.md)
+[Blood's HTTP package warning](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/http/README.md)
 describes pre-alpha code and unaudited TLS and cryptography. Include WebSocket
 handshakes in an independent runtime and cryptography review. Require supported
 drivers, packaging, backup tooling and operational review before public use.

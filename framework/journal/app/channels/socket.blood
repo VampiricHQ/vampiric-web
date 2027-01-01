@@ -48,8 +48,15 @@ priv fn run_channel(queue: std.sync.Channel<ChannelJob>, move job: ChannelJob, m
     needs { std.sys.Net, std.sys.Clock, ChannelStats, vamp_web.Sessions, vamp_web.Identities,
             vamp_web.AccessPolicy, vamp_web.ChannelPolicy } {
     let ChannelJob { socket, session } = move job
-    let (fd, buffered) = http.DetachedConn.into_fd(move socket)
     defer ChannelStats.finish()
+    let pair: (std.os.Fd, std.bytes.Bytes) = match http.DetachedConn.into_fd(move socket) {
+        .Ok(parts) => move parts,
+        .Err(socket) => {
+            http.DetachedConn.close(move socket)
+            return
+        },
+    }
+    let (fd, buffered) = move pair
     defer std.sys.Net.close_quiet(move fd)
     std.sys.Net.set_nonblocking(fd, true) ?? return
     let rx = move buffered

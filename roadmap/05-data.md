@@ -1,6 +1,6 @@
 # Models, queries and database operations
 
-Keep the editable rules in `app/data/`. Build on Blood's [SQL layers](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/sql/README.md) and the existing migration registry. These are planned checks. Paths start at the repository root. Run Blood checks from `framework/`, and run `vamp` against a disposable generated app unless specified. Use fictional data. Repeat `blood check && blood test` after each card.
+Keep the editable rules in `app/data/`. Build on Blood's [SQL layers](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/sql/README.md) and the existing migration registry. These are planned checks. Paths start at the repository root. Run Blood checks from `framework/`, and run `vamp` against a disposable generated app unless specified. Use fictional data. Repeat `blood check && blood test` after each card.
 
 ## D01 Share typed queries, validation and transactions
 
@@ -13,7 +13,7 @@ Keep the editable rules in `app/data/`. Build on Blood's [SQL layers](https://gi
 1. Run the hand-written Post and Page tests before extraction. Keep three types separate for stored rows, writable fields and field errors. Use `sql.Row` for decoding. Make normalization and validation callable without a database so forms can reuse them. Test presence, length and a cross-field rule.
 2. Build typed query functions around `sql.where_all`, `sql.opt`, bound values, allowlisted sort fields and a capped page size with a stable key tie-breaker. Compose count, list and optional single-row lookup from the same scope. Preserve each model's reader predicate and G06's closed default. Keep raw SQL fragments out of request parameters.
 3. Make the write sequence explicit in a named model function. Validate, enter `sql.tx_write`, run local pre-save checks, apply a bounded insert, update or delete, then collect typed results and pending events. Translate known constraint errors into field errors. Let unexpected storage failures roll back.
-4. Wrap calls to database helpers in [`sql.InTx(tx.id())`](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/sql/README.md#transactions). Use a separate database function for nested savepoints. Merge pending events only after a successful inner scope. Propagate broken savepoints. Dispatch S05 once after the outer commit releases locks. Report failed notifications separately from the committed write.
+4. Wrap calls to database helpers in [`sql.InTx(tx.id())`](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/sql/README.md#transactions). Use a separate database function for nested savepoints. Merge pending events only after a successful inner scope. Propagate broken savepoints. Dispatch S05 once after the outer commit releases locks. Report failed notifications separately from the committed write.
 5. Update component templates with the proven common code. Keep hooks as ordinary typed functions in visible call order. Have a generated app run the same transaction and validation cases.
 
 **Verify** Run `blood test web/model_tests.blood web/transaction_tests.blood journal/test/posts_tests.blood journal/test/pages_tests.blood`. Check stable paging, invalid sort, blank input, competing unique writes, an inner rollback and an outer rollback after inner success. No aborted transaction may notify readers. A successful commit emits once and its observer sees the new data.
@@ -45,15 +45,15 @@ Keep the editable rules in `app/data/`. Build on Blood's [SQL layers](https://gi
 
 **Files** `framework/web/{database,database_tests,database_pg_tests}.blood`, `framework/journal/config/app.blood`, `framework/journal/db/migrate/`, `framework/vamp/templates/components/`, `framework/test/{pg_fixture,pg_fixture_tests}.blood`, manifests, workspace grants, lock and `framework/README.md`
 
-1. Add `sql.pg` in a consuming member with `blood pkg add sql.pg`. Review workspace grants and run `blood pkg lock`. Select the provider at app boot. Keep SQLite as the default. Use [`sql.pg.Open`](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/sql/pg/README.md) with bounded pool size and checkout timeout. Budget web, job and S09 polling connections separately.
-2. In the Blood test package write a shared fixture independent of app and library imports. Use [`test_deps` and `test_caps`](https://github.com/anomalyco/blood/blob/v0.0.24/docs/guide/packages.md) in web and journal. Start a temporary cluster with local `initdb` and `pg_ctl` via argument vectors. Bind only loopback, use a private data directory, an ephemeral credential and a fresh database. Pass connection details privately to the test and its child servers. Ignore ambient database settings. Wait for readiness, bound execution and close only the owned cluster in cleanup.
+1. Add `sql.pg` in a consuming member with `blood pkg add sql.pg`. Review workspace grants and run `blood pkg lock`. Select the provider at app boot. Keep SQLite as the default. Use [`sql.pg.Open`](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/sql/pg/README.md) with bounded pool size and checkout timeout. Budget web, job and S09 polling connections separately.
+2. In the Blood test package write a shared fixture independent of app and library imports. Use [`test_deps` and `test_caps`](https://github.com/anomalyco/blood/blob/v0.0.30/docs/guide/packages.md) in web and journal. Start a temporary cluster with local `initdb` and `pg_ctl` via argument vectors. Bind only loopback, use a private data directory, an ephemeral credential and a fresh database. Pass connection details privately to the test and its child servers. Ignore ambient database settings. Wait for readiness, bound execution and close only the owned cluster in cleanup.
 3. Keep adapter-specific DDL in migration functions. Preserve existing SQLite SQL bytes. Test generated keys, 64-bit integers, booleans, nullable values, bound text, foreign keys, unique conflicts and returning rows. Use a stable order for every comparison. Do not require identical SQL or lock behavior.
 4. Exercise the same model and transaction scenarios against SQLite memory, SQLite file and PostgreSQL. Record an adapter matrix in the README covering schema creation, repeated migration, query limits, nested rollback, after-commit delivery, pool exhaustion and connection recovery. Report unsupported cases with the exact failing test.
 5. Gate live tests on `VAMP_TEST_PG=1`. Offline runs must never dial PostgreSQL. Explicit PG checks must fail if a required tool is missing or no integration case ran. Once S09 lands, share one fixture across its two servers and run `VAMP_TEST_PG=1 blood test --engine native journal/test/events_pg_tests.blood`.
 
 **Verify** Run `blood test web/database_tests.blood`, `VAMP_TEST_PG=1 blood test --engine native test/pg_fixture_tests.blood` and `VAMP_TEST_PG=1 blood test --engine native web/database_pg_tests.blood`. Start two fixtures concurrently and force one child failure. Assert isolated data, bounded pool waits, redacted diagnostics, correct exit statuses and complete cleanup.
 
-**Stop** Use local fictional data only. [Blood's driver](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/sql/pg/README.md) uses unaudited cryptography even for SCRAM without TLS. Do not claim production readiness or mark an unavailable adapter as passing.
+**Stop** Use local fictional data only. [Blood's driver](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/sql/pg/README.md) uses unaudited cryptography even for SCRAM without TLS. Do not claim production readiness or mark an unavailable adapter as passing.
 
 ## D04 Verify migration history and reproduce a schema
 
@@ -66,7 +66,7 @@ Keep the editable rules in `app/data/`. Build on Blood's [SQL layers](https://gi
 1. Register `db verify`, `db schema dump` and `db schema load` in C01. Extend C04's ordered status check to compare the current schema with a clean replay of the same migration registry in an isolated scratch database. Report the first differing object or migration and its editable path.
 2. Probe catalog support per adapter, starting with SQLite. Capture table names, ordered columns, types, nullability, defaults, primary keys, foreign keys and indexes. Sort by stable identities, preserve key order and exclude row data, environment paths and credentials. Refuse unsupported schema objects explicitly.
 3. Dump the verified structure, adapter, format version and migration identities atomically to `db/schema.json`. A second dump with no changes must match byte for byte. Keep every migration in source control.
-4. For the first load implementation validate the snapshot against the compiled registry and a clean replay before touching the target. Restrict to empty disposable databases and schema-only migrations. Rebuild via the checked registry and compare again. Let [`sql.migrate`](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/sql/README.md#migrations) own its version history. Treat snapshot contents only as data.
+4. For the first load implementation validate the snapshot against the compiled registry and a clean replay before touching the target. Restrict to empty disposable databases and schema-only migrations. Rebuild via the checked registry and compare again. Let [`sql.migrate`](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/sql/README.md#migrations) own its version history. Treat snapshot contents only as data.
 
 **Verify** In a migrated app run `vamp db verify --json` and `vamp db schema dump` twice. In a clean copy without a database run `vamp db schema load`, `vamp db verify` and `vamp db migrate`. Expect no pending changes. Test drift, a missing version, edited snapshot, unsupported object and nonempty target with `blood test web/schema_tests.blood` and `blood test --engine native test/cli_smoke_tests.blood`.
 
@@ -134,7 +134,7 @@ Keep the editable rules in `app/data/`. Build on Blood's [SQL layers](https://gi
 
 **Verify** Run `blood test vamp/generate/compensation_tests.blood`. In an app with version 2 adding an index run `vamp db rollback 2 --dry-run --json`, then apply. Verify version 3 is pending and the index still exists. Migrate, check the index is removed, all rows remain, and `vamp db verify` passes on replay.
 
-**Stop** Blood supports [forward-only migrations](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/sql/README.md#limits). Refuse guessed or data-destroying inverses. Never decrement versions, edit history or use generator destruction as database rollback.
+**Stop** Blood supports [forward-only migrations](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/sql/README.md#limits). Refuse guessed or data-destroying inverses. Never decrement versions, edit history or use generator destruction as database rollback.
 
 ## D09 Load isolated test fixtures
 

@@ -21,7 +21,7 @@ priv fn install() needs { sql.Db } fails { sql.Error } {
 }
 
 test "event replay fixes its audience and topics keep independent email and inbox choices" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Readers } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, Readers } {
         install()?
         let refs = sql.tx_write(|mut tx: sql.Tx| -> Vec<Reference> {
             assert preference(tx, first(), "replies")? == Preference {}
@@ -47,7 +47,7 @@ test "event replay fixes its audience and topics keep independent email and inbo
 }
 
 test "a read on one device affects the other and never crosses member or tenant" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Readers } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, Readers } {
         install()?
         let first_page = sql.tx_write(|mut tx: sql.Tx| -> Inbox {
             let _ = publish(tx, reply(), [1, 2])?
@@ -71,7 +71,7 @@ test "a read on one device affects the other and never crosses member or tenant"
 }
 
 test "email suppression and rejection are terminal while retries keep the same delivery key" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Readers } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, Readers } {
         install()?
         let refs = sql.tx_write(|mut tx: sql.Tx| -> Vec<Reference> {
             subscribe(tx, first(), "replies", .{ email: true })?
@@ -98,7 +98,7 @@ test "email suppression and rejection are terminal while retries keep the same d
 }
 
 test "inactive identities, malformed topics and invalid cursors cannot change or expose state" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Readers } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, Readers } {
         install()?
         let removed = Member { tenant: 1, recipient: 9 }
         let denied = try sql.tx_write(|mut tx: sql.Tx| { subscribe(tx, removed, "replies", .{ email: true })? })

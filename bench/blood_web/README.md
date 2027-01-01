@@ -123,7 +123,7 @@ content. Both exporters still render every page on each pass.
 
 ## Reproduce
 
-Start at the root of this repository. Use Blood 0.0.24 for Vampiric and
+Start at the root of this repository. Use Blood 0.0.30 for Vampiric and
 the harness. Only the isolated [adapter package](upstream/package.blood)
 uses Blood 0.0.28, as required by
 [Blood Web 6c5bf35](https://github.com/anomalyco/blood-web/tree/6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa).
@@ -133,7 +133,7 @@ matching CLI are available. Initial app scaffolding needs access to its
 pinned provider packages.
 
 ```sh
-export PATH="$HOME/.blood/toolchains/v0.0.24:$PATH"
+export PATH="$HOME/.blood/toolchains/v0.0.30:$PATH"
 upstream_blood="$HOME/.blood/toolchains/v0.0.28/blood"
 root="$PWD"
 case_dir=$(mktemp -d)

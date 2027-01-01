@@ -95,12 +95,12 @@ test "independent PostgreSQL groups isolate the same ID and database grants refu
         let writer = group_pool(primary)?
         let cold = group_pool(archive)?
         let reader = group_pool(replica)?
-        provide { sql.pg.Open(writer) } { group_setup("current")? }
-        provide { sql.pg.Open(cold) } { group_setup("archived")? }
+        provide { crypto.Unaudited, tls.Unaudited, sql.pg.Open(writer) } { group_setup("current")? }
+        provide { crypto.Unaudited, tls.Unaudited, sql.pg.Open(cold) } { group_setup("archived")? }
         let groups = database_pair()
         let request = select_database(groups, "primary")?
         let stale = group_connection(request.endpoint(.StaleRead("reader"))?, writer, cold, reader)?
-        provide { sql.pg.Open(stale) } {
+        provide { crypto.Unaudited, tls.Unaudited, sql.pg.Open(stale) } {
             group_setup("stale")?
             let _ = sql"CREATE ROLE vamp_reader NOLOGIN".exec()?
             let _ = sql"GRANT SELECT ON records TO vamp_reader".exec()?
@@ -113,14 +113,14 @@ test "independent PostgreSQL groups isolate the same ID and database grants refu
             assert sql"SELECT count(*) FROM records".scalar<i64>()? == 1
         }
         let update = group_connection(request.endpoint(.Write)?, writer, cold, reader)?
-        provide { sql.pg.Open(update) } {
+        provide { crypto.Unaudited, tls.Unaudited, sql.pg.Open(update) } {
             let _ = sql"UPDATE records SET label = 'fresh' WHERE id = 1".exec()?
         }
         let after = group_connection(request.endpoint(.StaleRead("reader"))?, writer, cold, reader)?
-        provide { sql.pg.Open(after) } {
+        provide { crypto.Unaudited, tls.Unaudited, sql.pg.Open(after) } {
             assert group_label()? == "fresh"
         }
-        provide { sql.pg.Open(cold) } {
+        provide { crypto.Unaudited, tls.Unaudited, sql.pg.Open(cold) } {
             let other = select_database(groups, "archive")?
             assert other.endpoint(.Read)?.name == "archive" && group_label()? == "archived"
         }

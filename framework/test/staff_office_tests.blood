@@ -47,16 +47,16 @@ priv fn schedule_post(page: str, user: OfficePass, minutes: str) -> str
 
 @timeout(ms: 4200000)
 test "a staff coordinator corrects a schedule and loses access between two reviewed publication batches" {
-    provide { PublicationTest, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+    provide { tls.Unaudited, PublicationTest, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let app = fresh_trial(temp.path(), "staff", ["vamp_audit", "vamp_reports"],
-            r#"        Dep { name: "vamp_audit", caps: [.Clock, .Fs, .Stdio] },
+            r#"        Dep { name: "vamp_audit", caps: [.Clock, .Fs, .Random, .Stdio] },
         Dep { name: "vamp_reports", caps: [] },
         Dep { name: "vamp_permissions", source: .Git { url: "https://github.com/VampiricHQ/vamp_permissions.git", tag: "v0.0.1" } },"#, "staff/office")?
         register_trial(app, "Program", "office", "create_program_001()", "program_seed()")?
         ship_trial(app, "program")?
-        let (staff, reviewer, other) = provide { sql.sqlite.Open(app.db, .{}) } {
+        let (staff, reviewer, other) = provide { std.sys.Random.Live, sql.sqlite.Open(app.db, .{}) } {
             let _ = sql"INSERT INTO events(id,tenant_id,owner_id,title,upcoming,status)
                 VALUES(5,10,7,'Winter show',1,'published')".exec()?
             let _ = sql"INSERT INTO sessions(id,event_id,name,minutes) VALUES(51,5,'Choir',30)".exec()?
@@ -79,7 +79,7 @@ test "a staff coordinator corrects a schedule and loses access between two revie
         let invalid = trial_request(port, edit, staff.cookie, schedule_post(draft.body, staff, "400")?)?
         assert invalid.status == 422 && invalid.body.contains("Enter 5 to 180 minutes.") && invalid.body.contains("value=\"400\"")
         assert invalid.body.contains("Studio fair") && invalid.body.contains("Welcome")
-        provide { sql.sqlite.Open(app.db, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(app.db, .{}) } {
             assert sql"SELECT title FROM events WHERE id=1".scalar<str>()? == "Spring fair"
             assert sql"SELECT SUM(minutes) FROM sessions WHERE event_id=1".scalar<i64>()? == 60
             assert sql"SELECT COUNT(*) FROM sessions WHERE id=11 AND name='Doors' AND minutes=15 AND lock_version=1".scalar<i64>()? == 1
@@ -113,7 +113,7 @@ test "a staff coordinator corrects a schedule and loses access between two revie
         assert !before.body.contains("/office/history/")
         let batch = office_token(before.body, "/office/batch", reviewer)?
         assert trial_request(port, "/office/batch", reviewer.cookie, batch)?.body == "More events"
-        provide { sql.sqlite.Open(app.db, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(app.db, .{}) } {
             assert sql"UPDATE staff_roles SET active=0 WHERE identity_id=7".exec()? == 1
         }
         assert trial_request(port, "/office/batch", reviewer.cookie, reviewer.token)?.body == "Complete"
@@ -136,7 +136,7 @@ test "a staff coordinator corrects a schedule and loses access between two revie
         let foreign = trial_request(port, saved, other.cookie)?
         assert foreign.status == 200 && foreign.body.contains("Hill concert") && !foreign.body.contains("Studio fair")
         assert trial_request(port, "/office/history/1", other.cookie)?.status == 404
-        provide { sql.sqlite.Open(app.db, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(app.db, .{}) } {
             assert sql"SELECT COUNT(*) FROM events WHERE tenant_id=10 AND upcoming=1 AND status='published'".scalar<i64>()? == 2
             assert sql"SELECT COUNT(*) FROM vamp_audit_targets WHERE run_id=10".scalar<i64>()? == 2
             assert sql"SELECT COUNT(*) FROM vamp_audit_targets WHERE outcome='applied' AND record_id=1".scalar<i64>()? == 1

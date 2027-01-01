@@ -16,7 +16,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
         if args.len() != 3 || args[1] != "--database" || args[2].is_empty() {
             return report(2, "usage: journal export --database PATH")?
         }
-        provide { std.sys.SystemFs, std.sys.Clock.Live } { return export_posts(args[2])? }
+        try {
+            provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+                return export_posts(args[2])?
+            }
+        } catch {
+            _ => return report(1, "Cannot export this edition. Check the database and the single-window limit.")?,
+        }
     }
     if args == ["api", "schema"] {
         let contract = posts_schema() ?? return report(1, "Unsupported API shape")?
@@ -28,11 +34,15 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
     } catch {
         Usage {} => return report(2, "usage: journal db create|status|migrate|prepare|seed --database PATH | server --database PATH [--port N] [--editor] [--workers N] [--max-in-flight N] [--drain-ms N] [--realtime off|sse]")?,
     }
-    provide { std.sys.SystemFs, std.sys.Clock.Live } {
-        if !options.database.ends_with(".pg.json") && options.action != .Serve { return dispatch_database(options)? }
+    try {
+        provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+            if !options.database.ends_with(".pg.json") && options.action != .Serve { return dispatch_database(options)? }
+        }
+    } catch {
+        _ => return report(1, "journal operation failed")?,
     }
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Signals.Live,
-              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, tls.Unaudited,
               std.tasks.PoolTasks, vamp_server.StreamStats.Memory } {
         if options.database.ends_with(".pg.json") { return open_postgres(options)? }
         let pending = "database missing or stale, run journal db migrate --database PATH"
@@ -41,7 +51,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
         }
         try {
             let readers = reader_count(options.database, options.limits.workers, http.WorkerPool.max_workers())
-            provide { sql.sqlite.Open(options.database, readers: readers, busy_ms: JOURNAL_BUSY_MS) } {
+            provide { std.sys.Random.Live, sql.sqlite.Open(options.database, readers: readers, busy_ms: JOURNAL_BUSY_MS) } {
                 serve_database(options)?
             }
         } catch {

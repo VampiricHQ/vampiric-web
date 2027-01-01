@@ -152,24 +152,47 @@ test "provider retries preserve the tombstone and a new upload cannot reuse a pu
 
 /// Simulate an upload that resumes after the grace period. A separate connection
 /// attempts both reclamation and purge just before the provider creates the object.
-priv layer RacingUpload(path: str): BlobStorage needs { BlobStorage, std.sys.Clock, std.sys.Fs } {
+priv layer RacingUpload(entered: std.sync.WaitFlag, finished: std.sync.WaitFlag): BlobStorage needs { BlobStorage } {
     fn put(key: str, bytes: [u8]) fails { vamp_web.StorageIssue } {
-        try {
-            provide { sql.sqlite.Open(path, busy_ms: 1), vamp_web.Events.Disabled } {
-                // Unrelated work must commit even with the upload paused.
-                let _ = sql"INSERT INTO unrelated VALUES (1)".exec()?
-                let reclaimed: Option<u64> = try reclaim_blobs(100, 10)
-                if reclaimed == .Some(1) {
-                    let id = sql"SELECT id FROM vamp_blobs WHERE state = 'deleting'".scalar<i64>()?
-                    let _ = purge_blob(id)?
-                }
-            }
-        } catch {
-            _ => fail vamp_web.StorageIssue.Provider,
-        }
+        entered.notify_all()
+        if !finished.wait_cancel(.Some(2_000_000_000)) { fail vamp_web.StorageIssue.Provider }
         BlobStorage.put(key, bytes)?
     }
     ..
+}
+
+priv fn racing_writer(path: str, entered: std.sync.WaitFlag, finished: std.sync.WaitFlag)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, sql.sqlite.Sqlite, sql.Db, vamp_web.Events, BlobStorage }
+    fails { sql.Error, vamp_web.StorageIssue } {
+    if !entered.wait_cancel(.Some(2_000_000_000)) { finished.notify_all(); return }
+    try {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 1), vamp_web.Events.Disabled } {
+            let _ = sql"INSERT INTO unrelated VALUES (1)".exec()?
+            let reclaimed: Option<u64> = try reclaim_blobs(100, 10)
+            if reclaimed == .Some(1) {
+                let id = sql"SELECT id FROM vamp_blobs WHERE state = 'deleting'".scalar<i64>()?
+                let _ = purge_blob(id)?
+            }
+        }
+    } catch {
+        reason => {
+            finished.notify_all()
+            fail reason
+        }
+    }
+    finished.notify_all()
+}
+
+priv fn stalled_stage(path: str, entered: std.sync.WaitFlag, finished: std.sync.WaitFlag) -> StagedBlob
+    needs { sql.Db, std.sys.Random, sql.sqlite.Sqlite, std.sys.Clock, std.sys.Fs, std.sys.Stdio, BlobStorage, vamp_web.Events, std.tasks.Tasks }
+    fails { sql.Error, vamp_web.StorageIssue } {
+    scope {
+        let side = fork {
+            let _: Option<()> = try racing_writer(path, entered, finished)
+        }
+        defer { let _ = std.tasks.Task.join_ok(move side) }
+        provide { RacingUpload(entered, finished), FailedRemoval } { stage_blob(sample_blob(), 1)? }
+    }
 }
 
 test "a stalled transfer retains a durable reservation without blocking another writer" {
@@ -177,10 +200,12 @@ test "a stalled transfer retains a durable reservation without blocking another 
         let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "stalled-upload")?
         defer temp.close_quiet()
         let path = temp.join("objects.sqlite3")?
-        provide { sql.sqlite.Open(path, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}), std.tasks.PoolTasks, std.sys.Stdio.Capture } {
             install_blob_schema()?
             let _ = sql"CREATE TABLE unrelated (id INTEGER PRIMARY KEY)".exec()?
-            let item = provide { RacingUpload(path), FailedRemoval } { stage_blob(sample_blob(), 1)? }
+            let entered = std.sync.WaitFlag.new()
+            let finished = std.sync.WaitFlag.new()
+            let item = stalled_stage(path, entered, finished)?
             assert sql"SELECT COUNT(*) FROM unrelated".scalar<i64>()? == 1
             assert sql"SELECT COUNT(*) FROM vamp_blobs WHERE state = 'staged'".scalar<i64>()? == 1
             assert BlobStorage.read(item.storage_key)?.len() == 5

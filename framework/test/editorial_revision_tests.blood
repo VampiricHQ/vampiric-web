@@ -1,8 +1,8 @@
 namespace vamp_test
 
-priv fn editorial_fixture(db: str) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+priv fn editorial_fixture(db: str) needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db,  std.sys.Fs, std.sys.Clock } fails { sql.Error } {
     delivery_fixture(db)?
-    provide { sql.sqlite.Open(db, .{}) } {
+    provide { std.sys.Random.Live, sql.sqlite.Open(db, .{}) } {
         let _ = sql"ALTER TABLE posts ADD COLUMN approved_revision INTEGER NOT NULL DEFAULT 1".exec()?
         let _ = sql"ALTER TABLE posts ADD COLUMN publication_version INTEGER NOT NULL DEFAULT 1".exec()?
         let _ = sql"CREATE TABLE post_revisions (post_id INTEGER, revision INTEGER, title TEXT, body TEXT,
@@ -91,7 +91,7 @@ priv fn review_logs(mut app: std.sys.IoChild) needs { std.r#test.Asserts } fails
 
 @timeout(ms: 900000)
 test "editorial previews and approval never replace a different public revision" {
-    provide { PublicationTest, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+    provide { tls.Unaudited, PublicationTest, sql.sqlite.Memory, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let exe = temp.join("notes")?
@@ -124,20 +124,20 @@ test "editorial previews and approval never replace a different public revision"
         let _ = private_review(port, "bob", "$first/publish", 404, "$b&expected_revision=1")?
         let _ = private_review(port, "late", "$second/publish", 404, "$b&expected_revision=1")?
         review_export(exe, db, temp.join("original")?, port, false, true)?
-        provide { sql.sqlite.Open(db, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(db, .{}) } {
             assert sql"SELECT COUNT(*) FROM export_requests".scalar<i64>()? == 0
             let _ = sql"UPDATE review_grants SET expires_at=43200 WHERE editor_id=10".exec()?
         }
         let _ = private_review(port, "alice", "$first/preview", 404)?
         let _ = private_review(port, "alice", "$first/publish", 404, "$a&expected_revision=1")?
-        provide { sql.sqlite.Open(db, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(db, .{}) } {
             let _ = sql"UPDATE review_grants SET expires_at=52000 WHERE editor_id=10".exec()?
             let _ = sql"CREATE TRIGGER hold_approval AFTER UPDATE OF approved_revision ON posts
                 BEGIN SELECT RAISE(ABORT, 'approval cancelled'); END".exec()?
         }
         let _ = private_review(port, "alice", "$first/publish", 503, "$a&expected_revision=1")?
         assert fetch(port, "/posts/1/", 200)?.contains("Frost &amp; ice")
-        provide { sql.sqlite.Open(db, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(db, .{}) } {
             assert sql"SELECT COUNT(*) FROM export_requests".scalar<i64>()? == 0
             let _ = sql"DROP TRIGGER hold_approval".exec()?
         }
@@ -149,7 +149,7 @@ test "editorial previews and approval never replace a different public revision"
         assert current.contains("Withdraw") && current.contains("name=\"expected_revision\" value=\"2\"")
         let published = temp.join("published")?
         review_export(exe, db, published, port, true, true)?
-        provide { sql.sqlite.Open(db, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(db, .{}) } {
             assert sql"SELECT COUNT(*) FROM export_requests".scalar<i64>()? == 1
         }
         let _ = private_review(port, "alice", "$first/withdraw", 303, "$a&expected_revision=2")?
@@ -165,7 +165,7 @@ test "editorial previews and approval never replace a different public revision"
         let _ = private_review(port, "alice", "$first/preview", 200)?
         assert std.sys.Fs.read_text("$published/posts/1/index.html")?.contains("Spring &amp; thaw")
         review_export(exe, db, temp.join("withdrawn")?, port, false, false)?
-        provide { sql.sqlite.Open(db, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(db, .{}) } {
             assert sql"SELECT COUNT(*) FROM export_requests WHERE topic='posts'".scalar<i64>()? == 2
         }
         stop(mut app)?
@@ -177,7 +177,7 @@ test "editorial previews and approval never replace a different public revision"
 // browser suppressing the header because of the page's referrer policy.
 @timeout(ms: 900000)
 test "Chromium submits the revision preview forms without scripts" {
-    provide { PublicationTest, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+    provide { tls.Unaudited, PublicationTest, sql.sqlite.Memory, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let driver_path = std.sys.which("chromedriver", .BinaryOnly) ?? ""

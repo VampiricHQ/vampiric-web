@@ -196,6 +196,7 @@ priv fn await_health(port: u16, expected: u16)
 @timeout(ms: 240_000)
 test "journal survives a graceful restart and keeps draft visibility consistent on real sockets" {
     provide {
+    tls.Unaudited,
         std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
         std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
         std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
@@ -215,7 +216,7 @@ test "journal survives a graceful restart and keeps draft visibility consistent 
         assert defaults.drain_ms == .Some(5_000) && defaults.realtime == .Some("off")
         let port = defaults.port
         await_health(port, 200)?
-        provide { sql.sqlite.Open(path, .{ busy_ms: 500 }) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{ busy_ms: 500 }) } {
             let _ = sql"ALTER TABLE posts RENAME TO missing_posts".exec()?
             await_health(port, 503)?
             let failure = traced_request(mut disabled, port, "/posts", 500)?

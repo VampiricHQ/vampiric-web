@@ -21,7 +21,7 @@ priv fn conflict(job: vamp_web.Job) -> bool needs { sql.Db, vamp_web.Events } fa
 }
 
 test "queue insert rolls back with the application transaction and does not dispatch a wake" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, vamp_web.Events.Disabled } {
         install_test_jobs()?
         let _ = sql"CREATE TABLE posts (id INTEGER PRIMARY KEY)".exec()?
         let result = try sql.tx_write(|mut tx: sql.Tx| -> vamp_web.PendingChanges {
@@ -37,7 +37,7 @@ test "queue insert rolls back with the application transaction and does not disp
 }
 
 test "keyed inserts use the first ID forever while separate kinds and null keys remain independent" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, vamp_web.Events.Disabled } {
         install_test_jobs()?
         let kinds = test_job_kinds()
         let first = test_job()
@@ -85,7 +85,7 @@ priv layer MissedJobWake: vamp_web.Events, JobWakeAudit needs { sql.Db } {
 }
 
 test "post-commit wakes see durable work, missed delivery keeps it eligible and replay sends no wake" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, MissedJobWake } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, MissedJobWake } {
         install_test_jobs()?
         let id = enqueue(test_job_kinds(), test_job())?
         assert JobWakeAudit.observed() == 1 && JobWakeAudit.missed() == 1

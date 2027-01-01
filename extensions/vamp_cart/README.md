@@ -15,4 +15,4 @@ The fulfillment table records one local intent per order. Shipping, tax, refunds
 
 ## Verify
 
-Use Blood 0.0.24. Run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen` and `blood test --frozen --engine native` here. After caching the webhook package dependencies run `blood test --frozen --engine native test/cart_tests.blood` from `framework/`. The trial uses two connections, a start barrier, one remaining variant and a stubbed Stripe checkout.
+Use Blood 0.0.30. Run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen` and `blood test --frozen --engine native` here. After caching the webhook package dependencies run `blood test --frozen --engine native test/cart_tests.blood` from `framework/`. The trial uses two connections, a start barrier, one remaining variant and a stubbed Stripe checkout.

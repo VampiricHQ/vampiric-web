@@ -1,6 +1,6 @@
 # Watch an agent fix a draft leak
 
-Run the following from this directory with Blood 0.0.24.
+Run the following from this directory with Blood 0.0.30.
 
 ```sh
 blood check

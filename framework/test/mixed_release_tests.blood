@@ -14,7 +14,7 @@ priv fn mixed_preview(port: u16, token: str, id: str, allowed: bool)
 }
 
 priv fn mixed_visit(bundle: str, database: str, live: bool, article: str)
-    needs { std.sys.Process, std.sys.Fs, http.Client, std.r#test.Asserts }
+    needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db, std.sys.Process, std.sys.Fs, http.Client, std.r#test.Asserts }
     fails { std.sys.IoError, std.json.Bad, std.Malformed, http.ClientError, http.InvalidHeader, std.os.Errno } {
     let cmd = std.sys.command("$bundle/bin/server")
     cmd.args = ["serve", bundle.clone(), database.clone(), "43200"]
@@ -47,7 +47,7 @@ priv fn mixed_visit(bundle: str, database: str, live: bool, article: str)
 
 @timeout(ms: 600000)
 test "a complete pair relocates, switches article ownership and rolls back without serving undeclared or private files" {
-    provide { PublicationTest, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+    provide { tls.Unaudited, PublicationTest, sql.sqlite.Memory, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let root = temp.path()
@@ -55,7 +55,7 @@ test "a complete pair relocates, switches article ownership and rolls back witho
         let db = temp.join("posts.sqlite3")?
         build_example("field_notes.mixed.main", exe, "mixed-release")?
         delivery_fixture(db)?
-        provide { sql.sqlite.Open(db, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(db, .{}) } {
             let _ = sql"CREATE TABLE sessions (token_digest TEXT, post_id INTEGER, expires_at INTEGER)".exec()?
             let alice = std.enc.hex_str(std.crypto.sha256("alice-token"))
             let bob = std.enc.hex_str(std.crypto.sha256("bob-token"))

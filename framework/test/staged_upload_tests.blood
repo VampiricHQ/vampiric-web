@@ -210,9 +210,9 @@ test "changed bytes and expired tokens cannot attach and a failed purge can retr
     }
 }
 
-priv fn unrelated_write(path: str) needs { std.sys.Clock, std.sys.Fs } fails { vamp_web.StorageIssue } {
+priv fn unrelated_write(path: str) needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db,  std.sys.Clock, std.sys.Fs } fails { vamp_web.StorageIssue } {
     let probe: Option<i64> = try {
-        provide { sql.sqlite.Open(path, busy_ms: 20) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 20) } {
             sql"INSERT INTO progress VALUES (1)".exec()?
         }
     }
@@ -223,21 +223,23 @@ priv layer PausedTransfer(path: str): vamp_server.BlobStorage
     needs { std.sys.Clock, std.sys.Fs, vamp_server.BlobStorage } {
     fn immutable_keys() -> bool { true }
     fn put(key: str, bytes: [u8]) fails { vamp_web.StorageIssue } {
-        unrelated_write(path)?
+        let marked: Option<()> = try std.sys.write_text("$path.progress", "put")
+        if marked is .None { fail .Provider }
         vamp_server.BlobStorage.put(key, bytes)?
     }
     fn read(key: str) -> Vec<u8> fails { vamp_web.StorageIssue } {
-        unrelated_write(path)?
+        let marked: Option<()> = try std.sys.write_text("$path.progress-read", "read")
+        if marked is .None { fail .Provider }
         vamp_server.BlobStorage.read(key)?
     }
     ..
 }
 
 priv fn racing_completion(path: str, gate: std.sync.Barrier, proof: vamp_server.UploadVersion) -> i64
-    needs { std.sys.Fs, std.sys.Clock, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy } {
+    needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db,  std.sys.Fs, std.sys.Clock, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy } {
     let _ = gate.wait()
     let result: Option<i64> = try {
-        provide { sql.sqlite.Open(path, busy_ms: 5000) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 5000) } {
             try { finish_upload("author", proof, 7, "notes", 129)? }
             catch { vamp_web.StorageIssue.Unavailable => 0i64, _ => ? }
         }
@@ -246,10 +248,10 @@ priv fn racing_completion(path: str, gate: std.sync.Barrier, proof: vamp_server.
 }
 
 priv fn racing_expiry(path: str, gate: std.sync.Barrier) -> i64
-    needs { std.sys.Fs, std.sys.Clock, vamp_web.Events } {
+    needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db,  std.sys.Fs, std.sys.Clock, vamp_web.Events } {
     let _ = gate.wait()
     let result: Option<u64> = try {
-        provide { sql.sqlite.Open(path, busy_ms: 5000) } { vamp_server.expire_uploads(130)? }
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 5000) } { vamp_server.expire_uploads(130)? }
     }
     (result ?? 2).to_i64()
 }
@@ -263,22 +265,31 @@ test "transfer and verification free the writer, then one of cleanup and attachm
         defer root.close_quiet()
         let path = root.join("race.sqlite3")?
         provide { vamp_server.BlobStorage.Disk(root.path()) } {
-            let proof = provide { sql.sqlite.Open(path, .{}), PausedTransfer(path) } {
+            let proof = provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}), PausedTransfer(path) } {
                 install_uploads()?
-                let _ = sql"CREATE TABLE progress (step INTEGER)".exec()?
                 let token = vamp_server.reserve_upload("author", notes_plan(), 100)?
                 vamp_server.transfer_upload("author", token, notes_file(), 105)?
                 let version = vamp_server.verify_upload("author", token, 129)?
-                assert sql"SELECT COUNT(*) FROM progress".scalar<i64>()? == 2
+                assert std.sys.Fs.exists("$path.progress")? && std.sys.Fs.exists("$path.progress-read")?
                 version
             }
             let gate = std.sync.Barrier.new(2)
             let (attached, expired) = scope {
-                let claim = fork { racing_completion(path, gate, proof) }
-                let sweep = fork { racing_expiry(path, gate) }
+                let claim = fork {
+                    let held: Option<i64> = try {
+                        provide { std.sys.Random.Live, sql.sqlite.Memory } { racing_completion(path, gate, proof) }
+                    }
+                    held ?? -1
+                }
+                let sweep = fork {
+                    let held: Option<i64> = try {
+                        provide { std.sys.Random.Live, sql.sqlite.Memory } { racing_expiry(path, gate) }
+                    }
+                    held ?? -1
+                }
                 (std.tasks.Task.join_ok(move claim), std.tasks.Task.join_ok(move sweep))
             }
-            provide { sql.sqlite.Open(path, .{}) } {
+            provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
                 let id = sql"SELECT id FROM vamp_blobs".scalar<i64>()?
                 let links = sql"SELECT COUNT(*) FROM vamp_attachments".scalar<i64>()?
                 if expired == 1 {

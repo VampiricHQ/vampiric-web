@@ -25,8 +25,8 @@ priv fn append_summary(work: PendingSummary) -> bool needs { sql.Db, std.sys.Clo
 }
 
 priv fn board_worker(path: str, queue: std.sync.Channel<PendingSummary>)
-    needs { std.sys.Fs, std.sys.Clock, vamp_server.PageStreams } fails { sql.Error } {
-    provide { sql.sqlite.Open(path, busy_ms: 2000) } {
+    needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db,  std.sys.Fs, std.sys.Clock, vamp_server.PageStreams } fails { sql.Error } {
+    provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 2000) } {
         loop {
             let work = queue.recv() ?? return
             vamp_server.PageStreams.finish(work.id, !append_summary(work))
@@ -112,7 +112,7 @@ priv layer BoardServer(host: str, js: Vec<u8>, wasm: Vec<u8>, initial: vamp_pres
 }
 
 priv fn run_board(path: str) -> u8
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Signals, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
+    needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db, std.sys.Stdio, std.sys.Fs, std.sys.Signals, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
     fails { std.sys.IoError } {
     provide { BoardAccounts,
               http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
@@ -125,7 +125,7 @@ priv fn run_board(path: str) -> u8
         let queue = std.sync.Channel.new<PendingSummary>(4)
         defer queue.release()
         try {
-            provide { sql.sqlite.Open(path, busy_ms: 2000), BoardMembers, Collaborators } {
+            provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 2000), BoardMembers, Collaborators } {
                 if !schema_ready()? { return 2 }
                 let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 200 })?
                 defer handle.release()

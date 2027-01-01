@@ -1,6 +1,6 @@
 # Native framework suite
 
-Use this optional Blood 0.0.24 launcher for a broad integration run in
+Use this optional Blood 0.0.30 launcher for a broad integration run in
 a stable checkout. For cases that create apps, put the separately installed
 [Vamp CLI](https://vampiric.dev/cli/#install) on `PATH` or
 export `VAMP_CLI=/absolute/path/to/vamp`. Run the following command from this directory.
@@ -17,7 +17,7 @@ The target smoke case requires `llvm-readobj`. Keep optional test gates
 such as `VAMP_TEST_PG` and their tools on `PATH` as in a direct run.
 `BLOOD_JOBS` controls the compiler worker budget. Use `BLOOD_TEST_PROFILE=1`
 to inspect runner phases or `BLOOD_NO_VERDICT_CACHE=1` to force test execution.
-The launcher pins both child processes to Blood 0.0.24 with automatic
+The launcher pins both child processes to Blood 0.0.30 with automatic
 installation disabled. It runs the build and tests with `--frozen`. It
 preserves optional test gates and streams the native runner's output.
 Prebuild durations go to stderr. A failed build stops

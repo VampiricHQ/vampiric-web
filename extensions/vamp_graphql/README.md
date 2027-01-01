@@ -1,6 +1,6 @@
 # Optional GraphQL reader
 
-This Blood 0.0.24 source package handles a bounded subset of GraphQL reads. Applications opt in by declaring operation names, one collection, a single list association and two public types. The package has no network, database or file capabilities. No route or CLI recipe is installed.
+This Blood 0.0.30 source package handles a bounded subset of GraphQL reads. Applications opt in by declaring operation names, one collection, a single list association and two public types. The package has no network, database or file capabilities. No route or CLI recipe is installed.
 
 ## Bind a reader
 

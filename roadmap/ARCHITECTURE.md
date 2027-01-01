@@ -21,7 +21,7 @@ require additional tools, services or explicit environment settings.
 
 | Tasks | Owner and entry point | Check to run |
 | --- | --- | --- |
-| F01 | [Workspace](../framework/workspace.blood) sets Blood 0.0.24 and capability grants. Web exports portable helpers, Server supplies native adapters. | Frozen check and lint, then `test/build_tests.blood` for build isolation. |
+| F01 | [Workspace](../framework/workspace.blood) sets Blood 0.0.30 and capability grants. Web exports portable helpers, Server supplies native adapters. | Frozen check and lint, then `test/build_tests.blood` for build isolation. |
 | L01 L02 L03 L04 L05 L06 | CLI resolves names, explains origins, selects tests and plans migrations. Web exposes route metadata and action failures. | `test/context_smoke_tests.blood`, `test/impact_smoke_tests.blood`, `test/field_change_tests.blood` and `web/action_error_tests.blood`. |
 | C01 C02 C03 C04 C05 C06 C07 | CLI handles versioned output, development, inspection and docs. App entry points own migrations, seeds, tasks and route descriptions. | `test/cli_smoke_tests.blood`, `test/runner_smoke_tests.blood` and the [stdio client](../integrations/docs-mcp/). Check missing input and exact JSON as well as success. |
 | G01 G02 G03 G04 G05 G06 G07 G08 G09 | CLI registry and receipts control generators, previews, removal and renames. Web provides typed fields and form derivation. App code owns model rules and writes. | `test/new_smoke_tests.blood`, `test/scaffold_smoke_tests.blood`, `test/expand_smoke_tests.blood`, `test/destroy_smoke_tests.blood` and `test/field_change_tests.blood`. |

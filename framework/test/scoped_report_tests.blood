@@ -150,7 +150,7 @@ priv fn compare_report() needs { sql.Db, std.r#test.Asserts } fails { sql.Error 
 }
 
 test "scoped customer totals and bounded exports agree on SQLite" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } { compare_report()? }
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory } { compare_report()? }
 }
 
 @timeout(ms: 150_000)
@@ -168,7 +168,7 @@ test "scoped customer totals and bounded exports agree on PostgreSQL" {
                    database: config.database.clone(), sslmode: .Disable, connect_timeout_ms: 3000 },
             max_size: 1, acquire_timeout_ms: 5000,
         }
-        provide { sql.pg.Open(pool) } { compare_report()? }
+        provide { crypto.Unaudited, tls.Unaudited, sql.pg.Open(pool) } { compare_report()? }
         pg.stop()?
         assert !pg.running()
     }

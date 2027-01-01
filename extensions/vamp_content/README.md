@@ -1,14 +1,14 @@
 # Local content for Vampiric Web
 
 This development package reads public Markdown pages and a JSON author
-collection. It uses Blood 0.0.24 and the locked Markdown 0.0.1 and Image
+collection. It uses Blood 0.0.30 and the locked Markdown 0.0.1 and Image
 0.0.7 releases. The CLI catalog does not install this candidate yet.
 There are no setup actions.
 
 From this directory, run the package checks.
 
 ```sh
-export BLOOD_TOOLCHAIN=0.0.24 BLOOD_TOOLCHAIN_AUTO=0
+export BLOOD_TOOLCHAIN=0.0.30 BLOOD_TOOLCHAIN_AUTO=0
 blood check --frozen
 blood lint --frozen
 blood test --frozen --engine native
@@ -102,11 +102,11 @@ rename, repair and clean input order. Its serialized HTML is used for
 comparison only. In app code, render the typed `Page.body` directly.
 
 Run the integration test from `framework/` with the pinned compiler.
-Put the 0.0.24 binary directory first on `PATH` for the disposable project's
+Put the 0.0.30 binary directory first on `PATH` for the disposable project's
 child process. With the standard toolchain directory, run
 
 ```sh
-export PATH="$HOME/.blood/toolchains/v0.0.24:$PATH"
+export PATH="$HOME/.blood/toolchains/v0.0.30:$PATH"
 blood --version
 blood test --frozen --engine native test/content_source_tests.blood
 ```

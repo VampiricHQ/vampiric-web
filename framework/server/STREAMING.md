@@ -40,7 +40,7 @@ Transport buffers and worker allocations are separate.
 
 ## Reproduce the proof
 
-From `framework/` with Blood 0.0.24, run
+From `framework/` with Blood 0.0.30, run
 
 ```sh
 blood test web/stream_page_tests.blood server/stream_page_tests.blood

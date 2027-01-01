@@ -4,7 +4,7 @@ Each committed event has one audience. Each member gets at most one
 inbox entry and one email delivery key. Opening an item on a second device
 reads the same database row. Email retries never reset its read state.
 
-This local Blood 0.0.24 package has no setup steps. Copy
+This local Blood 0.0.30 package has no setup steps. Copy
 `notifications.blood` and `package.blood` into a new workspace member
 such as `vendor/vamp_notifications`. Add
 `Dep { name: "vamp_notifications", caps: [.Clock, .Fs, .Stdio] }` to the
@@ -63,7 +63,7 @@ message.
 ## Verify locally
 
 Run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen`
-and `blood test --frozen --engine native` here. With Blood 0.0.24 first
+and `blood test --frozen --engine native` here. With Blood 0.0.30 first
 on PATH and `vamp_resend` v0.0.1 cached, run
 `blood test --frozen --engine native test/notification_tests.blood`
 from `framework/`. The [fixture manifest](../../framework/test/fixtures/notification/package.blood.in)

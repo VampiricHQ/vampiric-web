@@ -2,7 +2,7 @@
 
 The optional probe compiles the [shared rule](../../journal_rules/title.blood) with no system capabilities. It runs in a standalone Wasmtime process. A passing result establishes native and Wasm agreement for the fixtures, independent of browser integration.
 
-Run these commands from `framework/` with Blood 0.0.24. The linked test needs Clang with a wasm32 target, LLD's `wasm-ld`, Wasmtime and WABT's `wasm-objdump`. If using a local tool cache, activate it in the current shell. Adjust the directory to your installation. The test also accepts an existing toolchain on `PATH`.
+Run these commands from `framework/` with Blood 0.0.30. The linked test needs Clang with a wasm32 target, LLD's `wasm-ld`, Wasmtime and WABT's `wasm-objdump`. If using a local tool cache, activate it in the current shell. Adjust the directory to your installation. The test also accepts an existing toolchain on `PATH`.
 
 ```sh
 tools="$HOME/.cache/vamp-wasm/llvm23-wasmtime51"
@@ -35,7 +35,7 @@ The ABI version is 1. Fixtures use the zero-based order in `journal_rules.title_
 
 `journal_title_utf8_v1(pointer, length)` borrows a byte range in the current instance during one call. Length counts bytes. The probe rejects more than 1,024 bytes with code 4 before decoding. Malformed UTF-8 returns 3. This bound applies to this probe only.
 
-Follow the [Blood Wasm ABI](https://github.com/anomalyco/blood/blob/v0.0.24/docs/guide/ffi.md#webassembly). Call `__wasm_call_ctors` once if exported. For a nonempty input, allocate with `blood_alloc(length, 16)`. Stop on zero. Copy the bytes to that valid range, call the export and release the same range with `blood_free(pointer, length)`. No pointer is retained. Pass `(0, 0)` for an empty input. A null pointer with a nonzero length violates the ABI and may trap.
+Follow the [Blood Wasm ABI](https://github.com/anomalyco/blood/blob/v0.0.30/docs/guide/ffi.md#webassembly). Call `__wasm_call_ctors` once if exported. For a nonempty input, allocate with `blood_alloc(length, 16)`. Stop on zero. Copy the bytes to that valid range, call the export and release the same range with `blood_free(pointer, length)`. No pointer is retained. Pass `(0, 0)` for an empty input. A null pointer with a nonzero length violates the ABI and may trap.
 
 The CLI checks the empty buffer directly. It then calls `journal_buffer_probe_v1(fixture, rounds)` to exercise nonempty buffers within one Wasm instance. Fixtures 0–6 cover empty input, whitespace, Café, a truncated sequence, an invalid byte, exactly 1,024 bytes of multibyte text and 1,025 ASCII bytes. The probe returns 2 for an unknown fixture or a round count outside 1–4,096. Every fixture runs 4,096 times with a 4 MiB linear memory limit and trapping enabled on failed growth.
 
@@ -81,11 +81,11 @@ working feedback, the probe fails and the host capabilities remain unknown.
 | Fetch and cancellation, HTML parsing and form interception from Blood | Unknown |
 | Focus, history, scroll, page lifecycle and SSE from Blood | Unknown |
 
-The [pinned Blood browser adapter](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/ui/web/README.md) uses separate host scripts for startup, canvas rendering and input. It cannot establish this direct DOM path under the Blood-only constraint. Keep W02 navigation native and S07 browser streaming disabled until those capabilities have separate proofs. The [keyboard test](../../test/browser/README.md) covers native disclosure and focus separately.
+The [pinned Blood browser adapter](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/ui/web/README.md) uses separate host scripts for startup, canvas rendering and input. It cannot establish this direct DOM path under the Blood-only constraint. Keep W02 navigation native and S07 browser streaming disabled until those capabilities have separate proofs. The [keyboard test](../../test/browser/README.md) covers native disclosure and focus separately.
 
 ## I01 · Independent title hints in stock Chromium
 
-The [island probe](island/main.blood) loads a Blood 0.0.24 module through
+The [island probe](island/main.blood) loads a Blood 0.0.30 module through
 the unmodified [Blood Web slots runtime](https://github.com/anomalyco/blood-web/blob/6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa/js/blood-boot-slots-pure.min.js).
 This is an optional external JavaScript dependency. Its [MIT license](https://github.com/anomalyco/blood-web/blob/6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa/LICENSE)
 requires keeping the notice with copies. The test reads a local file,

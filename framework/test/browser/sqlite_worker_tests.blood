@@ -265,6 +265,7 @@ priv fn probe_worker(session: str, port: u16, path: str, required: str)
 @timeout(ms: 180_000)
 test "SQLite Wasm reports its VFS and reopens the projected feed after worker replacement" {
     provide {
+    tls.Unaudited,
         std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
         std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
         std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup, std.tasks.PoolTasks,
@@ -322,7 +323,7 @@ test "SQLite Wasm reports its VFS and reopens the projected feed after worker re
         }
         let _ = vamp_browser.webdriver("DELETE", session)?
         if observed is .Failed(reason) { std.r#test.fail_msg(reason) }
-        provide { sql.sqlite.Open(checkpoint_file, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(checkpoint_file, .{}) } {
             assert sql.sqlite.Sqlite.pragma_str("integrity_check")? == "ok"
             assert sql"SELECT count(*) FROM post,feed WHERE id=1 AND title='Oak' AND cursor=7".scalar<i64>()? == 1
         }

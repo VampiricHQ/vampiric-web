@@ -79,7 +79,7 @@ fails { std.sys.IoError, std.json.Bad, std.NotFound, std.os.Errno } {
     let root = work.join("journal copy")?
     std.sys.Fs.make_dir_all("$root/test")?
     std.sys.Fs.make_dir_all(work.join("other")?)?
-    std.sys.write_text(work.join("workspace.blood")?, "Workspace {\n members: [\"journal copy\", \"other\"]\n toolchain: \"0.0.24\"\n}")?
+    std.sys.write_text(work.join("workspace.blood")?, "Workspace {\n members: [\"journal copy\", \"other\"]\n toolchain: \"0.0.30\"\n}")?
     std.sys.write_text(work.join("other/package.blood")?, "Package { name: \"other\" }")?
     std.sys.write_text(work.join("other/other_tests.blood")?, "namespace other\ntest \"unrelated\" { assert false }")?
     std.sys.write_text("$root/package.blood", "Package {\n name: \"journal\"\n entry: \"journal.main\"\n}")?
@@ -161,6 +161,7 @@ priv fn exercise_test_watch(executable: str, root: str)
 @timeout(ms: 480_000)
 test "vamp serves the journal through its app command and rebuilds only after a successful edit" {
     provide {
+    tls.Unaudited,
         std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
         std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
         std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
@@ -255,7 +256,7 @@ priv fn exercise_dev(executable: str)
     fails { std.sys.IoError, std.json.Bad, std.os.Errno } {
     let app = std.r#test.TempDir.new()?
     defer app.close_quiet()
-    std.sys.write_text(app.join("package.blood")?, "Package {\n name: \"app\"\n entry: \"app.main\"\n toolchain: \"0.0.24\"\n}")?
+    std.sys.write_text(app.join("package.blood")?, "Package {\n name: \"app\"\n entry: \"app.main\"\n toolchain: \"0.0.30\"\n}")?
     let source = app.join("main.blood")?
     std.sys.write_text(source, dev_fixture(1234))?
     let cmd = std.sys.command(executable)
@@ -357,7 +358,7 @@ test "a clean generated app verifies, dumps and loads a data-free SQLite schema 
         let _ = scaffold_ok(bin, root, ["generate", "resource", "Post", "title:str"])?
         let _ = scaffold_ok(bin, root, ["db", "migrate"])?
         let database = "$root/storage/databases/development.sqlite3"
-        provide { sql.sqlite.Open(database, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(database, .{}) } {
             let _ = sql"INSERT INTO posts(title) VALUES ('not-for-the-snapshot')".exec()?
         }
         let verified = app_invoke(bin, root, ["db", "verify", "--json"])?
@@ -383,7 +384,7 @@ test "a clean generated app verifies, dumps and loads a data-free SQLite schema 
         let _ = scaffold_ok(bin, root, ["db", "verify", "--environment", "test"])?
         let migrated = scaffold_ok(bin, root, ["db", "migrate", "--environment", "test", "--json"])?
         assert migrated.contains("\"applied\":0")
-        provide { sql.sqlite.Open(target, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(target, .{}) } {
             assert sql"SELECT COUNT(*) FROM posts".scalar<i64>()? == 0
             let _ = sql"ALTER TABLE posts ADD COLUMN extra TEXT".exec()?
         }
@@ -470,7 +471,7 @@ test "generated fixtures repeat in isolation and fail atomically on broken or cy
         let _ = scaffold_ok(bin, root, ["generate", "resource", "Post", "title:str"])?
         let _ = scaffold_ok(bin, root, ["db", "migrate"])?
         let database = "$root/storage/databases/development.sqlite3"
-        provide { sql.sqlite.Open(database, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(database, .{}) } {
             let _ = sql"INSERT INTO posts(title) VALUES ('not-for-the-snapshot')".exec()?
         }
         let _ = scaffold_ok(bin, root, ["db", "migrate", "--environment", "test"])?
@@ -499,7 +500,7 @@ test "generated fixtures repeat in isolation and fail atomically on broken or cy
         std.sys.write_text("$root/test/rollback_tests.blood", r#"namespace catalog
 
 test "a broken child rolls back the registered parent" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, FixtureRecorder } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, FixtureRecorder } {
         let _ = sql.migrate(migrations())?
         let entries = fixture_entries()
         let report = load_fixture_rows(entries, vamp_web.fixture_order(entries)?)
@@ -518,10 +519,10 @@ test "a broken child rolls back the registered parent" {
         std.sys.write_text(registry, cycle)?
         let invalid = app_invoke(bin, root, fixtures)?
         assert invalid.status == .Code(1) && invalid.stdout.contains("test/sample_data/posts_tests.blood")
-        provide { sql.sqlite.Open(database, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(database, .{}) } {
             assert sql"SELECT title FROM posts".scalar<str>()? == "not-for-the-snapshot"
         }
-        provide { sql.sqlite.Open(target, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(target, .{}) } {
             assert sql"SELECT COUNT(*) FROM posts".scalar<i64>()? == 0
         }
     }

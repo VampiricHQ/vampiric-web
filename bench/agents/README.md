@@ -1,6 +1,6 @@
 # What does an accepted change cost?
 
-Use Blood 0.0.24 here. The default runner is offline. It replays identical invented counts in both conditions so a scoring regression is obvious. It never contacts a provider, installs a skill or uploads an app.
+Use Blood 0.0.30 here. The default runner is offline. It replays identical invented counts in both conditions so a scoring regression is obvious. It never contacts a provider, installs a skill or uploads an app.
 
 ```sh
 blood check
@@ -90,7 +90,7 @@ addition survives the next generation.
 | 100 | 821 | 26 | 1,588 | 1,215 |
 
 [Raw measurements](observations/guide-scale.json) from one local Linux x64 run
-with Blood 0.0.24, the 1ae0273 app templates and the new L06 inspection entry.
+with Blood 0.0.30, the 1ae0273 app templates and the new L06 inspection entry.
 Files include app-owned source, tests, assets, manifests, guides and receipts.
 The count excludes vendor, compiler state and tmp. The normal Post response
 including its trailing newline was byte-identical between one and 100 resources.

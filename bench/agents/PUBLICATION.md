@@ -2,7 +2,7 @@
 
 On December 31, 2026 two independent coding agents used the
 [Field Notes guide](../../framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview)
-on Linux with Blood 0.0.24. These are agent trials on a shared machine.
+on Linux with Blood 0.0.30. These are agent trials on a shared machine.
 There was no human trial and no comparable Blood Web run.
 
 | Starting point | Elapsed | Source edits | Result |

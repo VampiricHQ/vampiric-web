@@ -14,7 +14,7 @@ Blood renders ordinary HTML elements styled by Tailwind and daisyUI. The same UR
 | Stimulus-style behavior | A typed Blood module attached to one element | H09–H10 |
 | Evidence | Two readers, one editor and a comparison with plain HTML | H11 |
 
-**Start with H01.** H04 can proceed independently after J03. Compiling Wasm proves portability. H03 separately tests browser integration. The pinned [Blood browser adapter](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/ui/web/README.md) uses separate host modules and a canvas renderer. Keep each enhancement off until its required DOM operations pass with Blood alone. Run Blood checks from `framework/` and proposed `vamp` commands from a disposable application.
+**Start with H01.** H04 can proceed independently after J03. Compiling Wasm proves portability. H03 separately tests browser integration. The pinned [Blood browser adapter](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/ui/web/README.md) uses separate host modules and a canvas renderer. Keep each enhancement off until its required DOM operations pass with Blood alone. Run Blood checks from `framework/` and proposed `vamp` commands from a disposable application.
 
 ## H01 Share one validation rule between the server and client
 
@@ -40,8 +40,8 @@ Blood renders ordinary HTML elements styled by Tailwind and daisyUI. The same UR
 
 **Files** `framework/probes/wasm/{package,main,main_tests}.blood`, `framework/test/wasm_parity_tests.blood`, `framework/workspace.blood`, `framework/README.md`.
 
-1. Add an isolated `journal_wasm` probe depending on `journal_rules`. Inspect the [target table](https://github.com/anomalyco/blood/blob/v0.0.24/docs/targets.md) and [Wasm export rules](https://github.com/anomalyco/blood/blob/v0.0.24/docs/guide/ffi.md#webassembly). Check wasm32 Clang and `wasm-ld`, including a configured `BLOOD_WASM_LD` override.
-2. Start with a versioned scalar export taking a fixture number and returning a validation code. Include an invalid-fixture result. Use an exact export allowlist and a reachable root as in the [Blood benchmark](https://github.com/anomalyco/blood/blob/v0.0.24/bench/wasm/blood/bench.blood#L252-L266). Inspect final imports and exports.
+1. Add an isolated `journal_wasm` probe depending on `journal_rules`. Inspect the [target table](https://github.com/anomalyco/blood/blob/v0.0.30/docs/targets.md) and [Wasm export rules](https://github.com/anomalyco/blood/blob/v0.0.30/docs/guide/ffi.md#webassembly). Check wasm32 Clang and `wasm-ld`, including a configured `BLOOD_WASM_LD` override.
+2. Start with a versioned scalar export taking a fixture number and returning a validation code. Include an invalid-fixture result. Use an exact export allowlist and a reachable root as in the [Blood benchmark](https://github.com/anomalyco/blood/blob/v0.0.30/bench/wasm/blood/bench.blood#L252-L266). Inspect final imports and exports.
 3. From `framework/` create `tmp/` and run `blood build journal_wasm.root --target wasm32-unknown-unknown --emit cdylib -o tmp/journal.wasm`. Invoke a supported local Wasm runtime from the Blood test harness and compare each H01 result with native execution. Fail on a version mismatch, trap or missing symbol.
 4. Add a bounded UTF-8 input export using the documented buffer interface. Test multibyte, malformed and oversized text. Specify buffer ownership and cleanup. Map failures to explicit codes. Measure module bytes and initialization cost. Keep parallel work on the native server.
 
@@ -60,7 +60,7 @@ The [Chromium host probe](../framework/probes/wasm/README.md#chromium-host-probe
 **Files** `tools/webkit/{host,extension}/`, `framework/probes/wasm/README.md`, `framework/test/browser/{webkit,wasm_host}_tests.blood`. Use the journal's typed views as a markup reference.
 
 1. Serve a loopback fixture with a labeled input, a daisyUI button, an output element and the H02 module served as `application/wasm`. Start with an ordinary form that works even when the module never loads. Drive a real browser from Blood via WebDriver.
-2. Prove the browser can instantiate the module, bind input events and write a message into that specific output element. No injected scripts, generated second-language glue or canvas imitation. The [current adapter](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/ui/web/README.md) alone is insufficient.
+2. Prove the browser can instantiate the module, bind input events and write a message into that specific output element. No injected scripts, generated second-language glue or canvas imitation. The [current adapter](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/ui/web/README.md) alone is insufficient.
 3. Record separate results for startup, event binding and removal, DOM reads and writes, same-origin fetch and cancellation, HTML parsing, forms, focus, history, scroll, page lifecycle and SSE. Save browser version, command and observed result. Reuse S07's stream probe when available.
 4. Give S07 and W02 the same evidence. If startup fails, record the missing host operation and mark untested operations unknown. Keep native client tests independent.
 
@@ -90,7 +90,7 @@ The [Chromium host probe](../framework/probes/wasm/README.md#chromium-host-probe
 
 - [x] Verified [packaging and startup](../tools/webkit/README.md#test-the-packaged-client) with the dedicated WebKitGTK host on Linux x86-64. [Browser toolchain diagnostics](https://github.com/VampiricHQ/cli/blob/main/README.md#check-the-browser-toolchain) report linker and probe status separately from the two dated browser results. `vamp doctor --browser --json` keeps `local_browser` at `"unknown"` and enhancements disabled for ordinary local browsers until their loader is supported.
 
-On December 27 the [portable client](../framework/client/README.md) shared Journal's title rules with no imports. Wasmtime executed both versioned exports. Blood 0.0.24 can resolve sibling namespaces in a larger workspace, so the [boundary test](../framework/test/client_boundary_tests.blood) builds with just the two permitted members. It then verifies that server, storage, CLI, filesystem and environment references fail.
+On December 27 the [portable client](../framework/client/README.md) shared Journal's title rules with no imports. Wasmtime executed both versioned exports. Blood 0.0.30 can resolve sibling namespaces in a larger workspace, so the [boundary test](../framework/test/client_boundary_tests.blood) builds with just the two permitted members. It then verifies that server, storage, CLI, filesystem and environment references fail.
 
 [`vamp assets build --wasm`](https://github.com/VampiricHQ/cli/blob/main/README.md#package-the-blood-client) stages the two packages privately, validates the module and publishes it with CSS. The [CLI exercise](../framework/test/wasm_assets_tests.blood) verifies a missing linker, repeatability, a changed rule, an invalid function signature, an interrupted build and cleanup. In the [real browser exercise](../framework/test/browser/packaged_client_tests.blood), the reader requested only CSS. The post editor loaded its declared client. A missing file removed the binding and an incompatible ABI disabled it. All three cases preserved the same submitted text and followed the native redirect.
 
@@ -180,7 +180,7 @@ Journal's [reader tests](../framework/journal/test/visit_tests.blood) verify a s
 
 ## H10 Generate a behavior and expose its wiring to agents
 
-**Verified with Blood 0.0.24 and Wasmtime on Linux** · The [generator](https://github.com/VampiricHQ/cli/blob/main/README.md#find-and-check-an-editor-behavior) and `vamp check` share the view binding rules. [Generated app tests](../framework/test/generated_behavior_tests.blood) check repeatability, manual edits and scoped context. The [asset integration test](../framework/test/behavior_wasm_tests.blood) compares the neutral hint with the explicit H01 rule, registers a second behavior and rejects broken registrations without replacing published assets. The v1 host can invoke only `title_feedback`.
+**Verified with Blood 0.0.30 and Wasmtime on Linux** · The [generator](https://github.com/VampiricHQ/cli/blob/main/README.md#find-and-check-an-editor-behavior) and `vamp check` share the view binding rules. [Generated app tests](../framework/test/generated_behavior_tests.blood) check repeatability, manual edits and scoped context. The [asset integration test](../framework/test/behavior_wasm_tests.blood) compares the neutral hint with the explicit H01 rule, registers a second behavior and rejects broken registrations without replacing published assets. The v1 host can invoke only `title_feedback`.
 
 **Requires** H09 G09 L02 C07
 
@@ -199,7 +199,7 @@ From `framework/`, run `VAMP_TEST_WASM=1 blood test --engine native vamp/behavio
 
 ## H11 Demonstrate the complete interaction in a generated app
 
-**Verified with Blood 0.0.24 on Linux** · The [generated app](../framework/test/fixtures/interactive/README.md) passed the [three-mode WebKitGTK comparison](../bench/http/interactive-journal.md) and the Chromium system check. All modes made the same four POSTs and three database updates. Separate checks covered a blocked module, stale manifest, missed withdrawal and [reversed responses](../framework/test/browser/interactive_order_tests.blood). The [second editor experiment](../bench/agents/tasks/interactive-journal/AGENT_TRIAL.md) used compact context to add Page title feedback, ran the focused tests and measured 23 actions. One overlapping query needed a retry.
+**Verified with Blood 0.0.30 on Linux** · The [generated app](../framework/test/fixtures/interactive/README.md) passed the [three-mode WebKitGTK comparison](../bench/http/interactive-journal.md) and the Chromium system check. All modes made the same four POSTs and three database updates. Separate checks covered a blocked module, stale manifest, missed withdrawal and [reversed responses](../framework/test/browser/interactive_order_tests.blood). The [second editor experiment](../bench/agents/tasks/interactive-journal/AGENT_TRIAL.md) used compact context to add Page title feedback, ran the focused tests and measured 23 actions. One overlapping query needed a retry.
 
 **Requires** H08 H10 S12 T05
 

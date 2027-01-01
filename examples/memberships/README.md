@@ -2,7 +2,7 @@
 
 Follow two workflows through a Rails-style directory tree. A visitor can browse one organization's public events and download a calendar entry. A signed Stripe Connect webhook records a checkout and queues a review job. **A webhook never activates a membership here.**
 
-This is a sandbox exercise. All fixtures are fictional and the tests use in-memory SQLite and HTTP stubs. Blood 0.0.24's TLS and crypto are pre-alpha. Keep production identities, payment requests, real webhook traffic and email off this example.
+This is a sandbox exercise. All fixtures are fictional and the tests use in-memory SQLite and HTTP stubs. Blood 0.0.30's TLS and crypto are pre-alpha. Keep production identities, payment requests, real webhook traffic and email off this example.
 
 ## Check an independent subscription review
 
@@ -14,7 +14,7 @@ Run `blood test --frozen --engine native test/billing_tests.blood` from the chec
 
 [Install Vamp CLI](https://vampiric.dev/cli/#install) and put `~/.local/bin` on your `PATH`.
 
-Run from the Vampiric Web checkout root on Linux with Blood 0.0.24, Clang, Git and `patch`. This creates a new application under a fresh temporary directory. The first package fetch needs GitHub access. The exercise uses the exact app name `memberships` and starts with the queue as migration 001.
+Run from the Vampiric Web checkout root on Linux with Blood 0.0.30, Clang, Git and `patch`. This creates a new application under a fresh temporary directory. The first package fetch needs GitHub access. The exercise uses the exact app name `memberships` and starts with the queue as migration 001.
 
 ```sh
 repo="$PWD"
@@ -113,7 +113,7 @@ The optional [reminder example](calendar/reminders.blood) uses the [recurrence p
 
 ## Race for a seat in two workspaces
 
-The [workspace exercise](workspaces/) uses its own fresh app so account activation, changing a subscription and accepting an invitation can be tested separately. Use Blood 0.0.24, cached packages and an absolute `VAMP_CLI` path to the matching local development build. From `framework/` run
+The [workspace exercise](workspaces/) uses its own fresh app so account activation, changing a subscription and accepting an invitation can be tested separately. Use Blood 0.0.30, cached packages and an absolute `VAMP_CLI` path to the matching local development build. From `framework/` run
 
 ```sh
 blood test --frozen --engine native test/membership_service_tests.blood

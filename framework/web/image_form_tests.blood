@@ -4,14 +4,14 @@ priv const IMAGE_POST: str = "multipart/form-data; boundary=Island"
 priv const FILE_HEADER: str = "Content-Disposition: form-data; name=\"photos\"; filename=\"lake.png\""
 
 priv fn image_post_body(headers: str, payload: [u8]) -> Vec<u8> {
-    let body = std.bytes.Writer.new()
+    let body = Vec.new<u8>()
     body.push_bytes("--Island\r\n$headers\r\n\r\n")
     body.push_bytes(payload)
     body.push_bytes(b"\r\n--Island--\r\n")
-    body.into_vec()
+    body
 }
 
-priv fn image_post_file(mut body: std.bytes.Writer, filename: str, media: str, payload: [u8]) {
+priv fn image_post_file(mut body: Vec<u8>, filename: str, media: str, payload: [u8]) {
     body.push_bytes("--Island\r\nContent-Disposition: form-data; name=\"photos\"; filename=\"$filename\"\r\n")
     body.push_bytes("Content-Type: $media\r\n\r\n")
     body.push_bytes(payload)
@@ -31,7 +31,7 @@ test "image inputs name one control, accept supported types and opt into multipl
 
 test "a multipart action receives ordinary token and text fields and ordered binary images" {
     let images = upload_samples()
-    let body = std.bytes.Writer.new()
+    let body = Vec.new<u8>()
     body.push_bytes(b"--Island\r\nContent-Disposition: form-data; name=\"token\"\r\n\r\na+b%2F\r\n")
     image_post_file(mut body, "snow; ridge.jpg", "image/jpeg", images[0])
     image_post_file(mut body, "ice.webp", "IMAGE/WEBP", images[2])
@@ -47,7 +47,7 @@ test "a multipart action receives ordinary token and text fields and ordered bin
 }
 
 test "near-boundaries and trailing newlines are preserved byte for byte" {
-    let data = std.bytes.Writer.new()
+    let data = Vec.new<u8>()
     data.push_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\0\0\0\0")
     data.push_bytes(b"\xff\x00\r\n--IslandX\r\n--Island--still-data\r\n\r\n")
     let body = image_post_body("$FILE_HEADER\r\nContent-Type: image/png", data.view_of())
@@ -109,13 +109,13 @@ test "multipart limits cover total bytes, text, individual part headers, file co
     assert (try image_form(IMAGE_POST, image_post_body(field, large[0..MAX_FORM_BYTES]), "photos")) is .Err(.TooLarge)
     let header = "$field${std.text.repeat(" ", IMAGE_PART_HEADERS)}"
     assert (try image_form(IMAGE_POST, image_post_body(header, "text"), "photos")) is .Err(_)
-    let body = std.bytes.Writer.new()
+    let body = Vec.new<u8>()
     let avif = blue_avif()
     for _ in 0..MAX_IMAGE_FILES { image_post_file(mut body, "lake.avif", "image/avif", avif) }
     image_post_file(mut body, "extra.avif", "image/avif", avif)
     body.push_bytes(b"--Island--")
     assert (try image_form(IMAGE_POST, body.view_of(), "photos")) is .Err(.TooLarge)
-    let over = std.bytes.Writer.new()
+    let over = Vec.new<u8>()
     image_post_file(mut over, "lake.avif", "image/avif", avif)
     image_post_file(mut over, "large.avif", "image/avif", large[0..VARIANT_INPUT_BYTES])
     over.push_bytes(b"--Island--")

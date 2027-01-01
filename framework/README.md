@@ -2,7 +2,7 @@
 
 [Build a Jamstack site with Hemocortex and Studio](JAMSTACK.md) · [Choose a static site, a Web server or an API](APPLICATIONS.md)
 
-Use Blood 0.0.24 and Clang 16 or later. Work from this directory. You can [build Night Journal](#build-night-journal) directly with Blood. The workspace pin and package lock travel with the checkout.
+Use Blood 0.0.30 and Clang 16 or later. Work from this directory. You can [build Night Journal](#build-night-journal) directly with Blood. The workspace pin and package lock travel with the checkout.
 
 Use [Vamp CLI 0.0.19](https://vampiric.dev/cli/#install) with this checkout. For integration tests, set `VAMP_CLI` to the absolute path of a matching [local build](https://github.com/VampiricHQ/cli#build-from-source). Verify it with `"$VAMP_CLI" version`. See the [ownership guide](../roadmap/ARCHITECTURE.md) for cross-repository checks.
 
@@ -48,7 +48,7 @@ and the distribution tools first on `PATH`. For example, with a standard
 Blood installation and Clang under `/usr/bin`, use
 
 ```sh
-PATH="$HOME/.blood/toolchains/v0.0.24:/usr/bin:$PATH" blood test --frozen --engine native test/native_reader_tests.blood test/mobile_reader_tests.blood
+PATH="$HOME/.blood/toolchains/v0.0.30:/usr/bin:$PATH" blood test --frozen --engine native test/native_reader_tests.blood test/mobile_reader_tests.blood
 ```
 
 ```sh
@@ -284,13 +284,13 @@ blood test --engine native web/encrypted_field_tests.blood journal/test/encrypte
 VAMP_TEST_SODIUM=1 blood test --engine native test/encrypted_provider_tests.blood
 ```
 
-To opt in, add this package as an application workspace member with `vamp_web` available. Grant the direct `vamp_sodium` dependency `caps: [.Fs, .Random]` and `allow_ffi: true`. Relock using Blood 0.0.24. At the application boundary provide `std.sys.SystemFs`, `std.sys.Random.Live` and `vamp_sodium.Sodium`, then `vamp_sodium.LocalFields(directory, active_version)` inside that scope. The default framework workspace and generated apps have no sodium grant. Supply a trusted absolute directory outside the checkout and releases. Provision independent 32-byte binary keys as `1.key`, `2.key` and so on using your approved secrets system. Limit access to the service account. Keep prior versions available until all data and retained backups can be recovered. Review [key lifecycle and access controls](https://cheatsheetseries.owasp.org/cheatsheets/Key_Management_Cheat_Sheet.html) before deployment. The local adapter reads a file per operation and does not promise locked memory or secure erasure.
+To opt in, add this package as an application workspace member with `vamp_web` available. Grant the direct `vamp_sodium` dependency `caps: [.Fs, .Random]` and `allow_ffi: true`. Relock using Blood 0.0.30. At the application boundary provide `std.sys.SystemFs`, `std.sys.Random.Live` and `vamp_sodium.Sodium`, then `vamp_sodium.LocalFields(directory, active_version)` inside that scope. The default framework workspace and generated apps have no sodium grant. Supply a trusted absolute directory outside the checkout and releases. Provision independent 32-byte binary keys as `1.key`, `2.key` and so on using your approved secrets system. Limit access to the service account. Keep prior versions available until all data and retained backups can be recovered. Review [key lifecycle and access controls](https://cheatsheetseries.owasp.org/cheatsheets/Key_Management_Cheat_Sheet.html) before deployment. The local adapter reads a file per operation and does not promise locked memory or secure erasure.
 
 For existing rows, ship nullable encrypted and key-version columns and a persisted checkpoint first. The example in `journal/test/encrypted_field_tests.blood` demonstrates a `FieldArchive` adapter over SQLite. Use `protect_batch(limit)` with 1 to 100 records per call. Compare the source revision and previous checkpoint, write only an empty destination, read it back, verify against the source and advance the checkpoint within one transaction per record. Stop on conflicts, reload the checkpoint and resume. Coordinate concurrent writers so no legacy-only writes occur behind that checkpoint. Check coverage before switching readers. Plaintext removal requires a separate reviewed migration.
 ## Build the same Linux server for two CPUs
 
 From a generated app on Linux, choose a new package version for each release.
-Use the same source files and frozen lockfile for both builds. Blood 0.0.24,
+Use the same source files and frozen lockfile for both builds. Blood 0.0.30,
 LLVM inspection tools and a suitable GNU linker and sysroot for each target
 must already be installed. A local cross compiler can be selected with
 `BLOOD_CC` or through the toolchain on PATH.
@@ -333,7 +333,7 @@ from `framework/`. Each server runs from its own relocated bundle with an
 empty tool search path and a private database. Emulation leaves physical
 arm64 host verification outstanding. No remote deployment is performed.
 
-The local rehearsal uses Blood 0.0.24 with `BLOOD_CPU=generic`, Clang 23,
+The local rehearsal uses Blood 0.0.30 with `BLOOD_CPU=generic`, Clang 23,
 glibc 2.44 for both architectures and QEMU user mode 11.1.3. The manifest
 records symbol requirements from each linked executable, which can be lower
 than the build system's installed glibc version.

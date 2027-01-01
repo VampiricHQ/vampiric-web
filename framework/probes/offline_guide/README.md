@@ -38,7 +38,7 @@ the server can always serve the ordinary HTML without a running module.
 
 ## Reproduce
 
-Use Blood 0.0.24, matching Chromium and ChromeDriver binaries and the
+Use Blood 0.0.30, matching Chromium and ChromeDriver binaries and the
 [pinned DOM host checkout](../../web/ISLANDS.md#build-the-island-examples)
 in `VAMP_BLOOD_WEB`. From `framework/`, run
 

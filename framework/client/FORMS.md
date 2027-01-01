@@ -12,7 +12,7 @@ controls become busy. The adapter sends those fields once through
 only mount and route metadata. Overrides and unsupported forms use the
 ordinary browser path.
 
-Run from `framework/` with Blood 0.0.24.
+Run from `framework/` with Blood 0.0.30.
 
 ```sh
 blood test --engine vm client/forms_tests.blood --skip-tag form-trace

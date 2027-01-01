@@ -6,7 +6,7 @@ A fictional events team can see its own organization. Editors can rename only th
 
 [Install Vamp CLI](https://vampiric.dev/cli/#install) and put `~/.local/bin` on your `PATH`.
 
-Start at the Vampiric Web checkout root with Blood 0.0.24, Clang, Botan 3 with its development files, Git and `patch`. The package installs require GitHub access. Use the exact app name `staff` and generate authentication first so identities are migration 001.
+Start at the Vampiric Web checkout root with Blood 0.0.30, Clang, Botan 3 with its development files, Git and `patch`. The package installs require GitHub access. Use the exact app name `staff` and generate authentication first so identities are migration 001.
 
 ```sh
 repo="$PWD"
@@ -55,7 +55,7 @@ The HTTP tests use the authentication generator's deterministic session fixtures
 
 ## Run the staff office exercise
 
-The [office version](office/) is a separate recipe for a fresh `staff` project. The original four admin routes and authentication exercise above remain independent. Use Blood 0.0.24 with the local Web and CLI sources and a populated package cache. Set `VAMP_CLI` to the absolute development executable, then run this from `framework/`.
+The [office version](office/) is a separate recipe for a fresh `staff` project. The original four admin routes and authentication exercise above remain independent. Use Blood 0.0.30 with the local Web and CLI sources and a populated package cache. Set `VAMP_CLI` to the absolute development executable, then run this from `framework/`.
 
 ```sh
 blood test --frozen --engine native test/staff_office_tests.blood

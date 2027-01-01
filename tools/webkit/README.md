@@ -1,6 +1,6 @@
 # Blood host for the WebKitGTK browser probe
 
-Run this test on Linux x86-64 with Blood 0.0.24. It needs GTK 3,
+Run this test on Linux x86-64 with Blood 0.0.30. It needs GTK 3,
 WebKitGTK 4.1 (2.42 or later), JavaScriptCoreGTK 4.1 and their development libraries,
 `WebKitWebDriver`, Xvfb, `xvfb-run`, `xauth`, `dbus-run-session` and
 the [Wasm linker](../../framework/probes/wasm/README.md). Keep the normal
@@ -102,7 +102,7 @@ The [pinned Blood DOM keyboard event](https://github.com/anomalyco/blood-web/blo
 reports keys and modifiers but omits the textarea offsets. The stock
 Chromium trial uses ordinary controls with scripts disabled. The WebKit
 extension is fixture-only. The January 1, 2027 Linux x86-64 run used
-Blood 0.0.24, WebKitGTK 2.54.3, WebKitWebDriver 2.54.5 and Chromium 159.
+Blood 0.0.30, WebKitGTK 2.54.3, WebKitWebDriver 2.54.5 and Chromium 159.
 
 | Operation | Ordinary controls | Native WebKitGTK trial |
 | --- | --- | --- |
@@ -120,7 +120,7 @@ Touch selection and other browser engines remain untested.
 ## Test the packaged client
 
 Use the dependencies above plus `wasm-validate` on PATH. From `framework/`,
-run the following with Blood 0.0.24.
+run the following with Blood 0.0.30.
 
 ```sh
 VAMP_TEST_WEBKIT=1 xvfb-run -a dbus-run-session -- blood test --engine native test/browser/packaged_client_tests.blood

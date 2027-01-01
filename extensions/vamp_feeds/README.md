@@ -1,13 +1,13 @@
 # Public feeds and localized discovery
 
-This local Blood 0.0.24 package renders [RSS 2.0](https://www.rssboard.org/rss-specification), [Atom](https://www.rfc-editor.org/rfc/rfc4287) and [JSON Feed 1.1](https://www.jsonfeed.org/version/1.1/) from the same dated collection. It uses [vamp_seo 0.0.1](https://github.com/VampiricHQ/vamp_seo/tree/v0.0.1) for canonical URLs and the sitemap. It has no runtime capability grants, setup actions or released CLI starter.
+This local Blood 0.0.30 package renders [RSS 2.0](https://www.rssboard.org/rss-specification), [Atom](https://www.rfc-editor.org/rfc/rfc4287) and [JSON Feed 1.1](https://www.jsonfeed.org/version/1.1/) from the same dated collection. It uses [vamp_seo 0.0.1](https://github.com/VampiricHQ/vamp_seo/tree/v0.0.1) for canonical URLs and the sitemap. It has no runtime capability grants, setup actions or released CLI starter.
 
 ## Build one edition
 
 From this directory, set the toolchain and run the package tests. The first run needs the pinned dependencies in the package cache or network access to fetch them.
 
 ```sh
-export BLOOD_TOOLCHAIN=0.0.24 BLOOD_TOOLCHAIN_AUTO=0
+export BLOOD_TOOLCHAIN=0.0.30 BLOOD_TOOLCHAIN_AUTO=0
 blood check --frozen
 blood lint --frozen
 blood test --frozen

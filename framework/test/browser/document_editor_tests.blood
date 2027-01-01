@@ -364,10 +364,11 @@ priv fn document_journey(session: str, port: u16, keys: bool, mut stage: str)
 }
 
 priv fn document_trial(session: str, keys: bool)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.r#test.Asserts, http.Client,
+    needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock, std.r#test.Asserts, http.Client,
             std.tasks.Tasks }
     fails { sql.Error, vamp_web.RichIssue, vamp_web.StorageIssue, std.sys.IoError, http.RouteConflict } {
     provide {
+    std.sys.Random.Live,
         sql.sqlite.Memory, vamp_server.BlobStorage.Memory, vamp_web.Sessions.Disabled, DocumentSessions,
         vamp_web.Identities.Disabled, DocumentIdentities, DocumentAccess,
         http.WorkerLane.None, http.Ticker.None, http.PipeLane.None, http.SseHub.None,
@@ -427,7 +428,7 @@ priv fn document_trial(session: str, keys: bool)
 
 @timeout(ms: 180_000)
 test "ordinary Chromium form preserves a draft across a conflict and rechecks attachment access" {
-    provide { PublicationTest, std.tasks.PoolTasks, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+    provide { tls.Unaudited, PublicationTest, sql.sqlite.Memory, std.tasks.PoolTasks, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
         let path = std.sys.which("chromedriver", .BinaryOnly) ?? ""
         let browser = std.sys.which("chromium", .BinaryOnly) ?? ""
         if path.is_empty() || browser.is_empty() { std.r#test.skip("requires Chromium and ChromeDriver") }
@@ -443,7 +444,7 @@ test "ordinary Chromium form preserves a draft across a conflict and rechecks at
 
 @timeout(ms: 300_000)
 test "WebKit selections, keyboard commands and plain paste round trip the same document" {
-    provide { PublicationTest, std.sys.SystemStdio, std.tasks.PoolTasks,
+    provide { tls.Unaudited, PublicationTest, sql.sqlite.Memory, std.sys.SystemStdio, std.tasks.PoolTasks,
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
         if std.sys.Env.var("VAMP_TEST_WEBKIT") != .Some("1") {
             std.r#test.skip("set VAMP_TEST_WEBKIT=1 in a private X display for the WebKitGTK keyboard probe")

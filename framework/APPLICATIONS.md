@@ -2,7 +2,7 @@
 
 Start with the output you want to deploy. Follow the [installation guide](https://github.com/VampiricHQ/cli#install-for-your-user)
 for [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19)
-and install Blood 0.0.24. The CLI copies Web and Server into
+and install Blood 0.0.30. The CLI copies Web and Server into
 `framework/vamp_web/` and `framework/vamp_server/` in each new app. Use
 `--local /absolute/path/to/framework/web` to try a matching development checkout.
 The release supports [mixed delivery](#keep-the-archive-static-and-add-a-private-preview)
@@ -91,7 +91,7 @@ delivery modes. Only the detail route changes owner. The private preview
 checks the viewer's [session grant for that post](probes/publication/app/data/preview.blood)
 on every request, including requests for a published post.
 
-Start in `framework/` with Blood 0.0.24. Use a disposable directory.
+Start in `framework/` with Blood 0.0.30. Use a disposable directory.
 These commands build and inspect both choices without changing existing
 applications or databases.
 
@@ -146,7 +146,7 @@ flow or production session clock.
 
 ### Add the preview to a public-only app
 
-Start in `framework/` on Linux with Bash, Blood 0.0.24 and Vamp CLI
+Start in `framework/` on Linux with Bash, Blood 0.0.30 and Vamp CLI
 0.0.19 on PATH. Use a fresh static starter for its framework packages,
 then copy only the public Field Notes sources.
 

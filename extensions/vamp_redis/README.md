@@ -1,6 +1,6 @@
 # Shared public fragments and request budgets
 
-This optional Blood 0.0.24 package speaks a small subset of RESP2 to
+This optional Blood 0.0.30 package speaks a small subset of RESP2 to
 a loopback Redis server. It needs no setup action. No generated app
 connects to Redis by default. Applications can continue using
 `vamp_web.MemoryFragments` and the SQLite `vamp_throttle` provider.
@@ -64,7 +64,7 @@ and `blood test --frozen --engine native` here. The package tests need
 no Redis daemon.
 
 To run the [Web trial](../../framework/test/shared_store_tests.blood),
-put Blood 0.0.24 first on PATH. Use a local Docker daemon with the
+put Blood 0.0.30 first on PATH. Use a local Docker daemon with the
 pinned image preloaded. From `framework/`, run the following.
 
 ```sh
