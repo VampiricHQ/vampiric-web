@@ -156,6 +156,8 @@ Set `VAMP_CLI` to the absolute CLI executable path. E02, E09 and E11 read browse
 
 ## E11 Carry an installable field guide offline
 
+- [x] [Pine walks](../examples/field_guide/README.md) passed three installed offline launches in the [fresh-project browser trial](../framework/test/browser/field_guide_tests.blood) on Linux Chromium 159.
+
 **Requires** I10 X03
 
 **Files** New `examples/field_guide/` and `framework/test/browser/field_guide_tests.blood`.

@@ -1,0 +1,210 @@
+namespace guide_reader
+
+// Only public reading material enters local storage. The unchanged host
+// has no service worker registration or Cache Storage command.
+priv struct Reader {
+    scope: str
+    path: str
+    key: str
+    mounted: bool = false
+    loading: bool = false
+    saved: Option<vamp_web.GuideEdition> = .None
+    pending: Option<vamp_web.GuideEdition> = .None
+    illustrated: bool = false
+    output: Option<island_dom.Frame> = .None
+}
+
+priv fn finish(mut view: Reader, f: island_dom.Frame, mut out: [u8]) -> u32 {
+    if f.size() <= out.len() { return f.write(mut out) }
+    // Do not replay a click or fetch when the DOM host resizes its buffer.
+    view.output = .Some(f.clone())
+    f.size().to_u32()
+}
+
+@export("bw_flush")
+pub fn bw_flush(handle: u64, mut out: [u8]) -> u32 {
+    let view = std.hot.try_box_take<Reader>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move view) }
+    let frame = view.output ?? return 0
+    let written = frame.write(mut out)
+    view.output = .None
+    written
+}
+
+@export("bw_open_entry")
+pub fn bw_open_entry(entry: [u8], state: [u8]) -> u64 {
+    let name = std.bytes.to_str(entry) ?? return 0
+    if (name != "guide" && name != "illustrated") || state.len() > 2048 { return 0 }
+    let parts = (std.bytes.to_str(state) ?? return 0).split_once("|") ?? return 0
+    let scope = parts.before
+    let _ = vamp_web.SiteMount.new("https://guide.example", scope) ?? return 0
+    if parts.after != scope && parts.after != "${scope}pine/" { return 0 }
+    std.hot.box_new(Reader { scope: scope.clone(), path: parts.after.clone(), key: "vamp:field-guide:$scope",
+        illustrated: name == "illustrated" })
+}
+
+priv fn restore(view: Reader, wire: str) -> Option<vamp_web.GuideEdition> {
+    let edition = vamp_web.GuideEdition.restore(wire, view.scope) ?? return .None
+    if edition.pages.len() != 2 || edition.pages[0].path != view.scope ||
+        edition.pages[1].path != "${view.scope}pine/" || edition.pages[1].photo is .Some { return .None }
+    if view.illustrated {
+        let photo = edition.pages[0].photo ?? return .None
+        let bytes = std.enc.base64_decode_vec(photo.jpeg, .Standard) ?? return .None
+        let _ = image.jpeg_decode(bytes, .{ max_pixels: 262_144, max_chunks: 1024 }, 8) ?? return .None
+    } else if edition.pages[0].photo is .Some { return .None }
+    .Some(edition)
+}
+
+priv fn render(view: Reader, mut f: island_dom.Frame) {
+    let saved = view.saved ?? return
+    f.text(7, saved.pages[0].title)
+    f.text(4, saved.pages[1].title)
+    if view.illustrated && saved.pages[0].photo is .Some(photo) {
+        f.ops.push_bytes([5, 10])
+        f.string("hidden")
+        f.text(8, photo.caption)
+        f.ops.push_bytes([4, 9])
+        f.string("alt")
+        f.string(photo.alt)
+        f.ops.push_bytes([4, 9])
+        f.string("src")
+        f.string("data:image/jpeg;base64,${photo.jpeg}")
+    }
+    for page in saved.pages {
+        if page.path == view.path {
+            f.text(1, page.title)
+            f.text(2, page.text)
+            f.command(14, 0, page.title)
+            return
+        }
+    }
+    f.text(1, "Offline miss")
+    f.text(2, "This page is outside the saved edition.")
+}
+
+priv fn report(view: Reader, mut f: island_dom.Frame, label: str) {
+    if view.saved is .Some(edition) { f.text(3, "$label · ${edition.date}") }
+    else { f.text(3, "No saved edition") }
+}
+
+priv fn refresh(mut view: Reader, mut f: island_dom.Frame) {
+    if view.loading { return }
+    view.loading = true
+    f.command(28, 2, "GET\n${view.scope}edition.json\n\n")
+}
+
+@export("bw_mount")
+pub fn bw_mount(handle: u64, mut out: [u8]) -> u32 {
+    let view = std.hot.try_box_take<Reader>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move view) }
+    if view.mounted { return 0 }
+    view.mounted = true
+    let f = island_dom.Frame.new()
+    for id in 1u8..8u8 { f.ops.push_bytes([13, id]) }
+    if view.illustrated { for id in 8u8..11u8 { f.ops.push_bytes([13, id]) } }
+    for id in 4u8..8u8 { f.ops.push_bytes([9, id, 1, id]) }
+    f.command(22, 0, "popstate")
+    f.command(7, 1, view.key)
+    finish(mut view, f, mut out)
+}
+
+@export("bw_resume")
+pub fn bw_resume(handle: u64, mut out: [u8]) -> u32 { bw_mount(handle, mut out) }
+
+@export("bw_event")
+pub fn bw_event(handle: u64, slot: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let view = std.hot.try_box_take<Reader>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move view) }
+    if (std.bytes.to_str(payload) ?? "") != "0,0" { return 0 }
+    let f = island_dom.Frame.new()
+    if slot == 6 { refresh(mut view, mut f) }
+    else if view.saved is .Some {
+        f.ops.push_byte(25)
+        f.command(29, 4, "")
+        if slot == 5 {
+            f.command(28, 4, "GET\n${view.scope}wetlands/\nVamp-Guide: text\n\n")
+        } else if slot == 4 || slot == 7 {
+            view.path = if slot == 4 { "${view.scope}pine/" } else { view.scope.clone() }
+            render(view, mut f)
+            f.command(4, 0, view.path)
+        }
+    }
+    finish(mut view, f, mut out)
+}
+
+priv fn edition(mut view: Reader, mut f: island_dom.Frame, wire: str) {
+    view.pending = restore(view, wire)
+    if view.pending is .Some {
+        // Another tab may have updated this origin while the fetch ran.
+        f.command(7, 5, view.key)
+        return
+    }
+    view.loading = false
+    report(view, mut f, "Incomplete update")
+}
+
+priv fn commit(mut view: Reader, mut f: island_dom.Frame, wire: str) {
+    let candidate = view.pending ?? return
+    if restore(view, wire) is .Some(stored) {
+        let current = true
+        if view.saved is .Some(prior) { current = std.bytes.cmp(stored.date, prior.date) != .Less }
+        if current { view.saved = .Some(stored.clone()) }
+    }
+    if view.saved is .Some(prior) && !prior.accepts(candidate) {
+        view.loading = false
+        view.pending = .None
+        render(view, mut f)
+        report(view, mut f, "Update ignored")
+        return
+    }
+    // localStorage has no compare-and-swap. Check again after the write,
+    // since the host also suppresses errors such as insufficient space.
+    f.command(6, 0, "${view.key}\n${std.json.encode(candidate)}")
+    f.command(7, 3, view.key)
+}
+
+@export("bw_notify")
+pub fn bw_notify(handle: u64, kind: u32, token: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let view = std.hot.try_box_take<Reader>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move view) }
+    let f = island_dom.Frame.new()
+    let text = if payload.len() <= vamp_web.MAX_GUIDE_BYTES + 4 { std.bytes.to_str(payload) ?? "" } else { "" }
+    if kind == 10 && token == 1 {
+        view.saved = restore(view, text)
+        render(view, mut f)
+        report(view, mut f, "Checking")
+        refresh(mut view, mut f)
+    } else if token == 2 && view.loading {
+        if kind == 3 && (try text.strip_prefix("200\n")) is .Ok(wire) { edition(mut view, mut f, wire) }
+        else { view.loading = false; report(view, mut f, "Offline") }
+    } else if kind == 10 && token == 5 && view.pending is .Some {
+        commit(mut view, mut f, text)
+    } else if kind == 10 && token == 3 && view.pending is .Some(candidate) {
+        view.loading = false
+        if restore(view, text) is .Some(saved) && saved.version == candidate.version {
+            view.saved = .Some(saved.clone())
+            render(view, mut f)
+            report(view, mut f, "Saved")
+        } else { report(view, mut f, "Storage unavailable") }
+        view.pending = .None
+    } else if kind == 9 && (text == view.scope || text == "${view.scope}pine/") {
+        view.path = text.clone()
+        render(view, mut f)
+    } else if token == 4 {
+        if view.illustrated {
+            f.ops.push_bytes([17, 10])
+            f.string("hidden")
+        }
+        if kind == 3 && (try text.strip_prefix("200\n")) is .Ok(article) {
+            f.text(1, "Wetlands")
+            f.text(2, article)
+        } else {
+            f.text(1, "Offline miss")
+            f.text(2, "Wetlands is outside the saved edition. Reconnect and select Wetlands again.")
+        }
+    }
+    finish(mut view, f, mut out)
+}
+
+@export("bw_close")
+pub fn bw_close(handle: u64) { std.hot.box_drop<Reader>(handle) }

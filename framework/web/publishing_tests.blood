@@ -1,5 +1,73 @@
 namespace vamp_web
 
+test "mounted guide catalogs include only explicitly cacheable public reads" {
+    let site = SiteMount.new("https://library.example", "/guides/field/")?
+    let home = GuideSource { path: "/", title: "Field guide", text: "Trailhead", access: .Public, cache_public: true }
+    let pine = GuideSource { path: "/pine/", title: "Pine", text: "Evergreen", access: .Public, cache_public: true }
+    let sources: Vec<GuideSource> = [home.clone(), pine.clone()]
+    for i in 0..6 {
+        let hidden = GuideSource { path: "/excluded/", title: "Restricted", text: "Never store", access: .Public, cache_public: true }
+        if i == 0 { hidden.access = .PerViewer }
+        if i == 1 { hidden.method = "POST" }
+        if i == 2 { hidden.preview = true }
+        if i == 3 { hidden.cache_public = false }
+        if i == 4 { hidden.status = 302 }
+        if i == 5 { hidden.access = .Authenticated }
+        sources.push(hidden)
+    }
+    let plan = site.guide("Field guide", "2026-10-02", sources)?
+    assert plan.manifest.scope == "/guides/field/" && plan.manifest.start_url == plan.manifest.scope
+    assert plan.manifest.icons.len() == 2 && plan.manifest.icons[0].src.starts_with("/guides/field/")
+    assert plan.edition.pages.len() == 2 && plan.edition.pages[1].path == "/guides/field/pine/"
+    let wire = std.json.encode(plan.edition)
+    assert !wire.contains("Restricted") && !wire.contains("Never store")
+    assert GuideEdition.restore(wire, "/guides/field/") is .Some
+    assert GuideEdition.restore(wire, "/other/") is .None
+    assert GuideEdition.restore(wire.replace("Evergreen", "Altered"), "/guides/field/") is .None
+    assert (try site.guide("Field guide", "2026-10-02", [pine.clone()])) is .Err
+    assert (try site.guide("Field guide", "2026-02-31", [home.clone()])) is .Err
+    assert (try site.guide("Field guide", "2026-10-02", [home.clone(), home.clone()])) is .Err
+    pine.path = "/../escape/"
+    assert (try site.guide("Field guide", "2026-10-02", [home, pine])) is .Err
+}
+
+test "an interrupted or older edition cannot displace the last complete public guide" {
+    let site = SiteMount.new("https://library.example", "/guide/")?
+    let home = GuideSource { path: "/", title: "Guide", text: "First", access: .Public, cache_public: true }
+    let old = site.guide("Field guide", "2026-10-01", [home.clone()])?.edition
+    home.text = "Second"
+    let fresh = site.guide("Field guide", "2026-10-02", [home.clone()])?.edition
+    assert fresh.version != old.version
+    let wire = std.json.encode(fresh)
+    let current = old.clone()
+    assert !current.update(wire.strip_suffix("}") ?? "")
+    assert current.version == old.version
+    assert current.update(wire) && current.version == fresh.version
+    assert current.update(wire)
+    home.text = "Changed without advancing the edition date"
+    let conflicting = site.guide("Field guide", fresh.date, [home])?.edition
+    assert !current.update(std.json.encode(conflicting))
+    assert !current.update(std.json.encode(old)) && current.pages[0].text == "Second"
+}
+
+test "a guide binds the public photograph, description and caption to the same edition" {
+    let site = SiteMount.new("https://library.example", "/guide/")?
+    let jpeg = std.enc.base64_str(upload_samples()[0], .Standard)
+    let home = GuideSource { path: "/", title: "Guide", text: "Trees", access: .Public, cache_public: true,
+        photo: .Some(.{ jpeg: jpeg.clone(), alt: "Tree", caption: "Pine tree" }) }
+    let one = site.guide("Guide", "2026-10-02", [home.clone()])?.edition
+    let wire = std.json.encode(one)
+    assert GuideEdition.restore(wire, "/guide/") is .Some
+    assert GuideEdition.restore(wire.replace("Pine tree", "Fir tree"), "/guide/") is .None
+    assert GuideEdition.restore(wire.replace(jpeg, "/9j/2A=="), "/guide/") is .None
+    home.photo = .Some(.{ jpeg: "/9j/2Q==", alt: "Tree", caption: "Pine tree" })
+    assert (try site.guide("Guide", "2026-10-02", [home.clone()])) is .Err
+    home.photo = .Some(.{ jpeg: "https://example.org/tree.jpg", alt: "Tree", caption: "Pine tree" })
+    assert (try site.guide("Guide", "2026-10-02", [home.clone()])) is .Err
+    home.photo = .Some(.{ jpeg, alt: "", caption: "Pine tree" })
+    assert (try site.guide("Guide", "2026-10-02", [home])) is .Err
+}
+
 test "one normalized mount keeps typed URLs and public filenames separate" {
     let site = SiteMount.new("https://journal.example", "/journal/")?
     assert site.url("/")? == "/journal/"

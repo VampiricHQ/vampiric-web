@@ -1,0 +1,61 @@
+namespace prepare
+
+// Run from the example directory, against a fresh generated project only.
+priv fn prepare(args: [str])
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let root = args[0]
+    let extensions = args[1]
+    let framework = args[2]
+    let upstream = args[3]
+    let stamp = std.sys.Fs.read_text("$root/.vamp/generators/new.json")?
+    if !stamp.contains("\"app\":\"field_guide\"") || !std.sys.Fs.exists("$root/config/static.blood")? {
+        fail std.sys.io(.Invalid, "expected a new static field_guide")
+    }
+    let host = std.sys.Fs.read_regular_bounded_nofollow("$upstream/js/blood-dom.min.js", 65_536)?
+    if std.enc.hex_str(std.crypto.sha256(host.view_of())) != "2850379acfa1680484da9504560597295fb59ccc5eba82e822b81c76b53ad0de" {
+        fail std.sys.io(.Invalid, "unexpected Blood DOM host")
+    }
+    for dir in ["vendor", "assets", "content"] { std.sys.Fs.create_dir("$root/$dir")? }
+    for item in std.sys.Fs.list("content")? {
+        if item.kind == .File && (item.name.ends_with(".md") || item.name.ends_with(".json") || item.name.ends_with(".jpg")) {
+            let _ = std.sys.Fs.copy_file("content/${item.name}", "$root/content/${item.name}")?
+        }
+    }
+    std.sys.Fs.create_dir("$root/vendor/vamp_content")?
+    for file in ["package", "content", "markup"] {
+        let _ = std.sys.Fs.copy_file("$extensions/vamp_content/$file.blood", "$root/vendor/vamp_content/$file.blood")?
+    }
+    for pkg in ["wasm/dom", "offline_guide"] {
+        let name = if pkg == "wasm/dom" { "dom" } else { "reader" }
+        let source = if name == "dom" { "frame" } else { "main" }
+        std.sys.Fs.create_dir("$root/vendor/$name")?
+        for file in ["package", source] {
+            let _ = std.sys.Fs.copy_file("$framework/probes/$pkg/$file.blood", "$root/vendor/$name/$file.blood")?
+        }
+    }
+    std.sys.Fs.write("$root/assets/host.js", host.into_vec())?
+    let _ = std.sys.Fs.copy_file("$upstream/LICENSE", "$root/assets/LICENSE")?
+    for file in ["package", "workspace"] {
+        std.sys.write_text("$root/$file.blood", std.sys.Fs.read_text("$file.blood.in")?)?
+    }
+    std.sys.write_text("$root/package.lock", std.sys.Fs.read_text("package.lock")?)?
+    std.sys.write_text("$root/config/static.blood", std.sys.Fs.read_text("static.blood.in")?)?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 4 {
+        std.sys.Stdio.eprintln("usage: prepare.blood -- APP EXTENSIONS FRAMEWORK BLOOD_WEB")
+        return 2
+    }
+    try {
+        prepare(args)?
+        0
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("Check the fresh field_guide project, extension directories and pinned host.")
+            1
+        },
+        std.Malformed { .. } => 1,
+    }
+}

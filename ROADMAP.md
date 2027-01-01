@@ -2,7 +2,7 @@
 
 **Goal** — Make Vampiric the first choice for a full-stack Blood app, whether it publishes static files, serves requests or does both. Keep the familiar [Rails workflows](https://guides.rubyonrails.org/) and one predictable place to edit a rule. A maintainer or coding agent should be able to find it, change it and prove the result without reading the entire app.
 
-**Today** — **165 of 172 tasks are verified.** See the [remaining work](#work-remaining) and [local checks](roadmap/PROGRESS.md). The verified work includes checks for [Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) and [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
+**Today** — **167 of 172 tasks are verified.** See the [remaining work](#work-remaining) and [local checks](roadmap/PROGRESS.md). The verified work includes checks for [Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) and [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
 
 **Start here** — Try the [mixed publication guide](framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview) or the [opt-in island starter](framework/web/ISLANDS.md). See the [feature comparison](roadmap/BLOOD-WEB.md) and [paired benchmarks](BENCHMARKS.md#blood-web-comparison) for tradeoffs.
 
@@ -38,7 +38,7 @@ The expanded roadmap covers **24 framework features**, **24 extension projects**
 | --- | --- | --- |
 | [Rails](https://guides.rubyonrails.org/) | Models, schema rollout, scoped reports, reservation retries, jobs, mail, tenant isolation, [account recovery](framework/web/IDENTITIES.md#enroll-an-account-and-manage-devices) and [private updates across processes](framework/journal/app/channels/README.md#private-delivery-across-two-processes) | [Queue priorities and concurrency](roadmap/15-full-stack.md#b13-control-queue-priorities-and-concurrent-work) |
 | [Gatsby](https://www.gatsbyjs.com/docs/content-and-data/) | [Bilingual handbook](examples/handbook/README.md), [headless newsroom](examples/newsroom/README.md), [typed collections](roadmap/16-modern-web.md#v08-build-pages-from-typed-content-collections), incremental rebuilds, SEO, [Markdown, feeds and search](extensions/README.md#local-source-packages) | [More CMS adapters and publishing tools](roadmap/17-extensions.md#extension-roadmap) |
-| [Next.js](https://nextjs.org/docs/app/getting-started/layouts-and-pages) | Mixed releases, [on-demand regeneration](roadmap/16-modern-web.md#v10-generate-public-pages-on-demand-and-refresh-them), revision previews, streamed panels, dialogs, [shared reads](framework/web/ISLANDS.md#share-a-read-across-a-layout-and-two-islands) and a [client workspace](framework/probes/workspace/README.md) | [Offline access](roadmap/16-modern-web.md#i10-install-a-public-field-guide-and-reopen-it-offline) |
+| [Next.js](https://nextjs.org/docs/app/getting-started/layouts-and-pages) | Mixed releases, [on-demand regeneration](roadmap/16-modern-web.md#v10-generate-public-pages-on-demand-and-refresh-them), revision previews, streamed panels, dialogs, [shared reads](framework/web/ISLANDS.md#share-a-read-across-a-layout-and-two-islands), a [client workspace](framework/probes/workspace/README.md) and [offline field guide](examples/field_guide/README.md) | [Offline launch on other browsers](framework/probes/offline_guide/README.md#local-browser-result) |
 | [Nuxt](https://nuxt.com/docs/4.x/guide/concepts/rendering) | Shared views, [theme layers](extensions/vamp_theme/README.md), [route rules](roadmap/16-modern-web.md#v09-resolve-delivery-rules-for-each-named-route), [branded sites](examples/portfolio/README.md), a [class marketplace](examples/classes/README.md) and [local deployment checks](framework/APPLICATIONS.md#check-a-deployment-plan-before-packaging) | Verify a mixed deployment on the target Cloud host |
 
 **Try a generated app** — The [marketing portfolio](examples/portfolio/README.md) combines the theme package with a public export and a server-side form. The [partner API](examples/dispatch/README.md) uses the [OpenAPI exporter](extensions/vamp_openapi/README.md) and a [delivery queue](extensions/vamp_webhooks/README.md). The [knowledge desk](examples/knowledge_desk/README.md) demonstrates answers with access-controlled citations.
@@ -132,6 +132,7 @@ When a trial passes, add a checked note under its task heading and a row under *
 - [x] [X17 · Preview CSV imports, resume approved changes and restrict report downloads](extensions/vamp_reports/README.md)
 - [x] [X12 · Quote carts and reserve inventory before sandbox checkout](extensions/vamp_cart/README.md)
 - [x] [E02 · Bilingual handbook and blog with static search and incremental exports](examples/handbook/README.md)
+- [x] [E11 · Reopen an installed trail and species card offline with matching photographs across edition updates](examples/field_guide/README.md)
 - [x] [E12 · Knowledge desk with scoped citations and revocation during a reply](examples/knowledge_desk/README.md)
 - [x] [X13 · Inbox notifications and queued email with send-time consent checks](extensions/vamp_notifications/README.md)
 - [x] [X11 · Reconcile sandbox subscriptions and reconstruct dated membership grants](extensions/vamp_billing/README.md)
@@ -270,6 +271,7 @@ When a trial passes, add a checked note under its task heading and a row under *
 - [x] [I07 · Loopback development reload for a compatible archive filter in Chromium](framework/test/browser/island_reload_tests.blood)
 - [x] [I08 · Share a request-local read and revalidate budgeted public previews in Chromium](framework/web/ISLANDS.md#share-a-read-across-a-layout-and-two-islands)
 - [x] [I09 · Compare a client-rendered task board with an island and preserve ordinary links](framework/probes/workspace/README.md)
+- [x] [I10 · Install a public guide and reopen it offline with a fresh cached shell on Chromium](framework/probes/offline_guide/README.md)
 - [x] [R01 · Authorized story windows and bounded replay on loopback](framework/probes/connected/README.md)
 - [x] [R02 · Two ordinary Chromium readers reconcile authorized windows in memory](framework/test/browser/connected_tests.blood)
 - [x] [R03 · Two native SQLite replicas, a worker export and the in-memory browser fallback](framework/probes/replica/README.md)

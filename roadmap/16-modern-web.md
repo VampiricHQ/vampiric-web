@@ -120,6 +120,8 @@ For browser trials use matching Chromium and ChromeDriver binaries. For V12 and 
 
 ## I10 Install a public field guide and reopen it offline
 
+- [x] [Chromium 159 on Linux](../framework/probes/offline_guide/README.md) reopened the installed guide with the server stopped. The shared host supports local storage. Offline startup requires a fresh HTTP-cached shell. The [browser test](../framework/test/browser/offline_guide_tests.blood) also covers truncated JSON responses and online recovery after eviction.
+
 **Requires** I04 R03
 
 **Files** `framework/web/publishing.blood`, new `framework/probes/offline_guide/` and new `framework/test/browser/offline_guide_tests.blood`.

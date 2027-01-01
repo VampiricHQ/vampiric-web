@@ -3,6 +3,147 @@ namespace vamp_web
 /// The mount changes public URLs only. The site directory is always portable.
 pub struct SiteMount { priv origin: str, priv prefix: str }
 
+/// Build a compact public reading list from the final response policy.
+/// Every entry needs an explicit public cache decision.
+pub struct GuideSource {
+    pub path: str
+    pub title: str
+    pub text: str
+    pub photo: Option<GuidePhoto> = .None
+    pub method: str = "GET"
+    pub status: u16 = 200
+    pub access: PageAccess = .Unspecified
+    pub preview: bool = false
+    pub cache_public: bool = false
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct GuidePhoto { pub jpeg: str, pub alt: str, pub caption: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct GuideArticle { pub path: str, pub title: str, pub text: str, pub photo: Option<GuidePhoto> = .None }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct GuideEdition {
+    pub scope: str
+    pub date: str
+    pub version: str
+    pub pages: Vec<GuideArticle>
+}
+
+@derive(std.Json)
+pub struct GuideIcon { pub src: str, pub sizes: str }
+
+@derive(std.Json)
+pub struct GuideManifest {
+    pub id: str
+    pub name: str
+    pub short_name: str
+    pub start_url: str
+    pub scope: str
+    pub display: str = "standalone"
+    pub icons: Vec<GuideIcon>
+}
+
+pub struct GuidePublication {
+    pub manifest: GuideManifest
+    pub icons: Vec<PublicationFile>
+    pub edition: GuideEdition
+}
+
+pub const MAX_GUIDE_BYTES: u64 = 65_536
+
+priv fn guide_version(date: str, pages: Vec<GuideArticle>) -> str {
+    std.enc.hex_32(std.crypto.sha256("$date\n${std.json.encode(pages)}"))
+}
+
+priv fn guide_valid(edition: GuideEdition) -> bool {
+    let day = std.time.parse_date(edition.date) ?? return false
+    if std.time.format_date(day) != edition.date || edition.pages.is_empty() || edition.pages.len() > 64 { return false }
+    let site = SiteMount.new("https://guide.example", edition.scope) ?? return false
+    let paths: Vec<str> = []
+    for page in edition.pages {
+        let path = page.path.strip_prefix(site.prefix) ?? return false
+        if !path.ends_with("/") || (try site.url(path)) is .Err || page.title.is_empty() || page.title.len() > 200 ||
+            page.text.is_empty() || paths.contains(page.path) { return false }
+        if page.photo is .Some(photo) {
+            if photo.alt.trim().is_empty() || photo.caption.trim().is_empty() ||
+                photo.alt.len() > 512 || photo.caption.len() > 512 { return false }
+            let bytes = std.enc.base64_decode_vec(photo.jpeg, .Standard) ?? return false
+            // The publication layer checks the container. Illustrated readers
+            // must also decode the pixels before activating a photo.
+            let header = image_header(bytes) ?? return false
+            if header.content_type != "image/jpeg" { return false }
+        }
+        paths.push(page.path.clone())
+    }
+    paths.contains(edition.scope) && edition.version == guide_version(edition.date, edition.pages)
+}
+
+/// A storage value is untrusted. Accept a complete edition or none of it.
+pub fn GuideEdition.restore(wire: str, scope: str) -> Option<GuideEdition> {
+    if wire.len() > MAX_GUIDE_BYTES { return .None }
+    let edition = std.json.decode<GuideEdition>(wire) ?? return .None
+    if edition.scope != scope || !guide_valid(edition) { return .None }
+    .Some(edition)
+}
+
+/// Each publication date identifies a single immutable edition.
+pub fn GuideEdition.accepts(edition: GuideEdition, candidate: GuideEdition) -> bool {
+    candidate.scope == edition.scope &&
+        (candidate.version == edition.version || std.bytes.cmp(candidate.date, edition.date) == .Greater)
+}
+
+pub fn GuideEdition.update(mut edition: GuideEdition, wire: str) -> bool {
+    let candidate = GuideEdition.restore(wire, edition.scope) ?? return false
+    if !edition.accepts(candidate) { return false }
+    edition = candidate
+    true
+}
+
+pub fn SiteMount.guide(site: SiteMount, name: str, date: str, inputs: [GuideSource])
+    -> GuidePublication fails { PublicationError } {
+    let invalid = PublicationError { reason: "expected a complete, bounded public guide with a dated home page" }
+    if name.trim().is_empty() || name.len() > 80 { fail invalid }
+    let scope = site.url("/")?
+    let pages: Vec<GuideArticle> = []
+    let total = 0u64
+    for source in inputs {
+        if source.method != "GET" || source.status != 200 || source.access != .Public ||
+            source.preview || !source.cache_public { continue }
+        if pages.len() >= 64 || source.text.len() > MAX_GUIDE_BYTES - total || source.title.len() > 200 { fail invalid }
+        total += source.text.len()
+        if source.photo is .Some(photo) {
+            if photo.jpeg.len() > MAX_GUIDE_BYTES - total || photo.alt.len() > 512 || photo.caption.len() > 512 { fail invalid }
+            total += photo.jpeg.len()
+        }
+        pages.push(.{ path: site.url(source.path)?, title: source.title.clone(), text: source.text.clone(), photo: source.photo.clone() })
+    }
+    let version = guide_version(date, pages)
+    let edition = GuideEdition { scope: scope.clone(), date: date.clone(), version, pages }
+    if !guide_valid(edition) || std.json.encode(edition).len() > MAX_GUIDE_BYTES { fail invalid }
+    let icons: Vec<PublicationFile> = []
+    let refs: Vec<GuideIcon> = []
+    for side in [192u64, 512] {
+        let file = "guide-$side.svg"
+        let content = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="$side" height="$side" viewBox="0 0 64 64">
+              <rect width="64" height="64" rx="12" fill="#133c32"/>
+              <circle cx="43" cy="20" r="8" fill="#efbe60"/>
+              <path d="M29 10 15 33h6L10 49h16v6h6v-6h16L37 33h6z" fill="#f6f3dc"/>
+            </svg>
+            """
+        refs.push(.{ src: site.url("/$file")?, sizes: "${side}x$side" })
+        icons.push(.{ file, content })
+    }
+    let manifest = GuideManifest { id: scope.clone(), name: name.clone(), short_name: name.clone(),
+        start_url: scope.clone(), scope, icons: refs }
+    GuidePublication { manifest, icons, edition }
+}
+
 @derive(Eq, Show)
 pub struct PublicationError {
     pub reason: str

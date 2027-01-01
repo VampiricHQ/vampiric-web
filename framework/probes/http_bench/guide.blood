@@ -1,0 +1,145 @@
+namespace http_bench.guide
+
+priv const MOUNT: str = "/field/"
+priv const HOME: u32 = 1
+priv const PINE: u32 = 2
+priv const WETLANDS: u32 = 3
+priv const MANIFEST: u32 = 4
+priv const ICON: u32 = 5
+priv const LARGE: u32 = 6
+priv const EDITION: u32 = 7
+priv const HOST: u32 = 8
+priv const MODULE: u32 = 9
+priv const RESTRICTED: u32 = 10
+priv const PREVIEW: u32 = 11
+priv const SUBMIT: u32 = 12
+priv const PARTIAL: u32 = 13
+priv const UPDATE: u32 = 14
+
+priv fn guide(newer: bool) -> vamp_web.GuidePublication fails { vamp_web.PublicationError } {
+    let site = vamp_web.SiteMount.new("https://library.example", MOUNT)?
+    let date = if newer { "2026-10-02" } else { "2026-10-01" }
+    site.guide("Field guide", date, [
+        .{ path: "/", title: "Field guide", text: std.text.repeat("Trees and wetlands. ", 240), access: .Public, cache_public: true },
+        .{ path: "/pine/", title: "White pine", text: if newer { "Five needles per cluster" } else { "Long green needles" },
+           access: .Public, cache_public: true },
+        .{ path: "/wetlands/", title: "Wetlands", text: "Fresh sightings", access: .Public },
+        .{ path: "/private/", title: "Private", text: "restricted-marker", access: .Authenticated, cache_public: true },
+        .{ path: "/preview/", title: "Preview", text: "draft-marker", access: .Public, preview: true, cache_public: true },
+        .{ path: "/submit/", title: "Submit", text: "submit-marker", method: "POST", access: .Public, cache_public: true },
+    ])?
+}
+
+priv fn page(plan: vamp_web.GuidePublication, index: u64) -> http.Response {
+    let article = plan.edition.pages[index]
+    let root = plan.manifest.scope
+    let state = "$root|${article.path}"
+    let document = html"""
+        <!doctype html><html lang="en"><head><title>${article.title}</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#133c32">
+        <link rel="manifest" href="${root}manifest.webmanifest">
+        <link rel="icon" href="${plan.manifest.icons[0].src}">
+        <script type="module" src="${root}dom.js"></script></head>
+        <body><main id="guide" data-bw-island="guide" data-bw-entry="guide" data-bw-on="load"
+                    data-bw-src="${root}reader.wasm" data-bw-state="$state">
+          <h1 data-b="1">${article.title}</h1><p data-b="2" id="article">${article.text}</p>
+          <p role="status" data-b="3" id="edition">Online · ${plan.edition.date}</p>
+          <nav>
+            <a data-b="7" id="home" href="$root">Field guide</a>
+            <a data-b="4" id="pine" href="${root}pine/">White pine</a>
+            <a data-b="5" id="wetlands" href="${root}wetlands/">Wetlands</a>
+          </nav>
+          <button data-b="6" type="button" id="refresh">Check for updates</button>
+        </main></body></html>
+        """
+    http.Response.html(200, move document).with_header("Cache-Control", "public, max-age=3600")
+}
+
+priv fn finite(body: str, media: str) -> http.Response {
+    http.Response.text(200, body.clone()).with_content_type(media).with_header("Cache-Control", "no-store")
+}
+
+priv layer Guide(files: http_bench.browser.Assets, first: vamp_web.GuidePublication, next: vamp_web.GuidePublication): http.Exchange {
+    let partial: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+    let updated: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Get, MOUNT, HOME)?
+        router.add(.Get, "${MOUNT}pine/", PINE)?
+        router.add(.Get, "${MOUNT}wetlands/", WETLANDS)?
+        router.add(.Get, "${MOUNT}manifest.webmanifest", MANIFEST)?
+        router.add(.Get, first.manifest.icons[0].src, ICON)?
+        router.add(.Get, first.manifest.icons[1].src, LARGE)?
+        router.add(.Get, "${MOUNT}edition.json", EDITION)?
+        router.add(.Get, "${MOUNT}dom.js", HOST)?
+        router.add(.Get, "${MOUNT}reader.wasm", MODULE)?
+        router.add(.Get, "${MOUNT}private/", RESTRICTED)?
+        router.add(.Get, "${MOUNT}preview/", PREVIEW)?
+        router.add(.Post, "${MOUNT}submit/", SUBMIT)?
+        router.add(.Post, "/fixture/partial", PARTIAL)?
+        router.add(.Post, "/fixture/update", UPDATE)?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(error) { return .Reply(error) }
+        let id = meta.route_id
+        if id == PARTIAL { partial.store(true, .Release); return .Reply(http.Response.empty(204)) }
+        if id == UPDATE {
+            updated.store(true, .Release)
+            partial.store(false, .Release)
+            return .Reply(http.Response.empty(204))
+        }
+        if id == HOME || id == PINE {
+            let index = if id == HOME { 0u64 } else { 1u64 }
+            if updated.load(.Acquire) { return .Reply(page(next, index)) }
+            return .Reply(page(first, index))
+        }
+        if id == WETLANDS {
+            if req.header("Vamp-Guide") == .Some("text") { return .Reply(finite("Fresh sightings", "text/plain")) }
+            return .Reply(finite("<h1>Wetlands</h1><p>Fresh sightings</p>", "text/html"))
+        }
+        if id == MANIFEST { return .Reply(finite(std.json.encode(first.manifest), "application/manifest+json")) }
+        if id == ICON || id == LARGE {
+            let image = first.icons[if id == ICON { 0u64 } else { 1u64 }]
+            return .Reply(finite(image.content, "image/svg+xml"))
+        }
+        if id == EDITION {
+            if partial.load(.Acquire) {
+                let truncated = std.json.encode(next.edition).strip_suffix("}") ?? ""
+                return .Reply(finite(truncated, "application/json"))
+            }
+            let wire = if updated.load(.Acquire) { std.json.encode(next.edition) } else { std.json.encode(first.edition) }
+            return .Reply(finite(wire, "application/json"))
+        }
+        if id == HOST || id == MODULE {
+            let response = if id == HOST { http.Response.bytes(200, files.host.clone()).with_content_type("text/javascript") }
+                else { http.Response.bytes(200, files.wasm.clone()).with_content_type("application/wasm") }
+            return .Reply(response.with_header("Cache-Control", "public, max-age=3600"))
+        }
+        if id == RESTRICTED {
+            if req.header("Cookie") != .Some("member=1") { return .Reply(http.Response.status(403)) }
+            return .Reply(finite("restricted-marker", "text/plain"))
+        }
+        if id == PREVIEW { return .Reply(finite("draft-marker", "text/plain")) }
+        if id == SUBMIT { return .Reply(finite("submit-marker", "text/plain")) }
+        .Reply(http.Response.status(404))
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, http.RouteConflict, vamp_web.PublicationError } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.tasks.PoolTasks, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+        let files = http_bench.browser.assets()?
+        let first = guide(false)?
+        let next = guide(true)?
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer { let _ = try signals.close() }
+        let port = std.num.parse_u16(std.sys.Env.var("GUIDE_FIXTURE_PORT") ?? "0") ?? 0
+        let (server, handle) = vamp_server.bind(.{ port, drain_ms: 200 })?
+        defer handle.release()
+        provide { Guide(files, first, next) } { vamp_server.serve(move server, signals)? }
+    }
+    0
+}

@@ -35,10 +35,14 @@ pub fn Frame.text(mut frame: Frame, node: u8, value: str) {
     frame.string(value)
 }
 
+/// A caller that supports bw_flush can keep a large frame until the host
+/// retries with a larger buffer. Ordinary callers keep the zero return.
+pub fn Frame.size(frame: Frame) -> u64 { 16 + frame.ops.len() + frame.data.len() }
+
 pub fn Frame.write(frame: Frame, mut out: [u8]) -> u32 {
     let ops = frame.ops.view_of()
     let data = frame.data.view_of()
-    let size = 16 + ops.len() + data.len()
+    let size = frame.size()
     if size > out.len() { return 0 }
     std.bytes.store_u32_le_slice(mut out, 0, 0x504f5742)
     std.bytes.store_u32_le_slice(mut out, 4, 1)

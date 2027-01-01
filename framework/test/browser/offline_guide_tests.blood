@@ -1,0 +1,197 @@
+namespace vamp_test
+
+priv fn guide_value(session: str, base: str) -> str
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, vamp_browser.BrowserError } {
+    let request = "{\"storageId\":{\"securityOrigin\":\"$base\",\"isLocalStorage\":true}}"
+    let result = island_cdp(session, "DOMStorage.getDOMStorageItems", request)?
+    let entries = result.get("entries") ?? fail vamp_browser.BrowserError.Unexpected("no storage listing")
+    if entries.len() == 0 { return "" }
+    assert entries.len() == 1
+    let item = entries.at(0) ?? fail vamp_browser.BrowserError.Unexpected("no edition")
+    assert (item.at(0) ?? .Null) == .Str("vamp:field-guide:/field/")
+    let value = (item.at(1) ?? .Null).as_str() ?? ""
+    for marker in ["restricted-marker", "draft-marker", "submit-marker", "/wetlands/", "/private/", "/preview/", "/submit/"] {
+        assert !value.contains(marker)
+    }
+    value.clone()
+}
+
+priv fn guide_window(session: str, original: std.json.Value)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let deadline = http.read_deadline(std.sys.Clock.now(), 5_000)
+    while std.sys.Clock.now() < deadline {
+        let handles = vamp_browser.webdriver("GET", "$session/window/handles")?
+        for i in 0..handles.len() {
+            let handle = handles.at(i) ?? continue
+            if handle == original { continue }
+            let _ = vamp_browser.webdriver("POST", "$session/window", "{\"handle\":${std.json.encode(handle)}}")?
+            return
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    fail vamp_browser.BrowserError.Unexpected("no installed guide window")
+}
+
+priv fn guide_capabilities(session: str, base: str)
+    needs { http.Client, std.r#test.Asserts, std.sys.Stdio }
+    fails { http.ClientError, vamp_browser.BrowserError, std.sys.IoError } {
+    let result = island_cdp(session, "Page.getAppManifest")?
+    assert (result.get("url") ?? .Null) == .Str("$base/field/manifest.webmanifest")
+    assert (result.get("errors") ?? .Null).len() == 0
+    let app = island_cdp(session, "Page.getInstallabilityErrors")?
+    let _ = island_cdp(session, "ServiceWorker.enable")?
+    let _: Option<std.json.Value> = try island_cdp(session, "ServiceWorker.startWorker", "{\"scopeURL\":\"$base/field/\"}")
+    let names = island_cdp(session, "CacheStorage.requestCacheNames", "{\"securityOrigin\":\"$base\"}")?
+    let caches = names.get("caches") ?? fail vamp_browser.BrowserError.Unexpected("no Cache Storage listing")
+    assert caches.is_array() && caches.len() == 0
+    let usage = island_cdp(session, "Storage.getUsageAndQuota", "{\"origin\":\"$base\"}")?
+    let rows = usage.get("usageBreakdown") ?? fail vamp_browser.BrowserError.Unexpected("no storage breakdown")
+    let seen = 0u64
+    for i in 0..rows.len() {
+        let row = rows.at(i) ?? continue
+        let kind = row.get("storageType") ?? continue
+        if kind != .Str("service_workers") && kind != .Str("cache_storage") { continue }
+        assert (row.get("usage") ?? .Null).as_u64() == .Some(0)
+        seen += 1
+    }
+    assert seen == 2
+    std.sys.Stdio.write_out("Unchanged host, service worker and Cache Storage usage zero, ${std.json.encode(app)}\n")?
+}
+
+priv fn guide_offline(session: str, base: str)
+    needs { http.Client, std.sys.Clock, std.r#test.Asserts } fails { http.ClientError, vamp_browser.BrowserError } {
+    warm_click(session, "#pine")?
+    story_text(session, "h1", "White pine")?
+    story_text(session, "#article", "Long green needles")?
+    assert vamp_browser.webdriver("GET", "$session/url")? == .Str("$base/field/pine/")
+    warm_click(session, "#wetlands")?
+    story_text(session, "h1", "Offline miss")?
+    story_text(session, "#article", "Wetlands is outside the saved edition. Reconnect and select Wetlands again.")?
+    warm_click(session, "#home")?
+    story_text(session, "h1", "Field guide")?
+}
+
+priv fn start_guide(bin: str, source: str, module: str, port: u16) -> std.sys.IoChild
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(bin)
+    cmd.args = ["$source/js/blood-dom.min.js", module.clone()]
+    cmd.env = .Some(["GUIDE_FIXTURE_PORT=$port"])
+    cmd.timeout_ns = 90_000_000_000
+    std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+}
+
+@timeout(ms: 1_300_000)
+test "a mounted public guide reports restart support independently of its installed state and stored edition" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+              std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let source = std.sys.Env.var("VAMP_BLOOD_WEB") ?? ""
+        if source.is_empty() { std.r#test.skip("set VAMP_BLOOD_WEB to the pinned Blood Web checkout") }
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? ""
+        let driver = std.sys.which("chromedriver", .BinaryOnly) ?? ""
+        assert !browser.is_empty() && !driver.is_empty()
+        let temp = std.r#test.TempDir.new_in("/tmp", "field-proof")?
+        defer temp.close_quiet()
+        let bin = temp.join("guide")?
+        let module = temp.join("reader.wasm")?
+        let profile = temp.join("profile")?
+        let first = dom_fixture(source, bin, module, "guide", "guide_reader", "i10")?
+        defer first.abort()
+        let port = ready_port(mut first)?
+        let base = "http://127.0.0.1:$port"
+        assert fetch(port, "/field/pine/", 200)?.contains("Long green needles")
+        assert !fetch(port, "/field/private/", 403)?.contains("restricted-marker")
+        let private = http.ClientRequest.get("$base/field/private/").with_header("Cookie", "member=1")?
+        assert http.Client.execute(private)?.text()? == "restricted-marker"
+        assert fetch(port, "/field/preview/", 200)? == "draft-marker"
+        assert http.Client.execute(http.ClientRequest.post("$base/field/submit/"))?.text()? == "submit-marker"
+        let (service, endpoint) = vamp_browser.start_driver(driver, temp.path())?
+        defer service.abort()
+        let failure = try {
+            let session = vamp_browser.open_session(endpoint, browser, profile, .Install)?
+            let closed = false
+            defer { if !closed { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", session) } }
+            story_visit(session, base, "/field/")?
+            story_text(session, "#edition", "Saved · 2026-10-01")?
+            let stored = guide_value(session, base)?
+            assert stored.len() > 4096
+            assert stored == fetch(port, "/field/edition.json", 200)?
+            guide_capabilities(session, base)?
+            let manifest = "{\"manifestId\":\"$base/field/\"}"
+            let _ = island_cdp(session, "PWA.install", manifest)?
+            let _ = island_cdp(session, "PWA.changeAppUserSettings", "{\"manifestId\":\"$base/field/\",\"displayMode\":\"standalone\"}")?
+            let _ = island_cdp(session, "PWA.getOsAppState", manifest)?
+            std.sys.Stdio.write_out("Installed the guide in the disposable profile\n")?
+            let offline = r#"{"offline":true,"latency":0,"downloadThroughput":0,"uploadThroughput":0}"#
+            let _ = island_cdp(session, "Network.enable")?
+            let _ = island_cdp(session, "Network.emulateNetworkConditions", offline)?
+            guide_offline(session, base)?
+            let _ = vamp_browser.webdriver("DELETE", session)?
+            closed = true
+            stop(mut first)?
+            // A new browser process with the same profile and no listening server.
+            let again = vamp_browser.open_session(endpoint, browser, profile, .Install)?
+            defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", again) }
+            let original = vamp_browser.webdriver("GET", "$again/window")?
+            let _ = island_cdp(again, "Network.enable")?
+            let _ = island_cdp(again, "Network.emulateNetworkConditions", offline)?
+            let _ = island_cdp(again, "PWA.getOsAppState", manifest)?
+            let _ = island_cdp(again, "PWA.launch", manifest)?
+            guide_window(again, original)?
+            let _ = island_cdp(again, "Network.enable")?
+            let _ = island_cdp(again, "Network.emulateNetworkConditions", offline)?
+            story_text(again, "#edition", "Offline · 2026-10-01")?
+            assert vamp_browser.webdriver("GET", "$again/url")? == .Str("$base/field/")
+            guide_offline(again, base)?
+            std.sys.Stdio.write_out("Installed guide restarted offline with saved pages and an explicit miss\n")?
+            let server = start_guide(bin, source, module, port)?
+            defer server.abort()
+            assert ready_port(mut server)? == port
+            let online = r#"{"offline":false,"latency":0,"downloadThroughput":-1,"uploadThroughput":-1}"#
+            let _ = island_cdp(again, "Network.emulateNetworkConditions", online)?
+            assert http.Client.execute(http.ClientRequest.post("$base/fixture/partial"))?.status == 204
+            story_visit(again, base, "/field/")?
+            story_text(again, "#edition", "Incomplete update · 2026-10-01")?
+            assert guide_value(again, base)? == stored
+            assert http.Client.execute(http.ClientRequest.post("$base/fixture/update"))?.status == 204
+            warm_click(again, "#refresh")?
+            story_text(again, "#edition", "Saved · 2026-10-02")?
+            warm_click(again, "#pine")?
+            story_text(again, "#article", "Five needles per cluster")?
+            let _ = island_cdp(again, "Storage.clearDataForOrigin", "{\"origin\":\"$base\",\"storageTypes\":\"local_storage,cache_storage\"}")?
+            assert guide_value(again, base)?.is_empty()
+            let _ = island_cdp(again, "Network.clearBrowserCache")?
+            vamp_browser.navigate(again, "$again/refresh")?
+            story_text(again, "#edition", "Saved · 2026-10-02")?
+            assert guide_value(again, base)? == fetch(port, "/field/edition.json", 200)?
+            // Model a second tab saving a new edition. This tab and its
+            // server still know only the previous edition.
+            let site = vamp_web.SiteMount.new("https://library.example", "/field/")?
+            let newer = site.guide("Field guide", "2026-10-03", [
+                .{ path: "/", title: "Field guide", text: "Updated", access: .Public, cache_public: true },
+                .{ path: "/pine/", title: "White pine", text: "New forest notes", access: .Public, cache_public: true },
+            ])?
+            let wire = std.json.encode(newer.edition)
+            let storage = "{\"securityOrigin\":\"$base\",\"isLocalStorage\":true}"
+            let write = "{\"storageId\":$storage,\"key\":\"vamp:field-guide:/field/\",\"value\":${std.json.encode(wire)}}"
+            let _ = island_cdp(again, "DOMStorage.enable")?
+            let _ = island_cdp(again, "DOMStorage.setDOMStorageItem", write)?
+            warm_click(again, "#refresh")?
+            story_text(again, "#edition", "Update ignored · 2026-10-03")?
+            assert guide_value(again, base)? == wire
+            warm_click(again, "#pine")?
+            story_text(again, "#article", "New forest notes")?
+            let _ = vamp_browser.webdriver("POST", "$again/window", "{\"handle\":${std.json.encode(original)}}")?
+            let _ = island_cdp(again, "PWA.uninstall", manifest)?
+            stop(mut server)?
+            ""
+        } catch {
+            vamp_browser.BrowserError.Startup => "ChromeDriver startup failed",
+            vamp_browser.BrowserError.Request(reason) => "WebDriver request failed $reason",
+            vamp_browser.BrowserError.Unexpected(reason) => reason,
+            _ => ?,
+        }
+        if !failure.is_empty() { std.r#test.fail_msg(failure) }
+    }
+}

@@ -1,0 +1,246 @@
+namespace vamp_test
+
+// This 5 x 3 frame has a valid header, but no quantization or Huffman
+// tables. It exercises the raster decoder beyond a container inspection.
+priv fn broken_raster() -> Vec<u8> {
+    std.enc.hex_decode_vec("ffd8ffc0000b080003000501011100ffda0008010100003f000fffd9") ?? []
+}
+
+priv fn build_field_guide(root: str, upstream: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts }
+    fails { std.sys.IoError, std.Malformed, vamp_web.PublicationError } {
+    let bin = "$root/vamp"
+    stage_cli(bin)?
+    let web = std.sys.Fs.resolve("web")?
+    let _ = scaffold_ok(bin, root, ["new", "field_guide", "--static", "--no-wasm", "--no-seo", "--local", web, "--json"])?
+    let examples = std.sys.Fs.resolve(std.sys.Env.var("VAMP_EXAMPLE_SOURCES") ?? "../examples")?
+    let extensions = std.sys.Fs.resolve(std.sys.Env.var("VAMP_EXTENSION_SOURCES") ?? "../extensions")?
+    let app = "$root/field_guide"
+    let _ = compiler_ok("$examples/field_guide", ["run", "tools/prepare.blood", "--", app.clone(),
+        extensions, std.sys.Fs.resolve(".")?, std.sys.Fs.resolve(upstream)?])?
+    let _ = compiler_ok(app, ["build", "guide_reader.bw_open_entry", "--frozen", "--target",
+        "wasm32-unknown-unknown", "--emit", "cdylib", "--opt", "z", "--lto", "full",
+        "-o", "$app/assets/reader.wasm"])?
+    let _ = compiler_ok(app, ["build", "field_guide.site.main", "--frozen", "--dev", "--opt", "0", "-o", "$app/exporter"])?
+    let _ = scaffold_ok("$app/exporter", app, ["$root/first"])?
+    let path = "$app/content/pine.md"
+    let source = std.sys.Fs.read_text(path)?
+    std.sys.write_text(path, source.replace("revision: 1", "revision: 3"))?
+    assert app_invoke("$app/exporter", app, ["$root/unknown"])?.status == .Code(1)
+    assert !std.sys.Fs.exists("$root/unknown")?
+    let revised = source.replace("revision: 1", "revision: 2").replace("Bark loop", "Canopy loop")
+    std.sys.write_text(path, revised.replace("Look for a furrowed trunk by the bend", "Look above the aspens by the road"))?
+    let image = "$app/content/canopy.jpg"
+    let original = std.sys.Fs.read(image)?
+    assert vamp_web.image_header(broken_raster()) is .Some
+    std.sys.Fs.write(image, broken_raster())?
+    assert app_invoke("$app/exporter", app, ["$root/broken"])?.status == .Code(1)
+    assert !std.sys.Fs.exists("$root/broken")?
+    std.sys.Fs.write(image, original)?
+    let _ = scaffold_ok("$app/exporter", app, ["$root/next"])?
+    let full = std.sys.Fs.read("$root/next/edition.json")?
+    std.sys.Fs.create_dir("$root/partial")?
+    // Model an incomplete edition with a short file, served as an HTTP 200.
+    std.sys.write_text("$root/partial/edition.json", std.bytes.to_str(full.slice(0, full.len() / 2))?)?
+    // A different producer could send a complete, digest-matching edition
+    // whose image is unreadable. The installed reader must reject it too.
+    let site = vamp_web.SiteMount.new("https://walk.example", "/field/")?
+    let malformed = site.guide("Pine walks", "2026-10-02", [
+        .{ path: "/", title: "Broken trail", text: "Bad photo", access: .Public, cache_public: true,
+           photo: .Some(.{ jpeg: std.enc.base64_str(broken_raster(), .Standard), alt: "Pine", caption: "Tree" }) },
+        .{ path: "/pine/", title: "Pine", text: "Pine", access: .Public, cache_public: true },
+    ])?
+    std.sys.write_text("$root/bad-image.json", std.json.encode(malformed.edition))?
+    for site in ["first", "next"] {
+        let image = if site == "first" { "photo-2026-10-01.jpg" } else { "photo-2026-10-02.jpg" }
+        let source_image = if site == "first" { "bark.jpg" } else { "canopy.jpg" }
+        let html = std.sys.Fs.read_text("$root/$site/index.html")?
+        assert html.contains("href=\"/field/pine/\"") && html.contains("src=\"/field/$image\"")
+        assert std.sys.Fs.read("$root/$site/$image")? == std.sys.Fs.read("$app/content/$source_image")?
+        let card = std.sys.Fs.read_text("$root/$site/pine/index.html")?
+        assert card.contains("Eastern white pine") && card.contains("href=\"/field/\"")
+        assert card.contains("src=\"/field/$image\"")
+        assert !std.sys.Fs.exists("$root/$site/content")?
+    }
+}
+
+// The server knows only the exported tree. The reader's edition request
+// must reach the network even when the launch document is still fresh.
+priv layer FieldSite(public: str): http.Exchange needs { std.sys.Fs } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add_with_plan(.Get, "/field/*file", 1, .Discard)?
+    }
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let url = std.text.from_utf8_slice(req.path()) ?? return .Reply(http.Response.status(400))
+        let path = url.strip_prefix("/field") ?? return .Reply(http.Response.status(404))
+        let file = if path.ends_with("/") { "${path}index.html" } else { path.clone() }
+        let cache = if file == "/edition.json" || file == "/wetlands/index.html" { "no-store" }
+            else { "public, max-age=3600" }
+        let response = http.serve_file(std.path.OsPath.from_str(public), file, req, .{ cache_control: .Some(cache) })
+        if file == "/manifest.webmanifest" { return .Reply(response.with_content_type("application/manifest+json")) }
+        .Reply(response)
+    }
+}
+
+priv fn field_details(session: str, base: str, root: str, updated: bool)
+    needs { http.Client, std.sys.Clock, std.sys.Fs, std.r#test.Asserts }
+    fails { http.ClientError, vamp_browser.BrowserError, std.sys.IoError, std.Malformed } {
+    let title = if updated { "Canopy loop" } else { "Bark loop" }
+    let description = if updated { "Look above the aspens by the road" } else { "Look for a furrowed trunk by the bend" }
+    let file = if updated { "canopy.jpg" } else { "bark.jpg" }
+    let stage = if updated { "next" } else { "first" }
+    let alt = if updated { "A tall pine above the roadside aspens" } else { "Deep seams in the pale bark of a pine" }
+    let caption = if updated { "White pine and aspen · USDA Forest Service" } else { "Eastern white pine bark · USDA" }
+    let height = if updated { 333u64 } else { 172u64 }
+    let photo = std.enc.base64_str(std.sys.Fs.read("$root/field_guide/content/$file")?, .Standard)
+    assert guide_value(session, base)? == std.sys.Fs.read_text("$root/$stage/edition.json")?
+    story_text(session, "h1", title)?
+    story_text(session, "#article", description)?
+    story_text(session, "#home", title)?
+    assert island_attribute(session, "#home", "href")? == "/field/"
+    assert island_attribute(session, "#pine", "href")? == "/field/pine/"
+    for i in 0..2 {
+        if i == 1 {
+            warm_click(session, "#pine")?
+            story_text(session, "h1", "Eastern white pine")?
+            story_text(session, "#article", "Pinus strobus · Look for soft green needles in groups of five.")?
+            assert vamp_browser.webdriver("GET", "$session/url")? == .Str("$base/field/pine/")
+        }
+        story_text(session, "figcaption", caption)?
+        assert island_attribute(session, "#photo", "src")? == "data:image/jpeg;base64,$photo"
+        assert island_attribute(session, "#photo", "alt")? == alt
+        let node = vamp_browser.element(session, "#photo")?
+        assert vamp_browser.webdriver("GET", "$session/element/$node/property/naturalHeight")?.as_u64() == .Some(height)
+    }
+    warm_click(session, "#home")?
+    story_text(session, "h1", title)?
+    assert vamp_browser.webdriver("GET", "$session/url")? == .Str("$base/field/")
+}
+
+priv fn field_online(session: str, base: str, root: str, step: u32)
+    needs { http.Client, std.sys.Clock, std.sys.Fs, std.r#test.Asserts }
+    fails { http.ClientError, vamp_browser.BrowserError, std.sys.IoError, std.Malformed } {
+    if step == 0 {
+        story_visit(session, base, "/field/")?
+        story_text(session, "#edition", "Saved · 2026-10-01")?
+        let _ = island_cdp(session, "PWA.install", "{\"manifestId\":\"$base/field/\"}")?
+        let _ = island_cdp(session, "PWA.changeAppUserSettings", "{\"manifestId\":\"$base/field/\",\"displayMode\":\"standalone\"}")?
+        let file = "$root/first/edition.json"
+        let published = std.sys.Fs.read_text(file)?
+        std.sys.write_text(file, std.sys.Fs.read_text("$root/bad-image.json")?)?
+        warm_click(session, "#refresh")?
+        story_text(session, "#edition", "Incomplete update · 2026-10-01")?
+        std.sys.write_text(file, published)?
+    } else {
+        let online = r#"{"offline":false,"latency":0,"downloadThroughput":-1,"uploadThroughput":-1}"#
+        let _ = island_cdp(session, "Network.emulateNetworkConditions", online)?
+        warm_click(session, "#refresh")?
+        let expected = if step == 1 { "Incomplete update · 2026-10-01" } else { "Saved · 2026-10-02" }
+        story_text(session, "#edition", expected)?
+    }
+    field_details(session, base, root, step == 2)?
+    if step == 2 {
+        warm_click(session, "#wetlands")?
+        story_text(session, "h1", "Wetlands")?
+        story_text(session, "#article", "The marsh boardwalk starts at the lower gate.")?
+    }
+}
+
+priv fn field_launch(session: str, port: u16, root: str, step: u32)
+    needs { http.Client, std.sys.Clock, std.sys.Fs, std.r#test.Asserts }
+    fails { http.ClientError, vamp_browser.BrowserError, std.sys.IoError, std.Malformed } {
+    let base = "http://127.0.0.1:$port"
+    let original = vamp_browser.webdriver("GET", "$session/window")?
+    let manifest = "{\"manifestId\":\"$base/field/\"}"
+    let offline = r#"{"offline":true,"latency":0,"downloadThroughput":0,"uploadThroughput":0}"#
+    let _ = island_cdp(session, "Network.enable")?
+    let _ = island_cdp(session, "Network.emulateNetworkConditions", offline)?
+    let _ = island_cdp(session, "PWA.getOsAppState", manifest)?
+    let _ = island_cdp(session, "PWA.launch", manifest)?
+    guide_window(session, original)?
+    let _ = island_cdp(session, "Network.enable")?
+    let _ = island_cdp(session, "Network.emulateNetworkConditions", offline)?
+    let date = if step == 3 { "2026-10-02" } else { "2026-10-01" }
+    story_text(session, "#edition", "Offline · $date")?
+    field_details(session, base, root, step == 3)?
+    warm_click(session, "#wetlands")?
+    story_text(session, "h1", "Offline miss")?
+    story_text(session, "#article", "Wetlands is outside the saved edition. Reconnect and select Wetlands again.")?
+    let _ = vamp_browser.element(session, "figure[hidden]")?
+    warm_click(session, "#home")?
+    if step == 3 {
+        let _ = vamp_browser.webdriver("POST", "$session/window", "{\"handle\":${std.json.encode(original)}}")?
+        let _ = island_cdp(session, "PWA.uninstall", manifest)?
+    }
+}
+
+@timeout(ms: 2_400_000)
+test "E11 an installed field guide keeps one trail, species link and captioned photo across three offline launches" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+              std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup, std.tasks.PoolTasks,
+              http.WorkerLane.None, http.Ticker.None, http.PipeLane.None, http.SseHub.None,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        if std.sys.Env.var("VAMP_TEST_BROWSER") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_BROWSER=1 with Chromium and ChromeDriver on PATH")
+        }
+        let upstream = std.sys.Env.var("VAMP_BLOOD_WEB") ?? fail std.NotFound {}
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? fail std.NotFound {}
+        let chrome = std.sys.which("chromedriver", .BinaryOnly) ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        build_field_guide(root, upstream)?
+        // Only Chromium needs a short socket path. Respect TMPDIR for builds.
+        let home = std.r#test.TempDir.new_in("/tmp", "field-trial")?
+        defer home.close_quiet()
+        let (driver, endpoint) = vamp_browser.start_driver(chrome, home.path())?
+        defer driver.abort()
+        let port = 0u16
+        for step in 0u32..4u32 {
+            let session = vamp_browser.open_session(endpoint, browser, home.join("profile")?, .Install)?
+            defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", session) }
+            // Each installed launch starts with the file server shut down.
+            if step > 0 {
+                try { field_launch(session, port, root, step)? } catch {
+                    vamp_browser.BrowserError.Unexpected(reason) => std.r#test.fail_msg(reason),
+                    vamp_browser.BrowserError.Request(reason) => std.r#test.fail_msg(reason),
+                    err => fail err,
+                }
+                std.sys.Stdio.write_out("Installed launch $step completed without a file server\n")?
+            }
+            if step == 3 { break }
+            let dir = match step { 0 => "first", 1 => "partial", _ => "next" }
+            let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port, drain_ms: 500 })?
+            defer handle.release()
+            port = handle.port()
+            let base = "http://127.0.0.1:$port"
+            let result = provide { FieldSite("$root/$dir") } {
+                scope {
+                    let client = fork {
+                        defer handle.shutdown()
+                        try {
+                            field_online(session, base, root, step)?
+                            HostResult.Observed
+                        } catch {
+                            vamp_browser.BrowserError.Unexpected(reason) => HostResult.Failed(reason),
+                            vamp_browser.BrowserError.Request(reason) => HostResult.Failed(reason),
+                            vamp_browser.BrowserError.Startup => HostResult.Failed("Chromium startup failed"),
+                            std.sys.IoError { .. } => HostResult.Failed("field guide file unavailable"),
+                            std.Malformed { .. } => HostResult.Failed("invalid field guide text"),
+                            err => HostResult.Failed("field guide browser journey failed $err"),
+                        }
+                    }
+                    try { server.run()? } catch {
+                        err => {
+                            let _ = std.tasks.Task.join_ok(move client)
+                            fail err
+                        },
+                    }
+                    std.tasks.Task.join_ok(move client)
+                }
+            }
+            if result is .Failed(reason) { std.r#test.fail_msg(reason) }
+        }
+    }
+}

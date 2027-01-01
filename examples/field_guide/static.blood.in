@@ -1,0 +1,125 @@
+namespace field_guide.site
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Species { id: str, name: str, description: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Photograph { revision: str, date: str, file: str, alt: str, caption: str }
+
+priv fn plan() -> vamp_web.GuidePublication needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, vamp_content.Issues, vamp_web.PublicationError, std.json.Bad } {
+    let doc = vamp_content.Source.read("content/pine.md")?
+    let authors = vamp_content.Source.read("content/authors.json")?
+    let site = vamp_content.compile([doc], authors, [], vamp_content.component)?
+    let trail = site.pages[0]
+    let species = std.json.decode<Vec<Species>>(std.sys.Fs.read_text("content/species.json")?)?
+    let photos = std.json.decode<Vec<Photograph>>(std.sys.Fs.read_text("content/editions.json")?)?
+    // The trail brief is a single Markdown heading. Its stable slug joins
+    // the species card and the revision chooses one captioned photograph.
+    if species.len() != 1 || species[0].id != trail.slug || trail.slug != "pine" || trail.headings.len() != 1 {
+        fail std.Malformed { at: 0 }
+    }
+    let found: Option<Photograph> = .None
+    for item in photos {
+        if item.revision != trail.revision { continue }
+        if found is .Some || item.file.contains("/") || item.file.contains("\\") || !item.file.ends_with(".jpg") {
+            fail std.Malformed { at: 0 }
+        }
+        found = .Some(item.clone())
+    }
+    let photo = found ?? fail std.Malformed { at: 0 }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("content/${photo.file}", 48_000)?
+    // A valid frame header alone can still have an unreadable scan.
+    let _ = image.jpeg_decode(bytes.view_of(), .{ max_pixels: 262_144, max_chunks: 1024 }, 8) ??
+        fail std.Malformed { at: 0 }
+    let jpeg = std.enc.base64_str(bytes.view_of(), .Standard)
+    let mount = vamp_web.SiteMount.new("https://walk.example", "/field/")?
+    mount.guide("Pine walks", photo.date, [
+        .{ path: "/", title: trail.title.clone(), text: trail.headings[0].title.clone(), access: .Public, cache_public: true,
+           photo: .Some(.{ jpeg, alt: photo.alt.clone(), caption: photo.caption.clone() }) },
+        .{ path: "/pine/", title: species[0].name.clone(), text: species[0].description.clone(),
+           access: .Public, cache_public: true },
+    ])?
+}
+
+priv fn card(guide: vamp_web.GuidePublication, index: u64) -> html.Html fails { std.Malformed } {
+    let page = guide.edition.pages[index]
+    let root = guide.manifest.scope
+    let home = guide.edition.pages[0]
+    let species = guide.edition.pages[1]
+    let image = home.photo ?? fail std.Malformed { at: 0 }
+    let src = "${root}photo-${guide.edition.date}.jpg"
+    let state = "$root|${page.path}"
+    html"""
+        <!doctype html><html lang="en"><head><meta charset="utf-8">
+        <title>${page.title}</title><meta name="viewport" content="width=device-width,initial-scale=1">
+        <meta name="theme-color" content="#133c32">
+        <link rel="manifest" href="${root}manifest.webmanifest">
+        <link rel="icon" href="${guide.manifest.icons[0].src}">
+        <script type="module" src="${root}host.js"></script>
+        <style>
+          body { margin: auto; max-width: 35rem; padding: 1rem; background: #fcfaf2; color: #133c32; font: 1.1rem/1.5 system-ui; }
+          h1 { font: bold 2.2rem Georgia, serif; } a { color: #165440; }
+          nav { display: flex; flex-wrap: wrap; gap: 1rem; }
+          figure { margin: 1.5rem 0; } img { max-width: 100%; border-radius: .3rem; }
+          figcaption, #edition { font-size: .9rem; }
+          button { padding: .6rem 1rem; border: 0; border-radius: .3rem; background: #133c32; color: white; }
+        </style></head>
+        <body><main id="guide" data-bw-island="guide" data-bw-entry="illustrated" data-bw-on="load"
+                data-bw-src="${root}reader.wasm" data-bw-state="$state">
+          <nav aria-label="Pine walks">
+            <a data-b="7" id="home" href="${home.path}">${home.title}</a>
+            <a data-b="4" id="pine" href="${species.path}">${species.title}</a>
+            <a data-b="5" id="wetlands" href="${root}wetlands/">Wetlands</a>
+          </nav>
+          <h1 data-b="1">${page.title}</h1><p data-b="2" id="article">${page.text}</p>
+          <figure data-b="10">
+            <img data-b="9" id="photo" src="$src" alt="${image.alt}">
+            <figcaption data-b="8">${image.caption}</figcaption>
+          </figure>
+          <p data-b="3" id="edition" role="status">Online · ${guide.edition.date}</p>
+          <button data-b="6" id="refresh" type="button">Check for updates</button>
+        </main></body></html>
+        """
+}
+
+priv fn export_site(out: str) needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, vamp_content.Issues, vamp_web.PublicationError, std.json.Bad } {
+    let guide = plan()?
+    std.sys.Fs.create_dir(out)?
+    std.sys.Fs.create_dir("$out/pine")?
+    std.sys.Fs.create_dir("$out/wetlands")?
+    let image = guide.edition.pages[0].photo ?? fail std.Malformed { at: 0 }
+    std.sys.Fs.write("$out/photo-${guide.edition.date}.jpg", std.enc.base64_decode_vec(image.jpeg, .Standard)?)?
+    std.sys.write_text("$out/index.html", card(guide, 0)?.as_str())?
+    std.sys.write_text("$out/pine/index.html", card(guide, 1)?.as_str())?
+    std.sys.write_text("$out/wetlands/index.html", "The marsh boardwalk starts at the lower gate.")?
+    std.sys.write_text("$out/manifest.webmanifest", std.json.encode(guide.manifest))?
+    std.sys.write_text("$out/edition.json", std.json.encode(guide.edition))?
+    for icon in guide.icons { std.sys.write_text("$out/${icon.file}", icon.content)? }
+    for file in ["reader.wasm", "host.js", "LICENSE"] {
+        let _ = std.sys.Fs.copy_file("assets/$file", "$out/$file")?
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    try { export_site(args[0])? } catch {
+        vamp_content.Issues { messages } => {
+            std.sys.Stdio.write_err_bytes_no_sigpipe(std.text.join(messages, "\n"))?
+            return 1
+        },
+        vamp_web.PublicationError { reason, .. } => {
+            std.sys.Stdio.write_err_bytes_no_sigpipe("$reason\n")?
+            return 1
+        },
+        _ => {
+            std.sys.Stdio.write_err_bytes_no_sigpipe("Check the trail, matching species and photograph, assets and new output directory.\n")?
+            return 1
+        },
+    }
+    0
+}

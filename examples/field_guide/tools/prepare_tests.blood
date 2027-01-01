@@ -1,0 +1,23 @@
+namespace prepare
+
+test "an unrelated project is never treated as a generated field guide" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        std.sys.Fs.make_dir_all("$root/.vamp/generators")?
+        std.sys.Fs.make_dir_all("$root/config")?
+        std.sys.write_text("$root/.vamp/generators/new.json", "{\"app\":\"other\"}")?
+        std.sys.write_text("$root/config/static.blood", "original")?
+        let refused = try {
+            prepare([root.clone(), "", "", ""])?
+            false
+        } catch {
+            std.sys.IoError { .. } => true,
+            std.Malformed { .. } => false,
+        }
+        assert refused
+        assert std.sys.Fs.read_text("$root/config/static.blood")? == "original"
+        assert !std.sys.Fs.exists("$root/vendor")?
+    }
+}
