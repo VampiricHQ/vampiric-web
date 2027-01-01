@@ -1,0 +1,138 @@
+namespace vamp_test
+
+priv fn install_desk(root: str) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let extensions = std.sys.Env.var("VAMP_EXTENSION_SOURCES") ?? "../extensions"
+    let examples = std.sys.Env.var("VAMP_EXAMPLE_SOURCES") ?? "../examples"
+    copy_trial_sources("$examples/knowledge_desk", root)?
+    for name in ["vamp_search", "vamp_retrieval"] {
+        copy_workspace_sources("$extensions/$name", "$root/vendor/$name")?
+    }
+    replace_fixture("$root/workspace.blood", "members: [", "members: [\"vendor/*\", ")?
+    replace_fixture("$root/package.blood", "deps: [", "deps: [
+        Dep { name: \"vamp_search\", caps: [] },
+        Dep { name: \"vamp_retrieval\", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },")?
+    let routes = "$root/config/routes.blood"
+    replace_fixture(routes, "// vamp:begin routes", "// vamp:begin routes\n    resources.push(question_routes())")?
+    replace_fixture(routes, "// vamp:begin handlers",
+        "// vamp:begin handlers\n        if resource == \"Question\" { return questions(req, action) }")?
+    replace_fixture("$root/database/migrations.blood", "// vamp:begin migrations",
+        "// vamp:begin migrations\n        visits_001(), procedures_002(), readers_003(), recordings_004(), answers_005(),")?
+    replace_fixture("$root/database/starting_data.blood", "{ [] }", "{ desk_seed() }")?
+}
+
+priv const DESK_QUERY: str = "q=Where+do+visitors+check+in%3F"
+
+priv struct DeskResponse { status: u16, body: str, private: bool }
+
+priv fn desk_request(port: u16, ticket: str, path: str, body: str = "") -> DeskResponse
+    needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let origin = "http://127.0.0.1:$port"
+    let req = if body.is_empty() { http.ClientRequest.get("$origin$path") }
+        else { http.ClientRequest.post("$origin$path").with_text_body(body)
+            .with_header("Content-Type", "application/x-www-form-urlencoded")?.with_header("Origin", origin)? }
+    let result = http.Client.execute(req.with_timeout(.{ total_ms: 10_000 }).with_header("Cookie", "desk=$ticket")?)?
+    DeskResponse { status: result.status, body: result.text()?,
+        private: result.headers.get("Cache-Control") == .Some("private, no-store") }
+}
+
+// The app must be waiting with a real prompt before its caller loses access.
+priv fn withdraw_desk() -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    for _ in 0..400 {
+        if sql"SELECT calls FROM desk_recordings WHERE team = 10".scalar<i64>()? == 2 {
+            let _ = sql"UPDATE desk_readers SET allowed = 0 WHERE team = 10".exec()?
+            let _ = sql"UPDATE desk_recordings SET held = 0 WHERE team = 10".exec()?
+            return true
+        }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}
+
+priv fn desk_readers(port: u16, west: str, east: str)
+    needs { http.Client, sql.Db, std.sys.Clock, std.tasks.Tasks, std.r#test.Asserts }
+    fails { sql.Error, http.ClientError, http.InvalidHeader } {
+    let _ = sql"INSERT INTO desk_visits VALUES ($west, 10, 7), ($east, 20, 7)".exec()?
+    assert desk_request(port, "unknown", "/desk")?.status == 404
+    assert desk_request(port, west, "/desk")?.body.contains("action=\"/questions\"")
+    let first = desk_request(port, west, "/questions", DESK_QUERY)?
+    let second = desk_request(port, east, "/questions", DESK_QUERY)?
+    assert first.private && second.private && first.status == 200 && second.status == 200
+    let cedar = "/procedures/1/3"
+    let birch = "/procedures/1/7"
+    assert first.body.contains("cedar gate") && first.body.contains("href=\"$cedar\"")
+    assert second.body.contains("birch lodge") && second.body.contains("href=\"$birch\"")
+    assert !first.body.contains("birch") && !first.body.contains(birch)
+    assert !second.body.contains("cedar") && !second.body.contains(cedar)
+    assert desk_request(port, west, cedar)?.body.contains("cedar gate")
+    assert desk_request(port, west, birch)?.status == 404
+    assert desk_request(port, east, cedar)?.status == 404
+    let history = desk_request(port, west, "/history")?
+    assert history.private && history.body.contains(cedar) && !history.body.contains("birch")
+    let a = sql"SELECT prompt FROM desk_recordings WHERE team = 10".scalar<str>()?
+    let b = sql"SELECT prompt FROM desk_recordings WHERE team = 20".scalar<str>()?
+    assert a.contains("cedar gate") && !a.contains("birch lodge") && !a.contains(west)
+    assert b.contains("birch lodge") && !b.contains("cedar gate") && !b.contains(east)
+    assert a.contains("Where do visitors check in?") && b.contains("Where do visitors check in?")
+    let _ = sql"UPDATE desk_recordings SET held = 1 WHERE team = 10".exec()?
+    let (revoked, delayed) = scope {
+        let pending = fork {
+            desk_request(port, west, "/questions", DESK_QUERY) ?? DeskResponse { status: 0, body: "", private: false }
+        }
+        let removed = withdraw_desk() ?? false
+        (removed, std.tasks.Task.join_ok(move pending))
+    }
+    assert revoked
+    assert delayed.status == 200 && delayed.private && delayed.body.contains("no longer available")
+    assert !delayed.body.contains("cedar") && !delayed.body.contains(cedar)
+    let reopened = desk_request(port, west, "/history")?
+    assert reopened.body.contains("No accessible answers") && !reopened.body.contains("cedar") && !reopened.body.contains(cedar)
+    let gone = desk_request(port, west, cedar)?
+    assert gone.status == 404 && gone.body == desk_request(port, west, "/procedures/99/99")?.body
+    let unanswered = desk_request(port, west, "/questions", DESK_QUERY)?
+    assert unanswered.private && unanswered.body.contains("No accessible procedure") && !unanswered.body.contains("/procedures/")
+    assert desk_request(port, east, "/history")?.body.contains("birch lodge")
+    assert desk_request(port, east, birch)?.body.contains("birch lodge")
+    assert sql"SELECT SUM(calls) FROM desk_recordings".scalar<i64>()? == 3
+    assert sql"SELECT COUNT(*) FROM desk_answers".scalar<i64>()? == 2
+    assert sql"SELECT SUM(allowed) FROM desk_readers".scalar<i64>()? == 1
+    assert sql"SELECT COUNT(*) FROM procedures".scalar<i64>()? == 2
+}
+
+@timeout(ms: 2_100_000)
+test "a relocated knowledge desk suppresses answers, history and citations after revocation" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+              std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let temp = std.r#test.TempDir.new_in("/tmp", "knowledge-desk")?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        stage_cli(bin)?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "knowledge_desk", "--no-seo", "--local", web])?
+        let root = temp.join("knowledge_desk")?
+        install_desk(root)?
+        let _ = compiler_ok(root, ["pkg", "lock", "--offline"])?
+        let report = compiler_ok(root, ["test", "--engine", "native", "--frozen", "--json", "test/questions_tests.blood"])?
+        std.r#test.assert_eq(report, passed_trial(report), true)
+        let receipt = std.json.decode<BuildDocument>(scaffold_ok(bin, root, ["build", "--release", "--json"])?)?
+        assert receipt.ok && receipt.data.binary.starts_with("tmp/releases/")
+        let folder = receipt.data.binary.strip_suffix("/bin/knowledge_desk")?
+        let payload = temp.join("deploy")?
+        std.sys.Fs.rename("$root/$folder", payload)?
+        let exe = "$payload/bin/knowledge_desk"
+        let db = temp.join("desk.sqlite3")?
+        for action in ["prepare", "seed"] {
+            let out = std.sys.Process.run_status(release_process(exe, payload, ["db", action.clone(), "--database", db.clone()]))?
+            std.r#test.assert_eq(out.stderr, out.status, .Code(0))
+        }
+        let command = release_process(exe, payload, ["server", "--database", db.clone(), "--port", "0", "--workers", "2"])
+        let server = std.sys.spawn_io(command, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+        defer server.abort()
+        let port = ready_port(mut server)?
+        provide { sql.sqlite.Open(db, .{}) } {
+            desk_readers(port, std.enc.hex_str(std.sys.Random.bytes(32)?), std.enc.hex_str(std.sys.Random.bytes(32)?))?
+        }
+        stop(mut server)?
+    }
+}

@@ -1,0 +1,116 @@
+namespace vamp_notifications
+
+priv layer Readers: Directory {
+    fn active(_tx: sql.Tx, member: Member) -> bool fails { sql.Error } {
+        (member.tenant == 1 || member.tenant == 2) && member.recipient <= 3
+    }
+    fn content(_tx: sql.Tx, member: Member, event: Event) -> Option<Content> fails { sql.Error } {
+        if event.tenant != member.tenant || member.recipient == 3 { return .None }
+        .Some(.{ language: "en", title: "A private reply" })
+    }
+    fn destination(_tx: sql.Tx, member: Member) -> Option<Destination> fails { sql.Error } {
+        .Some(.{ address: "reader@example.invalid", consent: member.recipient == 1 })
+    }
+}
+
+priv fn first() -> Member { Member { tenant: 1, recipient: 1 } }
+priv fn reply() -> Event { Event { tenant: 1, id: 8, topic: "replies" } }
+
+priv fn install() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([sql.Migration { version: 1, name: "inbox", up: schema() }])?
+}
+
+test "event replay fixes its audience and topics keep independent email and inbox choices" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Readers } {
+        install()?
+        let refs = sql.tx_write(|mut tx: sql.Tx| -> Vec<Reference> {
+            assert preference(tx, first(), "replies")? == Preference {}
+            subscribe(tx, first(), "replies", .{ inbox: false, email: true })?
+            assert preference(tx, first(), "mentions")? == Preference {}
+            publish(tx, reply(), [1, 1, 3, 4])?
+        })?
+        assert refs.len() == 1 && refs[0].key == delivery_key(reply(), 1, .Email)
+        assert refs[0].key != delivery_key(reply(), 1, .Inbox)
+        let replay = sql.tx_write(|mut tx: sql.Tx| -> Vec<Reference> {
+            subscribe(tx, first(), "replies", .{})?
+            publish(tx, reply(), [1, 2])?
+        })?
+        assert replay.is_empty()
+        assert sql"SELECT COUNT(*) FROM vamp_notifications".scalar<i64>()? == 1
+        let page = sql.tx_write(|mut tx: sql.Tx| -> Inbox { inbox(tx, first())? })?
+        assert page.items.is_empty() && page.unread == 0
+        let conflict = try sql.tx_write(|mut tx: sql.Tx| -> Vec<Reference> {
+            publish(tx, .{ tenant: 1, id: 8, topic: "mentions" }, [1])?
+        })
+        assert conflict is .Err(.Usage)
+    }
+}
+
+test "a read on one device affects the other and never crosses member or tenant" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Readers } {
+        install()?
+        let first_page = sql.tx_write(|mut tx: sql.Tx| -> Inbox {
+            let _ = publish(tx, reply(), [1, 2])?
+            let _ = publish(tx, .{ tenant: 1, id: 9, topic: "mentions" }, [1])?
+            let _ = publish(tx, .{ tenant: 2, id: 8, topic: "replies" }, [1])?
+            inbox(tx, first(), .None, 1)?
+        })?
+        assert first_page.items.len() == 1 && first_page.unread == 2
+        let id = first_page.items[0].id
+        for other in [Member { tenant: 2, recipient: 1 }, Member { tenant: 1, recipient: 2 }] {
+            let attempt = try sql.tx_write(|mut tx: sql.Tx| { mark_read(tx, other, id)? })
+            assert attempt is .Err(.NotFound)
+        }
+        sql.tx_write(|mut tx: sql.Tx| { mark_read(tx, first(), id)? })?
+        sql.tx_write(|mut tx: sql.Tx| { mark_read(tx, first(), id)? })?
+        let second = sql.tx_write(|mut tx: sql.Tx| -> Inbox { inbox(tx, first(), .Some(id))? })?
+        assert second.items.len() == 1 && second.items[0].event == reply() && second.unread == 1
+        let all = sql.tx_write(|mut tx: sql.Tx| -> Inbox { inbox(tx, first())? })?
+        assert all.items[0].read && !all.items[1].read && all.unread == 1
+    }
+}
+
+test "email suppression and rejection are terminal while retries keep the same delivery key" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Readers } {
+        install()?
+        let refs = sql.tx_write(|mut tx: sql.Tx| -> Vec<Reference> {
+            subscribe(tx, first(), "replies", .{ email: true })?
+            subscribe(tx, .{ tenant: 1, recipient: 2 }, "replies", .{ email: true })?
+            publish(tx, reply(), [1, 2])?
+        })?
+        assert refs.len() == 2 && refs[0].key != refs[1].key
+        for outcome in [Outcome.Retry, Outcome.Rejected] {
+            sql.tx_write(|mut tx: sql.Tx| {
+                let mail = resolve(tx, refs[0].id)? ?? fail sql.Error.NotFound
+                assert mail.key == refs[0].key && mail.content.title == "A private reply"
+                finish(tx, refs[0].id, outcome)?
+            })?
+        }
+        for reference in refs {
+            let result = sql.tx_write(|mut tx: sql.Tx| -> Option<Mail> { resolve(tx, reference.id)? })?
+            assert result is .None
+        }
+        assert sql"SELECT COUNT(*) FROM vamp_notifications WHERE email_outcome = 'rejected'".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM vamp_notifications WHERE email_outcome = 'suppressed'".scalar<i64>()? == 1
+        let page = sql.tx_write(|mut tx: sql.Tx| -> Inbox { inbox(tx, first())? })?
+        assert page.unread == 1
+    }
+}
+
+test "inactive identities, malformed topics and invalid cursors cannot change or expose state" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Readers } {
+        install()?
+        let removed = Member { tenant: 1, recipient: 9 }
+        let denied = try sql.tx_write(|mut tx: sql.Tx| { subscribe(tx, removed, "replies", .{ email: true })? })
+        assert denied is .Err(.NotFound)
+        let invalid = try sql.tx_write(|mut tx: sql.Tx| { subscribe(tx, first(), "replies\n", .{})? })
+        assert invalid is .Err(.NotFound)
+        let missing = try sql.tx_write(|mut tx: sql.Tx| -> Inbox { inbox(tx, removed)? })
+        assert missing is .Err(.NotFound)
+        let page = try sql.tx_write(|mut tx: sql.Tx| -> Inbox { inbox(tx, first(), .None, 0)? })
+        assert page is .Err(.Usage)
+        let cursor = try sql.tx_write(|mut tx: sql.Tx| -> Inbox { inbox(tx, first(), .Some(-1))? })
+        assert cursor is .Err(.Usage)
+        assert sql"SELECT COUNT(*) FROM vamp_notification_preferences".scalar<i64>()? == 0
+    }
+}

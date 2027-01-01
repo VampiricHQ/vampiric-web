@@ -1,0 +1,109 @@
+namespace vamp_billing
+
+/// Values are minor currency units, with an explicit three-letter currency.
+/// The order originates in application storage, never a webhook payload.
+@derive(Eq, std.Json)
+pub struct Terms {
+    pub account: str
+    pub customer: str
+    pub checkout: str
+    pub reference: str
+    pub subscription: str
+    pub currency: str
+    pub amount: i64
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Phase { Trial, Paid, Overdue, Cancelled, Refunded }
+
+@derive(Copy, Eq, std.Json)
+pub struct Period {
+    pub revision: i64
+    pub effective: i64
+    pub through: i64
+    pub phase: Phase
+}
+
+pub struct Snapshot { pub terms: Terms, pub period: Period, pub live: bool }
+
+@derive(Copy, Eq, Show)
+pub enum Issue { Invalid, Mismatch, Conflict, Chronology }
+
+/// Keep the revision log independent of provider arrival order and job IDs.
+pub fn schema() -> str {
+    "CREATE TABLE billing_orders (
+        tenant BIGINT NOT NULL, order_id BIGINT NOT NULL, account TEXT NOT NULL,
+        checkout TEXT NOT NULL, subscription TEXT NOT NULL, terms TEXT NOT NULL,
+        PRIMARY KEY (tenant, order_id), UNIQUE (account, checkout), UNIQUE (account, subscription));
+    CREATE TABLE billing_history (
+        tenant BIGINT NOT NULL, order_id BIGINT NOT NULL, revision BIGINT NOT NULL,
+        effective BIGINT NOT NULL, observed BIGINT NOT NULL, period TEXT NOT NULL,
+        PRIMARY KEY (tenant, order_id, revision),
+        FOREIGN KEY (tenant, order_id) REFERENCES billing_orders (tenant, order_id))"
+}
+
+priv fn token(value: str) -> bool {
+    if value.is_empty() || value.len() > 255 { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '_' && b != '-' { return false }
+    }
+    true
+}
+
+/// Bind a server-owned order once. A retry may not change its scope or price.
+pub fn expect(tx: sql.Tx, tenant: i64, order: i64, terms: Terms)
+    needs { sql.Db } fails { sql.Error, Issue } {
+    if tenant <= 0 || order <= 0 || !token(terms.account) || !token(terms.customer) ||
+        !token(terms.checkout) || !token(terms.reference) || !token(terms.subscription) ||
+        terms.amount < 0 || terms.currency.len() != 3 { fail .Invalid }
+    for i in 0..3 {
+        let b = terms.currency.byte(i)
+        if b < 'a' || b > 'z' { fail .Invalid }
+    }
+    let data = std.json.encode(terms)
+    if tx.exec(sql"INSERT INTO billing_orders (tenant, order_id, account, checkout, subscription, terms)
+        VALUES ($tenant, $order, ${terms.account}, ${terms.checkout}, ${terms.subscription}, $data)
+        ON CONFLICT DO NOTHING")? == 0 {
+        let existing = tx.scalar_opt<str>(sql"SELECT terms FROM billing_orders
+            WHERE tenant = $tenant AND order_id = $order")?
+        if existing != .Some(data) { fail .Conflict }
+    }
+}
+
+/// Call with a separately obtained provider snapshot. A receipt alone has no billing state.
+/// Serialize updates on the bound order so concurrent workers cannot invert effective dates.
+pub fn reconcile(tx: sql.Tx, tenant: i64, order: i64, snapshot: Snapshot, now: i64)
+    -> bool needs { sql.Db } fails { sql.Error, Issue } {
+    let period = snapshot.period
+    if snapshot.live || period.revision <= 0 || period.effective < 0 || period.effective > now ||
+        period.through < 0 || ((period.phase == .Paid || period.phase == .Trial) && period.through <= period.effective) {
+        fail .Invalid
+    }
+    let terms = std.json.encode(snapshot.terms)
+    if tx.exec(sql"UPDATE billing_orders SET order_id = order_id
+        WHERE tenant = $tenant AND order_id = $order AND terms = $terms")? != 1 { fail .Mismatch }
+    let scope = sql"tenant = $tenant AND order_id = $order"
+    let revision = period.revision
+    let effective = period.effective
+    let data = std.json.encode(period)
+    if tx.scalar_opt<str>(sql"SELECT period FROM billing_history WHERE $scope AND revision = $revision")? is .Some(old) {
+        if old != data { fail .Conflict }
+        return false
+    }
+    if tx.scalar<i64>(sql"SELECT COUNT(*) FROM billing_history WHERE $scope AND
+        ((revision < $revision AND effective > $effective) OR (revision > $revision AND effective < $effective))")? != 0 {
+        fail .Chronology
+    }
+    let _ = tx.exec(sql"INSERT INTO billing_history (tenant, order_id, revision, effective, observed, period)
+        VALUES ($tenant, $order, $revision, $effective, $now, $data)")?
+    true
+}
+
+/// Reconstruct state as of an effective time, including late historical corrections.
+/// The application decides whether a given state allows access at that time.
+pub fn as_of(tx: sql.Tx, tenant: i64, order: i64, now: i64) -> Option<Period> needs { sql.Db } fails { sql.Error } {
+    let data = tx.scalar_opt<str>(sql"SELECT period FROM billing_history
+        WHERE tenant = $tenant AND order_id = $order AND effective <= $now ORDER BY revision DESC LIMIT 1")? ?? return .None
+    .Some(std.json.decode<Period>(data) ?? fail sql.Error.Transaction)
+}

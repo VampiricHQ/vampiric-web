@@ -1,0 +1,39 @@
+namespace knowledge_desk
+
+priv fn desk_action(req: http.Request, action: str, ticket: str) -> http.Response
+    needs { sql.Db, std.sys.Clock, vamp_retrieval.Reader }
+    fails { sql.Error, vamp_search.Issue, vamp_retrieval.Issue, html.Error } {
+    let viewer = visit(ticket)? ?? return http.Response.status(404)
+    if action == "desk" { return desk_page(desk_form()) }
+    if action == "history" { return desk_page(history(viewer)?) }
+    if action == "procedure" {
+        let id = vamp_web.positive_id(req.param(0) ?? "") ?? return http.Response.status(404)
+        let revision = vamp_web.positive_id(req.param(1) ?? "") ?? return http.Response.status(404)
+        let row = vamp_retrieval.Reader.read(viewer, id.to_u64()) ?? return http.Response.status(404)
+        if row.source.revision != revision.to_u64() { return http.Response.status(404) }
+        return source_page(row)
+    }
+    if action != "ask" { return http.Response.status(404) }
+    let host = req.header("Host") ?? ""
+    if !host.starts_with("127.0.0.1:") || req.header("Origin") != .Some("http://$host") {
+        return http.Response.status(403)
+    }
+    let input = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? return http.Response.status(400)
+    let fields = http.parse_query_pairs(input) ?? return http.Response.status(400)
+    if fields.len() != 1 || fields[0].0 != "q" || fields[0].1.trim().is_empty() { return http.Response.status(400) }
+    try { desk_page(ask(viewer, ticket, fields[0].1)?) } catch {
+        vamp_search.Issue.Query => http.Response.status(400),
+        vamp_retrieval.Issue.NoEvidence => desk_page(html"<p>Unanswered. No accessible procedure matches your question.</p>"),
+        vamp_retrieval.Issue.Revoked => desk_page(html"<p>Unanswered. The source is no longer available.</p>"),
+        error => fail error,
+    }
+}
+
+priv fn questions(req: http.Request, action: str) -> http.Response needs { sql.Db, std.sys.Clock } {
+    let cookie = req.header("Cookie") ?? ""
+    let ticket = if cookie.starts_with("desk=") { cookie[5..].clone() } else { "" }
+    let response = provide { CurrentDesk(ticket.clone()) } {
+        desk_action(req, action, ticket) ?? http.Response.status(503)
+    }
+    response.with_header("Cache-Control", "private, no-store").with_header("Referrer-Policy", "no-referrer")
+}

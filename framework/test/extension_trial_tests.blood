@@ -45,13 +45,14 @@ priv fn extension_output(name: str, input: str) -> str
 
 // Exercise an app which imports both Web and a local extension. Use the
 // framework's production dependencies, without the test package itself.
-priv fn extension_consumer(name: str, fixture: str)
+priv fn extension_consumer(name: str, fixture: str, members: [str] = [], samples: [str] = [], output: str = "")
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
     let temp = std.r#test.TempDir.new()?
     defer temp.close_quiet()
     let root = temp.path()
     let sources = std.sys.Env.var("VAMP_EXTENSION_SOURCES") ?? "../extensions"
     copy_workspace_sources("$sources/$name", "$root/extension")?
+    for member in members { copy_workspace_sources("$sources/$member", "$root/$member")? }
     let _ = std.sys.Fs.copy_file("$sources/$name/package.lock", "$root/package.lock")?
     for member in ["web", "server"] {
         copy_workspace_sources(member, "$root/$member")?
@@ -67,7 +68,12 @@ priv fn extension_consumer(name: str, fixture: str)
     for file in ["package.blood", "consumer_tests.blood"] {
         let _ = std.sys.Fs.copy_file("$input/$file.in", "$root/consumer/$file")?
     }
+    let examples = std.sys.Env.var("VAMP_EXAMPLE_SOURCES") ?? "../examples"
+    for i in 0..samples.len {
+        let _ = std.sys.Fs.copy_file("$examples/${samples[i]}", "$root/consumer/example_$i.blood")?
+    }
     let _ = compiler_ok(root, ["pkg", "lock", "--offline"])?
     let result = compiler_ok(root, ["test", "--frozen", "--engine", "native", "--json", "consumer/consumer_tests.blood"])?
     std.r#test.assert_eq(result, passed_trial(result), true)
+    if !output.is_empty() { let _ = std.sys.Fs.copy_file("$root/result.json", output)? }
 }

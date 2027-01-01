@@ -1,0 +1,81 @@
+namespace knowledge_desk
+
+@derive(std.Json)
+priv struct Quote { excerpt: str }
+@derive(std.Json)
+priv struct Prompt { evidence: Vec<Quote> }
+
+// Pure extractive fixture. No network, database, tool calls or grants.
+priv fn offline_model(content: str) -> str fails { vamp_retrieval.Issue } {
+    let input = std.json.decode<Prompt>(content) ?? fail vamp_retrieval.Issue.Invalid
+    if input.evidence.len() != 1 { fail .Invalid }
+    input.evidence[0].excerpt.clone()
+}
+
+// The test can stop the reply after handoff. The gate times out closed.
+priv fn record_call(team: i64, actor: i64, prompt: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let _ = sql"UPDATE desk_recordings SET prompt = $prompt, calls = calls + 1
+        WHERE team = $team AND actor = $actor".exec()?
+    for _ in 0..500 {
+        if sql"SELECT held FROM desk_recordings WHERE team = $team AND actor = $actor".scalar<i64>()? == 0 { return }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    fail .Busy
+}
+
+@derive(sql.Row)
+priv struct SavedAnswer { question: str, answer: str, procedure_id: i64, revision: i64 }
+
+priv fn history(viewer: vamp_retrieval.Viewer) -> html.Html
+    needs { sql.Db, vamp_retrieval.Reader } fails { sql.Error, html.Error } {
+    let team = viewer.tenant.to_i64()
+    let actor = viewer.actor.to_i64()
+    let rows = sql"SELECT question, answer, procedure_id, revision FROM desk_answers
+        WHERE team = $team AND actor = $actor ORDER BY id DESC LIMIT 20".query_as<SavedAnswer>()?
+    let cards = Vec.new<html.Html>()
+    for row in rows {
+        let current = vamp_retrieval.Reader.read(viewer, row.procedure_id.to_u64()) ?? continue
+        if current.source.revision != row.revision.to_u64() || current.excerpt != row.answer { continue }
+        let citation = vamp_retrieval.Citation { title: current.title, url: current.url, source: current.source }
+        cards.push(answer_card(row.question, row.answer, citation)?)
+    }
+    if cards.is_empty() { return html"<p>No accessible answers.</p>" }
+    html.Html.concat(cards)
+}
+
+priv fn ask(viewer: vamp_retrieval.Viewer, ticket: str, question: str) -> html.Html
+    needs { sql.Db, std.sys.Clock, vamp_retrieval.Reader }
+    fails { sql.Error, vamp_search.Issue, vamp_retrieval.Issue, html.Error } {
+    // One top hit per answer. Neither the model nor the browser supplies a link.
+    let rows = visible_procedures(viewer, ticket)?
+    let result = vamp_search.directory(viewer, rows, project, [("q[text_cont]", question.clone())], 1)?
+    let ranked = Vec.new<vamp_retrieval.Source>()
+    for hit in result.hits {
+        for row in rows {
+            if citation_path(row) == hit.document.url { ranked.push(source_ref(row)) }
+        }
+    }
+    let turn = vamp_retrieval.prepare(viewer, question, ranked)?
+    let messages = turn.messages(viewer)?
+    let reply = offline_model(messages[1].content)?
+    let team = viewer.tenant.to_i64()
+    let actor = viewer.actor.to_i64()
+    record_call(team, actor, std.json.encode(messages))?
+    turn.accept(viewer, .{ role: .Assistant, content: reply })?
+    let answer = ""
+    loop {
+        let frame = turn.next(viewer)? ?? fail vamp_retrieval.Issue.Invalid
+        match frame {
+            .Text(chunk) => answer.push(chunk),
+            .Citations(items) => {
+                if items.len() != 1 { fail vamp_retrieval.Issue.Invalid }
+                let id = items[0].source.id.to_i64()
+                let revision = items[0].source.revision.to_i64()
+                let page = answer_card(question, answer, items[0])?
+                let _ = sql"INSERT INTO desk_answers (team, actor, question, answer, procedure_id, revision)
+                    VALUES ($team, $actor, $question, $answer, $id, $revision)".exec()?
+                return page
+            },
+        }
+    }
+}

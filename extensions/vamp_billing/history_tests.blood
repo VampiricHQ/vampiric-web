@@ -1,0 +1,98 @@
+namespace vamp_billing
+
+priv fn sample() -> Terms {
+    Terms { account: "acct_a", customer: "cus_5", checkout: "cs_test_12", reference: "order_6",
+        subscription: "sub_4", currency: "cad", amount: 1250 }
+}
+
+priv fn install() needs { sql.Db } fails { sql.Error, Issue } {
+    let _ = sql.migrate([sql.Migration { version: 1, name: "billing", up: schema() }])?
+    sql.tx_write(|mut tx: sql.Tx| {
+        expect(tx, 1, 6, sample())?
+        expect(tx, 1, 6, sample())?
+    })?
+}
+
+priv fn latest(day: i64, tenant: i64 = 1) -> Option<Period> needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> Option<Period> { as_of(tx, tenant, 6, day)? })?
+}
+
+priv fn save(entry: Period, terms: Terms = sample(), live: bool = false)
+    -> bool needs { sql.Db } fails { sql.Error, Issue } {
+    let snapshot = Snapshot { terms: terms.clone(), period: entry, live }
+    sql.tx_write(|mut tx: sql.Tx| -> bool { reconcile(tx, 1, 6, snapshot, 100)? })?
+}
+
+test "project the effective revision even when renewal arrives after cancellation" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        install()?
+        let trial = Period { revision: 1, effective: 1, through: 10, phase: .Trial }
+        let paid = Period { revision: 2, effective: 10, through: 30, phase: .Paid }
+        let overdue = Period { revision: 3, effective: 30, through: 30, phase: .Overdue }
+        let renewed = Period { revision: 4, effective: 35, through: 65, phase: .Paid }
+        let cancelled = Period { revision: 5, effective: 40, through: 40, phase: .Cancelled }
+        let refunded = Period { revision: 6, effective: 42, through: 42, phase: .Refunded }
+        assert latest(100)? is .None
+        for change in [trial, paid, cancelled, overdue, renewed] { assert save(change)? }
+        assert latest(0)? is .None
+        assert latest(9)? == .Some(trial)
+        assert latest(10)? == .Some(paid)
+        assert latest(31)? == .Some(overdue)
+        assert latest(35)? == .Some(renewed)
+        assert latest(100)? == .Some(cancelled)
+        assert save(refunded)? && !save(refunded)?
+        assert latest(100)? == .Some(refunded)
+        assert latest(100, 2)? is .None
+        assert sql"SELECT COUNT(*) FROM billing_history".scalar<i64>()? == 6
+    }
+}
+
+test "substitution, live input and order reuse do not create a period" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        install()?
+        let paid = Period { revision: 2, effective: 10, through: 30, phase: .Paid }
+        for i in 0..7 {
+            let terms = sample()
+            match i {
+                0 => { terms.account = "acct_b" },
+                1 => { terms.customer = "cus_9" },
+                2 => { terms.checkout = "cs_test_13" },
+                3 => { terms.reference = "order_7" },
+                4 => { terms.subscription = "sub_5" },
+                5 => { terms.amount = 1251 },
+                _ => { terms.currency = "usd" },
+            }
+            let mismatched = try { let _ = save(paid, terms)?; false } catch { Issue.Mismatch => true, _ => ? }
+            assert mismatched
+        }
+        let live = try { let _ = save(paid, sample(), true)?; false } catch { Issue.Invalid => true, _ => ? }
+        let collision = try {
+            sql.tx_write(|mut tx: sql.Tx| { expect(tx, 2, 7, sample())? })?
+            false
+        } catch { Issue.Conflict => true, _ => ? }
+        assert live && collision && latest(100)? is .None
+    }
+}
+
+test "revisions are immutable and their effective dates cannot go backwards" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        install()?
+        let paid = Period { revision: 2, effective: 10, through: 30, phase: .Paid }
+        assert save(paid)?
+        let changed = paid
+        changed.through = 45
+        let conflict = try { let _ = save(changed)?; false } catch { Issue.Conflict => true, _ => ? }
+        assert conflict
+        for period in [Period { revision: 1, effective: 11, through: 30, phase: .Trial },
+                       Period { revision: 3, effective: 9, through: 30, phase: .Trial }] {
+            let reversed = try { let _ = save(period)?; false } catch { Issue.Chronology => true, _ => ? }
+            assert reversed
+        }
+        for period in [Period { revision: 3, effective: 101, through: 105, phase: .Trial },
+                       Period { revision: 3, effective: 11, through: 11, phase: .Paid }] {
+            let invalid = try { let _ = save(period)?; false } catch { Issue.Invalid => true, _ => ? }
+            assert invalid
+        }
+        assert latest(100)? == .Some(paid)
+    }
+}

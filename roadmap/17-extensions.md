@@ -164,6 +164,8 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 
 ## X11 Reconcile subscriptions and entitlements
 
+- [x] [Billing history](../extensions/vamp_billing/README.md) and [membership review](../examples/memberships/billing/reconcile.blood) verified with a recorded checkout and a fixed clock.
+
 **Requires** X10 A05
 
 **Files** New `vamp_billing`, existing `vamp_stripe`, [membership fixture](../examples/memberships/README.md), new `framework/test/billing_tests.blood`.
@@ -189,6 +191,8 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 **Stop** Separate provider adapters from the app's pricing and return policies. No live orders.
 
 ## X13 Deliver notifications through an inbox and email
+
+- [x] [Notifications](../extensions/vamp_notifications/README.md) and [Web trial](../framework/test/notification_tests.blood) verified with two SQLite consumer cases and recorded Resend requests.
 
 **Requires** A05 B05
 

@@ -1,0 +1,39 @@
+namespace knowledge_desk
+
+priv fn desk_page(content: html.Html) -> http.Response {
+    http.Response.html(200, html"""
+        <!doctype html>
+        <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>Knowledge desk</title><link rel="stylesheet" href="/assets/vamp.css"></head>
+        <body><main class="mx-auto max-w-2xl p-6">
+          <nav class="flex gap-4"><a class="link" href="/desk">Ask a question</a>
+            <a class="link" href="/history">Conversation history</a></nav>
+          <h1 class="my-6 text-4xl font-serif">Knowledge desk</h1>
+          $content
+        </main></body></html>
+        """)
+}
+
+priv fn desk_form() -> html.Html {
+    html"""
+        <form action="/questions" method="post" class="grid gap-4">
+          <label for="q">What would you like to know?</label>
+          <input class="input" name="q" id="q" maxlength="96" required placeholder="Where do visitors check in?">
+          <button class="btn btn-primary" type="submit">Ask</button>
+        </form>
+        """
+}
+
+priv fn answer_card(question: str, answer: str, link: vamp_retrieval.Citation) -> html.Html fails { html.Error } {
+    let url = html.Url.parse_local(link.url)?
+    html.strict"""
+        <article class="my-6">
+          <h2 class="text-xl">${question}</h2><p class="my-2">$answer</p>
+          <a class="link" href="$url">${link.title} · Revision ${link.source.revision}</a>
+        </article>
+        """?
+}
+
+priv fn source_page(item: vamp_retrieval.Passage) -> http.Response {
+    desk_page(html"<article><h2>${item.title} · Revision ${item.source.revision}</h2><p>${item.excerpt}</p></article>")
+}

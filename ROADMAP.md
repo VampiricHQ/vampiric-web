@@ -2,7 +2,7 @@
 
 **Goal** — Make Vampiric the first choice for a full-stack Blood app, whether it publishes static files, serves requests or does both. Keep the familiar [Rails workflows](https://guides.rubyonrails.org/) and one predictable place to edit a rule. A maintainer or coding agent should be able to find it, change it and prove the result without reading the entire app.
 
-**Today** — **137 of 172 tasks are verified.** See the [remaining work](#work-remaining) and [local checks](roadmap/PROGRESS.md). The verified work includes checks for [Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) and [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
+**Today** — **140 of 172 tasks are verified.** See the [remaining work](#work-remaining) and [local checks](roadmap/PROGRESS.md). The verified work includes checks for [Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) and [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
 
 **Start here** — Try the [mixed publication guide](framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview) or the [opt-in island starter](framework/web/ISLANDS.md). See the [feature comparison](roadmap/BLOOD-WEB.md) and [paired benchmarks](BENCHMARKS.md#blood-web-comparison) for tradeoffs.
 
@@ -108,6 +108,9 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 
 ## Verified work
 
+- [x] [E12 · Knowledge desk with scoped citations and revocation during a reply](examples/knowledge_desk/README.md)
+- [x] [X13 · Inbox notifications and queued email with send-time consent checks](extensions/vamp_notifications/README.md)
+- [x] [X11 · Reconcile sandbox subscriptions and reconstruct dated membership grants](extensions/vamp_billing/README.md)
 - [x] [D13 · Validate typed changes before saving a record](roadmap/15-full-stack.md#d13-validate-typed-changes-before-saving-a-record)
 - [x] [W08 · Evolve versioned JSON APIs and typed write clients](roadmap/15-full-stack.md#w08-evolve-versioned-json-apis-and-typed-write-clients)
 - [x] [X07 · Resumable staff actions with transaction-scoped audit history](extensions/vamp_audit/README.md)

@@ -1,0 +1,72 @@
+namespace memberships
+
+/// A signed checkout schedules a review. It cannot supply a grant, a
+/// subscription revision, a price or the application's tenant identity.
+priv layer CheckoutReview: vamp_webhooks.Queue needs { sql.Db } {
+    fn enqueue(tx: sql.Tx, receipt: i64) fails { sql.Error } {
+        let changes = vamp_web.PendingChanges {}
+        let job = vamp_web.record_job("ReviewCheckout", receipt, .{ key: .Some("review-$receipt") })
+        let _ = vamp_server.enqueue_in(tx, [.{ name: "ReviewCheckout" }], job, mut changes) ?? fail sql.Error.Transaction
+    }
+}
+
+@derive(sql.Row)
+priv struct Delivery { account: str, payload: str }
+
+priv fn request_review(tx: sql.Tx, receipt: i64) needs { sql.Db } fails { sql.Error } {
+    let event = tx.query_one<Delivery>(sql"SELECT account, payload FROM webhook_inbox
+        WHERE id = $receipt AND provider = 'stripe'")?
+    let document = std.json.Cursor.new(event.payload)
+    let kind = document.field("type") ?? fail sql.Error.Usage
+    if (kind.as_str() ?? "") != "checkout.session.completed" { fail .Usage }
+    let data = document.field("data") ?? fail sql.Error.Usage
+    let object = data.field("object") ?? fail sql.Error.Usage
+    let id = object.field("id") ?? fail sql.Error.Usage
+    let session = id.as_str() ?? fail sql.Error.Usage
+    if tx.exec(sql"UPDATE checkouts SET review_required = 1
+        WHERE session_id = $session AND account = ${event.account}")? != 1 { fail .Transaction }
+}
+
+/// The provider's subscription reader is separate from the original checkout.
+/// Its customer and revision come from an independent test snapshot.
+priv struct Subscription {
+    account: str
+    customer: str
+    id: str
+    period: vamp_billing.Period
+    live: bool = false
+}
+
+priv struct OrderKey { tenant: i64, organization: str, order: i64 }
+
+priv fn review(key: OrderKey, current: Subscription, now: i64, periodic: bool = false)
+    -> bool needs { sql.Db, http.Client } fails { sql.Error, vamp_billing.Issue, vamp_stripe.ApiError } {
+    let id = sql"SELECT session_id FROM checkouts WHERE id = ${key.order}
+        AND organization = ${key.organization} AND account = ${current.account}".scalar<str>()?
+    let client = vamp_stripe.Client { key: "sk_test_example", account: .Connected { id: current.account.clone() } }
+    let checkout = client.retrieve_checkout(id)?
+    if checkout.status != "complete" || checkout.subscription != .Some(current.id.clone()) ||
+        (current.period.phase == .Paid && checkout.payment_status != .Some("paid")) { fail vamp_billing.Issue.Mismatch }
+    let amount = checkout.amount_total ?? fail vamp_billing.Issue.Mismatch
+    if amount > 9223372036854775807 { fail vamp_billing.Issue.Invalid }
+    let actual = vamp_billing.Terms { account: current.account.clone(), customer: current.customer.clone(),
+        subscription: current.id.clone(), checkout: checkout.id.clone(), amount: amount.to_i64(),
+        currency: checkout.currency ?? fail vamp_billing.Issue.Mismatch,
+        reference: checkout.client_reference_id ?? fail vamp_billing.Issue.Mismatch }
+    let snapshot = vamp_billing.Snapshot { terms: actual, period: current.period, live: current.live }
+    sql.tx_write(|mut tx: sql.Tx| -> bool {
+        if tx.exec(sql"UPDATE checkouts SET review_required = 0 WHERE id = ${key.order}
+            AND organization = ${key.organization} AND session_id = $id AND account = ${current.account}
+            AND (review_required = 1 OR $periodic)")? != 1 { fail sql.Error.Transaction }
+        vamp_billing.reconcile(tx, key.tenant, key.order, snapshot, now)?
+    })?
+}
+
+/// The example admits a current trial or paid period with no grace window.
+/// Call this only after checking membership in the active organization.
+priv fn entitled(tenant: i64, order: i64, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> bool {
+        let status = vamp_billing.as_of(tx, tenant, order, now)? ?? return false
+        (status.phase == .Trial || status.phase == .Paid) && now < status.through
+    })?
+}

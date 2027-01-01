@@ -1,0 +1,84 @@
+namespace memberships
+
+priv fn seed() needs { sql.Db } fails { sql.Error, vamp_billing.Issue } {
+    let _ = sql.migrate([
+        sql.Migration { version: 1, name: "jobs", up: vamp_web.job_schema(false) },
+        create_checkouts_002(),
+        sql.Migration { version: 3, name: "hooks", up: vamp_webhooks.schema(false) },
+        sql.Migration { version: 4, name: "billing", up: vamp_billing.schema() }
+    ])?
+    sql.tx_write(|mut tx: sql.Tx| {
+        let _ = tx.exec(sql"INSERT INTO checkouts (id, organization, account, session_id)
+            VALUES (6, 'orchard', 'acct_abc', 'cs_test_12'), (7, 'studio', 'acct_def', 'cs_test_12')")?
+        vamp_billing.expect(tx, 1, 6, .{ account: "acct_abc", customer: "cus_orchard", reference: "order_6",
+            checkout: "cs_test_12", subscription: "sub_4", amount: 1250, currency: "cad" })?
+    })?
+}
+
+priv fn event() -> vamp_webhooks.Receipt needs { sql.Db, vamp_webhooks.Queue } fails { sql.Error, vamp_webhooks.Issue } {
+    let body = r#"{"id":"evt_23","object":"event","type":"checkout.session.completed","livemode":false,"account":"acct_abc","data":{"object":{"id":"cs_test_12"}}}"#
+    vamp_webhooks.stripe("acct_abc", .Connect, false, "whsec_example",
+        "t=1700000000,v1=e057f54be06b5b5551d1eab178a877ad27ddbebf9eee3ade9cd7db15c1a7b9f1", body, 1700000000)?
+}
+
+priv fn state(revision: i64, day: i64, phase: vamp_billing.Phase, through: i64) -> Subscription {
+    Subscription { account: "acct_abc", customer: "cus_orchard", id: "sub_4",
+        period: .{ revision, effective: day, phase, through } }
+}
+
+priv fn recorded_checkout() needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.on_get("/v1/checkout/sessions/cs_test_12", 200,
+        r#"{"object":"checkout.session","id":"cs_test_12","status":"complete","client_reference_id":"order_6","livemode":false,"subscription":"sub_4","payment_status":"paid","amount_total":1250,"currency":"cad"}"#)
+}
+
+test "a provider event opens review and a mismatched customer cannot consume or activate it" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.Random.Live, CheckoutReview, http.Client.Stub(.{}) } {
+        seed()?
+        recorded_checkout()
+        let id = event()?.id
+        assert !event()?.created && !entitled(1, 6, 25)?
+        let lease = vamp_server.claim_job("default", 20)? ?? fail sql.Error.Transaction
+        let record = lease.record([.{ name: "ReviewCheckout" }])?
+        assert record.record_id == id
+        sql.tx_write(|mut tx: sql.Tx| { request_review(tx, record.record_id)? })?
+        assert vamp_server.finish_job(lease, .Complete, 21)?
+        assert !entitled(1, 6, 25)?
+        let order = OrderKey { tenant: 1, order: 6, organization: "orchard" }
+        let other = state(1, 1, .Paid, 30)
+        other.customer = "cus_studio"
+        let rejected = try { let _ = review(order, other, 25)?; false }
+            catch { vamp_billing.Issue.Mismatch => true, _ => ? }
+        assert rejected && !entitled(1, 6, 25)?
+        assert sql"SELECT review_required FROM checkouts WHERE id = 6".scalar<i64>()? == 1
+        assert sql"SELECT review_required FROM checkouts WHERE id = 7".scalar<i64>()? == 0
+        assert review(order, state(1, 1, .Trial, 30), 25)?
+        assert entitled(1, 6, 25)? && !entitled(1, 6, 30)? && !entitled(2, 6, 25)?
+        assert sql"SELECT review_required FROM checkouts WHERE id = 6".scalar<i64>()? == 0
+        for call in http.ClientStubCtrl.requests() { assert call.headers.get("Stripe-Account") == .Some("acct_abc") }
+    }
+}
+
+test "periodic snapshots recover missed updates and match a fresh read after reordered events" {
+    let order = OrderKey { tenant: 1, order: 6, organization: "orchard" }
+    let refund = state(6, 55, .Refunded, 55)
+    let final_grant = provide { std.sys.Clock.Fixed, sql.sqlite.Memory, http.Client.Stub(.{}) } {
+        seed()?
+        recorded_checkout()
+        for change in [state(1, 1, .Trial, 10), state(2, 10, .Paid, 30), state(3, 30, .Overdue, 30),
+            state(5, 50, .Cancelled, 50), state(4, 35, .Paid, 65)] {
+            assert review(order, change, 51, true)?
+        }
+        assert entitled(1, 6, 10)? && !entitled(1, 6, 30)?
+        assert entitled(1, 6, 35)? && !entitled(1, 6, 50)?
+        assert review(order, refund, 60, true)?
+        assert !review(order, refund, 61, true)?
+        assert sql"SELECT COUNT(*) FROM billing_history".scalar<i64>()? == 6
+        entitled(1, 6, 62)?
+    }
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, http.Client.Stub(.{}) } {
+        seed()?
+        recorded_checkout()
+        assert review(order, refund, 62, true)?
+        assert !final_grant && entitled(1, 6, 62)? == final_grant
+    }
+}

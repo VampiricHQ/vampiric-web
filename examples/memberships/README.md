@@ -4,6 +4,12 @@ Follow two workflows through a Rails-style directory tree. A visitor can browse 
 
 This is a sandbox exercise. All fixtures are fictional and the tests use in-memory SQLite and HTTP stubs. Blood 0.0.24's TLS and crypto are pre-alpha. Keep production identities, payment requests, real webhook traffic and email off this example.
 
+## Check an independent subscription review
+
+The [optional billing example](billing/reconcile.blood) takes the review one step further. It reads a separate test checkout and subscription snapshot, then compares them with the expected order. A matching trial or paid period admits an existing member until the end of that period. A cancellation, refund or overdue period denies access. The rule belongs to this example.
+
+Run `blood test --frozen --engine native test/billing_tests.blood` from the checkout's `framework/` directory. The [disposable consumer](../../framework/test/fixtures/billing/consumer_tests.blood.in) reuses the checkout migration below, the Web queue and the local [webhook](../../extensions/vamp_webhooks/README.md) and [billing](../../extensions/vamp_billing/README.md) packages. Its Stripe requests use an HTTP stub. The independent subscription records are fictional. The base exercise below retains its review-only worker.
+
 ## Build the exercise
 
 [Install Vamp CLI](https://vampiric.dev/cli/#install) and put `~/.local/bin` on your `PATH`.

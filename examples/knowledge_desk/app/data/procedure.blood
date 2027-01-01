@@ -1,0 +1,52 @@
+namespace knowledge_desk
+
+@derive(sql.Row, Copy)
+priv struct Visit { team: i64, actor: i64 }
+
+priv fn visit(ticket: str) -> Option<vamp_retrieval.Viewer> needs { sql.Db } fails { sql.Error } {
+    if ticket.is_empty() { return .None }
+    let visits = sql"SELECT team, actor FROM desk_visits WHERE ticket = $ticket".query_as<Visit>()?
+    if visits.len() != 1 || visits[0].team <= 0 || visits[0].actor <= 0 { return .None }
+    .Some(.{ tenant: visits[0].team.to_u64(), actor: visits[0].actor.to_u64() })
+}
+
+@derive(sql.Row)
+priv struct Procedure {
+    team: i64, id: i64, revision: i64, title: str, question: str, body: str
+}
+
+// Search, history, direct links and each delivery check share one query.
+priv fn visible_procedures(viewer: vamp_retrieval.Viewer, ticket: str) -> Vec<Procedure>
+    needs { sql.Db } fails { sql.Error } {
+    let team = viewer.tenant.to_i64()
+    let actor = viewer.actor.to_i64()
+    sql"SELECT p.team, p.id, p.revision, p.title, p.question, p.body FROM procedures p
+        JOIN desk_readers r ON r.team = p.team AND r.procedure_id = p.id
+        JOIN desk_visits v ON v.team = r.team AND v.actor = r.actor
+        WHERE v.ticket = $ticket AND v.team = $team AND v.actor = $actor AND r.allowed = 1
+        ORDER BY p.id LIMIT 257".query_as<Procedure>()?
+}
+
+priv fn source_ref(row: Procedure) -> vamp_retrieval.Source {
+    .{ id: row.id.to_u64(), revision: row.revision.to_u64() }
+}
+
+priv fn citation_path(row: Procedure) -> str { "/procedures/${row.id}/${row.revision}" }
+
+priv fn project(viewer: vamp_retrieval.Viewer, row: Procedure) -> Option<vamp_search.Document> {
+    if row.team != viewer.tenant.to_i64() { return .None }
+    .Some(.{ title: row.title.clone(), heading: row.question.clone(), excerpt: row.body.clone(), url: citation_path(row) })
+}
+
+priv layer CurrentDesk(ticket: str): vamp_retrieval.Reader needs { sql.Db } {
+    fn read(viewer: vamp_retrieval.Viewer, id: u64) -> Option<vamp_retrieval.Passage> {
+        let rows = visible_procedures(viewer, ticket) ?? return .None
+        for row in rows {
+            if row.id.to_u64() == id {
+                return .Some(.{ source: source_ref(row), title: row.title.clone(),
+                    excerpt: row.body.clone(), url: citation_path(row) })
+            }
+        }
+        .None
+    }
+}

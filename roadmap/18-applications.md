@@ -4,7 +4,7 @@ Each trial starts outside the checkout with a [generated project](../framework/A
 
 After a trial passes, give [Vamp CLI](https://github.com/VampiricHQ/cli) the starting mode, pinned extensions, grants, registrations, migrations and editable files for a reusable recipe. Repeat the same test against a fresh project generated from that recipe. Keep each app's decisions in the app.
 
-The files and checks below are proposed. Run the commands from `framework/` with loopback services, temporary storage and provider stubs. Use the [browser prerequisites](../framework/test/browser/README.md) where indicated. A skipped check leaves that target open. Local evidence covers neither hosted delivery nor live integrations.
+Checked trials link to their implementation and results. Other files and checks are proposed. Run the commands from `framework/` with loopback services, temporary storage and provider stubs. Use the [browser prerequisites](../framework/test/browser/README.md) where indicated. A skipped check leaves that target open. Local evidence covers neither hosted delivery nor live integrations.
 
 ## E01 Launch two marketing sites from one portfolio
 
@@ -150,6 +150,8 @@ The files and checks below are proposed. Run the commands from `framework/` with
 **Stop** Use public reading material only. Record installed results separately for each browser and platform.
 
 ## E12 Ground an AI assistant in an authorized knowledge base
+
+- [x] [Knowledge desk](../examples/knowledge_desk/README.md) and its [fresh-app trial](../framework/test/knowledge_desk_tests.blood) passed using a moved release with developer tools off the path.
 
 **Requires** X22
 

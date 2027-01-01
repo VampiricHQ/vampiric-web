@@ -1,0 +1,27 @@
+namespace knowledge_desk
+
+test "only the session supplies a team, and old citations fail like unknown ones" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        let _ = sql.migrate(migrations())?
+        for row in seed_app() { let _ = row.exec()? }
+        let _ = sql"INSERT INTO desk_visits VALUES ('visitor', 10, 7)".exec()?
+        let cookie = "Cookie: desk=visitor\r\n"
+        let headers = "Host: 127.0.0.1:8000\r\nOrigin: http://127.0.0.1:8000\r\nContent-Type: application/x-www-form-urlencoded\r\n$cookie"
+        assert http.call(.Get, "/desk").status == 404
+        assert http.call(.Get, "/desk", cookie).status == 200
+        assert http.call(.Post, "/questions", cookie, "q=Arrival").status == 403
+        assert http.call(.Post, "/questions", headers, "q=Arrival&team=20").status == 400
+        assert http.call(.Post, "/questions", headers, "q=Arrival&q=Other").status == 400
+        assert http.call(.Post, "/questions", headers, "q=Arrival").status == 200
+        assert sql"SELECT calls FROM desk_recordings WHERE team = 10".scalar<i64>()? == 1
+        assert http.call(.Get, "/procedures/1/3", cookie).status == 200
+        assert http.call(.Get, "/procedures/1/7", cookie).status == 404
+        let _ = sql"UPDATE procedures SET revision = 4 WHERE team = 10".exec()?
+        assert http.call(.Get, "/procedures/1/3", cookie).status == 404
+        assert http.call(.Get, "/procedures/999/3", cookie).status == 404
+        assert http.call(.Get, "/procedures/1/4", cookie).status == 200
+        let _ = sql"DELETE FROM desk_visits".exec()?
+        assert http.call(.Get, "/history", cookie).status == 404
+        assert http.call(.Get, "/procedures/1/4", cookie).status == 404
+    }
+}

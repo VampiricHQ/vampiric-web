@@ -1,10 +1,20 @@
 # Progress and completion notes
 
-The [verified checklist](../ROADMAP.md#verified-work) covers **137 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
+The [verified checklist](../ROADMAP.md#verified-work) covers **140 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
+
+## January 1, 2027 · Local application trials
+
+- **E12** — All 11 generated tests passed on each engine. The [loopback trial](../framework/test/knowledge_desk_tests.blood) generated a new CLI 0.0.19 server, moved its release and checked the two teams’ prompts, answers and citations. Revocation from another database connection suppressed a pending answer and blocked history and citation reads. The deterministic model ran locally.
+
+These checks used newly generated applications. A local example still needs a CLI recipe and a separate release check.
 
 ## January 1, 2027 · Local extension trials
 
 The source packages under [extensions](../extensions/README.md) have independent manifests and locks. These checks used Blood 0.0.24 and temporary consumers. No package was published or added to the CLI registry.
+
+- **X13** — Four package tests passed on both engines. The [consumer](../framework/test/fixtures/notification/consumer_tests.blood.in) replayed one event and kept five entries and four jobs. It used the latest French destination, retained inbox access after a 503 and suppressed delivery after opt-out or membership revocation. No email left the HTTP stub.
+
+- **X11** — Three tests passed on both engines. The [membership consumer](../framework/test/fixtures/billing/consumer_tests.blood.in) paired a signed event with a stubbed Stripe checkout and an independent subscription record. A substituted customer left review pending. Late renewal, cancellation and a repeated refund converged with a fresh provider snapshot. Only the app decides access. No live payments were made.
 
 - **X07** — Three package tests passed on each engine. The [staff trial](../framework/test/fixtures/audit/consumer_tests.blood.in) rejected a forged tenant and rolled back a change, its history and the job checkpoint together. After a retry, version conflict, membership revocation and restart, the reviewer saw one applied change, one conflict and two skipped rows. Private form input stayed out of the audit history.
 
