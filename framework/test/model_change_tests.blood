@@ -1,0 +1,178 @@
+namespace vamp_test
+
+@derive(vamp_web.FormFields)
+priv struct WorkshopInput { title: str, body: str, starts_on: str, ends_on: str, status: str, seats: i64 }
+
+priv fn workshop_plan() -> vamp_web.ChangePlan fails { vamp_web.ApiError } {
+    vamp_web.change_plan(WorkshopInput.form_fields(), [
+        .Text(100), .Text(2000), .Date, .Date, .Choice(["draft", "open", "closed"]), .Integer(1, 30),
+    ])?
+}
+
+test "typed form and JSON patches distinguish a missing field and a deliberate clear" {
+    let plan = workshop_plan()?
+    let form = plan.form([("title", "Night"), ("ends_on", ""), ("seats", "9")])?
+    let wire = plan.json("application/json", r#"{"seats":9,"ends_on":null,"title":"Night"}"#)?
+    assert form == wire
+    assert wire.values == [.Text("Night"), .Absent, .Absent, .Clear, .Absent, .Integer(9)]
+    assert (try plan.form([("seats", "2"), ("seats", "4")])) is .Err(.Input)
+    assert (try plan.form([("owner_id", "4")])) is .Err(.Fields)
+    assert (try plan.json("application/json", r#"{"owner_id":4}"#)) is .Err(.Fields)
+    assert (try plan.json("application/json", r#"{"seats":"4"}"#)) is .Err(.Fields)
+    let invalid = plan.form([("seats", "31"), ("starts_on", "2026-02-29"), ("status", "hidden")])?
+    assert invalid.errors.len() == 3 && invalid.errors[0].field == "starts_on"
+    assert invalid.errors[1].field == "status" && invalid.errors[2].field == "seats"
+}
+
+@derive(Copy, Eq)
+priv enum WorkshopStep { Draft, Submit }
+
+@derive(Copy, Eq)
+priv enum WorkshopState { Draft, Open, Closed }
+
+priv fn state_of(value: vamp_web.ChangeValue) -> Option<WorkshopState> {
+    match value {
+        .Choice("draft") => .Some(.Draft),
+        .Choice("open") => .Some(.Open),
+        .Choice("closed") => .Some(.Closed),
+        _ => .None,
+    }
+}
+
+/// Both a tableless wizard and the persisted editor use the same rules.
+priv fn review_workshop(before: [vamp_web.ChangeValue], input: vamp_web.ModelChanges, step: WorkshopStep)
+    -> vamp_web.ModelChanges {
+    let review = input.clone()
+    for i in 0..before.len() {
+        if review.values[i] == .Absent { review.values[i] = before[i].clone() }
+    }
+    let current = state_of(before[4])
+    let next = state_of(review.values[4])
+    if step == .Draft { return review }
+    let names = WorkshopInput.form_fields()
+    for i in 0..review.values.len() {
+        let value = review.values[i]
+        if value is .Clear || value is .Absent { review.reject(names[i], "required") }
+        if value is .Text(text) && text.trim().is_empty() { review.reject(names[i], "required") }
+    }
+    if current != next && current is .Some && next is .Some {
+        if !((current == .Some(.Draft) && next == .Some(.Open)) || (current == .Some(.Open) && next == .Some(.Closed))) {
+            review.reject("status", "transition")
+        }
+    }
+    if review.values[2] is .Date(start) {
+        if review.values[3] is .Date(end) {
+            if end < start { review.reject("", "date_order") }
+        }
+    }
+    review
+}
+
+test "a tableless draft shares ordered and translatable submission errors" {
+    let plan = workshop_plan()?
+    let blank: Vec<vamp_web.ChangeValue> = [.Clear, .Clear, .Clear, .Clear, .Choice("draft"), .Clear]
+    let draft = plan.form([("title", "Snow"), ("body", "Morning"), ("starts_on", "2028-02-29"), ("seats", "12")])?
+    let form = review_workshop(blank, draft, .Draft)
+    assert form.errors.is_empty()
+    let missing = review_workshop(form.values, plan.form([("status", "open")])?, .Submit)
+    let json = review_workshop(blank, plan.json("application/json",
+        r#"{"title":"Snow","body":"Morning","starts_on":"2028-02-29","status":"open","seats":12}"#)?, .Submit)
+    assert missing == json && json.errors.len() == 1 && json.errors[0].field == "ends_on"
+    let french = vamp_web.LocaleCatalog { locale: .Fr, rows: [.{ key: "required", text: "Obligatoire" }] }
+    assert french.translate(json.errors[0].code)? == "Obligatoire"
+    let invalid = review_workshop(form.values, plan.form([("status", "closed"), ("ends_on", "2028-02-28")])?, .Submit)
+    let same = review_workshop(form.values, plan.json("application/json", r#"{"ends_on":"2028-02-28","status":"closed"}"#)?, .Submit)
+    assert invalid == same && same.errors.len() == 2
+    assert invalid.errors[0].field == "status" && invalid.errors[0].code == "transition"
+    assert invalid.errors[1].field == "" && invalid.errors[1].code == "date_order"
+    assert (try plan.changed(form.values, invalid)) is .Err(.Fields)
+}
+
+priv service WorkshopEffects { fn count() -> u64 }
+
+priv layer WorkshopNotifications: vamp_web.Events, WorkshopEffects {
+    let sent: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn posts_changed(_payload: str) -> bool { false }
+    fn resource_changed(topic: str) -> bool {
+        if topic != "workshops" { return false }
+        let _ = sent.fetch_add(1, .AcqRel)
+        true
+    }
+    fn record_miss() {}
+    fn count() -> u64 { sent.load(.Acquire) }
+}
+
+@derive(sql.Row)
+priv struct WorkshopRow { title: str, body: str, starts_on: str, ends_on: Option<str>, status: str, seats: i64, revision: i64 }
+
+@derive(sql.Row, Copy)
+priv struct WorkshopRevision { revision: i64 }
+
+priv fn save_workshop(changes: vamp_web.ModelChanges, expected: i64, abort: bool = false)
+    -> vamp_web.SavedChanges needs { sql.Db, vamp_web.Events } fails { sql.Error, vamp_web.ApiError } {
+    let plan = workshop_plan()?
+    let (saved, pending) = sql.tx_write(|mut tx: sql.Tx| -> (vamp_web.SavedChanges, vamp_web.PendingChanges) {
+        let row = tx.query_one<WorkshopRow>(sql"SELECT title, body, starts_on, ends_on, status, seats, revision
+            FROM workshops WHERE id = 1 AND owner = 7")?
+        if row.revision != expected { fail vamp_web.ApiError.Conflict }
+        let old = plan.form([("title", row.title), ("body", row.body), ("starts_on", row.starts_on),
+            ("ends_on", row.ends_on ?? ""), ("status", row.status), ("seats", "${row.seats}")])?
+        let checked = review_workshop(old.values, changes, .Submit)
+        let fields = plan.changed(old.values, checked)?
+        let effects = vamp_web.PendingChanges {}
+        if fields.is_empty() { return (vamp_web.SavedChanges { fields, revision: expected }, effects) }
+        let .Text(title) = checked.values[0] else { fail vamp_web.ApiError.Fields }
+        let .Text(body) = checked.values[1] else { fail vamp_web.ApiError.Fields }
+        let .Date(first) = checked.values[2] else { fail vamp_web.ApiError.Fields }
+        let .Date(last) = checked.values[3] else { fail vamp_web.ApiError.Fields }
+        let .Choice(status) = checked.values[4] else { fail vamp_web.ApiError.Fields }
+        let .Integer(seats) = checked.values[5] else { fail vamp_web.ApiError.Fields }
+        let start = std.time.format_date(first)
+        let end = std.time.format_date(last)
+        let written = tx.returning_opt<WorkshopRevision>(sql"UPDATE workshops SET title = $title, body = $body,
+            starts_on = $start, ends_on = $end, status = $status, seats = $seats, revision = revision + 1
+            WHERE id = 1 AND owner = 7 AND revision = $expected RETURNING revision")? ?? fail vamp_web.ApiError.Conflict
+        effects.record("workshops")
+        if abort { fail sql.Error.Transaction }
+        (vamp_web.SavedChanges { fields, revision: written.revision }, effects)
+    })?
+    pending.dispatch()
+    saved
+}
+
+priv fn workshop_failure(input: vamp_web.ModelChanges, version: i64, abort: bool = false) -> str
+    needs { sql.Db, vamp_web.Events } fails { sql.Error, vamp_web.ApiError } {
+    try {
+        let _ = save_workshop(input, version, abort)?
+        "saved"
+    } catch {
+        sql.Error.Transaction => "rollback",
+        vamp_web.ApiError.Conflict => "stale",
+        vamp_web.ApiError.Fields => "fields",
+        _ => ?,
+    }
+}
+
+test "a normalized repeat, rollback and stale writes leave one revision and notification" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, WorkshopNotifications } {
+        let _ = sql"CREATE TABLE workshops (id INTEGER PRIMARY KEY, owner INTEGER, title TEXT, body TEXT, starts_on TEXT,
+            ends_on TEXT, status TEXT, seats INTEGER, revision INTEGER, private_note TEXT)".exec()?
+        let body = "A\nB"
+        let _ = sql"INSERT INTO workshops VALUES (1, 7, 'Snow', $body, '2028-02-29', NULL, 'draft', 12, 1, 'secret')".exec()?
+        let plan = workshop_plan()?
+        let form = plan.form([("ends_on", "2028-03-01"), ("body", "A\r\nB"), ("status", "open")])?
+        let json = plan.json("application/json", r#"{"status":"open","body":"A\nB","ends_on":"2028-03-01"}"#)?
+        assert form == json
+        assert workshop_failure(json, 1, true)? == "rollback"
+        assert WorkshopEffects.count() == 0 && sql"SELECT revision FROM workshops".scalar<i64>()? == 1
+        let saved = save_workshop(form, 1)?
+        assert saved.fields == ["ends_on", "status"] && saved.revision == 2
+        let repeated = save_workshop(json, 2)?
+        assert repeated.fields.is_empty() && repeated.revision == 2
+        assert workshop_failure(form, 1)? == "stale"
+        assert workshop_failure(json, 1)? == "stale"
+        assert workshop_failure(plan.form([("ends_on", "")])?, 2)? == "fields"
+        assert WorkshopEffects.count() == 1 && sql"SELECT revision FROM workshops".scalar<i64>()? == 2
+        assert !std.json.encode(saved).contains("secret") && !std.json.encode(saved).contains("owner")
+    }
+}

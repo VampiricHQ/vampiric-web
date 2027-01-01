@@ -1,0 +1,240 @@
+namespace vamp_audit
+
+/// An application declaration. Each operation has one fixed, auditable transition.
+@derive(Eq)
+pub struct Action {
+    pub resource: str
+    pub operation: str
+    pub saved_filter: str
+    pub field: str
+    pub from_value: str
+    pub to_value: str
+}
+
+@derive(Copy, Eq, sql.Row)
+pub struct Target { pub id: i64, pub tenant_id: i64, pub owner_id: i64, pub lock_version: i64 }
+
+/// Every query and write uses the caller's transaction. Missing or inactive
+/// membership must yield no rules. Write must guard membership and version in SQL.
+pub service Store {
+    fn action(operation: str) -> Option<Action>
+    fn rules(tx: sql.Tx, tenant: i64, actor: i64) -> Vec<vamp_permissions.Rule> fails { sql.Error }
+    fn select_rows(tx: sql.Tx, action: Action, scope: vamp_permissions.Scope) -> Vec<Target> fails { sql.Error }
+    fn current(tx: sql.Tx, action: Action, scope: vamp_permissions.Scope, id: i64) -> Option<Target> fails { sql.Error }
+    fn write(tx: sql.Tx, action: Action, actor: i64, target: Target) -> bool fails { sql.Error }
+}
+
+/// A terminal applied row together with its immutable parent is one audit entry.
+/// Keep skipped and conflicted targets for scoped counts, never as change history.
+pub fn schema() -> str {
+    "CREATE TABLE vamp_audit_runs (
+        id BIGINT PRIMARY KEY,
+        tenant_id BIGINT NOT NULL,
+        actor_id BIGINT NOT NULL,
+        resource TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        saved_filter TEXT NOT NULL,
+        field_name TEXT NOT NULL,
+        from_value TEXT NOT NULL,
+        to_value TEXT NOT NULL,
+        approved BIGINT NOT NULL DEFAULT 0 CHECK (approved IN (0, 1)),
+        total BIGINT NOT NULL CHECK (total BETWEEN 1 AND 1000)
+    );
+    CREATE TABLE vamp_audit_targets (
+        run_id BIGINT NOT NULL REFERENCES vamp_audit_runs(id),
+        ordinal BIGINT NOT NULL,
+        record_id BIGINT NOT NULL,
+        owner_id BIGINT NOT NULL,
+        lock_version BIGINT NOT NULL,
+        outcome TEXT NOT NULL DEFAULT 'pending' CHECK (outcome IN ('pending', 'applied', 'skipped', 'conflicted')),
+        PRIMARY KEY (run_id, ordinal),
+        UNIQUE (run_id, record_id)
+    )"
+}
+
+@derive(sql.Row)
+priv struct Run {
+    tenant_id: i64, actor_id: i64, resource: str, operation: str, saved_filter: str,
+    field_name: str, from_value: str, to_value: str, approved: i64, total: i64
+}
+
+priv fn Run.action(run: Run) -> Action {
+    Action { resource: run.resource.clone(), operation: run.operation.clone(), saved_filter: run.saved_filter.clone(),
+        field: run.field_name.clone(), from_value: run.from_value.clone(), to_value: run.to_value.clone() }
+}
+
+priv fn load(tx: sql.Tx, id: i64, tenant: Option<i64>) -> Run needs { sql.Db } fails { sql.Error } {
+    let filter = sql.where_all([sql"id = $id", sql.opt(tenant, |value| sql"tenant_id = $value")])
+    tx.query_opt<Run>(sql"SELECT tenant_id, actor_id, resource, operation, saved_filter, field_name,
+        from_value, to_value, approved, total FROM vamp_audit_runs $filter")? ?? fail sql.Error.NotFound
+}
+
+priv fn access(tx: sql.Tx, tenant: i64, actor: i64, operation: str, resource: str)
+    -> Option<vamp_permissions.Scope> needs { Store } fails { sql.Error } {
+    if tenant <= 0 || actor <= 0 { return .None }
+    let rules = Store.rules(tx, tenant, actor)?
+    let member = vamp_permissions.Actor { tenant: tenant.to_u64(), id: actor.to_u64(), active: !rules.is_empty() }
+    vamp_permissions.scope_for(member, rules, operation, resource)
+}
+
+priv fn included(scope: vamp_permissions.Scope, target: Target) -> bool {
+    target.tenant_id > 0 && target.owner_id > 0 &&
+        scope.contains(.{ tenant: target.tenant_id.to_u64(), owner: target.owner_id.to_u64() })
+}
+
+/// Select once from a named server filter. A later edit cannot add new rows to this run.
+pub fn prepare(tx: sql.Tx, id: i64, tenant: i64, actor: i64, operation: str) -> i64
+    needs { Store, sql.Db } fails { sql.Error } {
+    let action = Store.action(operation) ?? fail sql.Error.Usage
+    if id <= 0 || action.operation != operation || action.field.trim().is_empty() ||
+        action.saved_filter.trim().is_empty() || action.from_value == action.to_value { fail .Usage }
+    let scope = access(tx, tenant, actor, operation, action.resource)? ?? fail sql.Error.NotFound
+    let rows = Store.select_rows(tx, action, scope)?
+    if rows.is_empty() || rows.len() > 1000 { fail .Usage }
+    let total = rows.len().to_i64()
+    let count = tx.exec(sql"INSERT INTO vamp_audit_runs (id, tenant_id, actor_id, resource, operation,
+        saved_filter, field_name, from_value, to_value, total)
+        VALUES ($id, $tenant, $actor, ${action.resource}, $operation, ${action.saved_filter}, ${action.field},
+        ${action.from_value}, ${action.to_value}, $total)")?
+    if count != 1 { fail .Transaction }
+    let ordinal = 0i64
+    for row in rows {
+        if !included(scope, row) || row.id <= 0 || row.lock_version <= 0 ||
+            row.lock_version == 9223372036854775807 { fail .Usage }
+        let inserted = tx.exec(sql"INSERT INTO vamp_audit_targets (run_id, ordinal, record_id, owner_id, lock_version)
+            VALUES ($id, $ordinal, ${row.id}, ${row.owner_id}, ${row.lock_version})")?
+        if inserted != 1 { fail .Transaction }
+        ordinal += 1
+    }
+    total
+}
+
+@derive(sql.Row)
+priv struct Item { ordinal: i64, record_id: i64, owner_id: i64, lock_version: i64, outcome: str }
+
+priv fn visible_items(tx: sql.Tx, id: i64, scope: vamp_permissions.Scope)
+    -> Vec<Item> needs { sql.Db } fails { sql.Error } {
+    let owner = match scope.ownership {
+        .Any => sql"owner_id > 0",
+        .Only(value) => sql"owner_id = ${value.to_i64()}",
+        .Except(value) => sql"owner_id > 0 AND owner_id <> ${value.to_i64()}",
+    }
+    tx.query_as<Item>(sql"SELECT ordinal, record_id, owner_id, lock_version, outcome FROM vamp_audit_targets
+        WHERE run_id = $id AND $owner ORDER BY ordinal")?
+}
+
+/// Both preview and approval require the complete original scope.
+priv fn review_items(tx: sql.Tx, id: i64, tenant: i64, actor: i64) -> (Action, Vec<Item>)
+    needs { Store, sql.Db } fails { sql.Error } {
+    let run = load(tx, id, .Some(tenant))?
+    if run.actor_id != actor || run.approved != 0 { fail .NotFound }
+    let action = run.action()
+    if Store.action(run.operation) != .Some(action.clone()) { fail .Usage }
+    let scope = access(tx, tenant, actor, run.operation, run.resource)? ?? fail sql.Error.NotFound
+    let rows = visible_items(tx, id, scope)?
+    if rows.len().to_i64() != run.total { fail .NotFound }
+    (action, rows)
+}
+
+pub fn review(tx: sql.Tx, id: i64, tenant: i64, actor: i64) -> html.Html
+    needs { Store, sql.Db } fails { sql.Error } {
+    let (action, items) = review_items(tx, id, tenant, actor)?
+    let resource = vamp_admin.Resource {
+        key: action.resource.clone(), label: "${action.operation} / ${action.saved_filter}", visible: true,
+        fields: [.{ key: "record", label: "Record" }, .{ key: "version", label: "Version" },
+            .{ key: "change", label: action.field.clone() }],
+    }
+    let rows: Vec<vamp_admin.Row> = []
+    for item in items {
+        rows.push(.{ id: "${item.record_id}", version: item.lock_version, readable: true,
+            values: [("record", "${item.record_id}"), ("version", "${item.lock_version}"),
+                ("change", "${action.from_value} → ${action.to_value}")] })
+    }
+    vamp_admin.index(resource, rows) ?? fail sql.Error.Usage
+}
+
+/// Enqueue the ID in this same transaction, after a verified confirmation.
+pub fn approve(tx: sql.Tx, id: i64, tenant: i64, actor: i64) needs { Store, sql.Db } fails { sql.Error } {
+    let _ = review_items(tx, id, tenant, actor)?
+    let count = tx.exec(sql"UPDATE vamp_audit_runs SET approved = 1
+        WHERE id = $id AND tenant_id = $tenant AND actor_id = $actor AND approved = 0")?
+    if count != 1 { fail .Transaction }
+}
+
+priv fn apply_item(tx: sql.Tx, run: Run, item: Item) -> str needs { Store } fails { sql.Error } {
+    let action = run.action()
+    if Store.action(run.operation) != .Some(action.clone()) { return "skipped" }
+    let scope = access(tx, run.tenant_id, run.actor_id, run.operation, run.resource)? ?? return "skipped"
+    let row = Store.current(tx, action, scope, item.record_id)? ?? return "skipped"
+    if row.id != item.record_id || !included(scope, row) { return "skipped" }
+    if row.owner_id != item.owner_id || row.lock_version != item.lock_version { return "conflicted" }
+    if Store.write(tx, action, run.actor_id, row)? { "applied" } else { "conflicted" }
+}
+
+@derive(Copy)
+pub struct Progress { pub processed: i64, pub done: bool }
+
+/// Only for a trusted job record. Commit the checkpoint and the batch together.
+pub fn process(tx: sql.Tx, id: i64, cursor: i64, limit: i64) -> Progress
+    needs { Store, sql.Db } fails { sql.Error } {
+    let run = load(tx, id, .None)?
+    if run.approved != 1 || limit < 1 || limit > 1000 || cursor < 0 || cursor >= run.total { fail .Usage }
+    // A lost or advanced cursor may repeat a committed page, never jump a pending row.
+    let earlier = tx.scalar_opt<i64>(sql"SELECT ordinal FROM vamp_audit_targets
+        WHERE run_id = $id AND ordinal < $cursor AND outcome = 'pending' LIMIT 1")?
+    if earlier is .Some(_) { fail .Transaction }
+    let rows = tx.query_as<Item>(sql"SELECT ordinal, record_id, owner_id, lock_version, outcome
+        FROM vamp_audit_targets WHERE run_id = $id AND ordinal >= $cursor ORDER BY ordinal LIMIT $limit")?
+    let next = cursor
+    for item in rows {
+        if next != item.ordinal { fail .Transaction }
+        next += 1
+        if item.outcome != "pending" { continue }
+        let result = apply_item(tx, run, item)?
+        let count = tx.exec(sql"UPDATE vamp_audit_targets SET outcome = $result
+            WHERE run_id = $id AND ordinal = ${item.ordinal} AND outcome = 'pending'")?
+        if count != 1 { fail .Transaction }
+    }
+    if next == cursor { fail .Transaction }
+    Progress { processed: next - cursor, done: next == run.total }
+}
+
+@derive(std.Json)
+pub struct Entry {
+    pub record_id: i64, pub lock_version: i64, pub tenant_id: i64, pub actor_id: i64,
+    pub resource: str, pub operation: str, pub field: str, pub from_value: str, pub to_value: str
+}
+
+pub struct History {
+    pub entries: Vec<Entry> = []
+    pub applied: i64 = 0
+    pub skipped: i64 = 0
+    pub conflicted: i64 = 0
+    pub pending: i64 = 0
+}
+
+/// History requires a distinct audit grant and uses the owner at the time of selection.
+pub fn history(tx: sql.Tx, id: i64, tenant: i64, reviewer: i64) -> History
+    needs { sql.Db, Store } fails { sql.Error } {
+    let run = load(tx, id, .Some(tenant))?
+    let scope = access(tx, tenant, reviewer, "audit", run.resource)? ?? fail sql.Error.NotFound
+    let items = visible_items(tx, id, scope)?
+    if items.is_empty() { fail .NotFound }
+    let report = History {}
+    for item in items {
+        match item.outcome {
+            "applied" => {
+                report.applied += 1
+                report.entries.push(.{ record_id: item.record_id, lock_version: item.lock_version,
+                    tenant_id: tenant, actor_id: run.actor_id, resource: run.resource.clone(),
+                    operation: run.operation.clone(), field: run.field_name.clone(),
+                    from_value: run.from_value.clone(), to_value: run.to_value.clone() })
+            },
+            "skipped" => { report.skipped += 1 },
+            "conflicted" => { report.conflicted += 1 },
+            "pending" => { report.pending += 1 },
+            _ => fail sql.Error.Transaction,
+        }
+    }
+    report
+}

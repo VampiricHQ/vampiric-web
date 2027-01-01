@@ -1,0 +1,106 @@
+namespace vamp_audit
+
+priv layer Desk: Store needs { sql.Db } {
+    fn action(operation: str) -> Option<Action> {
+        if operation != "publish" { return .None }
+        .Some(.{ resource: "event", operation: "publish", saved_filter: "drafts",
+            field: "state", from_value: "draft", to_value: "published" })
+    }
+
+    fn rules(_tx: sql.Tx, tenant: i64, actor: i64) -> Vec<vamp_permissions.Rule> fails { sql.Error } {
+        if tenant != 1 { return [] }
+        if actor == 5 { return [.Allow("publish", "event", .Tenant)] }
+        if actor == 6 { return [.Allow("audit", "event", .Owned)] }
+        if actor == 7 { return [.Allow("audit", "event", .Tenant)] }
+        []
+    }
+
+    fn select_rows(tx: sql.Tx, _action: Action, scope: vamp_permissions.Scope)
+        -> Vec<Target> fails { sql.Error } {
+        tx.query_as<Target>(sql"SELECT id, tenant_id, owner_id, lock_version FROM events
+            WHERE tenant_id = ${scope.tenant.to_i64()} AND state = 'draft' ORDER BY id LIMIT 1001")?
+    }
+
+    fn current(tx: sql.Tx, _action: Action, scope: vamp_permissions.Scope, id: i64)
+        -> Option<Target> fails { sql.Error } {
+        tx.query_opt<Target>(sql"SELECT id, tenant_id, owner_id, lock_version FROM events
+            WHERE tenant_id = ${scope.tenant.to_i64()} AND id = $id")?
+    }
+
+    fn write(tx: sql.Tx, action: Action, actor: i64, target: Target) -> bool fails { sql.Error } {
+        if actor != 5 { return false }
+        tx.exec(sql"UPDATE events SET state = ${action.to_value}, lock_version = lock_version + 1
+            WHERE tenant_id = ${target.tenant_id} AND owner_id = ${target.owner_id} AND id = ${target.id}
+            AND lock_version = ${target.lock_version} AND state = ${action.from_value}")? == 1
+    }
+}
+
+priv fn install() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([sql.Migration { version: 1, name: "audit", up: schema() }])?
+    let _ = sql"CREATE TABLE events (id INTEGER PRIMARY KEY, tenant_id BIGINT, owner_id BIGINT,
+        lock_version BIGINT, state TEXT, token TEXT)".exec()?
+    let _ = sql"INSERT INTO events VALUES (1, 1, 6, 3, 'draft', 'private'), (2, 1, 8, 2, 'draft', 'token'),
+        (3, 2, 6, 1, 'draft', 'foreign'), (4, 1, 6, 1, 'hidden', 'redacted')".exec()?
+}
+
+test "the approved server filter is fixed even when rows change before processing" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Desk } {
+        install()?
+        let selected = sql.tx_write(|mut tx: sql.Tx| -> i64 { prepare(tx, 42, 1, 5, "publish")? })?
+        assert selected == 2
+        let page = sql.tx_write(|mut tx: sql.Tx| -> html.Html { review(tx, 42, 1, 5)? })?
+        assert page.as_str().contains("drafts") && !page.as_str().contains("private")
+        let premature = try sql.tx_write(|mut tx: sql.Tx| -> Progress { process(tx, 42, 0, 1)? })
+        assert premature is .Err(.Usage)
+        sql.tx_write(|mut tx: sql.Tx| { approve(tx, 42, 1, 5)? })?
+        let jumped = try sql.tx_write(|mut tx: sql.Tx| -> Progress { process(tx, 42, 1, 1)? })
+        assert jumped is .Err(.Transaction)
+        let _ = sql"UPDATE events SET state = 'draft' WHERE id = 4".exec()?
+        let _ = sql"UPDATE events SET lock_version = 3 WHERE id = 2".exec()?
+        for _i in 0..2u64 {
+            let batch = sql.tx_write(|mut tx: sql.Tx| -> Progress { process(tx, 42, 0, 10)? })?
+            assert batch.done && batch.processed == 2
+        }
+        assert sql"SELECT COUNT(*) FROM events WHERE state = 'published'".scalar<i64>()? == 1
+        let all = sql.tx_write(|mut tx: sql.Tx| -> History { history(tx, 42, 1, 7)? })?
+        assert all.applied == 1 && all.conflicted == 1 && all.entries.len() == 1
+        let owned = sql.tx_write(|mut tx: sql.Tx| -> History { history(tx, 42, 1, 6)? })?
+        assert owned.applied == 1 && owned.conflicted == 0 && owned.entries[0].record_id == 1
+        assert !std.json.encode(owned.entries).contains("private")
+        assert owned.entries[0].field == "state" && owned.entries[0].to_value == "published"
+    }
+}
+
+test "unknown actions, unrelated reviewers and repeated confirmation cannot start work" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Desk } {
+        install()?
+        let bad = try sql.tx_write(|mut tx: sql.Tx| -> i64 { prepare(tx, 42, 1, 5, "token=secret")? })
+        assert bad is .Err(.Usage)
+        let _ = sql.tx_write(|mut tx: sql.Tx| -> i64 { prepare(tx, 42, 1, 5, "publish")? })?
+        let wrong = try sql.tx_write(|mut tx: sql.Tx| { approve(tx, 42, 1, 7)? })
+        assert wrong is .Err(.NotFound)
+        sql.tx_write(|mut tx: sql.Tx| { approve(tx, 42, 1, 5)? })?
+        let repeat = try sql.tx_write(|mut tx: sql.Tx| { approve(tx, 42, 1, 5)? })
+        assert repeat is .Err(.NotFound)
+        let other = try sql.tx_write(|mut tx: sql.Tx| -> History { history(tx, 42, 2, 7)? })
+        assert other is .Err(.NotFound)
+        let actor = try sql.tx_write(|mut tx: sql.Tx| -> History { history(tx, 42, 1, 5)? })
+        assert actor is .Err(.NotFound)
+    }
+}
+
+test "a refused audit write rolls back the application change" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Desk } {
+        install()?
+        sql.tx_write(|mut tx: sql.Tx| {
+            let _ = prepare(tx, 42, 1, 5, "publish")?
+            approve(tx, 42, 1, 5)?
+        })?
+        let _ = sql"CREATE TRIGGER refused BEFORE UPDATE ON vamp_audit_targets BEGIN SELECT RAISE(IGNORE); END".exec()?
+        let failure = try sql.tx_write(|mut tx: sql.Tx| -> Progress { process(tx, 42, 0, 2)? })
+        assert failure is .Err(.Transaction)
+        assert sql"SELECT COUNT(*) FROM events WHERE state = 'published'".scalar<i64>()? == 0
+        let report = sql.tx_write(|mut tx: sql.Tx| -> History { history(tx, 42, 1, 7)? })?
+        assert report.entries.is_empty() && report.pending == 2
+    }
+}

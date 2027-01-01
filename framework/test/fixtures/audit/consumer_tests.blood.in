@@ -1,0 +1,162 @@
+namespace audit_staff
+
+/// Match the staff example's tenant and ownership predicates before lookup.
+priv fn event_filter(scope: vamp_permissions.Scope) -> sql.Query {
+    let owner = match scope.ownership {
+        .Any => sql"owner_id > 0",
+        .Only(id) => sql"owner_id = ${id.to_i64()}",
+        .Except(id) => sql"owner_id > 0 AND owner_id <> ${id.to_i64()}",
+    }
+    sql"tenant_id = ${scope.tenant.to_i64()} AND $owner"
+}
+
+priv layer Staff: vamp_audit.Store needs { sql.Db } {
+    fn action(operation: str) -> Option<vamp_audit.Action> {
+        if operation != "publish" { return .None }
+        .Some(.{ resource: "event", operation: "publish", saved_filter: "drafts",
+            field: "status", from_value: "draft", to_value: "published" })
+    }
+
+    fn rules(tx: sql.Tx, tenant: i64, actor: i64) -> Vec<vamp_permissions.Rule> fails { sql.Error } {
+        let role = tx.scalar_opt<str>(sql"SELECT role FROM staff_roles WHERE tenant_id = $tenant
+            AND identity_id = $actor AND active = 1")? ?? return []
+        match role {
+            "editor" => [.Allow("publish", "event", .Tenant)],
+            "reviewer" => [.Allow("audit", "event", .Tenant)],
+            "owner" => [.Allow("audit", "event", .Owned)],
+            _ => [],
+        }
+    }
+
+    fn select_rows(tx: sql.Tx, action: vamp_audit.Action, scope: vamp_permissions.Scope)
+        -> Vec<vamp_audit.Target> fails { sql.Error } {
+        let filter = event_filter(scope)
+        tx.query_as<vamp_audit.Target>(sql"SELECT id, tenant_id, owner_id, lock_version FROM events
+            WHERE $filter AND status = ${action.from_value} ORDER BY id LIMIT 1001")?
+    }
+
+    fn current(tx: sql.Tx, _action: vamp_audit.Action, scope: vamp_permissions.Scope, id: i64)
+        -> Option<vamp_audit.Target> fails { sql.Error } {
+        let filter = event_filter(scope)
+        tx.query_opt<vamp_audit.Target>(sql"SELECT id, tenant_id, owner_id, lock_version FROM events
+            WHERE $filter AND id = $id")?
+    }
+
+    fn write(tx: sql.Tx, action: vamp_audit.Action, actor: i64, target: vamp_audit.Target)
+        -> bool fails { sql.Error } {
+        let changed = tx.exec(sql"UPDATE events SET status = ${action.to_value}, lock_version = lock_version + 1
+            WHERE id = ${target.id} AND tenant_id = ${target.tenant_id} AND owner_id = ${target.owner_id}
+            AND lock_version = ${target.lock_version} AND status = ${action.from_value}
+            AND EXISTS (SELECT 1 FROM staff_roles WHERE identity_id = $actor AND tenant_id = ${target.tenant_id}
+                AND active = 1 AND role = 'editor')")?
+        changed == 1
+    }
+}
+
+priv fn install() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([
+        sql.Migration { version: 1, name: "queue", up: vamp_web.job_schema(false) },
+        sql.Migration { version: 2, name: "checkpoints", up: vamp_web.checkpoint_schema() },
+        sql.Migration { version: 3, name: "audit", up: vamp_audit.schema() },
+    ])?
+    let _ = sql"CREATE TABLE staff_roles (identity_id BIGINT, tenant_id BIGINT, role TEXT, active BIGINT,
+        PRIMARY KEY (identity_id, tenant_id))".exec()?
+    let _ = sql"INSERT INTO staff_roles VALUES (7, 10, 'editor', 1), (8, 10, 'reviewer', 1),
+        (9, 10, 'owner', 1), (8, 11, 'reviewer', 1), (7, 11, 'editor', 1)".exec()?
+    let _ = sql"CREATE TABLE events (id BIGINT, tenant_id BIGINT, owner_id BIGINT, lock_version BIGINT,
+        status TEXT, private_notes TEXT, PRIMARY KEY (id, tenant_id))".exec()?
+    let _ = sql"INSERT INTO events VALUES (21, 10, 9, 3, 'draft', 'private note'), (22, 10, 5, 1, 'draft', ''),
+        (23, 10, 5, 1, 'draft', ''), (24, 10, 5, 1, 'draft', ''), (21, 11, 9, 3, 'draft', 'other tenant'),
+        (404, 11, 9, 1, 'draft', 'other tenant'), (25, 10, 9, 1, 'hidden', '')".exec()?
+}
+
+priv fn kinds() -> Vec<vamp_web.JobKind> { [.{ name: "PublishDrafts" }] }
+
+priv fn confirm() needs { sql.Db, vamp_audit.Store, vamp_web.Events } fails { sql.Error, vamp_web.JobIssue } {
+    let changes = sql.tx_write(|mut tx: sql.Tx| -> vamp_web.PendingChanges {
+        vamp_audit.approve(tx, 60, 10, 7)?
+        let pending = vamp_web.PendingChanges {}
+        let request = vamp_web.record_job("PublishDrafts", 60, key: .Some("publish:60"))
+        let _ = vamp_server.enqueue_in(tx, kinds(), request, mut pending)?
+        pending
+    })?
+    changes.dispatch()
+}
+
+priv fn batch(lease: vamp_server.JobLease, now: i64, abort: bool) -> bool
+    needs { sql.Db, vamp_audit.Store } fails { sql.Error } {
+    let flow = vamp_web.Workflow { version: 1, steps: [.{ name: "publish", batch_size: 2 }] }
+    let request = lease.record(kinds()) ?? fail sql.Error.Usage
+    sql.tx_write(|mut tx: sql.Tx| -> bool {
+        let access = vamp_server.begin_batch(tx, lease, flow, now)?
+        if access is .Done { return true }
+        let .Ready(step) = access else { fail sql.Error.Transaction }
+        let result = vamp_audit.process(tx, request.record_id, step.cursor, step.limit)?
+        let done = vamp_server.finish_batch(tx, lease, flow, step, result.processed, result.done, now)?
+        if abort { fail sql.Error.Transaction }
+        done
+    })?
+}
+
+priv fn report(tenant: i64, reviewer: i64) -> vamp_audit.History needs { sql.Db, vamp_audit.Store }
+    fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> vamp_audit.History { vamp_audit.history(tx, 60, tenant, reviewer)? })?
+}
+
+test "a staff job can retry through rollback, conflicts and revocation without replaying an edit" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled, Staff } {
+        install()?
+        let submitted = [("operation", "publish"), ("token", "submitted-secret")]
+        let request = vamp_web.mutation_form(submitted, .Create, ["operation"])?
+        let forged = [("operation", "publish"), ("token", "submitted-secret"), ("tenant_id", "11")]
+        assert (try vamp_web.mutation_form(forged, .Create, ["operation"])) is .Err(_)
+        let page = sql.tx_write(|mut tx: sql.Tx| -> html.Html {
+            let _ = vamp_audit.prepare(tx, 60, 10, 7, request.values[0])?
+            vamp_audit.review(tx, 60, 10, 7)?
+        })?
+        assert page.as_str().contains("drafts") && page.as_str().contains("21")
+        assert !page.as_str().contains("404") && !page.as_str().contains("private note")
+        assert report(10, 8)?.pending == 4
+        assert (try report(11, 8)) is .Err(.NotFound)
+        assert (try report(10, 7)) is .Err(.NotFound)
+        confirm()?
+        let _ = sql"UPDATE events SET status = 'draft' WHERE tenant_id = 10 AND id = 25".exec()?
+        let _ = sql"UPDATE events SET lock_version = 2 WHERE tenant_id = 10 AND id = 22".exec()?
+        let original = vamp_server.claim_job("default", 100)? ?? fail sql.Error.NotFound
+        assert (try batch(original, 100, true)) is .Err(.Transaction)
+        assert sql"SELECT COUNT(*) FROM vamp_checkpoints".scalar<i64>()? == 0
+        assert sql"SELECT COUNT(*) FROM events WHERE status = 'published'".scalar<i64>()? == 0
+        assert report(10, 8)?.pending == 4 && report(10, 8)?.entries.is_empty()
+
+        let retry = vamp_server.claim_job("default", 160)? ?? fail sql.Error.NotFound
+        assert (try batch(original, 160, false)) is .Err(.Transaction)
+        assert !batch(retry, 160, false)?
+        assert sql"SELECT cursor FROM vamp_checkpoints".scalar<i64>()? == 2
+        let halfway = report(10, 8)?
+        assert halfway.applied == 1 && halfway.conflicted == 1 && halfway.pending == 2
+        let _ = sql"DELETE FROM staff_roles WHERE tenant_id = 10 AND identity_id = 7".exec()?
+        let last = vamp_server.claim_job("default", 161)? ?? fail sql.Error.NotFound
+        assert batch(last, 161, false)?
+        let replay = vamp_server.claim_job("default", 221)? ?? fail sql.Error.NotFound
+        assert batch(replay, 221, false)?
+        assert vamp_server.finish_job(replay, .Complete, 222)?
+        assert sql"SELECT COUNT(*) FROM events WHERE status = 'published'".scalar<i64>()? == 1
+        assert sql"SELECT lock_version FROM events WHERE tenant_id = 10 AND id = 21".scalar<i64>()? == 4
+        assert sql"SELECT COUNT(*) FROM events WHERE tenant_id = 11 AND status = 'draft'".scalar<i64>()? == 2
+
+        let final_report = report(10, 8)?
+        assert final_report.applied == 1 && final_report.skipped == 2 && final_report.conflicted == 1
+        assert final_report.entries.len() == 1 && final_report.pending == 0
+        let entry = final_report.entries[0]
+        assert entry.record_id == 21 && entry.tenant_id == 10 && entry.actor_id == 7 && entry.lock_version == 3
+        assert entry.operation == "publish" && entry.field == "status"
+        assert entry.from_value == "draft" && entry.to_value == "published"
+        let contents = std.json.encode(entry)
+        assert !contents.contains(submitted[1].1) && !contents.contains("private note")
+        assert !contents.contains("other tenant") && !contents.contains("token")
+        let owned = report(10, 9)?
+        assert owned.applied == 1 && owned.skipped == 0 && owned.conflicted == 0
+        let _ = sql"UPDATE staff_roles SET active = 0 WHERE tenant_id = 10 AND identity_id = 8".exec()?
+        assert (try report(10, 8)) is .Err(.NotFound)
+    }
+}

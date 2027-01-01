@@ -17,3 +17,62 @@ pub fn required_text(field: str, value: str, max_bytes: u64) fails { FieldError 
 pub fn confirm_text(field: str, value: str, repeated: str) fails { FieldError } {
     if value != repeated { fail .Mismatch(field.clone()) }
 }
+
+/// The controller declares editable fields. It decides which may be empty,
+/// which must be present for submission and which transitions are permitted.
+pub enum ChangeKind { Text(u64), Date, Choice(Vec<str>), Integer(i64, i64) }
+
+@derive(Eq)
+pub enum ChangeValue { Absent, Clear, Text(str), Date(std.time.Date), Choice(str), Integer(i64), Invalid }
+
+pub struct ChangePlan { priv names: Vec<str>, priv kinds: Vec<ChangeKind> }
+
+@derive(Eq)
+pub struct ModelChanges {
+    pub values: Vec<ChangeValue> = []
+    pub errors: Vec<ApiFieldProblem> = []
+}
+
+@derive(std.Json, Eq)
+pub struct SavedChanges { pub fields: Vec<str>, pub revision: i64 }
+
+pub fn change_plan(names: [str], kinds: [ChangeKind]) -> ChangePlan fails { ApiError } {
+    if names.is_empty() || names.len() > 64 || names.len() != kinds.len() { fail .Fields }
+    let plan = ChangePlan { names: [], kinds: [] }
+    for i in 0..names.len() {
+        let name = names[i]
+        if !engine_word(name) || name == "id" || name == "lock_version" || plan.names.contains(name) { fail .Fields }
+        match kinds[i] {
+            .Integer(min, max) => { if min > max { fail .Fields } },
+            .Text(limit) => { if limit == 0 || limit > MAX_FORM_BYTES { fail .Fields } },
+            .Choice(options) => {
+                if options.is_empty() { fail .Fields }
+                let seen: Vec<str> = []
+                for option in options {
+                    if option.trim().is_empty() || seen.contains(option) { fail .Fields }
+                    seen.push(option.clone())
+                }
+            },
+            .Date => {},
+        }
+        plan.names.push(name.clone())
+        plan.kinds.push(kinds[i].clone())
+    }
+    plan
+}
+
+/// A record-level error has an empty field. Return stable codes for the
+/// application's translation catalog, never submitted or stored values.
+pub fn ModelChanges.reject(mut changes: ModelChanges, field: str, code: str) {
+    changes.errors.push(.{ field: field.clone(), code: code.clone() })
+}
+
+pub fn ChangePlan.changed(plan: ChangePlan, before: [ChangeValue], after: ModelChanges) -> Vec<str> fails { ApiError } {
+    if !after.errors.is_empty() || before.len() != plan.names.len() || after.values.len() != before.len() { fail .Fields }
+    let names: Vec<str> = []
+    for i in 0..before.len() {
+        if after.values[i] is .Invalid { fail .Fields }
+        if after.values[i] != .Absent && before[i] != after.values[i] { names.push(plan.names[i].clone()) }
+    }
+    names
+}

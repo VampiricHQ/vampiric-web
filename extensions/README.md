@@ -37,6 +37,8 @@ Other local packages cover [feature flags](vamp_flags/README.md), [consent-based
 
 The [webhook package](vamp_webhooks/README.md) uses SQLite to persist receipts and delivery attempts. Its [application trial](../framework/test/webhook_tests.blood) binds the Web job queue and uses recorded provider requests.
 
+The [audit package](vamp_audit/README.md) records staff actions with each committed change. The [staff trial](../framework/test/admin_audit_tests.blood) shows how to resume a bulk job after a failure and recheck access before each update.
+
 Run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen` and `blood test --frozen --engine native` inside the package. To exercise the Web consumers, run the corresponding [integration tests](../roadmap/17-extensions.md) from `framework/` with Blood 0.0.24. The tests copy sources from `../extensions` into temporary directories. In a combined CLI workspace set `VAMP_EXTENSION_SOURCES` to the absolute path of this directory.
 
 ## Extension catalog

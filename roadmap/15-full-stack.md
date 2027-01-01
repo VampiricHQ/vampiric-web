@@ -52,6 +52,8 @@ These proposed tasks build on the [data](05-data.md), [web](06-web.md) and [serv
 
 ## D13 Validate typed changes before saving a record
 
+- [x] [Typed change tests](../framework/test/model_change_tests.blood) passed for HTML and JSON, draft and submit errors, a stale write, rollback and one notification. See the [model guide](../framework/web/CRUD.md).
+
 **Requires** D01 W05 W06
 
 **Files** `framework/web/{model,derive,mutations}.blood`, new `framework/test/model_change_tests.blood`, CLI scaffold templates.
@@ -111,6 +113,8 @@ These proposed tasks build on the [data](05-data.md), [web](06-web.md) and [serv
 **Stop** Reject missing context. Keep personalized responses outside shared caches.
 
 ## W08 Evolve versioned JSON APIs and typed write clients
+
+- [x] [Four contract and transport cases](../framework/test/api_compatibility_tests.blood) and ten regressions passed. The development CLI generated three passing API tests in a fresh ownership-scoped project.
 
 **Requires** W05
 

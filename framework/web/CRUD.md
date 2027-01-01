@@ -61,6 +61,29 @@ access, 404 outside the owner scope or after deletion, 409 for a stale version a
 422 for invalid fields. Read endpoints retain the generated typed client. The compiled
 schema lists the write parameters and response types.
 
+## Validate a partial edit
+
+The [workshop example](../test/model_change_tests.blood) uses
+`vamp_web.change_plan` with the editable names from `FormFields`. It
+extends title and body with calendar dates, an explicit list of statuses
+and a bounded seat count. Keep ownership, publication and the expected
+revision outside the editable list.
+
+Decode bounded form pairs with `plan.form` or an allowlisted JSON object
+with `plan.json`. Missing keys mean `Absent`. An empty control or JSON
+null means `Clear`. Both paths normalize text line endings and collect
+field codes in declaration order. JSON integer fields require numbers.
+The application merges a draft with prior values, checks transitions and
+required fields on submission and appends record errors with an empty
+field name. Translate the codes in the current locale.
+
+Check the revision before treating a repeat as unchanged. Call
+`plan.changed` with the previous editable values and validated changes.
+If the list is empty, return the current revision without writing.
+Otherwise use a conditional update inside a transaction and dispatch the
+saved change notification only after commit. A `SavedChanges` report
+contains just the field names and saved revision.
+
 ## Edit an invoice and its lines together
 
 An application can opt into one level of nested edits. The

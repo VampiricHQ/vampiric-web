@@ -108,6 +108,8 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 
 ## X07 Audit administrative changes and bulk actions
 
+- [x] [Audit package](../extensions/vamp_audit/README.md) and [staff approval trial](../framework/test/admin_audit_tests.blood) verified with the Web queue, pinned permissions and SQLite.
+
 **Requires** A05 W05 B04
 
 **Files** New `vamp_audit`, extend `vamp_admin` and `vamp_permissions`, [staff example](../examples/staff/README.md), new `framework/test/admin_audit_tests.blood`.
@@ -146,6 +148,8 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 **Stop** Never infer public types from database columns or maintain a second schema by hand.
 
 ## X10 Receive and deliver webhooks reliably
+
+- [x] [Webhooks package](../extensions/vamp_webhooks/README.md) and [Web job consumer](../framework/test/webhook_tests.blood) passed with signed fixtures, SQLite and an idempotent local receiver.
 
 **Requires** B02 A03
 

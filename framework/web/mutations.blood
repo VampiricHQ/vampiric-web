@@ -26,6 +26,76 @@ pub fn mutation_session(input: SessionRequest, member: bool) -> WriteSession
 
 pub struct MutationFields { pub version: i64, pub values: Vec<str> }
 
+priv fn typed_change(kind: ChangeKind, text: str) -> ChangeValue {
+    if text.is_empty() { return .Clear }
+    match kind {
+        .Text(limit) => {
+            let normalized = normalized_text(text)
+            if normalized.len() > limit { return .Invalid }
+            .Text(normalized)
+        },
+        .Date => {
+            let day = std.time.parse_date(text) ?? return .Invalid
+            if std.time.format_date(day) != text { return .Invalid }
+            .Date(day)
+        },
+        .Choice(options) => {
+            if !options.contains(text) { return .Invalid }
+            .Choice(text.clone())
+        },
+        .Integer(min, max) => {
+            let value = text.parse_i64() ?? return .Invalid
+            if value < min || value > max || "$value" != text { return .Invalid }
+            .Integer(value)
+        },
+    }
+}
+
+/// Consume parsed HTML fields after checking the form media type and size.
+/// Declaration order fixes the error and change order for both transports.
+pub fn ChangePlan.form(plan: ChangePlan, pairs: [(str, str)]) -> ModelChanges fails { ApiError } {
+    let seen: Vec<str> = []
+    let bytes = 0u64
+    for pair in pairs {
+        bytes += pair.0.len() + pair.1.len()
+        if bytes > MAX_FORM_BYTES { fail .Size }
+        if !plan.names.contains(pair.0) { fail .Fields }
+        if seen.contains(pair.0) { fail .Input }
+        seen.push(pair.0.clone())
+    }
+    let changes = ModelChanges {}
+    for i in 0..plan.names.len() {
+        let name = plan.names[i]
+        let field: ChangeValue = .Absent
+        for pair in pairs {
+            if pair.0 == name { field = typed_change(plan.kinds[i], pair.1) }
+        }
+        if field is .Invalid {
+            let code = match plan.kinds[i] {
+                .Date => "invalid_date", .Text(_) => "too_long", .Choice(_) => "invalid_choice", .Integer(_, _) => "out_of_range",
+            }
+            changes.reject(name, code)
+        }
+        changes.values.push(field)
+    }
+    changes
+}
+
+pub fn ChangePlan.json(plan: ChangePlan, media: str, body: [u8]) -> ModelChanges fails { ApiError } {
+    let object = api_object(media, body, plan.names)?
+    let pairs: Vec<(str, str)> = []
+    for i in 0..plan.names.len() {
+        let name = plan.names[i]
+        let value = object.get(name) ?? continue
+        let text = if value is .Null { "" } else if plan.kinds[i] is .Integer(_, _) {
+            if !(value is .Number) { fail .Fields }
+            std.json.encode(value)
+        } else { value.as_str() ?? fail ApiError.Fields }
+        pairs.push((name.clone(), text))
+    }
+    plan.form(pairs)?
+}
+
 pub fn mutation_version(text: str) -> i64 fails { FormError } {
     let n = text.parse_i64() ?? fail FormError.Invalid
     if n < 1 || n == 9223372036854775807 || "$n" != text { fail .Invalid }
