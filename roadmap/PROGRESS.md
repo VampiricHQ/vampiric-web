@@ -2,13 +2,20 @@
 
 The [verified checklist](../ROADMAP.md#verified-work) covers **171 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
 
+## January 1, 2027 · Vamp CLI 0.0.23
+
+- **Release** — [Vamp CLI 0.0.23](https://github.com/VampiricHQ/cli/releases/tag/v0.0.23) adds `vamp add docs` and the alias `vamp add vamp_docs` for HTML apps. The Linux x86-64 archive downloaded through the latest release matched the tested build and its published SHA-256 checksum. The public installer and a separate `vamp update --cli-only` from 0.0.22 both installed 0.0.23.
+- **CLI checks** — Frozen check and lint passed with Blood 0.0.24. All 65 selected release tests and 34 development tests passed. Separate trials covered archive relocation, Studio installation, app generation, a 0.0.22 app upgrade, jobs compatibility and a full-stack install from the public Docs tag. The dry run made no writes. Reinstalling by alias preserved the edited starter and lock.
+- **Reading the guide** — After connecting the [Field Notes starter](../extensions/README.md#build-a-documentation-site), the static app passed check, lint and all 13 tests. Its release build exported two pages and four files. The [Chromium trial](../framework/test/browser/docs_tests.blood) passed on this export with scripts disabled, including keyboard access to the code tabs, section links and the mobile menu.
+- **Production** — All 54 site tests passed. The [deployment](https://github.com/VampiricHQ/vampiric.dev/actions/runs/53153611150) published the [pinned guide](https://vampiric.dev/ecosystem/docs/#guide) and 49 starters. The guide matched the local export on both production hostnames. The directory, CLI page and CLI reference also matched on vampiric.dev. In a generated publication app the publicly installed CLI added Docs, preserved the routes, workspace grants and existing pages, and passed `vamp check`.
+
 ## January 1, 2027 · Vampiric Docs
 
 - **Package release** — [Vampiric Docs 0.0.1](https://github.com/VampiricHQ/vamp_docs/releases/tag/v0.0.1) is an independent Blood package. Its frozen check and lint passed on Blood 0.0.24. All 12 tests passed on the VM and native engines. The full document uses Blood's typed stylesheet writer. The initial attempt to open a style element directly failed strict HTML validation.
 - **Web trial** — The [Field Notes recipe](../extensions/README.md#build-a-documentation-site) passed check, lint and 13 tests in each of two generated static apps with Vamp CLI 0.0.21 on Linux. Installing the public tag resolved commit `3192a702f5c436aa8366890cbca4b7579777fd7b` without host grants or FFI. Its four exported files matched the local package build byte for byte. A renamed card destination returned `.MissingTarget`.
 - **Browser** — The [Chromium trial](../framework/test/browser/docs_tests.blood) passed on the tagged export with scripts disabled, including keyboard selection of CSV, the page outline, the card link to Blue markers, previous navigation, the mobile menu and overflow checks. This used Chromium 159 and mobile emulation. Other browsers and physical phones remain unverified.
 - **Catalog** — All 49 site tests passed. The [deployment](https://github.com/VampiricHQ/vampiric.dev/actions/runs/53148734070) used the site's pinned CLI 0.0.19. The production directory linked to [Vampiric Docs](https://vampiric.dev/ecosystem/docs/), and its page matched the local release export, including the pinned guide and best practices.
-- **Scope** — Use `blood pkg add` for this release. CLI 0.0.21 has no Docs starter. Search matches page metadata and section headings in a server app. The static example leaves it disabled.
+- **Scope** — The initial package trial used `blood pkg add` with CLI 0.0.21. The [CLI 0.0.23 starter](../extensions/README.md#build-a-documentation-site) uses the same package tag. Search matches page metadata and section headings in a server app. The static example leaves it disabled.
 
 ## January 1, 2027 · Extension releases
 

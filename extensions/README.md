@@ -17,16 +17,35 @@ For a manual install without a starter, `vamp docs stripe` shows the exact comma
 
 [Vampiric Docs](https://vampiric.dev/ecosystem/docs/) adds grouped navigation, an outline, Markdown, callouts, steps, code tabs, cards and previous and next links. Use [Markdown alone](https://github.com/VampiricHQ/vamp_markdown/tree/v0.0.1) for a fragment inside your existing layout. Docs supplies the whole reading experience, including an optional search form for a server route.
 
-Install the [tagged package](https://github.com/VampiricHQ/vamp_docs/tree/v0.0.1) with Blood 0.0.24. It needs no host grants, FFI, setup script execution or browser JavaScript. The install below uses Blood directly. Vamp CLI 0.0.22 has no Docs starter.
+Use [Vamp CLI 0.0.23](https://github.com/VampiricHQ/cli/releases/tag/v0.0.23) and Blood 0.0.24 to install the [tagged package](https://github.com/VampiricHQ/vamp_docs/tree/v0.0.1) in an HTML app. The starter needs no host grants, FFI, setup prompt or browser JavaScript.
 
 ```sh
 vamp new guide --static --no-seo --no-wasm
 cd guide
-blood pkg add github:VampiricHQ/vamp_docs@v0.0.1
+vamp docs docs
+vamp add docs --dry-run --json
+vamp add docs
 blood pkg why vamp_docs
 ```
 
-In this fresh app, replace the generated sample in `app/pages/pages.blood` with the [Field Notes pages](https://github.com/VampiricHQ/vamp_docs/blob/v0.0.1/examples/pages.blood.in) and save the [app tests](https://github.com/VampiricHQ/vamp_docs/blob/v0.0.1/examples/docs_tests.blood.in) as `test/docs_tests.blood`. In an existing project, merge the example into your own routes and namespace. Run `vamp check`, `vamp lint`, `vamp test`, `vamp build --release` and `vamp preview`.
+The CLI creates `app/pages/vamp_docs.blood` and leaves your routes alone. Running `vamp add vamp_docs` selects the same package and preserves edits to an installed starter. In this fresh app, replace the sample in `app/pages/pages.blood` with the following code. In an existing project, adapt the calls to your namespace and routes.
+
+```blood
+namespace guide
+
+pub fn site_pages() -> Vec<vamp_docs.Page> {
+    extension_docs_pages()
+}
+
+pub fn render_site_page(page: vamp_docs.Page, stylesheet: str) -> html.Html
+    fails { vamp_docs.Error } {
+    extension_docs(page.path, stylesheet)?
+}
+```
+
+For an older CLI, install the package with `blood pkg add github:VampiricHQ/vamp_docs@v0.0.1` and use the [complete Field Notes example](https://github.com/VampiricHQ/vamp_docs/blob/v0.0.1/examples/pages.blood.in) as `app/pages/pages.blood`. It includes the page list and renderer.
+
+Save the [app tests](https://github.com/VampiricHQ/vamp_docs/blob/v0.0.1/examples/docs_tests.blood.in) as `test/docs_tests.blood`. Run `vamp check`, `vamp lint`, `vamp test`, `vamp build --release` and `vamp preview`. The preview should open to **Quickstart** with a link to **Trail signs**.
 
 ### Documentation best practices
 
@@ -109,6 +128,8 @@ Run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen` and `bl
 
 ## Extension catalog
 
+[Vamp CLI 0.0.23](https://github.com/VampiricHQ/cli/releases/tag/v0.0.23) adds the [Docs starter](#build-a-documentation-site). Run `vamp docs docs` for the offline guide. The [public directory](https://vampiric.dev/ecosystem/) lists all 49 starters.
+
 [Vamp CLI 0.0.22](https://github.com/VampiricHQ/cli/releases/tag/v0.0.22) adds these 25 packages to the 23 existing CLI starters. Update the installed CLI with `vamp update --cli-only`. In an older app, review `vamp web update --dry-run` before running `vamp web update`. In a matching app, preview an install with `vamp add cart --dry-run --json`, then run `vamp add cart` and `vamp check`. The [extension roadmap](../roadmap/17-extensions.md) describes the application trials.
 
 Use an HTML app for Theme and Job Dashboard. Sign-in needs Botan 3 and Recurrence uses system time zone data. Preview changes to `workspace.blood` for Content, Media, Redis, Retrieval, Sign-in and Webhooks. Commit the workspace grants with the manifest, lock and starter. Installing the package leaves route registration, migration numbers and live services to the app.
@@ -170,6 +191,7 @@ Use `vamp docs NAME` to check the exact package version your CLI installs. The s
 | [vamp_icons](https://github.com/VampiricHQ/vamp_icons/tree/v0.0.1) | Vampiric Icons as embedded SVG images with optional motion | With a CLI listing `icons`, run `vamp add icons`. Use `extension_icon("bat")` beside text or `extension_icon("night-search", alt: "Search", size: 18)` in a view. |
 | [vamp_image](https://github.com/VampiricHQ/vamp_image/tree/v0.0.7) | Responsive images and private variants | Run `vamp add image` and accept [local setup](#local-setup). Put public originals in `app/images/` and pass the active manifest to `extension_image`. The [v0.0.4 starter](https://github.com/VampiricHQ/vamp_image/tree/v0.0.4) handles JPEG, PNG and WebP. For AVIF use v0.0.7 with the matching CLI and libavif tools. |
 | [vamp_markdown](https://github.com/VampiricHQ/vamp_markdown/tree/v0.0.1) | Markdown guides, tables, headings, lists and restricted links | Render to typed HTML in a view. Raw markup becomes escaped text and images retain only their labels. |
+| [vamp_docs](https://github.com/VampiricHQ/vamp_docs/tree/v0.0.1) | Documentation sites with navigation, section links and code tabs | Run `vamp add docs` in an HTML app and [connect the starter](#build-a-documentation-site) to the page list and renderer. |
 | [vamp_seo](https://github.com/VampiricHQ/vamp_seo/tree/v0.0.1) | Canonical links, social previews, XML sitemaps and robots.txt | [Set page metadata and audit the result](../framework/web/SEO.md). HTML starters with `--no-seo` support include the adapter by default. Existing apps can run `vamp add seo`. |
 | [vamp_llm](https://github.com/VampiricHQ/vamp_llm/tree/v0.0.2) | Text chat with OpenAI Chat Completions, Anthropic Messages, compatible gateways or local Ollama | [Try the generated service offline](#try-chat-offline). Keep endpoints, models and credentials under server control. |
 
