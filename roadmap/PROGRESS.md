@@ -1,6 +1,6 @@
 # Progress and completion notes
 
-The [verified checklist](../ROADMAP.md#verified-work) covers **159 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
+The [verified checklist](../ROADMAP.md#verified-work) covers **162 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
 
 ## January 1, 2027 · Local application trials
 
@@ -20,6 +20,8 @@ These checks used newly generated applications. A local example still needs a CL
 
 ## January 1, 2027 · Local extension trials
 
+- **X08** — [Sign-in links](../extensions/vamp_signin/README.md) and the isolated Web consumer passed frozen check and lint. The adapter passed one native test and the pinned OIDC 0.0.2 callback suite passed 12. Both Web cases passed without skips. A local Botan MFA grant and recorded provider identities exercised explicit confirmation, cancellation, two organizations, issuer change, unlinking, lost-factor recovery denial, single-use recovery and disabled accounts. ChromeDriver attached a CTAP2 fixture, changed user verification, removed the authenticator and opened an empty replacement. This establishes virtual device control only. The pinned Blood host lacks the application bridge for registration and assertion, and there is no configured relying-party verifier or live issuer.
+- **X01** — The development CLI passed frozen check, lint and 28 native cases, including rollback after interruption, setup and receipt validation. The [Web integration](../framework/test/extension_lifecycle_tests.blood) passed 1/1 with that CLI. The published 0.0.19 CLI reports an unknown command and the same test explicitly skips. A generated HTML project cached both reviewed tags and upgraded Image 0.0.6 to 0.0.7. The noninteractive offline plans matched application, repeat upgrade was empty, explicit setup worked and a conflicting tag left the inputs alone. Removal retained the edited starter and storage, kept the migration registry and shared HTML dependency for SEO and booted a moved release without the CLI. This covers the reviewed Image transition, with other installations left manual.
 The source packages under [extensions](../extensions/README.md) have independent manifests and locks. These checks used Blood 0.0.24 and temporary consumers. No package was published or added to the CLI registry.
 
 - **X15** — The package passed check, lint and four tests on both engines. Web passed focused check and lint and the native Chromium trial with `VAMP_TEST_BROWSER=1`. Disk-backed transfers of PNGs above 1 MiB used 256 KiB parts while independent SQLite writes continued. Worker-generated variants at 128 and 512 pixels loaded at 390 and 1280 CSS pixels. Anonymous and revoked requests returned 404. The S3 adapter used recorded HTTP, with no hosted bucket.
@@ -59,6 +61,8 @@ The source packages under [extensions](../extensions/README.md) have independent
 - **X06** — Four package tests passed on each engine. The [search trial](../framework/test/search_tests.blood) exercised public discovery, private projections, withdrawal and an actual Blood Wasm finder in Chromium. The alphabetical index remained usable with scripts disabled. The public index is limited to 256 visible documents and 64 KiB per language.
 
 ## January 1, 2027 · Local framework checks
+
+- **A04** — All five [account cases](../framework/test/account_lifecycle_tests.blood), 14 regressions and three CLI generator tests passed. Two workers shared a `vamp_throttle` counter and only one redeemed a recovery code. Pending enrollment, expiry, replay, factor downgrade and revoked sessions were denied. Two Chromium profiles verified individual and full logout across restarts. The development CLI generated a [staff app](../examples/staff/README.md) that passed frozen check, both migrations and all five native session and MFA cases with `vamp_auth` 0.0.2 and Botan 3.14.1. Identity data was fictional, mail stayed in a local recorder and live sign-in remains disabled.
 
 - **Roadmap checks** — The [helper](../tools/roadmap/main.blood) now checks the opening totals in both documents and compares each brief with the verified checklist. It ignores older dated totals. Check and lint passed, all 11 tests passed on both engines, and the helper checked all 172 briefs. Completion still requires the feature's own evidence.
 

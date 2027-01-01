@@ -1,0 +1,119 @@
+namespace orchard_signin
+
+// Fictional bcrypt record and RFC 6238 test seed. These are test providers only.
+priv const STAFF_DIGEST: str = r#"$2b$10$EAuihjCmg11tFlPdQrF/OeiJ4zoIkXkYmmr3nR5mrr1ek.tGY/Efa"#
+priv const STAFF_SEED: str = "12345678901234567890"
+priv const STAFF_TIME: u64 = 1_111_111_109
+
+priv fn local_staff() -> vamp_auth.Account {
+    let seed = Vec.new<u8>()
+    for i in 0..STAFF_SEED.len() { seed.push(STAFF_SEED.byte(i)) }
+    vamp_auth.Account { id: 7, revision: 1, password_digest: STAFF_DIGEST.clone(), active: true,
+        confirmed: true, enrolled: true, totp_key: seed }
+}
+
+priv layer Records: vamp_signin.Accounts needs { sql.Db } {
+    fn active(tx: sql.Tx, tenant: i64, actor: i64) -> bool fails { sql.Error } {
+        tx.scalar<i64>(sql"SELECT COUNT(*) FROM directory_members m JOIN vamp_accounts a ON m.actor=a.actor
+            WHERE m.tenant=$tenant AND m.actor=$actor AND a.state='active'")? == 1
+    }
+    fn revoke(tx: sql.Tx, actor: i64) fails { sql.Error } {
+        let _ = tx.exec(sql"UPDATE vamp_accounts SET revision=revision+1 WHERE actor=$actor")?
+        let _ = tx.exec(sql"DELETE FROM vamp_devices WHERE actor=$actor")?
+    }
+}
+
+// Test-only providers. The directory consumes one real Botan-checked TOTP
+// step. The account provider records separate primary and factor decisions.
+priv layer Directory: vamp_auth.Directory, vamp_web.Attempts, vamp_web.SessionClock, vamp_web.SessionTokens, vamp_web.AccountProvider {
+    let claims: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let issued: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(1)
+    fn allow(_subject: str, _phase: vamp_auth.Phase) -> bool { true }
+    fn lookup(subject: str) -> Option<vamp_auth.Account> {
+        if subject == "Lee" { .Some(local_staff()) } else { .None }
+    }
+    fn current(id: u64) -> Option<vamp_auth.Account> { if id == 7 { .Some(local_staff()) } else { .None } }
+    fn dummy_digest() -> str { STAFF_DIGEST.clone() }
+    fn claim_step(id: u64, revision: u64, _counter: u64) -> bool {
+        id == 7 && revision == 1 && claims.fetch_add(1, .AcqRel) == 0
+    }
+    fn claim_backup(_id: u64, _revision: u64, _digest: str) -> bool { false }
+    fn claim() -> bool { true }
+    fn now_ms() -> u64 { 1000 }
+    fn issue() -> str fails { vamp_web.SessionError } {
+        let id = issued.fetch_add(1, .AcqRel)
+        "orchard_fixture_only_0000000000000000000000000000000_$id"
+    }
+    fn matches(stored: str, supplied: str) -> bool { stored == supplied }
+    fn identity(subject: str) -> Option<vamp_web.AccountIdentity> {
+        if subject != "Lee" { return .None }
+        .Some(.{ actor: 7, address: "lee@example.test" })
+    }
+    fn verify(_identity: vamp_web.AccountIdentity, purpose: vamp_web.AccountPurpose, proof: str)
+        -> Option<vamp_web.ProofLevel> {
+        if proof == "no-factor" { return .Some(.Primary) }
+        let expected = match purpose { .Activate => "enrolled", .SignIn => "second-factor", .Recover => "approved" }
+        if proof == expected { .Some(.WithFactor) } else { .None }
+    }
+}
+
+priv fn signin(tenant: i64, id: vamp_oidc.Identity, proof: str) -> Option<vamp_web.SessionVisit>
+    needs { sql.Db, vamp_signin.Accounts, vamp_web.AccountProvider, vamp_web.Attempts,
+        vamp_web.SessionClock, vamp_web.SessionTokens } fails { sql.Error } {
+    let actor = vamp_signin.resolve(tenant, id)? ?? return .None
+    if actor != 7 { return .None }
+    let device: Option<vamp_web.SessionVisit> = try vamp_server.sign_in_device("Lee", proof, .{})
+    device
+}
+
+test "explicit account approval is local to an issuer and membership and cannot replace recovery" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Records, Directory, vamp_auth.Botan } {
+        let _ = sql.migrate([
+            sql.Migration { version: 1, name: "accounts", up: vamp_server.account_schema() },
+            sql.Migration { version: 2, name: "links", up: vamp_signin.schema() }
+        ])?
+        let _ = sql"CREATE TABLE directory_members(tenant INTEGER,actor INTEGER, PRIMARY KEY(tenant,actor))".exec()?
+        let _ = sql"INSERT INTO directory_members VALUES (10,7),(20,7)".exec()?
+        let first = vamp_oidc.Identity { issuer: "https://issuer.example", subject: "reader-7" }
+        let second = vamp_oidc.Identity { issuer: "https://other.example", subject: "reader-7" }
+        sql.tx_write(|mut tx: sql.Tx| {
+            vamp_signin.configure(tx, 10, first.issuer)?
+            vamp_signin.configure(tx, 20, second.issuer)?
+        })?
+        assert vamp_server.enroll_account("Lee")?
+        let pending = vamp_auth.start("Lee", "fictional-example-only", "staff-enrollment", STAFF_TIME) ?? fail std.NotFound {}
+        let local = vamp_auth.finish(pending, "staff-enrollment", .Totp("081804"), STAFF_TIME) ?? fail std.NotFound {}
+        assert !vamp_signin.link(10, local, first, true)?
+        assert vamp_server.activate_account("Lee", "enrolled")?
+        assert !vamp_signin.link(10, local, first, false)?
+        assert !vamp_signin.link(20, local, first, true)?
+        assert signin(10, first, "second-factor")? is .None
+        assert vamp_signin.link(10, local, first, true)?
+        assert vamp_signin.link(20, local, second, true)?
+        assert vamp_signin.resolve(10, second)? is .None
+        assert vamp_signin.resolve(10, .{ issuer: first.issuer.clone(), subject: "lee@example.test" })? is .None
+        assert signin(10, first, "no-factor")? is .None
+        let before = signin(10, first, "second-factor")? ?? fail std.NotFound {}
+        assert vamp_signin.unlink(10, local)?
+        assert signin(10, first, "second-factor")? is .None
+        assert sql"SELECT COUNT(*) FROM vamp_devices".scalar<i64>()? == 0
+        assert vamp_signin.resolve(20, second)? == .Some(7)
+        sql.tx_write(|mut tx: sql.Tx| { vamp_signin.configure(tx, 20, first.issuer)? })?
+        assert vamp_signin.resolve(20, second)? is .None
+        assert vamp_signin.resolve(20, first)? is .None
+        assert vamp_signin.link(20, local, first, true)?
+        let after = signin(20, first, "second-factor")? ?? fail std.NotFound {}
+        assert before.handle != after.handle
+        let mail = vamp_web.RecordingMail.new()
+        let _ = vamp_server.request_account_recovery("Lee", "support@example.test", mut mail)
+        assert mail.messages().len() == 1
+        let code = mail.messages()[0].text.split("\n")[1].clone()
+        assert !vamp_server.redeem_account("Lee", "no-factor", code)?
+        assert sql"SELECT COUNT(*) FROM vamp_devices".scalar<i64>()? == 1
+        assert vamp_server.redeem_account("Lee", "approved", code)?
+        assert !vamp_server.redeem_account("Lee", "approved", code)?
+        assert sql"SELECT COUNT(*) FROM vamp_devices".scalar<i64>()? == 0
+        let _ = sql"UPDATE vamp_accounts SET state='disabled' WHERE actor=7".exec()?
+        assert signin(20, first, "second-factor")? is .None
+    }
+}

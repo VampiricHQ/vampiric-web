@@ -115,3 +115,45 @@ pub fn signed_in_as(handle: str, actor: u64) -> bool needs { Sessions, Identitie
 pub fn actor_for(handle: str) -> Option<u64> needs { Sessions, Identities } {
     current_user(handle)
 }
+
+/// Only a reviewed provider supplies actor IDs, recovery destinations and
+/// verified proof levels. The browser never selects a proof level.
+pub struct AccountIdentity { pub actor: i64, pub address: str, pub factor_required: bool = true }
+
+@derive(Copy, Eq)
+pub enum AccountPurpose { Activate, SignIn, Recover }
+
+@derive(Copy, Eq)
+pub enum ProofLevel { Primary, WithFactor }
+
+pub shareable service AccountProvider default AccountProvider.Disabled {
+    fn identity(subject: str) -> Option<AccountIdentity>
+    fn verify(identity: AccountIdentity, purpose: AccountPurpose, proof: str) -> Option<ProofLevel>
+}
+
+pub layer AccountProvider.Disabled: AccountProvider {
+    fn identity(_subject: str) -> Option<AccountIdentity> { .None }
+    fn verify(_identity: AccountIdentity, _purpose: AccountPurpose, _proof: str) -> Option<ProofLevel> { .None }
+}
+
+pub fn account_identity(subject: str) -> Option<AccountIdentity> needs { Attempts, AccountProvider } {
+    if !Attempts.claim() || subject.is_empty() || subject.len() > 254 { return .None }
+    let identity = AccountProvider.identity(subject) ?? return .None
+    if identity.actor < 1 || !mail_address(identity.address) { return .None }
+    .Some(identity)
+}
+
+/// A provider change cannot silently downgrade a locally enrolled factor.
+pub fn verify_account(identity: AccountIdentity, purpose: AccountPurpose, proof: str, enrolled: bool)
+    -> bool needs { AccountProvider } {
+    if proof.is_empty() || proof.len() > 4096 { return false }
+    let level = AccountProvider.verify(identity, purpose, proof) ?? return false
+    level == .WithFactor || (!enrolled && !identity.factor_required)
+}
+
+pub fn recovery_notice(sender: str, identity: AccountIdentity, code: str) -> MailEnvelope fails { MailIssue } {
+    if !valid_session_value(code) { fail .Body }
+    let body = html.strict"<p>Use this recovery code within 15 minutes.</p><p>$code</p>" ?? fail MailIssue.Body
+    mail_envelope(.{ sender: sender.clone(), recipient: identity.address.clone(), subject: "Account recovery",
+        text: "Use this recovery code within 15 minutes.\n$code", html: body.as_str().to_owned() })?
+}

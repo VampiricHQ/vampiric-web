@@ -29,7 +29,24 @@ Setup runs from the app root using the CLI’s reviewed copy of the extension’
 
 Only Image currently needs these local steps. Other extensions finish without a setup prompt. Their integration steps are listed below. To add local work to an extension, follow the [contribution guide](../CONTRIBUTING.md#extension-setup).
 
+## Upgrade or remove Image
+
+This workflow needs a development CLI with `vamp help extension upgrade`. It covers the reviewed Image starter in an HTML app. Other extensions keep their existing installation procedure. Cache both reviewed tags and their dependencies before offline work.
+
+```sh
+vamp extension upgrade image --offline --dry-run --json
+vamp extension upgrade image --offline --json
+vamp add image --setup --offline
+vamp extension remove image --offline --dry-run --json
+```
+
+The upgrade checks the manifest, lock, reviewed commit and capabilities. It recognizes the previous Image 0.0.6 pin and the current managed 0.0.7 installation. Review any untracked starter before adopting a legacy install. Commit `.vamp/extensions/image.json` with the application changes. It records the package and tool versions, grants, native prerequisites and digests of the reviewed setup and starters. An upgrade leaves application edits in place. Running local setup is a separate decision.
+
+The removal preview builds a private copy with the changed package graph. Inspect the change list, then run `vamp extension remove image --offline --json` if you want to apply it. Edited starters move under `.vamp/retained/image/` with their original relative paths. Resolve a collision there before trying again. Removal requires a managed receipt. It leaves migrations, uploads, application storage and shared dependencies in place. Keep data migration decisions in the app. See the [release test](../framework/test/extension_lifecycle_tests.blood).
+
 ## Local source packages
+
+The [organization sign-in adapter](vamp_signin/README.md) links a verified issuer and subject to an explicitly confirmed local account. The optional browser probe covers authenticator availability and removal only.
 
 The [OpenAPI exporter](vamp_openapi/README.md) reads the compiled version 1 API contract and an explicit publication list. It builds an offline reference and checks for changes to client-visible fields.
 

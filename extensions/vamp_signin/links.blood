@@ -1,0 +1,87 @@
+namespace vamp_signin
+
+/// These links grant no access of their own. The application checks membership
+/// and account state inside the transaction, and revokes its own devices.
+pub service Accounts {
+    fn active(tx: sql.Tx, tenant: i64, actor: i64) -> bool fails { sql.Error }
+    fn revoke(tx: sql.Tx, actor: i64) fails { sql.Error }
+}
+
+pub fn schema() -> str {
+    "CREATE TABLE signin_issuers (
+         tenant INTEGER PRIMARY KEY CHECK(tenant>0), issuer TEXT NOT NULL, UNIQUE(tenant,issuer));
+     CREATE TABLE signin_links (
+         tenant INTEGER NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL, actor INTEGER NOT NULL CHECK(actor>0),
+         PRIMARY KEY(tenant,issuer,subject), UNIQUE(tenant,actor),
+         FOREIGN KEY(tenant,issuer) REFERENCES signin_issuers(tenant,issuer))"
+}
+
+priv fn eligible(identity: vamp_oidc.Identity) -> bool {
+    identity.issuer.starts_with("https://") && identity.issuer.len() <= 2048 &&
+        !identity.subject.is_empty() && identity.subject.len() <= 255 && identity.subject.trim() == identity.subject
+}
+
+/// Only pass an identity returned by the OIDC verifier, from the same
+/// server-side flow. Require a current local MFA grant and a separate decision.
+pub fn link(tenant: i64, local: vamp_auth.Grant, identity: vamp_oidc.Identity, confirmed: bool)
+    -> bool needs { sql.Db, Accounts, vamp_auth.Directory } fails { sql.Error } {
+    if !confirmed || !eligible(identity) || !local.mfa_verified() { return false }
+    let owner = vamp_auth.active_actor(local) ?? return false
+    if owner > 9223372036854775807 { return false }
+    let actor = owner.to_i64()
+    sql.tx_write(|mut tx: sql.Tx| -> bool {
+        if !Accounts.active(tx, tenant, actor)? { return false }
+        tx.exec(sql"INSERT INTO signin_links(tenant,issuer,subject,actor)
+            SELECT tenant,issuer,${identity.subject},$actor FROM signin_issuers
+            WHERE tenant=$tenant AND issuer=${identity.issuer} ON CONFLICT DO NOTHING")? == 1
+    })?
+}
+
+/// Resolve only the approved issuer and exact subject. Use the result as
+/// the primary identity before the app's factor and device checks.
+pub fn resolve(tenant: i64, identity: vamp_oidc.Identity) -> Option<i64>
+    needs { sql.Db, Accounts } fails { sql.Error } {
+    if !eligible(identity) { return .None }
+    sql.tx_write(|mut tx: sql.Tx| -> Option<i64> {
+        let actor = tx.scalar_opt<i64>(sql"SELECT l.actor FROM signin_links l
+            JOIN signin_issuers i ON i.tenant=l.tenant AND i.issuer=l.issuer
+            WHERE l.tenant=$tenant AND l.issuer=${identity.issuer} AND l.subject=${identity.subject}")? ?? return .None
+        if Accounts.active(tx, tenant, actor)? { .Some(actor) } else { .None }
+    })?
+}
+
+priv fn forget(tx: sql.Tx, tenant: i64, actor: i64) -> bool needs { sql.Db, Accounts } fails { sql.Error } {
+    if tx.exec(sql"DELETE FROM signin_links WHERE tenant=$tenant AND actor=$actor")? != 1 { return false }
+    Accounts.revoke(tx, actor)?
+    true
+}
+
+pub fn unlink(tenant: i64, local: vamp_auth.Grant) -> bool
+    needs { sql.Db, Accounts, vamp_auth.Directory } fails { sql.Error } {
+    if !local.mfa_verified() { return false }
+    let owner = vamp_auth.active_actor(local) ?? return false
+    if owner > 9223372036854775807 { return false }
+    let actor = owner.to_i64()
+    sql.tx_write(|mut tx: sql.Tx| -> bool {
+        if !Accounts.active(tx, tenant, actor)? { return false }
+        forget(tx, tenant, actor)?
+    })?
+}
+
+@derive(sql.Row, Copy)
+priv struct Owner { actor: i64 }
+
+/// Only the trusted organization administration path supplies this setting.
+/// Retire all old links and their devices before an issuer can be reused.
+pub fn configure(tx: sql.Tx, tenant: i64, issuer: str) needs { sql.Db, Accounts } fails { sql.Error } {
+    if tenant <= 0 || !issuer.starts_with("https://") || issuer.len() <= 8 || issuer.len() > 2048 ||
+        issuer.trim() != issuer || issuer.contains("?") || issuer.contains("#") { fail .Usage }
+    let previous = tx.scalar_opt<str>(sql"SELECT issuer FROM signin_issuers WHERE tenant=$tenant")?
+    if previous == .Some(issuer.clone()) { return }
+    let owners = tx.query_as<Owner>(sql"SELECT actor FROM signin_links WHERE tenant=$tenant")?
+    for row in owners {
+        if !forget(tx, tenant, row.actor)? { fail sql.Error.Transaction }
+    }
+    let _ = tx.exec(sql"INSERT INTO signin_issuers(tenant,issuer) VALUES($tenant,$issuer)
+        ON CONFLICT(tenant) DO UPDATE SET issuer=excluded.issuer")?
+}

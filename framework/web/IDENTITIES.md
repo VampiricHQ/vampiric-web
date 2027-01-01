@@ -11,6 +11,49 @@ vamp test test/sessions_tests.blood
 
 The app gains an `identities` table with a local ID and an inactive-by-default flag. It stores no passwords, provider assertions or recovery tickets. The live `DisabledAuthentication` adapter returns 503. The deterministic identities, clock, token provider and recovery ticket appear only in the generated test file. No network provider is contacted, and the example sends no mail.
 
+## Enroll an account and manage devices
+
+The development authentication generator adds `pending_identity` and
+`sync_identity` to the local identity gate. Call them from trusted provider
+callbacks. Enrollment never changes an existing row. Refresh its active
+flag from `Identities.active` after the provider confirms activation or
+deactivation. Never take an actor ID or activation flag from a form.
+
+The [shared account trial](../test/account_lifecycle_tests.blood) uses
+an additional, opt-in SQLite store. It leaves generated sign-in and the
+ordinary memory session provider disabled for live traffic.
+
+1. Register `vamp_server.account_schema()` and the `vamp_throttle.migration`
+   counter migration in the application. Give each worker its own connection
+   to the same file. Supply a common clock in Unix milliseconds, a reviewed
+   session token provider and a shared attempt budget. The fixture charges
+   one fixed bucket before looking up each account, including unknown names.
+2. Implement `vamp_web.AccountProvider` with a trusted directory. Supply the
+   actor, confirmed delivery address and factor requirement. Verify each
+   proof for its particular purpose. Only the provider can assert
+   `WithFactor`. Use `enroll_account` to reserve a pending account and
+   `activate_account` after confirmation. Deactivation blocks re-enrollment.
+3. After the application's same-origin form and CSRF checks, use
+   `sign_in_device` to issue a fresh session. Use `session_cookie` for
+   transport and pass the private handle to `account_devices` on each
+   protected visit. Display only the returned device metadata. The POST
+   handler `revoke_devices` checks the trusted host, Origin and current form
+   token. It accepts a device ID scoped to the caller, all devices or
+   account deactivation.
+4. `request_account_recovery` records a message in a local
+   `RecordingMail` outbox and returns the same response for every account.
+   The database stores a digest of the newest code. `redeem_account`
+   checks the provider's proof and enrolled factor, consumes the code
+   before its 15-minute expiry and revokes every device in one transaction.
+   The user must sign in again.
+
+Run `blood test --engine native test/account_lifecycle_tests.blood` in
+`framework/` with Chromium and ChromeDriver on PATH. The test providers
+are fictional. A production deployment still needs review of the provider,
+clock, token storage, delivery, rate policy and host. The trial does not
+send mail, change passwords or claim timing equivalence across accounts.
+See the [OWASP recovery guidance](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html).
+
 ## Check sign-in in a controller
 
 Pass the handle from `session_request`. Each helper rechecks the session and active identity. A lookup neither consumes flash nor extends idle time. The controller can pass the resulting ID or boolean to a view and keep the handle private.
@@ -71,6 +114,12 @@ story IDs and slugs. Revoking one membership leaves the other active.
 - `app/permissions/private.blood` starts closed. Authorize only the operations each model supports. Call `private_owner(handle, .Read)` first and add the returned owner ID to the bound SQL predicate alongside the requested row ID. Return the same missing response for a denied or absent record.
 - Use a separate decision for writing, downloading an attachment, subscribing, executing a command and delivering queued content. Recheck the session, active identity and current permissions immediately before the protected operation. Never cache a previous grant. Keep public readers independent.
 - Follow the two-owner and revocation examples in `test/sessions_tests.blood`. Add equivalent tests for every new private path and adapter.
+
+## Link an approved organization issuer
+
+The optional [sign-in link adapter](../../extensions/vamp_signin/README.md) combines a current local MFA grant with an explicitly confirmed OpenID Connect identity. It scopes the issuer and subject to a single organization and checks the active membership before resolving a link. The [fixture](../test/fixtures/identity/consumer_tests.blood.in) connects link retirement to the local account revision and device store. A linked identity alone cannot approve recovery.
+
+The [browser probe](../test/identity_adapter_tests.blood) exercises virtual authenticator attachment and loss through ChromeDriver. App-side registration, assertions and relying-party verification remain open. Do not offer a passkey button on that basis.
 
 ## Provider requirements
 

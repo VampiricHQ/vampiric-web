@@ -1,0 +1,103 @@
+namespace vamp_test
+
+@derive(std.Json, Eq)
+priv struct ExtensionEdit { path: str, operation: str, reason: str }
+@derive(std.Json)
+priv struct ExtensionChanges { changes: Vec<ExtensionEdit> = [] }
+@derive(std.Json)
+priv struct ExtensionResult { ok: bool, data: ExtensionChanges }
+
+priv fn lifecycle(cli: str, app: str, verb: str, preview: bool) -> Vec<ExtensionEdit>
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let args: Vec<str> = ["extension", verb.clone(), "image", "--offline", "--json"]
+    if preview { args.push("--dry-run") }
+    let report = scaffold_ok(cli, app, args)?
+    let result = std.json.decode<ExtensionResult>(report) ?? fail std.sys.io(.Invalid, "$verb response $report")
+    assert result.ok
+    result.data.changes
+}
+
+priv fn image_inputs(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let copies: Vec<str> = []
+    for file in ["workspace.blood", "package.blood", "package.lock", "database/migrations.blood",
+                 ".vamp/extensions/image.json", "app/pages/vamp_image.blood", "config/image_worker.blood", "app/actions/vamp_images.blood"] {
+        let path = "$root/$file"
+        copies.push(if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "<missing>" })
+    }
+    copies
+}
+
+@timeout(ms: 4800000)
+test "a reviewed offline Image upgrade and removal preserve the app and its shared dependency" {
+    provide { PublicationTest, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let cli = temp.join("vamp")?
+        stage_cli(cli)?
+        // The 0.0.19 release predates extension upgrades. Skip only the CLI's
+        // explicit unknown-command response, before creating a disposable app.
+        let support = app_invoke(cli, temp.path(), ["help", "extension", "upgrade"])?
+        if support.status == .Code(2) && support.stderr.starts_with("VAMP_UNKNOWN_COMMAND") {
+            std.r#test.skip("set VAMP_CLI to a development CLI supporting extension upgrade")
+        }
+        std.r#test.assert_eq(support.stderr, support.status, .Code(0))
+        let app = temp.join("garden")?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(cli, temp.path(), ["new", "garden", "--local", web])?
+        let baseline = image_inputs(app)?
+        assert baseline[2].contains("name: \"vamp_seo\"") && baseline[2].count("name: \"html\"") == 1
+        // Resolve both reviewed tags once in a disposable project. Everything
+        // after this point uses cached inputs and a frozen staged check.
+        for pin in ["v0.0.7", "v0.0.6"] {
+            let _ = compiler_ok(app, ["pkg", "add", "github:VampiricHQ/vamp_image@$pin", "--caps", "Fs,Process"])?
+        }
+        let legacy = image_inputs(app)?
+        let pending = lifecycle(cli, app, "upgrade", true)?
+        assert !pending.is_empty() && image_inputs(app)? == legacy
+        assert lifecycle(cli, app, "upgrade", false)? == pending
+        let upgraded = image_inputs(app)?
+        assert upgraded[4].contains("v0.0.7") && upgraded[4].contains("0.0.24")
+        assert upgraded[0] == baseline[0] && upgraded[3] == baseline[3]
+        assert upgraded[2].contains("name: \"vamp_image\"") && upgraded[2].count("name: \"html\"") == 1
+        assert upgraded[2].contains("name: \"vamp_seo\"") && upgraded[2].contains("32e47f9978097df45434ccab5a16849ffda48d57")
+        assert lifecycle(cli, app, "upgrade", true)?.is_empty()
+        let starter = "$app/app/pages/vamp_image.blood"
+        let custom = "${upgraded[5]}\n// The app keeps this heading.\n"
+        std.sys.write_text(starter, custom)?
+        let _ = scaffold_ok(cli, app, ["add", "image", "--setup", "--offline", "--json"])?
+        assert std.sys.Fs.exists("$app/app/images")?
+        std.sys.write_text("$app/storage/keep.txt", "original")?
+        let manifest = "$app/package.blood"
+        std.sys.write_text(manifest, upgraded[1].replace("v0.0.7", "v0.0.6"))?
+        let conflict = image_inputs(app)?
+        let denied = app_invoke(cli, app, ["extension", "remove", "image", "--offline", "--json"])?
+        assert denied.status != .Code(0) && denied.stdout.contains("package.blood") && image_inputs(app)? == conflict
+        std.sys.write_text(manifest, upgraded[1])?
+        let before = image_inputs(app)?
+        let removal = lifecycle(cli, app, "remove", true)?
+        assert image_inputs(app)? == before && !removal.is_empty()
+        assert lifecycle(cli, app, "remove", false)? == removal
+        assert std.sys.Fs.read_text("$app/.vamp/retained/image/app/pages/vamp_image.blood")? == custom
+        assert std.sys.Fs.read_text("$app/storage/keep.txt")? == "original"
+        let finished = image_inputs(app)?
+        assert finished[0] == baseline[0] && finished[3] == baseline[3]
+        assert finished[2].contains("name: \"vamp_seo\"") && finished[2].count("name: \"html\"") == 1
+        assert !finished[2].contains("name: \"vamp_image\"")
+        for i in 4..8u64 { assert finished[i] == "<missing>" }
+        let receipt = std.json.decode<BuildDocument>(scaffold_ok(cli, app, ["build", "--release", "--json"])?)?
+        assert receipt.ok && receipt.data.binary.starts_with("tmp/releases/")
+        let folder = receipt.data.binary.strip_suffix("/bin/garden")?
+        let payload = temp.join("deployed")?
+        std.sys.Fs.rename("$app/$folder", payload)?
+        let db = temp.join("garden.sqlite3")?
+        let exe = "$payload/bin/garden"
+        let setup = std.sys.Process.run_status(release_process(exe, payload, ["db", "prepare", "--database", db.clone()]))?
+        std.r#test.assert_eq(setup.stderr, setup.status, .Code(0))
+        let cmd = release_process(exe, payload, ["server", "--port", "0", "--database", db])
+        let child = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+        defer child.abort()
+        let port = ready_port(mut child)?
+        let _ = fetch(port, "/ready", 200)?
+        stop(mut child)?
+    }
+}

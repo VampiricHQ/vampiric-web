@@ -1,0 +1,28 @@
+namespace vamp_signin
+
+priv layer Directory: Accounts needs { sql.Db } {
+    fn active(_tx: sql.Tx, tenant: i64, actor: i64) -> bool fails { sql.Error } { tenant == 1 && actor == 3 }
+    fn revoke(tx: sql.Tx, actor: i64) fails { sql.Error } {
+        let _ = tx.exec(sql"DELETE FROM devices WHERE owner=$actor")?
+    }
+}
+
+test "issuer rotations discard links before the old name can be reused" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Directory } {
+        let _ = sql.migrate([sql.Migration { version: 1, name: "links", up: schema() }])?
+        let _ = sql"CREATE TABLE devices(owner INTEGER)".exec()?
+        let _ = sql"INSERT INTO devices VALUES (3),(4)".exec()?
+        let id = vamp_oidc.Identity { issuer: "https://first.example", subject: "CaseSensitive" }
+        sql.tx_write(|mut tx: sql.Tx| { configure(tx, 1, id.issuer)? })?
+        let _ = sql"INSERT INTO signin_links VALUES(1,${id.issuer},${id.subject},3)".exec()?
+        assert resolve(1, id)? == .Some(3)
+        assert resolve(2, id)? is .None
+        assert resolve(1, .{ issuer: id.issuer.clone(), subject: "casesensitive" })? is .None
+        sql.tx_write(|mut tx: sql.Tx| { configure(tx, 1, id.issuer)? })?
+        assert resolve(1, id)? == .Some(3)
+        sql.tx_write(|mut tx: sql.Tx| { configure(tx, 1, "https://next.example")? })?
+        sql.tx_write(|mut tx: sql.Tx| { configure(tx, 1, id.issuer)? })?
+        assert resolve(1, id)? is .None
+        assert sql"SELECT owner FROM devices".scalar<i64>()? == 4
+    }
+}

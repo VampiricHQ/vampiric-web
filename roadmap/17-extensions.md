@@ -18,9 +18,13 @@ Use the [Rails engine](https://guides.rubyonrails.org/engines.html), [Gatsby plu
 
 Each row's last column is a backlog of **independent** follow-ups. Give each adapter a consumer, explicit grants and a failure case when promoting it to a numbered brief. Reuse Blood's libraries first, including `sql.pg`. Keep the existing test runner and explicit registration. Exercise optional database adapters against the same model tests where their capabilities overlap.
 
-Use Blood 0.0.24. Test each package in isolation, then with a disposable consumer. The named integration suites are proposed files under `framework/test/`. Run their commands from `framework/`. Use fictional data, local services or recorded responses. Report native dependencies, unsupported targets and hosted trials separately. Passing a fixture never enables a production provider.
+Use Blood 0.0.24. Test each package in isolation, then with a disposable consumer. Run the integration suites from `framework/`. Use fictional data, local services or recorded responses. Report native dependencies, unsupported targets and hosted trials separately. Passing a fixture never enables a production provider.
+
+Browser trials need matching Chromium and ChromeDriver binaries. For X06 and X18 set `VAMP_BLOOD_WEB` to the absolute path of the [pinned Blood Web checkout](../framework/web/ISLANDS.md#build-the-island-examples). Check for skipped cases when a dependency or service is missing.
 
 ## X01 Upgrade and remove extensions without losing app edits
+
+- [x] The development CLI's [Image workflow](../extensions/README.md#upgrade-or-remove-image) passed the [offline release trial](../framework/test/extension_lifecycle_tests.blood) with a shared dependency and an edited starter.
 
 **Requires** P03 P05 G07
 
@@ -29,7 +33,7 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 1. Start from the reviewed Image starter. Record compatible Blood, Web, CLI and package versions, required grants, native dependencies and the installed starter revision. Resolve a pair of extensions with a shared dependency against the app lock.
 2. Preview an upgrade and removal. Preserve edited starters, shared grants and applied migrations. Explain conflicts before writing, recover from interruption and require separate review for changed setup. Keep skipped setup recoverable.
 
-**Verify** Run `blood test --engine native test/extension_lifecycle_tests.blood`. Compare preview and actual files, repeat offline with cached inputs, reject a conflicting pin without changes, check noninteractive JSON and boot the packaged consumer without the CLI.
+**Verify** Set `VAMP_CLI` to a development executable that supports `vamp help extension upgrade`. Run `blood test --engine native test/extension_lifecycle_tests.blood`. CLI 0.0.19 reports an unknown command and the trial skips. Compare preview and actual files, repeat offline with cached inputs, reject a conflicting pin without changes, check noninteractive JSON and boot the packaged consumer without the CLI.
 
 **Stop** Preserve manual package installation. Removing code never drops user data.
 
@@ -74,7 +78,7 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 1. Map a paginated fictional JSON API and the existing Hemocortex reader into the same collection type. Handle bounded pagination, stable upstream IDs, revision checks, deletions and a full refresh when a cursor expires.
 2. Commit records, media references and cursor together. Separate draft and public snapshots. Cache a reproducible offline input with credentials removed and support rebuilding without source access.
 
-**Verify** Run `blood test --engine native test/cms_source_tests.blood`. Repeat a page, interrupt a sync and remove a linked author. Require no partial promotion, identical clean output after recovery and no private bytes in the export.
+**Verify** Run `VAMP_TEST_HEMOCORTEX_EMBEDDED=1 blood test --engine native test/cms_source_tests.blood` with Vamp CLI 0.0.19. Repeat a page, interrupt a sync and remove a linked author. Require no partial promotion, identical clean output after recovery and no private bytes in the export.
 
 **Stop** Cloud owns hosted CMS operations. Record each external provider separately.
 
@@ -124,6 +128,8 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 **Stop** Leave retention, reversible operations and which fields can change to the app.
 
 ## X08 Add a second sign-in method to an organization
+
+- [x] The [optional account link](../extensions/vamp_signin/README.md) and [two-part trial](../framework/test/identity_adapter_tests.blood) passed locally. Chromium attached and removed a virtual authenticator. The application host still needs a credential bridge and relying-party verifier for real passkeys.
 
 **Requires** A04 A05
 
@@ -297,7 +303,7 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 1. Add independent bindings for public fragments and atomic rate counters. Partition by app, tenant and generation. Specify expiry, capacity and outage behavior for each use.
 2. Run two servers against a disposable local store. Drop the connection during withdrawal and during a rate decision. Bypass an unavailable cache and follow the declared denial policy for protected operations.
 
-**Verify** Run `blood test --engine native test/shared_store_tests.blood`. Check combined counts, exact window boundaries, fresh reads after recovery and continued operation of the SQLite-only baseline.
+**Verify** Cache the [pinned Redis image](../extensions/vamp_redis/README.md) and run `VAMP_TEST_REDIS=1 blood test --engine native test/shared_store_tests.blood` with a local Docker daemon. Check combined counts, exact window boundaries, fresh reads after recovery and continued operation of the SQLite-only baseline.
 
 **Stop** No required daemon in a new app. Never move the transactional job queue into the cache.
 

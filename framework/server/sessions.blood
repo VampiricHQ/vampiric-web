@@ -62,3 +62,196 @@ pub fn session_input(req: http.Request, host: str, secure: bool = true, image_fi
     }
     input
 }
+
+/// Opt-in SQLite account tables. A worker owns its connection. Every worker
+/// needs the same database and a common epoch-based millisecond clock.
+pub fn account_schema() -> str {
+    "CREATE TABLE vamp_accounts (
+        actor INTEGER PRIMARY KEY, state TEXT NOT NULL CHECK (state IN ('pending','active','disabled')),
+        revision INTEGER NOT NULL, factor_required BOOLEAN NOT NULL);
+     CREATE TABLE vamp_devices (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, actor INTEGER NOT NULL REFERENCES vamp_accounts(actor),
+        handle_digest TEXT NOT NULL UNIQUE, form_token TEXT NOT NULL UNIQUE,
+        issued_ms INTEGER NOT NULL, seen_ms INTEGER NOT NULL);
+     CREATE INDEX vamp_devices_owner ON vamp_devices(actor);
+     CREATE TABLE vamp_recoveries (
+        actor INTEGER PRIMARY KEY REFERENCES vamp_accounts(actor), digest TEXT NOT NULL UNIQUE,
+        revision INTEGER NOT NULL, expires_ms INTEGER NOT NULL)"
+}
+
+@derive(sql.Row, Copy)
+priv struct AccountState { revision: i64, factor_required: bool }
+
+pub fn enroll_account(subject: str) -> bool needs { sql.Db, vamp_web.Attempts, vamp_web.AccountProvider }
+    fails { sql.Error } {
+    let identity = vamp_web.account_identity(subject) ?? return false
+    sql"INSERT INTO vamp_accounts (actor, state, revision, factor_required)
+        VALUES (${identity.actor}, 'pending', 1, ${identity.factor_required}) ON CONFLICT (actor) DO NOTHING".exec()? == 1
+}
+
+priv fn verified(subject: str, purpose: vamp_web.AccountPurpose, proof: str) -> Option<(i64, i64)>
+    needs { sql.Db, vamp_web.Attempts, vamp_web.AccountProvider } fails { sql.Error } {
+    let identity = vamp_web.account_identity(subject) ?? return .None
+    let state = if purpose == .Activate { "pending" } else { "active" }
+    let account = sql"SELECT revision, factor_required FROM vamp_accounts
+        WHERE actor = ${identity.actor} AND state = $state".query_opt<AccountState>()? ?? return .None
+    if !vamp_web.verify_account(identity, purpose, proof, account.factor_required) { return .None }
+    .Some((identity.actor, account.revision))
+}
+
+pub fn activate_account(subject: str, proof: str) -> bool
+    needs { sql.Db, vamp_web.Attempts, vamp_web.AccountProvider } fails { sql.Error } {
+    let (actor, revision) = verified(subject, .Activate, proof)? ?? return false
+    sql"UPDATE vamp_accounts SET state = 'active', revision = revision + 1
+        WHERE actor = $actor AND state = 'pending' AND revision = $revision".exec()? == 1
+}
+
+@derive(Copy)
+priv struct DeviceWindow { now: i64, idle: i64, absolute: i64 }
+
+priv fn account_time() -> i64 needs { vamp_web.SessionClock } fails { vamp_web.SessionError } {
+    let now = vamp_web.SessionClock.now_ms()
+    if now > 9_223_372_036_853_875_807 { fail .Unavailable }
+    now.to_i64()
+}
+
+priv fn device_window(policy: vamp_web.SessionPolicy) -> DeviceWindow
+    needs { vamp_web.SessionClock } fails { vamp_web.SessionError } {
+    if policy.idle_ms == 0 || policy.absolute_ms < 1000 || policy.idle_ms > 9_223_372_036_854_775_807 ||
+        policy.absolute_ms > 9_223_372_036_854_775_807 || policy.capacity == 0 || policy.capacity > 1024 {
+        fail .Unavailable
+    }
+    let now = account_time()?
+    DeviceWindow { now, idle: now - policy.idle_ms.to_i64(), absolute: now - policy.absolute_ms.to_i64() }
+}
+
+/// Mint a new handle only after provider verification. The account revision
+/// fences sign-ins that raced recovery, full logout or deactivation.
+pub fn sign_in_device(subject: str, proof: str, policy: vamp_web.SessionPolicy) -> vamp_web.SessionVisit
+    needs { sql.Db, vamp_web.Attempts, vamp_web.AccountProvider, vamp_web.SessionClock, vamp_web.SessionTokens }
+    fails { sql.Error, vamp_web.SessionError } {
+    let (actor, revision) = verified(subject, .SignIn, proof)? ?? fail vamp_web.SessionError.Denied
+    let visit = vamp_web.issue_device(actor)?
+    let digest = vamp_web.session_digest(visit.handle)?
+    sql.tx_write(|mut tx: sql.Tx| {
+        let window = device_window(policy)?
+        let _ = tx.exec(sql"DELETE FROM vamp_devices WHERE actor = $actor AND
+            (issued_ms <= ${window.absolute} OR seen_ms <= ${window.idle})")?
+        if tx.scalar<i64>(sql"SELECT COUNT(*) FROM vamp_devices WHERE actor = $actor")? >= policy.capacity.to_i64() {
+            fail vamp_web.SessionError.Full
+        }
+        if tx.exec(sql"INSERT INTO vamp_devices (actor, handle_digest, form_token, issued_ms, seen_ms)
+            SELECT actor, $digest, ${visit.form_token}, ${window.now}, ${window.now} FROM vamp_accounts
+            WHERE actor = $actor AND state = 'active' AND revision = $revision")? != 1 {
+            fail vamp_web.SessionError.Denied
+        }
+    })?
+    visit
+}
+
+@derive(sql.Row)
+priv struct CurrentDevice { id: i64, actor: i64, form_token: str }
+
+@derive(sql.Row, Copy)
+priv struct DeviceTime { id: i64, issued_ms: i64, seen_ms: i64 }
+
+priv fn current_device(tx: sql.Tx, digest: str, window: DeviceWindow) -> CurrentDevice
+    needs { sql.Db } fails { sql.Error, vamp_web.SessionError } {
+    tx.query_opt<CurrentDevice>(sql"SELECT d.id, d.actor, d.form_token FROM vamp_devices d
+        JOIN vamp_accounts a ON a.actor = d.actor WHERE a.state = 'active' AND d.handle_digest = $digest
+        AND d.issued_ms > ${window.absolute} AND d.seen_ms > ${window.idle}
+        AND d.seen_ms <= ${window.now}")? ?? fail vamp_web.SessionError.Denied
+}
+
+/// Return the private visit separately from the displayable device list.
+pub fn account_devices(handle: str, policy: vamp_web.SessionPolicy) -> (vamp_web.SessionVisit, Vec<vamp_web.Device>)
+    needs { sql.Db, vamp_web.SessionClock } fails { sql.Error, vamp_web.SessionError } {
+    let digest = vamp_web.session_digest(handle)?
+    sql.tx_write(|mut tx: sql.Tx| -> (vamp_web.SessionVisit, Vec<vamp_web.Device>) {
+        let window = device_window(policy)?
+        let current = current_device(tx, digest, window)?
+        let _ = tx.exec(sql"UPDATE vamp_devices SET seen_ms = ${window.now} WHERE id = ${current.id}")?
+        let rows = tx.query_as<DeviceTime>(sql"SELECT id, issued_ms, seen_ms FROM vamp_devices
+            WHERE actor = ${current.actor} AND issued_ms > ${window.absolute}
+            AND seen_ms > ${window.idle} AND seen_ms <= ${window.now} ORDER BY id")?
+        let devices = Vec.new<vamp_web.Device>()
+        for row in rows {
+            devices.push(.{ id: row.id, issued_ms: row.issued_ms, seen_ms: row.seen_ms, current: row.id == current.id })
+        }
+        let visit = vamp_web.SessionVisit { handle: handle.clone(), form_token: current.form_token,
+            actor: .Some(current.actor.to_u64()) }
+        (visit, devices)
+    })?
+}
+
+pub fn revoke_devices(req: http.Request, host: str, policy: vamp_web.SessionPolicy, target: vamp_web.Revoke)
+    needs { sql.Db, vamp_web.SessionTokens, vamp_web.SessionClock } fails { sql.Error, vamp_web.SessionError } {
+    let input = session_input(req, host, policy.secure)?
+    if input.method != "POST" || input.origin != .Some(input.site.clone()) { fail vamp_web.SessionError.Denied }
+    let handle = vamp_web.session_handle(input.cookie)? ?? fail vamp_web.SessionError.Denied
+    let token = input.form_token ?? fail vamp_web.SessionError.Denied
+    let digest = vamp_web.session_digest(handle)?
+    sql.tx_write(|mut tx: sql.Tx| {
+        let current = current_device(tx, digest, device_window(policy)?)?
+        if !vamp_web.SessionTokens.matches(current.form_token, token) { fail vamp_web.SessionError.Denied }
+        let actor = current.actor
+        if target is .Device(id) {
+            if tx.exec(sql"DELETE FROM vamp_devices WHERE actor = $actor AND id = $id")? != 1 {
+                fail vamp_web.SessionError.Denied
+            }
+        } else {
+            let state = if target == .Deactivate { "disabled" } else { "active" }
+            let _ = tx.exec(sql"UPDATE vamp_accounts SET state = $state, revision = revision + 1 WHERE actor = $actor")?
+            let _ = tx.exec(sql"DELETE FROM vamp_devices WHERE actor = $actor")?
+            let _ = tx.exec(sql"DELETE FROM vamp_recoveries WHERE actor = $actor")?
+        }
+    })?
+}
+
+priv fn record_recovery(subject: str, sender: str, mut mail: vamp_web.RecordingMail)
+    needs { sql.Db, vamp_web.SessionClock, vamp_web.SessionTokens, vamp_web.AccountProvider, vamp_web.Attempts }
+    fails { sql.Error, vamp_web.SessionError, vamp_web.MailIssue } {
+    let identity = vamp_web.account_identity(subject) ?? return
+    let code = vamp_web.SessionTokens.issue()?
+    let digest = vamp_web.session_digest(code)?
+    let letter = vamp_web.recovery_notice(sender, identity, code)?
+    let expires = account_time()? + 900_000
+    if sql"INSERT INTO vamp_recoveries (actor, digest, revision, expires_ms)
+        SELECT actor, $digest, revision, $expires FROM vamp_accounts
+        WHERE actor = ${identity.actor} AND state = 'active'
+        ON CONFLICT (actor) DO UPDATE SET digest = excluded.digest,
+            revision = excluded.revision, expires_ms = excluded.expires_ms".exec()? == 1 {
+        let target = vamp_web.MailTarget { address: identity.address.clone(), title: "Recovery", visible: true, consent: true }
+        let _ = mail.deliver(digest, target, letter)
+    }
+}
+
+/// A local outbox only. Do not disclose account existence or delivery.
+pub fn request_account_recovery(subject: str, sender: str, mut mail: vamp_web.RecordingMail) -> http.Response
+    needs { sql.Db, vamp_web.SessionClock, vamp_web.SessionTokens, vamp_web.AccountProvider, vamp_web.Attempts } {
+    let generic = http.Response.text(202, "If the account is eligible, check your email.")
+        .with_header("Cache-Control", "no-store")
+    // Configuration and delivery failures must not reveal the account either.
+    record_recovery(subject, sender, mut mail) ?? return generic
+    generic
+}
+
+/// The provider must verify the enrolled factor. Claim once, advance the
+/// revision and revoke every device together. Require a new sign-in.
+pub fn redeem_account(subject: str, proof: str, code: str) -> bool
+    needs { sql.Db, vamp_web.SessionClock, vamp_web.AccountProvider, vamp_web.Attempts }
+    fails { sql.Error, vamp_web.SessionError } {
+    let (actor, revision) = verified(subject, .Recover, proof)? ?? return false
+    let digest = vamp_web.session_digest(code) ?? return false
+    sql.tx_write(|mut tx: sql.Tx| -> bool {
+        let now = account_time()?
+        if tx.exec(sql"DELETE FROM vamp_recoveries WHERE actor = $actor AND digest = $digest
+            AND revision = $revision AND expires_ms > $now")? != 1 { return false }
+        if tx.exec(sql"UPDATE vamp_accounts SET revision = revision + 1
+            WHERE actor = $actor AND state = 'active' AND revision = $revision")? != 1 {
+            fail vamp_web.SessionError.Denied
+        }
+        let _ = tx.exec(sql"DELETE FROM vamp_devices WHERE actor = $actor")?
+        true
+    })?
+}

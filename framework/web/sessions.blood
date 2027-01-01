@@ -173,3 +173,20 @@ pub layer Sessions.Memory(policy: SessionPolicy): Sessions needs { SessionTokens
         })?
     }
 }
+
+/// Public device references never contain a cookie or a form token.
+@derive(Copy, Eq)
+pub struct Device { pub id: i64, pub issued_ms: i64, pub seen_ms: i64, pub current: bool }
+
+@derive(Copy, Eq)
+pub enum Revoke { Device(i64), All, Deactivate }
+
+pub fn issue_device(actor: i64) -> SessionVisit needs { SessionTokens } fails { SessionError } {
+    if actor < 1 { fail .Denied }
+    new_visit(.Some(actor.to_u64()))?
+}
+
+pub fn session_digest(value: str) -> str fails { SessionError } {
+    if !valid_session_value(value) { fail .Denied }
+    std.enc.hex_32(std.crypto.sha256(value))
+}

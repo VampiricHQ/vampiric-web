@@ -1,0 +1,40 @@
+namespace vamp_test
+
+@timeout(ms: 1500000)
+test "staff link an approved issuer to one enrolled local account with revocation and recovery" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        extension_consumer("vamp_signin", "identity")?
+    }
+}
+
+// The W3C extension belongs to WebDriver. It does not give the app a
+// credentials.create or credentials.get bridge or a relying-party verifier.
+@timeout(ms: 180000)
+test "the Chromium host accepts a local CTAP2 authenticator and simulates its removal" {
+    provide { PublicationTest, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let binary = std.sys.which("chromium", .BinaryOnly) ?? ""
+        let driver = std.sys.which("chromedriver", .BinaryOnly) ?? ""
+        if driver.is_empty() || binary.is_empty() { std.r#test.skip("requires Chromium and ChromeDriver") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let (child, origin) = vamp_browser.start_driver(driver, temp.path())?
+        defer child.abort()
+        let session = vamp_browser.open_session(origin, binary, temp.join("profile")?, .Html)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", session) }
+        let host = "$session/webauthn/authenticator"
+        let config = r#"{"protocol":"ctap2","transport":"usb","hasResidentKey":true,"hasUserVerification":true,"isUserConsenting":true,"isUserVerified":true}"#
+        let installed = vamp_browser.webdriver("POST", host, config)?
+        let id = installed.as_str() ?? fail std.NotFound {}
+        assert !id.is_empty()
+        let key = "$host/$id"
+        assert std.json.encode(vamp_browser.webdriver("GET", "$key/credentials")?) == "[]"
+        let _ = vamp_browser.webdriver("POST", "$key/uv", r#"{"isUserVerified":false}"#)?
+        let _ = vamp_browser.webdriver("DELETE", key)?
+        let lost: Option<std.json.Value> = try vamp_browser.webdriver("GET", "$key/credentials")
+        assert lost is .None
+        let replacement = vamp_browser.webdriver("POST", host, config)?.as_str() ?? fail std.NotFound {}
+        assert !replacement.is_empty() && replacement != id
+        assert std.json.encode(vamp_browser.webdriver("GET", "$host/$replacement/credentials")?) == "[]"
+        let _ = vamp_browser.webdriver("DELETE", "$host/$replacement")?
+    }
+}

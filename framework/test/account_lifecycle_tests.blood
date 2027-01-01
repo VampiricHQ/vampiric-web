@@ -1,0 +1,315 @@
+namespace vamp_test
+
+priv fn account_schema() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([
+        vamp_throttle.migration(1),
+        sql.Migration { version: 2, name: "accounts", up: vamp_server.account_schema() },
+    ])?
+}
+
+test "the default provider cannot enroll or activate anyone" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, vamp_web.AccountProvider.Disabled, vamp_web.Attempts.Disabled } {
+        account_schema()?
+        assert !vamp_server.enroll_account("Lee")?
+        assert !vamp_server.activate_account("Lee", "fixture")?
+        assert sql"SELECT COUNT(*) FROM vamp_accounts".scalar<i64>()? == 0
+    }
+}
+
+priv service TrialTime { fn set(ms: u64) }
+
+priv layer TrialAccounts: vamp_web.AccountProvider, vamp_web.SessionTokens, vamp_web.SessionClock, TrialTime {
+    let now: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(1000)
+    let next: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(1)
+    fn set(ms: u64) { now.store(ms, .Release) }
+    fn now_ms() -> u64 { now.load(.Acquire) }
+    fn issue() -> str fails { vamp_web.SessionError } {
+        let id = next.fetch_add(1, .AcqRel)
+        "fixture_account_0000000000000000000000000000000_$id"
+    }
+    fn matches(stored: str, supplied: str) -> bool { stored == supplied }
+    fn identity(subject: str) -> Option<vamp_web.AccountIdentity> {
+        match subject {
+            "Lee" => .Some(.{ actor: 7, address: "lee@example.test" }),
+            "Sam" => .Some(.{ actor: 8, address: "sam@example.test" }),
+            // Simulate a provider temporarily omitting a local MFA requirement.
+            "Lee-old" => .Some(.{ actor: 7, address: "lee@example.test", factor_required: false }),
+            _ => .None,
+        }
+    }
+    fn verify(_identity: vamp_web.AccountIdentity, purpose: vamp_web.AccountPurpose, proof: str)
+        -> Option<vamp_web.ProofLevel> {
+        if proof == "primary" { return .Some(.Primary) }
+        let expected = match purpose { .Activate => "verified", .SignIn => "login", .Recover => "factor" }
+        if proof == expected { .Some(.WithFactor) } else { .None }
+    }
+}
+
+// A shared fixed budget. The counter must commit outside the action's transaction.
+priv layer AccountBudget(path: str, limit: i64): vamp_web.Attempts
+    needs { std.sys.Fs, std.sys.Clock, vamp_web.SessionClock } {
+    fn claim() -> bool {
+        let budget: Option<vamp_throttle.Decision> = try {
+            provide { sql.sqlite.Open(path, busy_ms: 5000) } {
+                let subject = std.crypto.sha256("fictional shared trial")
+                let seconds = (vamp_web.SessionClock.now_ms() / 1000).to_i64()
+                vamp_throttle.consume(.{ name: "accounts", limit, seconds: 60 }, "demo", subject, seconds)?
+            }
+        }
+        if budget is .Some(decision) { decision.allowed } else { false }
+    }
+}
+
+priv fn recovery_code(mail: vamp_web.RecordingMail, i: u64) -> str {
+    let msg = mail.messages()[i]
+    let lines = msg.text.split("\n")
+    if lines.len() == 2 && msg.html.contains(lines[1]) { lines[1].clone() } else { "" }
+}
+
+priv fn redeem_on_worker(path: str, gate: std.sync.Barrier, code: str) -> Option<bool>
+    needs { std.sys.Fs, std.sys.Clock, vamp_web.SessionClock, vamp_web.AccountProvider, vamp_web.Attempts } {
+    try {
+        provide { sql.sqlite.Open(path, busy_ms: 5000) } {
+            let _ = gate.wait()
+            vamp_server.redeem_account("Lee", "factor", code)?
+        }
+    }
+}
+
+test "shared counters cover unknown accounts and stay exhausted across worker restarts" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, TrialAccounts } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let path = temp.join("accounts.sqlite3")?
+        provide { sql.sqlite.Open(path, busy_ms: 5000), AccountBudget(path, 2) } {
+            account_schema()?
+            assert !vamp_server.enroll_account("unknown")?
+            assert vamp_server.enroll_account("Lee")?
+        }
+        provide { sql.sqlite.Open(path, busy_ms: 5000), AccountBudget(path, 2) } {
+            assert !vamp_server.activate_account("Lee", "verified")?
+            assert !vamp_server.enroll_account("Sam")?
+            TrialTime.set(60_000)
+            assert vamp_server.activate_account("Lee", "verified")?
+        }
+    }
+}
+
+test "recovery requires a verified active account, enrolled factor and one atomic redemption" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks, TrialAccounts } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let path = temp.join("accounts.sqlite3")?
+        let policy = vamp_web.SessionPolicy { idle_ms: 2_000_000 }
+        let mail = vamp_web.RecordingMail.new()
+        let sender = "help@example.test"
+        provide { sql.sqlite.Open(path, busy_ms: 5000), AccountBudget(path, 100) } {
+            account_schema()?
+            assert vamp_server.enroll_account("Lee")? && !vamp_server.enroll_account("Lee")?
+            let pending: Option<vamp_web.SessionVisit> = try vamp_server.sign_in_device("Lee", "login", policy)
+            assert pending is .None
+            let missing = vamp_server.request_account_recovery("missing", sender, mut mail)
+            let inactive = vamp_server.request_account_recovery("Lee", sender, mut mail)
+            assert mail.messages().is_empty() && inactive.body == missing.body
+            assert !vamp_server.activate_account("Lee-old", "primary")?
+            assert vamp_server.activate_account("Lee", "verified")?
+            let bypass: Option<vamp_web.SessionVisit> = try vamp_server.sign_in_device("Lee-old", "primary", policy)
+            assert bypass is .None
+            let first = vamp_server.sign_in_device("Lee", "login", policy)?
+            let second = vamp_server.sign_in_device("Lee", "login", policy)?
+            let (visit, devices) = vamp_server.account_devices(first.handle, policy)?
+            assert visit.actor == .Some(7) && devices.len() == 2 && devices[0].current && !devices[1].current
+            let recorded = vamp_server.request_account_recovery("Lee", sender, mut mail)
+            assert recorded.status == 202 && recorded.status == missing.status && recorded.body == missing.body
+            assert recorded.headers == missing.headers && mail.messages().len() == 1
+            assert mail.messages()[0].recipient == "lee@example.test"
+            let expired = recovery_code(mail, 0)
+            TrialTime.set(901_000)
+            assert !vamp_server.redeem_account("Lee", "factor", expired)?
+            let _ = vamp_server.request_account_recovery("Lee", sender, mut mail)
+            let code = recovery_code(mail, 1)
+            assert !vamp_server.redeem_account("Lee-old", "primary", code)?
+            assert !vamp_server.redeem_account("Sam", "factor", code)?
+            let (_, still_active) = vamp_server.account_devices(second.handle, policy)?
+            assert still_active.len() == 2
+            let gate = std.sync.Barrier.new(2)
+            let (a, b) = scope {
+                let left = fork { redeem_on_worker(path, gate, code) }
+                let right = fork { redeem_on_worker(path, gate, code) }
+                (std.tasks.Task.join_ok(move left), std.tasks.Task.join_ok(move right))
+            }
+            assert a is .Some && b is .Some && a != b
+            assert !vamp_server.redeem_account("Lee", "factor", code)?
+            assert sql"SELECT COUNT(*) FROM vamp_devices".scalar<i64>()? == 0
+            assert sql"SELECT COUNT(*) FROM vamp_recoveries".scalar<i64>()? == 0
+            let old: Option<(vamp_web.SessionVisit, Vec<vamp_web.Device>)> = try vamp_server.account_devices(first.handle, policy)
+            assert old is .None
+        }
+    }
+}
+
+priv layer DevicePage(host: str): http.App needs { sql.Db, vamp_web.SessionTokens, vamp_web.SessionClock } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Get, "/", 1)?
+        router.add(.Get, "/devices", 2)?
+        router.add(.Post, "/devices/{choice}", 3)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        let policy = vamp_web.SessionPolicy { secure: false }
+        let denied = http.Response.text(403, "Revoked").with_header("Cache-Control", "no-store")
+        if req.route_id == 1 { return http.Response.ok("Account") }
+        if req.route_id == 3 {
+            let choice = req.param(0) ?? return denied
+            let target: vamp_web.Revoke = match choice {
+                "all" => .All,
+                "deactivate" => .Deactivate,
+                _ => .Device(vamp_web.positive_id(choice) ?? return denied),
+            }
+            vamp_server.revoke_devices(req, host, policy, target) ?? return denied
+            return http.Response.status(303).with_header("Location", "/devices")
+        }
+        let cookie = vamp_web.session_handle(req.header("Cookie") ?? "") ?? return denied
+        let (visit, devices) = vamp_server.account_devices(cookie ?? return denied, policy) ?? return denied
+        let page = "<!doctype html><title>Devices</title><h1>${devices.len()} active</h1>"
+        let proof = "<input type=\"hidden\" name=\"token\" value=\"${visit.form_token}\">"
+        for device in devices {
+            let name = if device.current { "current" } else { "other" }
+            page.push("<form method=\"post\" action=\"/devices/${device.id}\">$proof<button class=\"$name\">Sign out $name device</button></form>")
+        }
+        page.push("<form method=\"post\" action=\"/devices/all\">$proof<button id=\"all\">Sign out everywhere</button></form>")
+        http.Response.text(200, move page).with_content_type("text/html").with_header("Cache-Control", "no-store")
+    }
+}
+
+test "device controls bind the current account, CSRF proof, trusted origin, lifetimes and deactivation" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, TrialAccounts } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let path = temp.join("accounts.sqlite3")?
+        provide { sql.sqlite.Open(path, busy_ms: 5000), AccountBudget(path, 100), DevicePage("localhost:3000") } {
+            account_schema()?
+            for subject in ["Lee", "Sam"] {
+                assert vamp_server.enroll_account(subject)?
+                assert vamp_server.activate_account(subject, "verified")?
+            }
+            let policy = vamp_web.SessionPolicy { secure: false, capacity: 2 }
+            let lee = vamp_server.sign_in_device("Lee", "login", policy)?
+            let sam = vamp_server.sign_in_device("Sam", "login", policy)?
+            let (_, theirs) = vamp_server.account_devices(sam.handle, policy)?
+            let headers = "Host: localhost:3000\r\nOrigin: http://localhost:3000\r\nCookie: vamp_session=${lee.handle}\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+            let token = "token=${lee.form_token}"
+            assert http.call(.Post, "/devices/${theirs[0].id}", headers, token).status == 403
+            assert http.call(.Post, "/devices/all", headers, "token=${sam.form_token}").status == 403
+            assert http.call(.Post, "/devices/all", headers.replace("http://localhost", "http://foreign.example"), token).status == 403
+            assert http.call(.Post, "/devices/all", headers, "$token&$token").status == 403
+            assert http.call(.Get, "/devices", headers).status == 200
+            let _ = vamp_server.sign_in_device("Lee", "login", policy)?
+            let excess: Option<vamp_web.SessionVisit> = try vamp_server.sign_in_device("Lee", "login", policy)
+            assert excess is .None
+            let mail = vamp_web.RecordingMail.new()
+            let _ = vamp_server.request_account_recovery("Lee", "help@example.test", mut mail)
+            assert mail.messages().len() == 1
+            assert http.call(.Post, "/devices/deactivate", headers, token).status == 303
+            assert http.call(.Get, "/devices", headers).status == 403
+            assert !vamp_server.activate_account("Lee", "verified")?
+            assert !vamp_server.enroll_account("Lee")?
+            let disabled: Option<vamp_web.SessionVisit> = try vamp_server.sign_in_device("Lee", "login", policy)
+            assert disabled is .None
+            assert sql"SELECT COUNT(*) FROM vamp_recoveries".scalar<i64>()? == 0
+            let (_, active) = vamp_server.account_devices(sam.handle, policy)?
+            assert active.len() == 1 && active[0].id == theirs[0].id
+            TrialTime.set(901_000)
+            let expired: Option<(vamp_web.SessionVisit, Vec<vamp_web.Device>)> = try vamp_server.account_devices(sam.handle, policy)
+            assert expired is .None
+        }
+    }
+}
+
+priv struct DeviceBrowser { session: str, handle: str }
+
+priv fn device_check(port: u16, first: DeviceBrowser, second: DeviceBrowser, phase: u32)
+    needs { http.Client, std.sys.Clock } fails { vamp_browser.BrowserError, http.ClientError } {
+    for device in [first.clone(), second.clone()] {
+        let session = device.session
+        if phase == 0 {
+            demo_open(session, port, "/")?
+            let _ = vamp_browser.webdriver("POST", "$session/cookie",
+                "{\"cookie\":{\"name\":\"vamp_session\",\"value\":\"${device.handle}\",\"path\":\"/\",\"httpOnly\":true}}")?
+        }
+        demo_open(session, port, "/devices")?
+        if phase == 0 { story_text(session, "h1", "2 active")? }
+        else if phase == 1 && session == second.session { story_text(session, "h1", "1 active")? }
+        else { story_text(session, "body", "Revoked")? }
+    }
+    if phase == 0 {
+        story_click(first.session, "button.current")?
+        story_text(first.session, "body", "Revoked")?
+        demo_open(second.session, port, "/devices")?
+        story_text(second.session, "h1", "1 active")?
+    } else if phase == 1 {
+        story_click(second.session, "#all")?
+        story_text(second.session, "body", "Revoked")?
+    }
+}
+
+@timeout(ms: 300_000)
+test "two Chromium profiles keep isolated device sessions across listener and database restarts" {
+    provide { PublicationTest, std.tasks.PoolTasks, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+              http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None, TrialAccounts } {
+        let driver_path = std.sys.which("chromedriver", .BinaryOnly) ?? ""
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? ""
+        if driver_path.is_empty() || browser.is_empty() { std.r#test.skip("requires Chromium and ChromeDriver") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let path = temp.join("devices.sqlite3")?
+        let (one, two) = provide { sql.sqlite.Open(path, busy_ms: 5000), AccountBudget(path, 10) } {
+            account_schema()?
+            assert vamp_server.enroll_account("Lee")?
+            assert vamp_server.activate_account("Lee", "verified")?
+            (vamp_server.sign_in_device("Lee", "login", .{ secure: false })?,
+             vamp_server.sign_in_device("Lee", "login", .{ secure: false })?)
+        }
+        let (left, endpoint) = vamp_browser.start_driver(driver_path, temp.path())?
+        defer left.abort()
+        let a = vamp_browser.open_session(endpoint, browser, temp.join("first")?, .Html)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", a) }
+        let (right, other) = vamp_browser.start_driver(driver_path, temp.path())?
+        defer right.abort()
+        let b = vamp_browser.open_session(other, browser, temp.join("second")?, .Html)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", b) }
+        let first = DeviceBrowser { session: a.clone(), handle: one.handle }
+        let second = DeviceBrowser { session: b.clone(), handle: two.handle }
+        for phase in [0u32, 1u32, 2u32] {
+            provide { sql.sqlite.Open(path, busy_ms: 5000) } {
+                let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
+                defer handle.release()
+                let port = handle.port()
+                let error = provide { DevicePage("127.0.0.1:$port"), http.Exchange.FromApp } {
+                    scope {
+                        let client = fork {
+                            defer handle.shutdown()
+                            try {
+                                device_check(port, first, second, phase)?
+                                ""
+                            } catch {
+                                vamp_browser.BrowserError.Startup => "browser startup failed",
+                                vamp_browser.BrowserError.Unexpected(reason) => reason,
+                                vamp_browser.BrowserError.Request(reason) => reason,
+                                err => "HTTP exchange failed $err",
+                            }
+                        }
+                        try { server.run()? } catch {
+                            err => {
+                                let _ = std.tasks.Task.join_ok(move client)
+                                fail err
+                            },
+                        }
+                        std.tasks.Task.join_ok(move client)
+                    }
+                }
+                if !error.is_empty() { std.r#test.fail_msg(error) }
+            }
+        }
+    }
+}

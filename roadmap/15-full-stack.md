@@ -1,6 +1,8 @@
 # Full-stack application workflows
 
-These proposed tasks build on the [data](05-data.md), [web](06-web.md) and [service](07-services.md) contracts. Use Blood 0.0.24 and fictional records. Run each proposed test from `framework/`. Keep editable policies in `app/permissions/`, queries in `app/data/` and controller actions in `app/actions/`. Changes to generators, commands and setup belong in [Vamp CLI](https://github.com/VampiricHQ/cli). Reuse the [existing extensions](../extensions/README.md) where indicated. A local fixture establishes only the behavior it exercises.
+These tasks build on the [data](05-data.md), [web](06-web.md) and [service](07-services.md) contracts. Use Blood 0.0.24 and fictional records. Run the checks from `framework/`. Keep editable policies in `app/permissions/`, queries in `app/data/` and controller actions in `app/actions/`. Changes to generators, commands and setup belong in [Vamp CLI](https://github.com/VampiricHQ/cli). Reuse the [existing extensions](../extensions/README.md) where indicated. A local fixture establishes only the behavior it exercises.
+
+For browser trials install matching Chromium and ChromeDriver binaries. For W09 and S13 set `VAMP_BLOOD_WEB` to the absolute path of the [pinned Blood Web checkout](../framework/web/ISLANDS.md#build-the-island-examples). Check the executed and skipped counts before recording a result.
 
 ## D10 Report and batch over scoped associations
 
@@ -83,6 +85,8 @@ These proposed tasks build on the [data](05-data.md), [web](06-web.md) and [serv
 **Stop** Never infer deletion from an omitted child.
 
 ## A04 Enroll accounts and revoke sessions across workers
+
+- [x] [Account lifecycle tests](../framework/test/account_lifecycle_tests.blood) passed with two workers, two Chromium profiles and shared SQLite state. See the [provider requirements](../framework/web/IDENTITIES.md#enroll-an-account-and-manage-devices).
 
 **Requires** A02 A03 B05
 
