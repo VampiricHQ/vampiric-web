@@ -1,8 +1,51 @@
-# Wasm islands in fixed pages
+# Automatic enhancement and Wasm islands
 
-The island starter is opt-in in Vamp CLI and Vampiric Web
-0.0.18. Use Blood 0.0.24, an installed Wasm linker and WABT's
-`wasm-validate`. Set `VAMP_BLOOD_WEB` to an absolute path to a local
+## New projects with Web and CLI 0.0.19
+
+Use [matching source builds](https://github.com/VampiricHQ/cli#build-from-source)
+and Blood 0.0.24. Choose **Automatic** in the wizard, accept the defaults
+with `vamp new journal --yes`, or omit the frontend flag on `--static` or
+`--full-stack`. JSON APIs have no browser layer. Existing projects keep
+their previous behavior.
+
+| What the page renders | What the browser loads |
+| --- | --- |
+| Plain markup, links or ordinary forms | No enhancement script or Wasm |
+| Toggle or copy buttons | One 2,155-byte Blood Web tap script, shared by all the buttons |
+| Blood components | One DOM host plus each required Wasm group on its schedule |
+| Both kinds of control | Both scripts once, plus the scheduled groups |
+
+The default Hemocortex blog adds **Archive details** to `/posts/`.
+The story list and details are visible without scripting. The home page
+and individual articles need neither script. Edit `archive_tools` in
+`app/pages/publication.blood`. Use `--static --hemocortex --islands`
+to add the reading goal example. For a server with the fixed-page examples,
+choose `--full-stack --hemocortex --islands`.
+
+Use one collector for a whole page. For example, keep the text available
+to readers even when clipboard access is unavailable.
+
+```blood
+let page = vamp_web.IslandPage.new()
+let toggle = vamp_web.IslandPage.toggle(mut page, "details", "Show or hide details")?
+let copy = vamp_web.IslandPage.copy_text(mut page, "North pier", "Copy place")?
+let host = page.host()?
+html.strict"""
+    $toggle<p id="details">North pier</p>$copy$host
+    """?
+```
+
+Give each toggle a unique, initially visible target. Place the value of
+`page.host()?` once, after all controls. Use `IslandPage.at(site)` when
+serving under a path prefix. The build can stage assets for other routes
+without causing a browser request from this page.
+
+## Build the island examples
+
+Plain pages and tap buttons need no Wasm toolchain. To compile Blood
+components use a Wasm linker and WABT's `wasm-validate`. The 0.0.19 CLI
+bundles both pinned hosts and their license. **Only the 0.0.18 CLI requires
+a separate checkout.** For that version set `VAMP_BLOOD_WEB` to a local
 [Blood Web checkout at 6c5bf35](https://github.com/anomalyco/blood-web/tree/6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa).
 The builder verifies the SHA-256 of the unmodified
 [DOM host](https://github.com/anomalyco/blood-web/blob/6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa/js/blood-dom.min.js)
@@ -10,10 +53,9 @@ and [MIT license](https://github.com/anomalyco/blood-web/blob/6c5bf35a295272aa86
 It ships both files. Keep the license with redistributions. All application
 logic, generated declarations and tests are Blood.
 
-With Vamp CLI 0.0.18 on `PATH`, try the same application in both modes.
+Try the same application in both modes.
 
 ```sh
-export VAMP_BLOOD_WEB=/absolute/path/to/blood-web
 vamp new soundings --static --islands
 cd soundings
 blood test test/archive_filter_tests.blood test/compact_tests.blood
@@ -35,8 +77,8 @@ and public files together. An unpackaged development server without
 
 The ordinary HTML starter needs neither a Wasm linker nor a host.
 Existing `--wasm` projects keep the v1 title module and loader.
-`--islands` selects fixed pages and is incompatible with the Hemocortex,
-Preact, API and v1 loader flags.
+Choose just one of `--islands`, `--no-wasm`, `--preact` or `--wasm`.
+The 0.0.18 island starter supports fixed pages without Hemocortex.
 
 ## Change an interaction
 
@@ -44,10 +86,12 @@ Preact, API and v1 loader flags.
    name, group, view, source, output, event and version in `NAME_island`.
    Define `NAME_component` with a pure initializer, handler and typed view.
    The generator shows both an input and a click handler.
-2. Add one keyed registration in `config/interactions.blood`. Keep the
-   existing editor behavior block. Keep the focused test in
-   `test/NAME_tests.blood`. Inspection reads these declarations without
-   running the application.
+2. Keep the focused test in `test/NAME_tests.blood`. With the
+   `// vamp:automatic v1` marker in `config/interactions.blood`, the CLI
+   discovers each file with a matching `priv fn NAME_island()` declaration.
+   Existing explicit entries take precedence. Without the marker add one
+   keyed entry to the islands block. Keep the editor behavior block intact.
+   Inspection reads these declarations without running the application.
 3. In the owning page create a single `vamp_web.IslandPage`. Pass a
    different instance key to each `IslandPage.render` call. Reusing
    local target names across forms is safe. The renderer creates the
@@ -96,7 +140,7 @@ that preceded attachment. Unavailable enhancement leaves the list and
 links visible. An unresolved download can delay the optional toggle.
 Use the ordinary link or submit for navigation.
 
-The starter writes `tmp/static-report.json` outside public output. It
+The fixed-page `--static --islands` starter writes `tmp/static-report.json` outside public output. It
 shows each page's source, references and reasons, eager and deferred
 response body bytes. A digest shared by eager and deferred instances counts
 once as eager. Set `PAGE_BUDGET` to `.Some(bytes)` in `config/static.blood`
@@ -145,7 +189,6 @@ entry point. The renderer tests exercise `IslandPage.at` directly.
 ```sh
 blood test web/island_tests.blood web/island_runtime_tests.blood browser/island_measurement_tests.blood
 export VAMP_ISLAND_CLI=/absolute/path/to/vamp
-export VAMP_BLOOD_WEB=/absolute/path/to/blood-web
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output test/browser/island_mount_tests.blood
 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output test/browser/island_loading_tests.blood
 ```

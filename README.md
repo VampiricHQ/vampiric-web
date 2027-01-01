@@ -28,6 +28,8 @@ Routes in `config/routes.blood` connect URLs to actions in `app/actions/`. An ac
 
 [Vampiric Web 0.0.18](https://github.com/VampiricHQ/web/releases/tag/v0.0.18) adds [mixed static and server releases](framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview), [optional Wasm islands](framework/web/ISLANDS.md) and [gzip negotiation](framework/server/ENCODING.md). See the [roadmap](ROADMAP.md#work-remaining) for verified scope and the [Blood Web comparison](BENCHMARKS.md#blood-web-comparison) for paired measurements. [Subscriptions, SQLite sync and mobile delivery](roadmap/12-connected-apps.md) remain experimental. Blood itself is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.24). Use fictional data locally and keep the [recorded support boundaries](roadmap/PROGRESS.md) in mind.
 
+**In development for 0.0.19** · [Automatic enhancement](framework/web/ISLANDS.md) is the new default in matching Web and CLI source builds. A fresh Hemocortex blog loads one small script on the archive and none on home or article pages. Add a typed Blood component when a page needs Wasm. The 0.0.18 installer below retains its original defaults.
+
 ## Create a Web app
 
 [Vamp CLI](https://vampiric.dev/cli/) is a separate toolkit for Blood and Vampiric projects. Its goal is to be the [Vite+](https://viteplus.dev/guide/) of the Blood ecosystem. Today it can create, test and build Web apps. Managing Blood versions and deploying to Vampiric Cloud are [on the CLI roadmap](https://github.com/VampiricHQ/cli/blob/main/ROADMAP.md).

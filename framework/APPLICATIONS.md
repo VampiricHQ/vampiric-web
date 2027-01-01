@@ -12,7 +12,9 @@ CLI executable unchanged.
 
 ## Choose a project
 
-Run `vamp new journal` in a terminal. The wizard asks up to four questions.
+With matching **0.0.19 source builds**, the first frontend choice and the default for `--static` and `--full-stack` are [automatic enhancement](web/ISLANDS.md). The default blog uses one small script on the archive. Choose 4 for working islands or 5 for the original Wasm client. Both island starters support Hemocortex. No separate Blood Web checkout is needed.
+
+With **0.0.18**, run `vamp new journal` in a terminal. The wizard asks up to four questions.
 
 1. **Mode** defaults to static. Choose server to serve HTML and JSON together.
    The JSON API preset skips the browser questions and leaves out views and assets.

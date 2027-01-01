@@ -20,6 +20,10 @@ vamp server --editor
 
 A new scaffold denies reader access by default. Use the returned model location to write the reader rule and explicit publish action. Confirm the behavior through both URLs. A default value is a storage choice, never permission to publish.
 
+## New projects with 0.0.19 source builds
+
+Use matching Web and CLI builds. `vamp new journal --yes` picks a static Hemocortex blog with daisyUI and automatic enhancement. `--static` and `--full-stack` also use automatic enhancement when no frontend flag is given. Add `--islands` to either mode for [working examples](../framework/web/ISLANDS.md), including with `--hemocortex`. Use `--wasm` for the previous standalone client. `--no-wasm`, `--preact` and the JSON API retain their original roles.
+
 ## Commands in 0.0.18
 
 Use [Vamp CLI 0.0.18](https://github.com/VampiricHQ/cli/releases/tag/v0.0.18) with Blood 0.0.24. Its Linux x64 bundle includes Web and Server 0.0.18.

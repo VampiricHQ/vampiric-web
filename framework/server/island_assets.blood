@@ -1,8 +1,20 @@
 namespace vamp_server
 
-// Optional assets can fail independently. Only the pinned host and a
-// validated manifest of SHA-256 names are eligible for this separate route.
+// Only pinned scripts and modules with validated SHA-256 names are eligible
+// for this separate route. Tap-only applications have no island manifest.
+priv fn load_tap(root: str, mut bundle: AssetBundle, mut total: u64) needs { std.sys.Fs } {
+    if total + vamp_web.TAP_BYTES > vamp_web.MAX_BUNDLE_BYTES { return }
+    let file = vamp_web.tap_file()
+    let script = load_bytes(root, "public/assets/$file", vamp_web.TAP_BYTES) ?? return
+    if script.len() != vamp_web.TAP_BYTES || std.enc.hex_str(std.crypto.sha256(script.view_of())) != vamp_web.TAP_DIGEST {
+        return
+    }
+    total += script.len()
+    bundle.files.push(StaticFile { file, bytes: script.into_vec() })
+}
+
 priv fn load_islands(root: str, mut bundle: AssetBundle, mut total: u64) needs { std.sys.Fs } {
+    load_tap(root, mut bundle, mut total)
     let path = "public/assets/islands.json"
     if !(asset_exists(root, path) ?? false) { return }
     let text = load_manifest_text(root, path) ?? return

@@ -60,9 +60,12 @@ request-time routes are independent of the directory exporter.
 
 ## Browser code in static pages
 
-Run `vamp new journal` and press Enter four times, or use
-`vamp new journal --yes`, for the static blog starter with Blood WebAssembly
-and daisyUI. The explicit equivalent is
+With the 0.0.19 Web and CLI source builds, `vamp new journal --yes`
+selects [automatic enhancement](ISLANDS.md). Only the archive loads the
+tap script. Use `--static --hemocortex --islands` to add a reading goal,
+or `--static --islands` for the fixed-page examples.
+
+For the standalone client selected by the 0.0.18 wizard, run
 `vamp new journal --static --hemocortex --wasm --style daisyui`.
 For a site with fixed pages and the same client, use
 `vamp new guide --static --wasm`.
@@ -82,8 +85,8 @@ in the browser console. The rule returns 0 for a title, 1 for blank text and 4 a
 `data-vamp-wasm="unavailable"`. The generated HTML stays readable.
 
 For either static starter, use `--preact` in place of `--wasm` for a
-reading-size button in `public/frontend/application.js`. Omit the frontend
-flag from an explicit `--static` command for HTML and CSS alone.
+reading-size button in `public/frontend/application.js`. Choose
+`--no-wasm` for HTML and CSS alone.
 `--style tailwind` selects the precompiled Tailwind-only stylesheet.
 
 ## A runnable directory exporter

@@ -30,9 +30,10 @@ priv fn asset_exists(root: str, path: str) -> bool needs { std.sys.Fs } fails { 
     true
 }
 
-priv fn load_bytes(root: str, path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn load_bytes(root: str, path: str, limit: u64 = vamp_web.MAX_ASSET_BYTES)
+    -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
     if !asset_exists(root, path)? { fail std.sys.io(.Invalid, path) }
-    std.sys.Fs.read_regular_bounded_nofollow("$root/$path", vamp_web.MAX_ASSET_BYTES)?
+    std.sys.Fs.read_regular_bounded_nofollow("$root/$path", limit)?
 }
 
 priv fn load_manifest_text(root: str, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -113,7 +114,7 @@ pub fn asset_request(bundle: AssetBundle, file: str, req: http.Request) -> http.
 priv fn selected_asset(bundle: AssetBundle, file: str, accepted: str, tags: str) -> http.Response {
     for item in bundle.files {
         if item.file != file { continue }
-        let media = if file == vamp_web.island_host_file() { "text/javascript" }
+        let media = if file == vamp_web.island_host_file() || file == vamp_web.tap_file() { "text/javascript" }
             else { vamp_web.asset_type(file) ?? return http.Response.status(404) }
         let cache = if bundle.development { "no-store" } else { "public, max-age=31536000, immutable" }
         let coding = vamp_web.select_encoding(accepted, !item.gzip.is_empty()) ?? return encoding_refused()

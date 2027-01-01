@@ -1,5 +1,39 @@
 namespace vamp_server
 
+test "a tap file is optional and must match its pin even without a Wasm manifest" {
+    provide { std.sys.MemFs } {
+        let dir = "/app/public/assets"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("$dir/vamp.css", ".compiled{}")?
+        let script = vamp_web.tap_file()
+        let path = "$dir/$script"
+        for state in ["missing", "wrong digest", "oversized", "link"] {
+            if state == "wrong digest" { std.sys.write_text(path, std.text.repeat("a", vamp_web.TAP_BYTES))? }
+            if state == "oversized" { std.sys.write_text(path, std.text.repeat("a", vamp_web.TAP_BYTES + 1))? }
+            if state == "link" {
+                std.sys.Fs.remove(path)?
+                std.sys.Fs.symlink("$dir/vamp.css", path)?
+            }
+            let bundle = load_assets("/app", true)?
+            assert bundle.stylesheet == ".compiled{}" && bundle.islands.files().is_empty()
+            assert asset_response(bundle, script).status == 404
+        }
+    }
+}
+
+test "only pinned script names are eligible for JavaScript responses" {
+    let bundle = AssetBundle.empty()
+    for file in [vamp_web.tap_file(), vamp_web.island_host_file(), "unknown.js"] {
+        bundle.files.push(StaticFile { file: file.clone(), bytes: [32] })
+        let reply = asset_response(bundle, file)
+        if file == "unknown.js" { assert reply.status == 404 }
+        else {
+            assert reply.status == 200 && reply.content_type == "text/javascript"
+            assert reply.headers.contains("immutable") && reply.headers.contains("nosniff")
+        }
+    }
+}
+
 test "only an intact published module is served and ordinary CSS survives an unavailable module" {
     provide { std.sys.MemFs } {
         let directory = "/app/public/assets"
