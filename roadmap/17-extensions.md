@@ -228,6 +228,8 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 
 ## X15 Resume a private media upload and publish approved variants
 
+- [x] The [private media package](../extensions/vamp_media/README.md) and [browser trial](../framework/test/media_adapter_tests.blood) verified interrupted transfers, approval, variants at two widths, revocation and cleanup.
+
 **Requires** B12 B08
 
 **Files** Extend `vamp_s3` and `vamp_image`, [variant worker](../framework/web/VARIANTS.md), new `framework/test/media_adapter_tests.blood`.

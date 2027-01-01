@@ -1,0 +1,366 @@
+namespace vamp_test
+
+priv layer ArticleRevisions(tenant: u64, topic: str, revision: u64): vamp_web.PrivateInvalidations {
+    fn latest(_tenant: u64, _topic: str) -> Option<vamp_web.RevisionHint> {
+        .Some(.{ tenant, topic: topic.clone(), revision })
+    }
+}
+
+test "private feeds accept only their bound scope and retain at most one outstanding hint" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, vamp_web.Sessions.Disabled, ArticleSessions,
+              vamp_web.Identities.Disabled, ArticleUsers, ArticleOwners, ArticleAccess, ArticleTopics } {
+        article_schema()?
+        let channel = vamp_web.tenant_channel("member", 10) ?? fail sql.Error.NotFound
+        let feed = vamp_web.PrivateFeed.new(move channel, .{ name: "Articles", path: "/read/articles" })
+        let request = vamp_web.ChannelRequest { id: 1, channel: "Articles", action: .Subscribe }
+        assert (try feed.receive(request, false)) is .Err(.Disabled)
+        let _ = feed.receive(request, true)?
+        provide { ArticleRevisions(20, "Articles", 2) } {
+            assert (try feed.poll()) is .Err(.Conflict)
+        }
+        provide { ArticleRevisions(10, "Other", 2) } {
+            assert (try feed.poll()) is .Err(.Conflict)
+        }
+        provide { ArticleRevisions(10, "Articles", 2) } {
+            assert feed.poll()? == .Some(r#"{"id":1,"channel":"Articles","event":"invalidate","revision":2}"#)
+            let _ = feed.receive(request, true)?
+            assert feed.poll()? is .None
+        }
+        request.action = .Refresh
+        provide { ArticleRevisions(10, "Articles", 900) } {
+            for _ in 0..256 { assert feed.poll()? is .None }
+            let _ = feed.receive(request, true)?
+            assert feed.poll()? == .Some(r#"{"id":1,"channel":"Articles","event":"invalidate","revision":900}"#)
+            let _ = feed.receive(request, true)?
+            assert feed.poll()? is .None
+            let _ = sql"DELETE FROM members WHERE tenant=10 AND actor=7".exec()?
+            assert (try feed.poll()) is .Err(.Denied)
+            assert (try feed.receive(request, true)) is .Err(.Denied)
+        }
+    }
+}
+
+priv fn fanout_process(bin: str, role: str, db: str, host: str = "", module: str = "") -> std.sys.IoChild
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(bin)
+    cmd.args = [role.clone(), db.clone()]
+    if !module.is_empty() { cmd.args.push(host.clone()); cmd.args.push(module.clone()) }
+    cmd.timeout_ns = 240_000_000_000
+    std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+}
+
+// Use the HTTP package's framing primitives from an independent client.
+// A single-byte read preserves any following acknowledgement or close frame.
+priv fn feed_byte(fd: std.os.Fd, mut bytes: std.bytes.Bytes, deadline: u64)
+    needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    while std.sys.Clock.now() < deadline {
+        let n = try { std.sys.Net.recv_upto(fd, mut bytes, 1)? } catch {
+            problem => {
+                if problem.kind is .WouldBlock { std.sys.Clock.sleep(std.time.millis(2)); continue }
+                fail problem
+            }
+        }
+        if n == 0 { break }
+        return
+    }
+    fail std.sys.io(.Invalid, "expected a private channel frame")
+}
+
+priv fn feed_socket(port: u16, account: str, expected: u16 = 101) -> std.os.Fd
+    needs { std.sys.Net, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(.{ sec: 3, nsec: 0 }))?
+    errdefer std.sys.Net.close_quiet(move fd)
+    let host = "127.0.0.1:$port"
+    let token = std.text.repeat(account, 32)
+    let head = "GET /cable HTTP/1.1\r\nHost: $host\r\nOrigin: http://$host\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nCookie: vamp_session=$token\r\n\r\n"
+    std.sys.Net.send(fd, head)?
+    std.sys.Net.set_nonblocking(fd, true)?
+    let until = http.read_deadline(std.sys.Clock.now(), 5000)
+    let rx = std.bytes.Bytes.new()
+    while rx.len() < 4096 {
+        feed_byte(fd, mut rx, until)?
+        if rx.len() < 4 || rx.view_of()[rx.len() - 4..rx.len()] != b"\r\n\r\n" { continue }
+        let response = std.bytes.to_str(rx.view_of()) ?? break
+        std.r#test.assert_eq(response, response.starts_with("HTTP/1.1 $expected "), true)
+        if expected == 101 { assert response.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") }
+        return move fd
+    }
+    fail std.sys.io(.Invalid, "channel upgrade")
+}
+
+priv fn check_feed(fd: std.os.Fd, expected: str, close: u16 = 0)
+    needs { std.sys.Net, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError } {
+    let until = http.read_deadline(std.sys.Clock.now(), 5000)
+    let rx = std.bytes.Bytes.new()
+    loop {
+        feed_byte(fd, mut rx, until)?
+        match http.ws_decode_frame(rx.view_of(), 512) {
+            .Incomplete => continue,
+            .Frame { frame, consumed } => {
+                assert frame.fin && !frame.masked
+                if frame.opcode == 9 {
+                    let pong = http.ws_encode_frame(true, 10, frame.payload, .Some([1,2,3,4]))
+                    std.sys.Net.send(fd, pong.view_of())?
+                    rx.consume(consumed)
+                    continue
+                }
+                if close > 0 {
+                    assert frame.opcode == 8 && frame.payload.len() == 2
+                    assert frame.payload[0] == (close >> 8).to_u8() && frame.payload[1] == (close & 255).to_u8()
+                } else {
+                    assert frame.opcode == 1
+                    std.r#test.assert_eq("private channel", (std.bytes.to_str(frame.payload) ?? ""), expected)
+                }
+                return
+            },
+            _ => fail std.sys.io(.Invalid, "bad frame"),
+        }
+    }
+}
+
+priv fn confirm_feed(fd: std.os.Fd, subscribe: bool = false)
+    needs { std.sys.Net, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError } {
+    let action = if subscribe { "subscribe" } else { "refresh" }
+    let frame = http.ws_encode_frame(true, 1,
+        "{\"id\":1,\"channel\":\"Field\",\"action\":\"$action\"}", .Some([1,2,3,4]))
+    std.sys.Net.send(fd, frame.view_of())?
+    check_feed(fd, if subscribe { r#"{"id":1,"channel":"Field","event":"subscribed"}"# }
+        else { r#"{"id":1,"channel":"Field","event":"refresh","path":"/read/stories/field"}"# })?
+}
+
+priv fn expect_revision(fd: std.os.Fd, revision: i64)
+    needs { std.sys.Net, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError } {
+    check_feed(fd, "{\"id\":1,\"channel\":\"Field\",\"event\":\"invalidate\",\"revision\":$revision}")?
+}
+
+priv fn denied_feed(port: u16, actor: str)
+    needs { std.sys.Net, std.sys.Clock, http.Client, std.r#test.Asserts }
+    fails { std.sys.IoError, http.ClientError, http.InvalidHeader } {
+    let response = http.Client.execute(stories_request(port, actor, "/read/stories/field")?)?
+    assert response.status == 403 && response.headers.get("Cache-Control") == .Some("no-store")
+    assert !response.text()?.contains("rows")
+    let fd = feed_socket(port, actor, 403)?
+    std.sys.Net.close_quiet(move fd)
+}
+
+@timeout(ms: 1_800_000)
+test "a separate writer invalidates two native sockets, recovers coalesced commits and denies revoked readers" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+              std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("fanout")?
+        build_example("connected.fanout.main", bin, "s13-native")?
+        let db = temp.join("stories.sqlite3")?
+        let writer = fanout_process(bin, "writer", db)?
+        defer writer.abort()
+        let source = ready_port(mut writer, 15_000_000_000)?
+        let first = fanout_process(bin, "subscriber", db)?
+        defer first.abort()
+        let port = ready_port(mut first, 15_000_000_000)?
+        assert port != source
+        denied_feed(port, "c")?
+        change_story(source, "publish", 403, "b")?
+        change_story(source, "rollback", 409)?
+        let a = feed_socket(port, "a")?
+        defer std.sys.Net.close_quiet(move a)
+        let b = feed_socket(port, "b")?
+        defer std.sys.Net.close_quiet(move b)
+        confirm_feed(a, true)?
+        confirm_feed(b, true)?
+        expect_revision(a, 0)?
+        expect_revision(b, 0)?
+        readers_left(port, 2)?
+        let full = feed_socket(port, "a", 503)?
+        std.sys.Net.close_quiet(move full)
+        assert fresh_stories(port, "a")?.cursor == 0
+        confirm_feed(a)?
+        change_story(source, "publish")?
+        expect_revision(a, 1)?
+        assert fresh_stories(port, "a")? == fresh_stories(source, "a")?
+        // Neither reader confirms while the writer runs past retained history.
+        for op in ["edit", "withdraw", "publish", "edit"] { change_story(source, op)? }
+        let latest = fresh_stories(source, "a")?
+        assert latest.cursor == 5
+        assert fresh_stories(port, "a")? == latest && fresh_stories(port, "b")? == latest
+        confirm_feed(a)?
+        confirm_feed(b)?
+        expect_revision(a, 5)?
+        expect_revision(b, 5)?
+        confirm_feed(a)?
+        confirm_feed(b)?
+        change_story(source, "offline")?
+        let offline = r#"{"id":1,"channel":"Field","event":"offline","revision":null}"#
+        check_feed(a, offline)?
+        check_feed(b, offline)?
+        change_story(source, "withdraw")?
+        assert fresh_stories(port, "b")?.cursor == 6
+        confirm_feed(a)?
+        confirm_feed(b)?
+        change_story(source, "online")?
+        expect_revision(a, 6)?
+        expect_revision(b, 6)?
+        stop(mut first)?
+        check_feed(a, "", 1001)?
+        check_feed(b, "", 1001)?
+        change_story(source, "publish")?
+        let second = fanout_process(bin, "subscriber", db)?
+        defer second.abort()
+        let resumed = ready_port(mut second, 15_000_000_000)?
+        let one = feed_socket(resumed, "a")?
+        defer std.sys.Net.close_quiet(move one)
+        let two = feed_socket(resumed, "b")?
+        defer std.sys.Net.close_quiet(move two)
+        confirm_feed(one, true)?
+        confirm_feed(two, true)?
+        expect_revision(one, 7)?
+        expect_revision(two, 7)?
+        assert fresh_stories(resumed, "b")? == fresh_stories(source, "a")?
+        confirm_feed(one)?
+        change_story(source, "revoke")?
+        check_feed(two, "", 1008)?
+        denied_feed(resumed, "b")?
+        readers_left(resumed, 1)?
+        change_story(source, "edit")?
+        expect_revision(one, 8)?
+        assert fresh_stories(resumed, "a")? == fresh_stories(source, "a")?
+        stop(mut second)?
+        check_feed(one, "", 1001)?
+        stop(mut writer)?
+    }
+}
+
+priv fn build_feed_island(root: str, output: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    // Keep the full upstream Web package out of application dependency graphs.
+    for file in ["reader.blood", "package.blood", "package.lock"] {
+        let _ = std.sys.Fs.copy_file_with("probes/fanout_reader/$file", "$root/$file", .{ overwrite: .FailIfExists })?
+    }
+    let cmd = fixture_command("blood")
+    cmd.cwd = root.clone()
+    cmd.args = ["build", "fanout_reader.bw_call", "--frozen", "--slot", "s13-island",
+        "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--opt", "z", "--lto", "full", "-o", output.clone()]
+    cmd.timeout_ns = 600_000_000_000
+    let built = std.sys.Process.run_status(cmd)?
+    std.r#test.assert_eq(built.stderr, built.status, .Code(0))
+}
+
+priv fn feed_text(session: str, selector: str, expected: str)
+    needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { http.ClientError, vamp_browser.BrowserError } {
+    let until = http.read_deadline(std.sys.Clock.now(), 8000)
+    let last = "missing"
+    while std.sys.Clock.now() < until {
+        let id: Option<str> = try vamp_browser.element(session, selector)
+        if id is .Some(element) {
+            let value = vamp_browser.webdriver("GET", "$session/element/$element/text")?
+            last = value.as_str() ?? "invalid"
+            if last == expected { return }
+        }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+    let log = vamp_browser.webdriver("POST", "$session/se/log", r#"{"type":"browser"}"#)?
+    let problem = "$selector expected $expected, saw $last. ${std.json.encode(log)}"
+    let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("$problem\n")
+    fail vamp_browser.BrowserError.Unexpected(problem)
+}
+
+priv fn verify_feed(session: str, mode: str, snapshot: StoryView)
+    needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { http.ClientError, vamp_browser.BrowserError } {
+    feed_text(session, ".mode", mode)?
+    feed_text(session, ".snapshot", std.json.encode(snapshot))?
+}
+
+@timeout(ms: 1_800_000)
+test "two ordinary Chromium readers use Blood Web sockets, then HTTP while the private adapter is down" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+              std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let host = std.sys.Env.var("VAMP_BLOOD_WEB") ?? ""
+        if host.is_empty() { std.r#test.skip("set VAMP_BLOOD_WEB to the pinned Blood Web checkout") }
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? ""
+        let driver = std.sys.which("chromedriver", .BinaryOnly) ?? ""
+        assert !browser.is_empty() && !driver.is_empty()
+        let temp = std.r#test.TempDir.new_in("/tmp", "fanout-reader")?
+        defer temp.close_quiet()
+        let module = temp.join("reader.wasm")?
+        let bin = temp.join("fanout")?
+        let db = temp.join("stories.sqlite3")?
+        build_feed_island(temp.path(), module)?
+        build_example("connected.fanout.main", bin, "s13-chromium")?
+        let writer = fanout_process(bin, "writer", db)?
+        defer writer.abort()
+        let source = ready_port(mut writer, 15_000_000_000)?
+        let first = fanout_process(bin, "subscriber", db, host, module)?
+        defer first.abort()
+        let port = ready_port(mut first, 15_000_000_000)?
+        let base = "http://127.0.0.1:$port"
+        let (one, endpoint) = vamp_browser.start_driver(driver, temp.path())?
+        defer one.abort()
+        let a = vamp_browser.open_session(endpoint, browser, temp.join("profile-a")?, .Scripts)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", a) }
+        let (two, second) = vamp_browser.start_driver(driver, temp.path())?
+        defer two.abort()
+        let b = vamp_browser.open_session(second, browser, temp.join("profile-b")?, .Scripts)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", b) }
+        story_visit(a, base, "/fixture/login/a")?
+        story_visit(b, base, "/fixture/login/b")?
+        let initial = fresh_stories(source, "a")?
+        verify_feed(a, "WebSocket", initial)?
+        verify_feed(b, "WebSocket", initial)?
+        readers_left(port, 2)?
+        let full = feed_socket(port, "a", 503)?
+        std.sys.Net.close_quiet(move full)
+        change_story(source, "publish")?
+        let published = fresh_stories(source, "a")?
+        assert published.cursor == 1
+        verify_feed(a, "WebSocket", published)?
+        verify_feed(b, "WebSocket", published)?
+        change_story(source, "offline")?
+        feed_text(a, ".mode", "HTTP")?
+        feed_text(b, ".mode", "HTTP")?
+        for op in ["edit", "withdraw", "publish", "edit"] { change_story(source, op)? }
+        let recovered = fresh_stories(source, "b")?
+        assert recovered.cursor == 5
+        verify_feed(a, "HTTP", recovered)?
+        verify_feed(b, "HTTP", recovered)?
+        change_story(source, "online")?
+        verify_feed(a, "WebSocket", recovered)?
+        verify_feed(b, "WebSocket", recovered)?
+        stop(mut first)?
+        feed_text(a, ".mode", "HTTP")?
+        feed_text(b, ".mode", "HTTP")?
+        change_story(source, "withdraw")?
+        let restarted = fanout_process(bin, "subscriber", db, host, module)?
+        defer restarted.abort()
+        let current = ready_port(mut restarted, 15_000_000_000)?
+        let next = "http://127.0.0.1:$current"
+        story_visit(a, next, "/fixture/login/a")?
+        story_visit(b, next, "/fixture/login/b")?
+        let final_view = fresh_stories(source, "a")?
+        assert final_view.cursor == 6
+        verify_feed(a, "WebSocket", final_view)?
+        verify_feed(b, "WebSocket", final_view)?
+        readers_left(current, 2)?
+        change_story(source, "revoke")?
+        feed_text(b, ".mode", "Denied")?
+        feed_text(b, ".snapshot", "")?
+        denied_feed(current, "b")?
+        story_visit(b, next, "/reader")?
+        feed_text(b, ".mode", "Denied")?
+        feed_text(b, ".snapshot", "")?
+        readers_left(current, 1)?
+        let fallback = vamp_browser.element(a, ".fallback")?
+        let _ = vamp_browser.webdriver("POST", "$a/element/$fallback/click")?
+        readers_left(current, 0)?
+        change_story(source, "publish")?
+        let http_only = fresh_stories(source, "a")?
+        assert http_only.cursor == 7
+        verify_feed(a, "HTTP", http_only)?
+        readers_left(current, 0)?
+        stop(mut restarted)?
+        stop(mut writer)?
+    }
+}

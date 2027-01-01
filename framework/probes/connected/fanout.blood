@@ -1,0 +1,264 @@
+namespace connected
+
+// Experimental private delivery on a separate entry point. Both roles
+// share only the disposable fixture database, never a public event stream.
+priv const CABLE: u32 = 30
+priv const BOOT: u32 = 31
+priv const SOCKETS: u32 = 32
+priv const NET: u32 = 33
+priv const SOCKET_LIMIT: u64 = 2
+
+priv layer FieldMembership: vamp_web.TenantPolicy needs { sql.Db } {
+    fn allows(scope: vamp_web.TenantScope, _op: vamp_web.Access) -> bool {
+        if scope.tenant != 10 || scope.actor > 2 { return false }
+        let actor = scope.actor.to_i64()
+        let n = sql"SELECT COUNT(*) FROM fanout_members WHERE tenant=10 AND actor=$actor".scalar<i64>() ?? return false
+        n == 1
+    }
+}
+
+priv layer FieldTopics: vamp_web.ChannelPolicy {
+    fn allows(topic: str, _owner: u64, _op: vamp_web.Access) -> bool { topic == "Field" }
+}
+
+// The edition row changes in write_fixture's transaction. A subscriber
+// samples one row per topic, irrespective of how many commits it missed.
+priv layer CommittedEditions: vamp_web.PrivateInvalidations needs { sql.Db } {
+    fn latest(tenant: u64, topic: str) -> Option<vamp_web.RevisionHint> {
+        if tenant != 10 || topic != "Field" { return .None }
+        let cursor = sql"SELECT cursor FROM editions WHERE tenant=10 AND section='field'
+            AND EXISTS (SELECT 1 FROM fanout_link WHERE online=1)".scalar<i64>() ?? return .None
+        if cursor < 0 { return .None }
+        .Some(.{ tenant, topic: topic.clone(), revision: cursor.to_u64() })
+    }
+}
+
+priv fn control_fanout(op: str) -> u16 needs { sql.Db } {
+    if op == "revoke" {
+        let _ = sql"DELETE FROM fanout_members WHERE tenant=10 AND actor=2".exec() ?? return 500
+        return 204
+    }
+    if op == "offline" || op == "online" {
+        let online = if op == "online" { 1i64 } else { 0i64 }
+        let _ = sql"UPDATE fanout_link SET online=$online".exec() ?? return 500
+        return 204
+    }
+    match (try write_fixture(op)) {
+        .Ok(_) => 204,
+        .Err(.Transaction) if op == "rollback" => 409,
+        .Err(.Usage) => 400,
+        _ => 500,
+    }
+}
+
+priv fn local_read(handle: str) -> http.Response
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy }
+    fails { sql.Error } {
+    // Read the membership and projection in the same local transaction.
+    // No field from the hint selects a tenant, owner, row or path.
+    let fresh = sql.tx(|mut tx: sql.Tx| -> Option<story_wire.Snapshot> {
+        provide { sql.InTx(tx.id()), FieldMembership } {
+            let scope = vamp_web.tenant_scope(handle, 10, .Read) ?? return .None
+            .Some(visible(scope.tenant.to_i64(), .Field)?)
+        }
+    })?
+    let view = fresh ?? return http.Response.status(403)
+    http.Response.json(200, view)
+}
+
+priv shareable service FanoutCount {
+    fn open()
+    fn close()
+    fn current() -> u64
+}
+
+priv layer ActiveFeeds: FanoutCount {
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn open() { let _ = count.fetch_add(1, .AcqRel) }
+    fn close() { let _ = count.fetch_sub(1, .AcqRel) }
+    fn current() -> u64 { count.load(.Acquire) }
+}
+
+priv linear struct FeedJob { socket: http.DetachedConn, channel: vamp_web.TenantChannel }
+priv struct Admissions { pending: Map<u32, vamp_web.TenantChannel> = Map.new() }
+
+priv fn release_admissions(move slots: std.sync.Mutex<Admissions>) {
+    let _ = std.sync.Mutex.into_inner<Admissions>(move slots)
+}
+
+priv fn discard_feed(move job: FeedJob) needs { std.sys.Net, FanoutCount } {
+    let FeedJob { socket, .. } = move job
+    http.DetachedConn.close(move socket)
+    FanoutCount.close()
+}
+
+priv fn run_feed(queue: std.sync.Channel<FeedJob>, move job: FeedJob)
+    needs { std.sys.Net, std.sys.Clock, FanoutCount, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy,
+            vamp_web.ChannelPolicy, vamp_web.TenantPolicy, vamp_web.PrivateInvalidations } {
+    let FeedJob { socket, channel } = move job
+    let (fd, rx) = http.DetachedConn.into_fd(move socket)
+    defer FanoutCount.close()
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true) ?? return
+    let frames = vamp_server.ChannelFrames.new()
+    let feed = vamp_web.PrivateFeed.new(move channel, .{ name: "Field", path: "/read/stories/field" })
+    let next = 0u64
+    while !queue.is_closed() {
+        let now = std.sys.Clock.now()
+        if now >= next {
+            next = http.read_deadline(now, 75)
+            let hint = feed.poll() ?? { vamp_server.channel_end(fd, 1008); return }
+            if hint is .Some(text) && !vamp_server.channel_send(fd, 1, text) { return }
+        }
+        match frames.step(fd, mut rx) {
+            .Pending => continue,
+            .Closed => return,
+            .Text(frame) => {
+                let request = vamp_web.channel_request(frame.payload) ?? { vamp_server.channel_end(fd, 1007); return }
+                let message = feed.receive(request, true) ?? { vamp_server.channel_end(fd, 1008); return }
+                if !vamp_server.channel_send(fd, 1, message) { return }
+            },
+        }
+    }
+    vamp_server.channel_end(fd, 1001)
+}
+
+priv fn feed_worker(queue: std.sync.Channel<FeedJob>)
+    needs { std.sys.Net, std.sys.Clock, FanoutCount, vamp_web.Sessions, vamp_web.Identities,
+            vamp_web.AccessPolicy, vamp_web.ChannelPolicy, vamp_web.TenantPolicy, vamp_web.PrivateInvalidations } {
+    loop {
+        let job = queue.recv() ?? return
+        run_feed(queue, move job)
+    }
+}
+
+priv layer Fanout(host: str, writer: bool, assets: FeedAssets, queue: std.sync.Channel<FeedJob>): http.Exchange
+    needs { std.sys.Net, sql.Db, FanoutCount, Directory, vamp_web.Sessions, vamp_web.Identities,
+            vamp_web.AccessPolicy, vamp_web.TenantPolicy } {
+    let slots: std.sync.Mutex<Admissions> = std.sync.Mutex.new(Admissions {})
+    defer release_admissions(move slots)
+
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Get, "/read/stories/field", READ)?
+        if writer { router.add(.Post, "/control/{action}", CONTROL)?; return }
+        router.add(.Get, "/cable", CABLE, .{ route_kind: .Upgrade, body_plan: .Discard })?
+        router.add(.Get, "/count", COUNT)?
+        if !assets.wasm.is_empty() {
+            router.add(.Get, "/fixture/login/{account}", LOGIN)?
+            router.add(.Get, "/reader", PAGE)?
+            router.add(.Get, "/blood-boot-prod.min.js", BOOT)?
+            router.add(.Get, "/blood-host.min.js", SOCKETS)?
+            router.add(.Get, "/blood-net.min.js", NET)?
+            router.add(.Get, "/reader.wasm", WASM)?
+        }
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(response) { return .Reply(response) }
+        if req.header("Host") != .Some(host.clone()) || !req.query().is_empty() || !req.body_bytes().is_empty() {
+            return .Reply(http.Response.status(400))
+        }
+        if meta.route_id == LOGIN {
+            return .Reply(browser_route(req, BrowserFiles {}, host).with_header("Cache-Control", "no-store"))
+        }
+        if meta.route_id == PAGE { return .Reply(feed_page(host)) }
+        if meta.route_id == WASM || meta.route_id >= BOOT { return .Reply(serve_asset(assets, meta.route_id)) }
+        let denied = http.Response.status(403).with_header("Cache-Control", "no-store")
+        let cookie = vamp_web.session_handle(req.header("Cookie") ?? "") ?? return .Reply(denied)
+        let handle = cookie ?? return .Reply(denied)
+        if meta.route_id == READ {
+            let result = local_read(handle) ?? http.Response.status(500)
+            return .Reply(result.with_header("Cache-Control", "no-store"))
+        }
+        if req.header("Origin") != .Some("http://$host") { return .Reply(denied) }
+        if meta.route_id == CONTROL || meta.route_id == COUNT {
+            let _ = vamp_web.tenant_scope(handle, 10, .Write) ?? return .Reply(denied)
+            if meta.route_id == COUNT { return .Reply(http.Response.json(200, FanoutCount.current())) }
+            return .Reply(http.Response.status(control_fanout(req.param(0) ?? "")))
+        }
+        let head = vamp_server.channel_handshake(req) ?? return .Reply(http.Response.status(400))
+        let channel = vamp_web.tenant_channel(handle, 10) ?? return .Reply(denied)
+        if queue.is_closed() || FanoutCount.current() >= SOCKET_LIMIT { return .Reply(http.Response.status(503)) }
+        slots.with(|mut state: Admissions| { let _ = state.pending.put(meta.conn_id.slot, channel.clone()) })
+        .Upgrade { head, flight: http.FlightId.new(meta.conn_id.raw()) }
+    }
+
+    fn on_upgrade(meta: http.RequestMeta, flight: http.FlightId, move socket: http.DetachedConn) -> Option<http.DetachedConn> {
+        let channel = slots.with(|mut state: Admissions| -> Option<vamp_web.TenantChannel> {
+            state.pending.remove(meta.conn_id.slot)
+        }) ?? return .Some(move socket)
+        if socket.id() != meta.conn_id || flight.raw() != meta.conn_id.raw() ||
+           FanoutCount.current() >= SOCKET_LIMIT { return .Some(move socket) }
+        let job = FeedJob { socket: move socket, channel }
+        FanoutCount.open()
+        match queue.try_send(move job) {
+            .Ok(_) => (),
+            .Err(.Full { item }) => discard_feed(move item),
+            .Err(.Closed { item }) => discard_feed(move item),
+        }
+        .None
+    }
+}
+
+pub fn connected.fanout.main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { sql.Error, std.sys.IoError, http.RouteConflict } {
+    let args = std.os.args()
+    if args.len() != 2 && args.len() != 4 { return 2 }
+    let writer = args[0] == "writer"
+    if (writer && args.len() != 2) || (!writer && args[0] != "subscriber") { return 2 }
+    let path = args[1]
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.tasks.PoolTasks, FixtureSessions, Accounts, Membership, Readers, FieldTopics,
+              ActiveFeeds, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+        if writer {
+            let file = std.sys.Fs.open(path, .CreateNew)?
+            std.sys.Fs.close_quiet(move file)
+        } else if !std.sys.Fs.exists(path)? { return 2 }
+        provide { sql.sqlite.Open(path, busy_ms: 2000), FieldMembership } {
+            if writer {
+                seed()?
+                let _ = sql"CREATE TABLE fanout_members (tenant INTEGER, actor INTEGER, PRIMARY KEY (tenant, actor))".exec()?
+                let _ = sql"INSERT INTO fanout_members VALUES (10,1), (10,2)".exec()?
+                let _ = sql"CREATE TABLE fanout_link (online INTEGER)".exec()?
+                let _ = sql"INSERT INTO fanout_link VALUES (1)".exec()?
+            }
+            let _ = sql"SELECT online FROM fanout_link".scalar<i64>()?
+            let assets = if args.len() == 4 { feed_assets(args[2], args[3])? } else { FeedAssets {} }
+            let signals = std.sys.Signals.open([.Int, .Term])?
+            defer { let _ = try signals.close() }
+            let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 200 })?
+            defer handle.release()
+            let host = "127.0.0.1:${handle.port()}"
+            let queue = std.sync.Channel.new<FeedJob>(SOCKET_LIMIT)
+            defer { for job in move std.sync.Channel.into_vec(move queue) { discard_feed(move job) } }
+            let failed = std.sync.WaitFlag.new()
+            scope {
+                let one = fork {
+                    if !writer {
+                        let served: Option<()> = try {
+                            provide { sql.sqlite.Open(path, busy_ms: 2000), FieldMembership, CommittedEditions } {
+                                feed_worker(queue)
+                            }
+                        }
+                        if served is .None { failed.notify_all(); queue.close(); handle.shutdown() }
+                    }
+                }
+                let two = fork {
+                    if !writer {
+                        let served: Option<()> = try {
+                            provide { sql.sqlite.Open(path, busy_ms: 2000), FieldMembership, CommittedEditions } {
+                                feed_worker(queue)
+                            }
+                        }
+                        if served is .None { failed.notify_all(); queue.close(); handle.shutdown() }
+                    }
+                }
+                defer std.tasks.Task.join_ok(move one)
+                defer std.tasks.Task.join_ok(move two)
+                defer queue.close()
+                provide { Fanout(host, writer, assets, queue) } { vamp_server.serve(move server, signals)? }
+            }
+            if failed.is_set() || FanoutCount.current() != 0 { return 1 }
+        }
+    }
+    0
+}

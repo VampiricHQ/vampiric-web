@@ -51,6 +51,8 @@ The [calendar companion](vamp_recurrence/README.md) follows weekly venue times a
 
 Use [presence](vamp_presence/README.md) for short-lived workspace rosters and [Redis](vamp_redis/README.md) for a shared public cache and request limits across servers.
 
+The [media companion](vamp_media/README.md) resumes private uploads and serves approved responsive images. Its local trial combines a disk store, a bounded variant worker and two browser widths.
+
 Use [themes](vamp_theme/README.md) for shared layouts with editable overrides, [reports](vamp_reports/README.md) for resumable CSV imports and expiring downloads, and the [GraphQL reader](vamp_graphql/README.md) for bounded, read-only queries. Each package documents its supported subset.
 
 Run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen` and `blood test --frozen --engine native` inside the package. To exercise the Web consumers, run the corresponding [integration tests](../roadmap/17-extensions.md) from `framework/` with Blood 0.0.24. The tests copy sources from `../extensions` into temporary directories. In a combined CLI workspace set `VAMP_EXTENSION_SOURCES` to the absolute path of this directory.

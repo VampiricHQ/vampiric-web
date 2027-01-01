@@ -1,0 +1,256 @@
+namespace media_trial
+
+priv layer Logins: vamp_web.Sessions needs { vamp_web.Sessions } {
+    fn actor(handle: str) -> Option<u64> fails { vamp_web.SessionError } {
+        match handle { "author" => .Some(7), "other" => .Some(8), _ => .None }
+    }
+    ..
+}
+
+priv layer Authors: vamp_web.Identities needs { vamp_web.Identities } {
+    fn active(actor: u64) -> bool { actor == 7 || actor == 8 }
+    ..
+}
+
+priv layer Editors: vamp_web.AccessPolicy {
+    fn allows(actor: u64, owner: u64, op: vamp_web.Access) -> bool {
+        actor == owner && (op == .Write || op == .Download)
+    }
+}
+
+priv layer Review: vamp_media.Review needs { sql.Db } {
+    fn approved(scope: vamp_media.Scope, token: str, digest: str) -> bool {
+        let count = sql"SELECT COUNT(*) FROM approved WHERE tenant = ${scope.tenant} AND actor = ${scope.actor}
+            AND token = $token AND digest = $digest".scalar<i64>() ?? return false
+        count == 1
+    }
+}
+
+priv fn install() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([
+        sql.Migration { version: 1, name: "queue", up: vamp_web.job_schema(false) },
+        sql.Migration { version: 2, name: "storage", up: vamp_web.storage_schema(false) },
+        sql.Migration { version: 3, name: "uploads", up: vamp_web.upload_schema() },
+        sql.Migration { version: 4, name: "variants", up: vamp_web.variant_schema(false) },
+    ])?
+    let _ = sql"CREATE TABLE progress (step INTEGER)".exec()?
+    let _ = sql"CREATE TABLE approved (tenant BIGINT, actor BIGINT, token TEXT PRIMARY KEY, digest TEXT)".exec()?
+}
+
+priv fn source(seed: u64) -> Vec<u8> fails { image.Error } {
+    let pixels: Vec<u8> = []
+    let value = seed
+    for _ in 0..524288u64 {
+        value = (1664525 * value + 1013904223) % 4294967296
+        pixels.push((value >> 24).to_u8())
+        pixels.push(((value >> 16) & 255).to_u8())
+        pixels.push(((value >> 8) & 255).to_u8())
+        pixels.push(255)
+    }
+    image.png_encode(image.Image { w: 1024, h: 512, pixels })?
+}
+
+/// Every transfer call must allow an unrelated writer with a 20 ms busy budget.
+priv fn progress(path: str) needs { std.sys.Clock, std.sys.Fs } fails { vamp_web.StorageIssue } {
+    let result: Option<i64> = try {
+        provide { sql.sqlite.Open(path, busy_ms: 20) } { sql"INSERT INTO progress VALUES (1)".exec()? }
+    }
+    if result != .Some(1) { fail .Provider }
+}
+
+priv layer Probe(path: str): vamp_server.BlobStorage needs { std.sys.Clock, std.sys.Fs, vamp_server.BlobStorage } {
+    fn immutable_keys() -> bool { true }
+    fn put(key: str, data: [u8]) fails { vamp_web.StorageIssue } {
+        progress(path)?
+        vamp_server.BlobStorage.put(key, data)?
+    }
+    fn read(key: str) -> Vec<u8> fails { vamp_web.StorageIssue } {
+        progress(path)?
+        vamp_server.BlobStorage.read(key)?
+    }
+    ..
+}
+
+/// A real disposable disk store with immutable private keys. The S3 adapter
+/// separately exercises the same protocol against a recording HTTP stub.
+priv layer FileParts(root: str): vamp_media.Parts needs { vamp_server.BlobStorage, std.sys.Fs } {
+    fn create(key: str, data: [u8]) -> bool fails { vamp_media.Issue } {
+        if (try vamp_server.BlobStorage.put(key, data)) is .Ok(_) { return true }
+        if std.sys.Fs.exists("$root/storage/$key") ?? false { return false }
+        fail .Provider
+    }
+    fn read(key: str) -> Option<Vec<u8>> fails { vamp_media.Issue } {
+        if !(std.sys.Fs.exists("$root/storage/$key") ?? fail vamp_media.Issue.Provider) { return .None }
+        .Some(vamp_server.BlobStorage.read(key) ?? fail vamp_media.Issue.Provider)
+    }
+    fn remove(key: str) fails { vamp_media.Issue } {
+        vamp_server.BlobStorage.remove(key) ?? fail vamp_media.Issue.Provider
+    }
+}
+
+priv fn owner() -> vamp_media.Scope { vamp_media.Scope { tenant: 3, actor: 7 } }
+
+priv fn reservation() -> vamp_web.UploadPlan {
+    vamp_web.UploadPlan { owner: 7, slot: "cover", filename: "cover.png", content_type: "image/png",
+        ttl: 300, limit: vamp_media.MAX_BYTES }
+}
+
+priv fn transfer(data: [u8], first: bool) -> vamp_server.UploadVersion
+    needs { sql.Db, std.sys.Random, std.r#test.Asserts, vamp_web.Sessions, vamp_web.AccessPolicy,
+        vamp_web.Identities, vamp_server.BlobStorage, vamp_media.Parts, vamp_media.Review }
+    fails { sql.Error, vamp_media.Issue, vamp_web.StorageIssue } {
+    let token = vamp_server.reserve_upload("author", reservation(), 100)?
+    let digest = std.enc.hex_32(std.crypto.sha256(data))
+    let plan = vamp_media.Plan.new(token, owner(), data.len(), digest, 400)?
+    assert data.len() > 1048576 && plan.count() >= 5 && plan.count() <= 16
+    let last = plan.count() - 1
+    for index in 0..last {
+        let start = index * vamp_media.PART_BYTES
+        plan.send(owner(), index, data[start..start + vamp_media.PART_BYTES], 101)?
+    }
+    let offset = last * vamp_media.PART_BYTES
+    assert (try plan.send(owner(), last, data[offset..data.len() - 1], 102)) is .Err(.Limit)
+    assert (try plan.complete(owner(), 102)) is .Err(.Missing)
+    // Reconstruct from the immutable reservation after a disconnected client returns.
+    let resumed = vamp_media.Plan.new(token, owner(), data.len(), digest, 400)?
+    assert resumed.missing(owner(), 103)? == [last]
+    resumed.send(owner(), last, data[offset..data.len()], 104)?
+    resumed.send(owner(), last, data[offset..data.len()], 104)?
+    let held = resumed.complete(owner(), 105)?
+    assert (try held.release(owner(), 105)) is .Err(.Quarantined)
+    if first {
+        assert sql"SELECT COUNT(*) FROM vamp_attachments".scalar<i64>()? == 0
+        assert sql"SELECT COUNT(*) FROM vamp_blob_variants".scalar<i64>()? == 0
+        assert sql"SELECT COUNT(*) FROM vamp_jobs".scalar<i64>()? == 0
+    }
+    let _ = sql"INSERT INTO approved VALUES (3, 7, $token, $digest)".exec()?
+    let verified = resumed.complete(owner(), 106)?
+    let bytes = verified.release(owner(), 106)?
+    assert std.bytes.eq(bytes, data)
+    vamp_server.transfer_upload("author", token,
+        .{ filename: "cover.png", content_type: "image/png", bytes }, 107)?
+    let proof = vamp_server.verify_upload("author", token, 108)?
+    resumed.clear()?
+    proof
+}
+
+priv fn publish(version: vamp_server.UploadVersion, previous: Option<i64>) -> i64
+    needs { sql.Db, vamp_web.Events, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy }
+    fails { sql.Error, vamp_web.StorageIssue, vamp_web.JobIssue } {
+    let (id, pending) = sql.tx_write(|mut tx: sql.Tx| -> (i64, vamp_web.PendingChanges) {
+        let changes = vamp_web.PendingChanges {}
+        if previous is .Some(old) {
+            if !vamp_server.detach_blob(tx, 7, "cover", old, mut changes)? { fail sql.Error.Transaction }
+        }
+        let id = vamp_server.claim_upload(tx, "author", version, 7, "cover", 109)?
+        let accepted = tx.scalar<i64>(sql"SELECT COUNT(*) FROM approved a INNER JOIN vamp_uploads u
+            ON a.token = u.token AND a.digest = u.digest AND a.actor = u.actor_id
+            WHERE u.blob_id = $id AND a.tenant = 3 AND a.actor = 7")?
+        if accepted != 1 { fail sql.Error.NotFound }
+        (id, changes)
+    })?
+    pending.dispatch()
+    id
+}
+
+priv fn variants(id: i64) -> (Vec<u8>, Vec<u8>)
+    needs { sql.Db, std.sys.Clock, std.sys.Random, std.r#test.Asserts, vamp_web.Events, vamp_web.Sessions,
+        vamp_web.Identities, vamp_web.AccessPolicy, vamp_server.VariantProcessor,
+        vamp_server.VariantAccess, vamp_server.BlobStorage }
+    fails { sql.Error, vamp_web.StorageIssue, vamp_web.JobIssue } {
+    assert vamp_server.request_variant("other", 7, id, .Thumbnail)? is .Hidden
+    for size in [vamp_web.VariantPreset.Thumbnail, vamp_web.VariantPreset.Preview] {
+        assert vamp_server.request_variant("author", 7, id, size)? is .Pending
+        let now = std.sys.Clock.wall().ns / 1000000000
+        let lease = vamp_server.claim_job("default", now)? ?? fail sql.Error.NotFound
+        assert lease.kind == "ProcessVariant"
+        assert vamp_server.process_variant(lease)? == .Complete
+        assert vamp_server.finish_job(lease, .Complete, now)?
+    }
+    let .Ready(small) = vamp_server.request_variant("author", 7, id, .Thumbnail)? else { fail sql.Error.NotFound }
+    let .Ready(large) = vamp_server.request_variant("author", 7, id, .Preview)? else { fail sql.Error.NotFound }
+    let a = vamp_web.image_header(small) ?? fail sql.Error.NotFound
+    let b = vamp_web.image_header(large) ?? fail sql.Error.NotFound
+    assert a.width == 128 && a.height == 64 && b.width == 512 && b.height == 256
+    (small.clone(), large.clone())
+}
+
+@derive(std.Json)
+priv struct BrowserMedia { id: i64, markup: str, thumbnail: str, preview: str }
+
+@timeout(ms: 480000)
+test "resume both approved uploads, retire the previous original, purge both sizes and revoke private access" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live,
+              vamp_web.Sessions.Disabled, Logins, vamp_web.Identities.Disabled, Authors, Editors,
+              vamp_web.Events.Disabled } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "private-media")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        std.sys.Fs.make_dir_all("$root/tmp/bin")?
+        std.sys.Fs.create_dir_mode("$root/storage", 448)?
+        let cmd = std.sys.command("blood")
+        cmd.args = ["build", "--frozen", "--slot", "media-worker", "--dev", "--opt", "0", "media_trial.main",
+            "-o", "$root/tmp/bin/vamp-variants"]
+        cmd.timeout_ns = 300_000_000_000
+        let build = std.sys.Process.run_status(cmd)?
+        std.r#test.assert_eq("${build.stderr} ${build.stdout}", build.status, .Code(0))
+        assert vamp_server.variant_available(root)
+        let path = "$root/media.sqlite3"
+        provide { sql.sqlite.Open(path, .{}), Review, vamp_server.BlobStorage.Disk(root),
+                  vamp_server.VariantAccess.Native(root), vamp_server.VariantProcessor.Native(root) } {
+            install()?
+            let original = source(81)?
+            let replacement = source(27)?
+            let approval = provide { Probe(path), FileParts(root) } { transfer(original, true)? }
+            let first = publish(approval, .None)?
+            assert publish(approval, .None)? == first
+            assert sql"SELECT COUNT(*) FROM vamp_attachments".scalar<i64>()? == 1
+            let (old, _) = variants(first)?
+            let proof = provide { Probe(path), FileParts(root) } { transfer(replacement, false)? }
+            assert sql"SELECT COUNT(*) FROM progress".scalar<i64>()? > 30
+            let id = publish(proof, .Some(first))?
+            assert id != first && vamp_server.request_variant("author", 7, first, .Thumbnail)? is .Hidden
+            let now = std.sys.Clock.wall().ns / 1000000000
+            let cleanup = vamp_server.claim_job("default", now)? ?? fail sql.Error.NotFound
+            assert cleanup.kind == "PurgeBlob" && vamp_server.purge_blob(first)?
+            assert vamp_server.finish_job(cleanup, .Complete, now)?
+            assert sql"SELECT COUNT(*) FROM vamp_blob_variants WHERE blob_id = $first".scalar<i64>()? == 0
+            let (thumbnail, preview) = variants(id)?
+            assert thumbnail != old
+            assert sql"SELECT COUNT(*) FROM vamp_attachments".scalar<i64>()? == 1
+            assert sql"SELECT COUNT(*) FROM vamp_blob_variants WHERE state = 'ready'".scalar<i64>()? == 2
+            assert (std.sys.Fs.lstat("$root/storage")?.mode & 63) == 0
+            for object in std.sys.Fs.list("$root/storage")? {
+                assert object.kind == .File && vamp_web.storage_key(object.name)
+                assert (std.sys.Fs.lstat("$root/storage/${object.name}")?.mode & 63) == 0
+            }
+            let header = vamp_web.image_header(replacement) ?? fail std.NotFound {}
+            let markup = vamp_media.picture(id, header.width.to_u32(), header.height.to_u32(),
+                "Studio cover", "(max-width: 480px) 96px, 512px") ?? fail std.NotFound {}
+            let report = BrowserMedia { id, markup: markup.as_str().to_owned(),
+                thumbnail: std.enc.hex_str(thumbnail), preview: std.enc.hex_str(preview) }
+            std.sys.write_text("result.json", std.json.encode(report))?
+            provide { vamp_web.AccessPolicy.Deny } {
+                assert vamp_server.request_variant("author", 7, id, .Thumbnail)? is .Hidden
+                assert vamp_server.request_variant("author", 7, id, .Preview)? is .Hidden
+                assert vamp_server.download_blob("author", 7, id)? is .None
+            }
+            provide { FileParts(root) } {
+                let abandoned = vamp_server.reserve_upload("author", reservation(), 200)?
+                let plan = vamp_media.Plan.new(abandoned, owner(), original.len(),
+                    std.enc.hex_32(std.crypto.sha256(original)), 500)?
+                plan.send(owner(), 0, original[0..vamp_media.PART_BYTES], 201)?
+                assert std.sys.Fs.list("$root/storage")?.len() == 4
+                assert !plan.expire(499)? && plan.expire(500)?
+                assert (try plan.complete(owner(), 500)) is .Err(.Expired)
+                assert std.sys.Fs.list("$root/storage")?.len() == 3
+            }
+            assert vamp_server.expire_uploads(500)? == 1
+            let expired = vamp_server.claim_job("default", now)? ?? fail sql.Error.NotFound
+            let request = expired.record([vamp_web.JobKind { name: "PurgeBlob" }])?
+            assert vamp_server.purge_blob(request.record_id)?
+            assert vamp_server.finish_job(expired, .Complete, now)?
+            assert sql"SELECT COUNT(*) FROM vamp_blobs".scalar<i64>()? == 1
+        }
+    }
+}

@@ -1,0 +1,148 @@
+namespace vamp_media
+
+pub const PART_BYTES: u64 = 262144
+pub const MAX_BYTES: u64 = 4194304
+
+@derive(Copy, Eq)
+pub enum Issue { Identity, Limit, Expired, Index, Conflict, Missing, Corrupt, Provider, Quarantined }
+
+@derive(Copy, Eq)
+pub struct Scope { pub tenant: i64, pub actor: i64 }
+
+/// Store this declaration once in the app, beside the Web reservation.
+/// Always reload it from the server on retry. All timestamps are Unix seconds.
+pub struct Plan {
+    priv token: str
+    priv owner: Scope
+    priv size: u64
+    priv digest: str
+    priv expires: i64
+}
+
+priv fn hex(value: str, length: u64) -> bool {
+    if value.len() != length { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if !std.text.is_ascii_digit(b) && (b < 'a' || b > 'f') { return false }
+    }
+    true
+}
+
+pub fn Plan.new(token: str, owner: Scope, bytes: u64, digest: str, expires: i64) -> Plan fails { Issue } {
+    if !hex(token, 48) || !hex(digest, 64) || owner.actor <= 0 || owner.tenant <= 0 { fail .Identity }
+    if bytes == 0 || bytes > MAX_BYTES || expires <= 0 { fail .Limit }
+    Plan { token: token.clone(), owner, size: bytes, digest: digest.clone(), expires }
+}
+
+pub fn Plan.count(plan: Plan) -> u64 { (plan.size + PART_BYTES - 1) / PART_BYTES }
+
+priv fn authorize(plan: Plan, current: Scope, now: i64) fails { Issue } {
+    if plan.owner != current { fail .Identity }
+    if now < 0 || now >= plan.expires { fail .Expired }
+}
+
+priv fn length(plan: Plan, index: u64) -> u64 fails { Issue } {
+    if index >= plan.count() { fail .Index }
+    std.num.min<u64>(PART_BYTES, plan.size - index * PART_BYTES)
+}
+
+priv fn part_key(plan: Plan, index: u64) -> str {
+    let key = "part:${plan.owner.tenant}:${plan.owner.actor}:${plan.token}:${plan.size}:${plan.digest}:$index"
+    let digest = std.enc.hex_32(std.crypto.sha256(key))
+    digest[0..48].clone()
+}
+
+pub service Parts {
+    /// False means the key already exists. Never replace existing data.
+    fn create(key: str, data: [u8]) -> bool fails { Issue }
+    fn read(key: str) -> Option<Vec<u8>> fails { Issue }
+    fn remove(key: str) fails { Issue }
+}
+
+/// One conditional S3 object per part. No public bucket or presigned URL.
+pub layer S3(config: vamp_s3.Config, keys: vamp_s3.Credentials): Parts needs { http.Client, std.sys.Clock } {
+    fn create(key: str, data: [u8]) -> bool fails { Issue } {
+        let site = config.clone()
+        site.max_bytes = std.num.min<u64>(config.max_bytes, PART_BYTES)
+        match try vamp_s3.put_new(site, keys, key, data) {
+            .Ok(_) => true, .Err(.Exists) => false, .Err(_) => fail Issue.Provider,
+        }
+    }
+    fn read(key: str) -> Option<Vec<u8>> fails { Issue } {
+        let site = config.clone()
+        site.max_bytes = std.num.min<u64>(config.max_bytes, PART_BYTES)
+        match try vamp_s3.get(site, keys, key) {
+            .Ok(data) => .Some(data.clone()), .Err(.NotFound) => .None, .Err(_) => fail Issue.Provider,
+        }
+    }
+    fn remove(key: str) fails { Issue } {
+        vamp_s3.delete(config, keys, key) ?? fail Issue.Provider
+    }
+}
+
+/// An interrupted request may retry the same immutable bytes.
+pub fn Plan.send(plan: Plan, current: Scope, index: u64, bytes: [u8], now: i64) needs { Parts } fails { Issue } {
+    authorize(plan, current, now)?
+    if bytes.len() != length(plan, index)? { fail .Limit }
+    let key = part_key(plan, index)
+    if Parts.create(key, bytes)? { return }
+    let previous = Parts.read(key)? ?? fail Issue.Provider
+    if !std.bytes.eq(previous, bytes) { fail .Conflict }
+}
+
+pub fn Plan.missing(plan: Plan, current: Scope, now: i64) -> Vec<u64> needs { Parts } fails { Issue } {
+    authorize(plan, current, now)?
+    let missing: Vec<u64> = []
+    for i in 0..plan.count() {
+        let row = Parts.read(part_key(plan, i))?
+        if row is .Some(bytes) {
+            if bytes.len() != length(plan, i)? { fail .Corrupt }
+        } else { missing.push(i) }
+    }
+    missing
+}
+
+pub struct Quarantine { priv plan: Plan, priv bytes: Vec<u8> }
+
+/// No DB transaction spans provider reads. Keep reassembly below the Web worker limit.
+pub fn Plan.complete(plan: Plan, current: Scope, now: i64) -> Quarantine needs { Parts } fails { Issue } {
+    authorize(plan, current, now)?
+    let joined = std.bytes.Bytes.new()
+    for i in 0..plan.count() {
+        let bytes = Parts.read(part_key(plan, i))? ?? fail Issue.Missing
+        if bytes.len() != length(plan, i)? { fail .Corrupt }
+        joined.push_bytes(bytes)
+    }
+    if std.enc.hex_32(std.crypto.sha256(joined.view_of())) != plan.digest { fail .Corrupt }
+    Quarantine { plan: plan.clone(), bytes: joined.into_vec() }
+}
+
+/// Resolve approval and current membership from trusted app state for the exact digest.
+pub service Review {
+    fn approved(scope: Scope, token: str, digest: str) -> bool
+}
+
+pub fn Quarantine.release(move verified: Quarantine, current: Scope, now: i64) -> Vec<u8>
+    needs { Review } fails { Issue } {
+    authorize(verified.plan, current, now)?
+    if !Review.approved(current, verified.plan.token, verified.plan.digest) { fail .Quarantined }
+    verified.bytes
+}
+
+/// Use from a trusted cleanup job after Web verification or cancellation.
+/// Removal is idempotent, so partial cleanup can be retried.
+pub fn Plan.clear(plan: Plan) needs { Parts } fails { Issue } {
+    for i in 0..plan.count() { Parts.remove(part_key(plan, i))? }
+}
+
+pub fn Plan.expire(plan: Plan, now: i64) -> bool needs { Parts } fails { Issue } {
+    if now < plan.expires { return false }
+    plan.clear()?
+    true
+}
+
+/// Supply measured original dimensions only after both private jobs reach ready.
+pub fn picture(id: i64, width: u32, height: u32, alt: str, sizes: str, orientation: u8 = 1) -> Option<html.Html> {
+    if orientation < 1 || orientation > 8 || sizes.trim().is_empty() { return .None }
+    vamp_image.attachment(id, width, height, alt, sizes, orientation)
+}

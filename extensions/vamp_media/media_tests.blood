@@ -1,0 +1,88 @@
+namespace vamp_media
+
+priv fn owner() -> Scope { Scope { tenant: 2, actor: 8 } }
+priv fn token() -> str { std.text.repeat("a", 48) }
+priv fn digest() -> str { std.enc.hex_32(std.crypto.sha256("abc")) }
+priv fn plan() -> Plan fails { Issue } { Plan.new(token(), owner(), 3, digest(), 120)? }
+
+priv fn endpoint() -> vamp_s3.Config {
+    vamp_s3.Config { endpoint: "https://objects.example", bucket: "staging", signing_region: "us-east-1" }
+}
+
+priv fn credentials() -> vamp_s3.Credentials {
+    vamp_s3.Credentials { access_key: "test", secret_key: "fictional" }
+}
+
+priv layer Moderation(accept: bool): Review {
+    fn approved(scope: Scope, reservation: str, value: str) -> bool {
+        accept && scope == owner() && reservation == token() && value == digest()
+    }
+}
+
+test "S3 writes immutable chunks and signed reads return only verified, reviewed bytes" {
+    let upload = plan()?
+    let path = "/staging/${part_key(upload, 0)}"
+    provide { std.sys.Clock.Fixed, http.Client.Stub(.{}), S3(endpoint(), credentials()) } {
+        http.ClientStubCtrl.on_put(path, 200, "")
+        http.ClientStubCtrl.on_bytes(.Get, .Exact { path: path.clone() }, 200, [97, 98, 99])
+        http.ClientStubCtrl.on_delete(path, 204, "")
+        upload.send(owner(), 0, "abc", 90)?
+        let requests = http.ClientStubCtrl.requests()
+        assert requests[0].headers.get("if-none-match") == .Some("*")
+        assert requests[0].headers.get("authorization") is .Some(_)
+        assert upload.missing(owner(), 92)?.is_empty()
+        provide { Moderation(false) } {
+            let first = upload.complete(owner(), 93)?
+            assert (try first.release(owner(), 94)) is .Err(.Quarantined)
+        }
+        provide { Moderation(true) } {
+            let second = upload.complete(owner(), 93)?
+            assert second.release(owner(), 94)? == [97u8, 98, 99]
+        }
+        assert !upload.expire(119)?
+        assert upload.expire(120)?
+        assert http.ClientStubCtrl.request_count() == 5 && http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+test "a lost write response can replay only identical bytes" {
+    let upload = plan()?
+    let path = "/staging/${part_key(upload, 0)}"
+    provide { std.sys.Clock.Fixed, http.Client.Stub(.{}), S3(endpoint(), credentials()) } {
+        http.ClientStubCtrl.on_put(path, 412, "")
+        http.ClientStubCtrl.on_bytes(.Get, .Exact { path: path.clone() }, 200, [97, 98, 99])
+        upload.send(owner(), 0, "abc", 90)?
+        assert (try upload.send(owner(), 0, "xyz", 90)) is .Err(.Conflict)
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_bytes(.Get, .Exact { path: path.clone() }, 200, [97, 98, 100])
+        assert (try upload.complete(owner(), 94)) is .Err(.Corrupt)
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_bytes(.Get, .Exact { path: path.clone() }, 404, [])
+        assert (try upload.complete(owner(), 94)) is .Err(.Missing)
+        assert upload.missing(owner(), 94)? == [0u64]
+    }
+}
+
+test "invalid identity, expiry and chunk dimensions stop before the transport" {
+    let upload = plan()?
+    assert (try Plan.new("bad", owner(), 3, digest(), 120)) is .Err(.Identity)
+    assert (try Plan.new(token(), owner(), MAX_BYTES + 1, digest(), 120)) is .Err(.Limit)
+    assert Plan.new(token(), owner(), MAX_BYTES, digest(), 120)?.count() == 16
+    provide { std.sys.Clock.Fixed, http.Client.Stub(.{}), S3(endpoint(), credentials()) } {
+        assert (try upload.send(.{ tenant: 9, actor: 8 }, 0, "abc", 91)) is .Err(.Identity)
+        assert (try upload.send(.{ tenant: 2, actor: 7 }, 0, "abc", 91)) is .Err(.Identity)
+        assert (try upload.send(owner(), 0, "abc", 120)) is .Err(.Expired)
+        assert (try upload.send(owner(), 1, "abc", 91)) is .Err(.Index)
+        assert (try upload.send(owner(), 0, "ab", 91)) is .Err(.Limit)
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "private paths use only the approved preset labels and intrinsic dimensions" {
+    let tag = picture(8, 1024, 512, "Blue & gold", "50vw") ?? fail std.NotFound {}
+    assert tag.as_str().contains("/attachments/8/variants/thumbnail 128w")
+    assert tag.as_str().contains("/attachments/8/variants/preview 512w")
+    assert tag.as_str().contains("width=\"1024\" height=\"512\"") && tag.as_str().contains("Blue &amp; gold")
+    assert picture(0, 1024, 512, "", "50vw") is .None
+    assert picture(1, 1024, 512, "", "") is .None
+}

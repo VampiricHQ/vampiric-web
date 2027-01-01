@@ -80,3 +80,57 @@ expected path and GET it using normal HTTP authorization. Call
 before showing the result. Late replies from a previous connection are
 ignored. The protocol has no write command or replay buffer. The ordinary
 HTML and public SSE readers continue to work without this client.
+
+## Private delivery across two processes
+
+[The separate fanout probe](../../../probes/connected/fanout.blood)
+binds two ephemeral loopback ports and uses a fresh SQLite file. Its writer
+creates the file exclusively. Its subscriber loads membership and samples
+the edition cursor from its own connections. The edition changes in the
+same transaction as the visible story window. A rollback changes neither.
+Neither Journal's normal server nor the public event stream runs this code.
+
+Choose an application implementation of
+[`PrivateInvalidations`](../../../web/websocket.blood). Return the latest
+committed tenant, topic and revision, or `None` when disconnected. Revision
+zero is valid. Create a new [`PrivateFeed`](../../../web/channel_mux.blood)
+from a verified tenant channel and one server-owned route per subscription.
+Poll at a bounded interval. A mismatched tenant or topic, a revoked grant,
+or an invalid command must terminate delivery. Never route a hint through
+a shared page cache.
+
+The probe's keyed subscription is
+`{"id":1,"channel":"Field","action":"subscribe"}`. The first hint and each
+changed revision use the following workflow.
+
+1. Receive `{"id":1,"channel":"Field","event":"invalidate","revision":5}`.
+   Only the server knows the tenant and identity. The revision can jump.
+2. Fetch `GET /read/stories/field` with the current cookie. The subscriber
+   authorizes this read in its own snapshot transaction. Replace the
+   entire projection. On denial clear it and stop.
+3. After a successful read, send the keyed `refresh` command. This releases
+   the feed's one outstanding hint. The next poll samples the latest
+   revision. There is no per-reader backlog or replay of private records.
+
+An `offline` hint has a null revision. Use the same HTTP read during
+the outage. Restoring the adapter forces a fresh read even when the
+revision is unchanged. A new connection gets fresh bindings and starts
+with a new snapshot. The subscriber polls at 75 ms, admits two sockets
+and uses the same bounded frames, deadlines and heartbeat as Journal.
+
+Run from `framework/` with the checkout of
+[Blood Web at the pinned revision](https://github.com/anomalyco/blood-web/tree/6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa),
+Chromium and its matching driver.
+
+```sh
+VAMP_BLOOD_WEB=/path/to/blood-web BLOOD_NO_VERDICT_CACHE=1 blood test --engine native test/private_fanout_tests.blood
+```
+
+The native test exchanges masked WebSocket commands and checks close
+codes. The separate [Blood Web reader](../../../probes/fanout_reader/reader.blood)
+uses the full upstream host's `Subs.socket`, `Cmds.socket_send` and
+`Cmds.fetch`. The test builds it in a disposable directory against its
+own frozen lock and verifies the three upstream host scripts by digest.
+The lightweight DOM host used by the ordinary connected reader retains
+its HTTP-only transport. Without `VAMP_BLOOD_WEB`, the Chromium case is
+reported as skipped. This probe does not enable browser channels in apps.

@@ -1,6 +1,6 @@
 # Progress and completion notes
 
-The [verified checklist](../ROADMAP.md#verified-work) covers **156 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
+The [verified checklist](../ROADMAP.md#verified-work) covers **158 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
 
 ## January 1, 2027 · Local application trials
 
@@ -19,6 +19,8 @@ These checks used newly generated applications. A local example still needs a CL
 ## January 1, 2027 · Local extension trials
 
 The source packages under [extensions](../extensions/README.md) have independent manifests and locks. These checks used Blood 0.0.24 and temporary consumers. No package was published or added to the CLI registry.
+
+- **X15** — The package passed check, lint and four tests on both engines. Web passed focused check and lint and the native Chromium trial with `VAMP_TEST_BROWSER=1`. Disk-backed transfers of PNGs above 1 MiB used 256 KiB parts while independent SQLite writes continued. Worker-generated variants at 128 and 512 pixels loaded at 390 and 1280 CSS pixels. Anonymous and revoked requests returned 404. The S3 adapter used recorded HTTP, with no hosted bucket.
 
 - **X14** — The standalone parser passed check, lint and five tests on both engines. The native [mailbox consumer](../framework/test/fixtures/mail_ingress/consumer_tests.blood.in) accepted one reply after signature verification and rejected tampering, ambiguous recipients, unknown senders, bounces, automatic messages and unsupported or oversized files. No external ingress was enabled.
 
@@ -57,6 +59,8 @@ The source packages under [extensions](../extensions/README.md) have independent
 ## January 1, 2027 · Local framework checks
 
 - **Roadmap checks** — The [helper](../tools/roadmap/main.blood) now checks the opening totals in both documents and compares each brief with the verified checklist. It ignores older dated totals. Check and lint passed, all 11 tests passed on both engines, and the helper checked all 172 briefs. Completion still requires the feature's own evidence.
+
+- **S13** — All three [private fanout tests](../framework/test/private_fanout_tests.blood) and both existing Journal socket suites passed. A writer and subscriber shared a disposable SQLite file. Native WebSockets reached revision 8. Two independent Chromium profiles used the pinned full Blood Web host for WebSockets, switched to HTTP during an adapter outage and reached revision 7 on the surviving reader after an explicit HTTP-only switch. Both transports covered restart, reconnect, denial after revocation, a two-socket limit and teardown. A slow reader held at most one hint. The [probe](../framework/journal/app/channels/README.md#private-delivery-across-two-processes) remains loopback-only. Generated apps do not enable it.
 
 - **E08** — The [installer](../tools/dispatch/main.blood) passed check, lint and its native test. [Dispatch](../examples/dispatch/README.md) passed the shipment transaction test in the generated app. Web check and lint were clean and the [native trial](../framework/test/partner_service_tests.blood) passed 1/1 without skips. A second fresh API app published four operations, moved its release without HTML or assets and ran with an empty tool path. The client matched validation, followed Location and rejected cross-account access. A repeated carrier scan, lost acknowledgement, expired lease and fenced retry left one transition and one committed receiver effect. Both partners and the pull receiver ran locally. No live carrier or public package was involved.
 - **P10** — Nine native Web cases passed with VAMP_TEST_CONTAINER=1, zero skips and clean lint. Ten CLI release cases also passed. Static, native and isolated container runs agreed on UTF-8 bytes, a 307 destination and a 404. SQLite counts were 0, 1 and 1 on each dynamic target across replacements. Three local cold invocations took 8.24, 6.31 and 7.30 ms under a 2 s deadline. The same server could not link for wasm32-unknown-unknown because clock and file imports were unavailable. The CLI consumes an opt-in private route contract. Deployment profiles assume configured workers and storage. No hosted serverless or edge runtime was exercised.

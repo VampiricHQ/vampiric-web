@@ -182,3 +182,73 @@ pub fn TenantChannel.delivery(channel: TenantChannel, tenant: u64, topic: str) -
     }
     .None
 }
+
+/// One private subscription on a fresh tenant socket. An outstanding hint
+/// reserves the only slot until the reader confirms its local HTTP refresh.
+/// New revisions coalesce at the source, without building a replay buffer.
+pub struct PrivateFeed {
+    priv channel: TenantChannel
+    priv route: ChannelRoute
+    priv id: u64 = 0
+    priv last: Option<u64> = .None
+    priv offline: bool = false
+    priv pending: bool = false
+}
+
+@derive(std.Json)
+priv struct PrivateHint {
+    id: u64
+    channel: str
+    event: str
+    revision: Option<u64>
+}
+
+pub fn PrivateFeed.new(move channel: TenantChannel, route: ChannelRoute) -> PrivateFeed {
+    PrivateFeed { channel: move channel, route: route.clone() }
+}
+
+pub fn PrivateFeed.receive(mut feed: PrivateFeed, request: ChannelRequest, experimental: bool) -> str
+    needs { Sessions, Identities, AccessPolicy, TenantPolicy, ChannelPolicy } fails { ChannelIssue } {
+    let message = feed.channel.receive([feed.route.clone()], request, experimental)?
+    match request.action {
+        .Subscribe => feed.id = request.id,
+        .Refresh => feed.pending = false,
+        .Unsubscribe => {
+            feed.id = 0
+            feed.last = .None
+            feed.pending = false
+            feed.offline = false
+        },
+    }
+    message
+}
+
+/// Call at a bounded cadence, even for a stalled subscriber. A denied poll
+/// must close the socket. On an offline hint, use HTTP until a new hint
+/// arrives. The first poll after recovery or reconnect always forces a read.
+pub fn PrivateFeed.poll(mut feed: PrivateFeed) -> Option<str>
+    needs { Sessions, Identities, AccessPolicy, TenantPolicy, ChannelPolicy, PrivateInvalidations }
+    fails { ChannelIssue } {
+    if feed.id == 0 {
+        if !feed.channel.active() { fail .Denied }
+        return .None
+    }
+    let tenant = feed.channel.scope.tenant
+    let topic = feed.route.name
+    let scope = feed.channel.delivery(tenant, topic) ?? fail ChannelIssue.Denied
+    if !scope.allowed(.Read) { fail .Denied }
+    if feed.pending { return .None }
+    let latest = PrivateInvalidations.latest(tenant, topic)
+    let revision: Option<u64> = .None
+    if latest is .Some(hint) {
+        if hint.tenant != tenant || hint.topic != topic { fail .Conflict }
+        revision = .Some(hint.revision)
+        if !feed.offline && feed.last == revision { return .None }
+    } else if feed.offline { return .None }
+    if feed.channel.delivery(tenant, topic) != .Some(scope) || !scope.allowed(.Read) { fail .Denied }
+    feed.offline = revision is .None
+    feed.last = revision
+    feed.pending = true
+    let event = if feed.offline { "offline" } else { "invalidate" }
+    .Some(std.json.encode(PrivateHint { id: feed.id, channel: topic.clone(), event, revision }))
+}

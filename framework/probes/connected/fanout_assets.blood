@@ -1,0 +1,49 @@
+namespace connected
+
+priv struct FeedAssets {
+    boot: Vec<u8> = []
+    sockets: Vec<u8> = []
+    net: Vec<u8> = []
+    wasm: Vec<u8> = []
+}
+
+priv fn feed_script(path: str, digest: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 65536)?
+    if std.enc.hex_32(std.crypto.sha256(bytes.view_of())) != digest {
+        fail std.sys.io(.Invalid, "unexpected Blood Web host")
+    }
+    bytes.into_vec()
+}
+
+priv fn feed_assets(root: str, module: str) -> FeedAssets needs { std.sys.Fs } fails { std.sys.IoError } {
+    let boot = feed_script("$root/js/blood-boot-prod.min.js", "d0e880959e1746a54797b827da00cd0b4dd2e59a676b4b88b17b8058b078b35b")?
+    let sockets = feed_script("$root/js/blood-host.min.js", "92b47b098b684803b1031bee98939d07d0e57a6373bbe341d3253f6c35ca7356")?
+    let net = feed_script("$root/js/blood-net.min.js", "fbf1ab349b114d8d9609e6c7aa94fc47b88b50791088cc6ad7bd56c23274a18a")?
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(module, vamp_web.MAX_ASSET_BYTES)?
+    let _ = vamp_web.fingerprint(vamp_web.CLIENT_ASSET, bytes.view_of()) ?? fail std.sys.io(.Invalid, "expected Wasm")
+    FeedAssets { boot, sockets, net, wasm: bytes.into_vec() }
+}
+
+priv fn serve_asset(assets: FeedAssets, route: u32) -> http.Response {
+    if route == WASM { return http.Response.bytes(200, assets.wasm.clone()).with_content_type("application/wasm") }
+    let script = match route {
+        BOOT => assets.boot.clone(),
+        NET => assets.net.clone(),
+        SOCKETS => assets.sockets.clone(),
+        _ => return http.Response.status(404),
+    }
+    http.Response.bytes(200, script).with_content_type("text/javascript")
+}
+
+priv fn feed_page(host: str) -> http.Response {
+    let page = html"""
+        <!doctype html><html lang="en"><head><title>Private field notes</title>
+        <link rel="icon" href="data:,"><script type="module" src="/blood-boot-prod.min.js"></script></head>
+        <body><main><h1>Private field notes</h1>
+        <div data-bw-island="field" data-bw-props="" data-bw-build="1" data-bw-src="/reader.wasm" data-bw-boot="eager"></div>
+        <a href="/read/stories/field">Read the latest snapshot</a>
+        </main></body></html>
+        """
+    http.Response.html(200, move page).with_header("Cache-Control", "no-store")
+        .with_header("Content-Security-Policy", "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' ws://$host; img-src data:; base-uri 'none'")
+}

@@ -1,0 +1,159 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct MediaProof { id: i64, markup: str, thumbnail: str, preview: str }
+
+priv shareable service PictureAccess {
+    fn revoked() -> bool
+    fn revoke()
+}
+
+priv layer PictureGrant: PictureAccess {
+    let ended: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    fn revoked() -> bool { ended.is_set() }
+    fn revoke() { ended.notify_all() }
+}
+
+/// Use only the already-authorized variants exported by the isolated consumer.
+/// Even this temporary origin checks a fresh session grant for every asset.
+priv layer PrivatePictures(proof: MediaProof, cookie: str, seen: std.sync.Channel<str>): http.Exchange
+    needs { PictureAccess } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add_with_plan(.Get, "/signin", 1, .Discard)?
+        router.add_with_plan(.Get, "/cover", 2, .Discard)?
+        router.add_with_plan(.Get, "/attachments/${proof.id}/variants/thumbnail", 3, .Discard)?
+        router.add_with_plan(.Get, "/attachments/${proof.id}/variants/preview", 4, .Discard)?
+    }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id == 1 { return .Reply(http.Response.text(200, "Sign in")) }
+        if PictureAccess.revoked() || req.header("Cookie") != .Some("media=$cookie") {
+            return .Reply(http.Response.status(404).with_header("Cache-Control", "private, no-store"))
+        }
+        if meta.route_id == 2 {
+            let page = "<!doctype html><html lang=\"en\"><title>Cover</title><body>${proof.markup}</body></html>"
+            return .Reply(http.Response.text(200, page).with_content_type("text/html; charset=utf-8")
+                .with_header("Cache-Control", "private, no-store"))
+        }
+        let payload = if meta.route_id == 3 { proof.thumbnail.clone() } else { proof.preview.clone() }
+        let bytes = std.enc.hex_decode_vec(payload) ?? return .Reply(http.Response.status(500))
+        let path = std.bytes.to_str(req.path()) ?? return .Reply(http.Response.status(400))
+        if seen.try_send(path.clone()) is .Err(_) { return .Reply(http.Response.status(503)) }
+        .Reply(http.Response.bytes(200, bytes).with_content_type("image/png")
+            .with_header("Cache-Control", "private, no-store"))
+    }
+}
+
+priv fn media_view(session: str, base: str, cookie: str, size: u64, expected: str, seen: std.sync.Channel<str>)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let viewport = """
+        {"cmd":"Emulation.setDeviceMetricsOverride","params":{"width":$size,"height":800,"deviceScaleFactor":1,"mobile":false}}
+        """
+    let _ = vamp_browser.webdriver("POST", "$session/goog/cdp/execute", viewport)?
+    story_visit(session, base, "/signin")?
+    let grant = """
+        {"cookie":{"name":"media","value":"$cookie","path":"/","httpOnly":true,"sameSite":"Strict"}}
+        """
+    let _ = vamp_browser.webdriver("POST", "$session/cookie", grant)?
+    story_visit(session, base, "/cover")?
+    let id = vamp_browser.element(session, "img[alt='Studio cover']")?
+    let start = std.sys.Clock.now()
+    loop {
+        let complete = vamp_browser.webdriver("GET", "$session/element/$id/property/complete")?
+        if complete.as_bool() == .Some(true) { break }
+        if std.sys.Clock.now() - start > 5000000000 { fail vamp_browser.BrowserError.Unexpected("image timeout") }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    let current = vamp_browser.webdriver("GET", "$session/element/$id/property/currentSrc")?
+    let width = vamp_browser.webdriver("GET", "$session/element/$id/property/naturalWidth")?
+    let .Ok(actual) = seen.try_recv() else { fail vamp_browser.BrowserError.Unexpected("image was not requested") }
+    if current != .Str("$base$expected") || (width.as_f64() ?? 0.0) <= 0.0 || actual != expected ||
+       seen.try_recv() is .Ok(_) {
+        fail vamp_browser.BrowserError.Unexpected("incorrect private image at $size px, expected $expected and saw $actual")
+    }
+}
+
+priv fn media_browser(narrow: str, wide: str, port: u16, id: i64, cookie: str,
+    seen: std.sync.Channel<str>) needs { http.Client, std.sys.Clock, PictureAccess }
+    fails { http.ClientError, vamp_browser.BrowserError } {
+    let base = "http://127.0.0.1:$port"
+    let path = "/attachments/$id/variants"
+    let request = http.ClientRequest.get("$base$path/preview").with_timeout(.{ total_ms: 3000 })
+    if http.Client.execute(request)?.status != 404 {
+        fail vamp_browser.BrowserError.Unexpected("anonymous variant request succeeded")
+    }
+    media_view(narrow, base, cookie, 390, "$path/thumbnail", seen)?
+    media_view(wide, base, cookie, 1280, "$path/preview", seen)?
+    PictureAccess.revoke()
+    let signed = request.with_header("Cookie", "media=$cookie")
+        ?? fail vamp_browser.BrowserError.Unexpected("invalid session header")
+    let denied = http.Client.execute(signed)?
+    if denied.status != 404 || denied.headers.get("Cache-Control") != .Some("private, no-store") ||
+       seen.try_recv() is .Ok(_) {
+        fail vamp_browser.BrowserError.Unexpected("revoked variant read reached storage")
+    }
+}
+
+@timeout(ms: 900000)
+test "B12 upload and B08 variants survive replacement and choose private sizes in two fresh Chromium profiles" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+              std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup, std.tasks.PoolTasks,
+              http.WorkerLane.None, http.Ticker.None, http.PipeLane.None, http.SseHub.None,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        let path = temp.join("result.json")?
+        extension_consumer("vamp_media", "media", [], [], path)?
+        let proof = std.json.decode<MediaProof>(std.sys.Fs.read_text(path)?)?
+        assert proof.markup.contains("width=\"1024\" height=\"512\"") && !proof.markup.contains("data:")
+        let small = vamp_web.image_header(std.enc.hex_decode_vec(proof.thumbnail)?) ?? fail std.NotFound {}
+        let large = vamp_web.image_header(std.enc.hex_decode_vec(proof.preview)?) ?? fail std.NotFound {}
+        assert small.width == 128 && large.width == 512
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? ""
+        let chrome = std.sys.which("chromedriver", .BinaryOnly) ?? ""
+        if browser.is_empty() || chrome.is_empty() {
+            if std.sys.Env.var("VAMP_TEST_BROWSER") == .Some("1") { fail std.NotFound {} }
+            std.r#test.skip("install matching Chromium and ChromeDriver for the private media trial")
+        }
+        let (first, endpoint) = vamp_browser.start_driver(chrome, root)?
+        defer first.abort()
+        let narrow = vamp_browser.open_session(endpoint, browser, "$root/narrow", .Html)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", narrow) }
+        let (second, other) = vamp_browser.start_driver(chrome, root)?
+        defer second.abort()
+        let wide = vamp_browser.open_session(other, browser, "$root/wide", .Html)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", wide) }
+        let cookie = std.enc.hex_str(std.sys.Random.bytes(24)?)
+        let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
+        defer handle.release()
+        let port = handle.port()
+        let seen = std.sync.Channel.new<str>(6)
+        defer seen.release()
+        let observed = provide { PictureGrant, PrivatePictures(proof, cookie, seen) } {
+            scope {
+                let driver = fork {
+                    defer handle.shutdown()
+                    try {
+                        media_browser(narrow, wide, port, proof.id, cookie, seen)?
+                        HostResult.Observed
+                    } catch {
+                        vamp_browser.BrowserError.Unexpected(reason) => HostResult.Failed(reason),
+                        vamp_browser.BrowserError.Request(reason) => HostResult.Failed(reason),
+                        vamp_browser.BrowserError.Startup => HostResult.Failed("Chromium startup failed"),
+                        http.ClientError.Request { .. } => HostResult.Failed("private media request failed"),
+                        http.ClientError.Response { status, .. } => HostResult.Failed("private media response $status failed"),
+                    }
+                }
+                try { server.run()? } catch {
+                    err => {
+                        let _ = std.tasks.Task.join_ok(move driver)
+                        fail err
+                    },
+                }
+                std.tasks.Task.join_ok(move driver)
+            }
+        }
+        if observed is .Failed(reason) { std.r#test.fail_msg(reason) }
+    }
+}

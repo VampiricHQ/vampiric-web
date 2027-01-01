@@ -188,6 +188,8 @@ These proposed tasks build on the [data](05-data.md), [web](06-web.md) and [serv
 
 ## S13 Deliver private updates across two server processes
 
+- [x] All three [private fanout tests](../framework/test/private_fanout_tests.blood) passed on loopback. Native and Chromium WebSockets received bounded revision hints. [The HTTP fallback](../framework/journal/app/channels/README.md#private-delivery-across-two-processes) recovered across adapter outages.
+
 **Requires** S09 S11 R02 A05
 
 **Files** `framework/web/{websocket,channel_mux}.blood`, [Journal channels](../framework/journal/app/channels/README.md), new `framework/test/private_fanout_tests.blood`.

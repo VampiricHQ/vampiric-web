@@ -1,0 +1,106 @@
+namespace fanout_reader
+
+// The full Blood Web host owns the WebSocket, fetch and timer. No script
+// bridge or ambient token passes through the Wasm island.
+@derive(Default, web.Wire)
+priv struct Reader {
+    body: str = ""
+    denied: bool = false
+    live: bool = false
+    pending: bool = false
+    request: u64 = 0
+    retry: bool = false
+    http_only: bool = false
+}
+
+priv enum Change {
+    Socket(web.SocketEvent)
+    Read(web.RequestId, Result<web.Response, web.NetError>)
+    Poll
+    Fallback
+}
+
+@derive(std.Json)
+priv struct Hint { id: u64, channel: str, event: str, revision: Option<u64> }
+
+priv fn listen(state: Reader, mut sub: web.Subs<Change>) {
+    if state.denied { return }
+    sub.responses { id, move response => .Read(id, move response) }
+    if !state.http_only {
+        sub.socket("field", "/cable", max_queue: 1) { move event => .Socket(move event) }
+    }
+    if !state.live { sub.every("fallback", std.time.millis(250), .Poll) }
+}
+
+priv fn read(mut state: Reader, mut cmds: web.Cmds<Change>) {
+    if state.request != 0 { return }
+    state.request = cmds.fetch(web.Request.get("/read/stories/field")).raw()
+}
+
+priv fn on(mut state: Reader, move change: Change, mut cmds: web.Cmds<Change>) {
+    if state.denied { return }
+    match move change {
+        .Socket(.Open { .. }) => {
+            cmds.socket_send("field", r#"{"id":1,"channel":"Field","action":"subscribe"}"#)
+        },
+        .Socket(.Text(message)) => {
+            let hint = std.json.decode<Hint>(message) ?? return
+            if hint.id != 1 || hint.channel != "Field" { return }
+            if hint.event != "invalidate" && hint.event != "offline" { return }
+            state.live = hint.event == "invalidate" && hint.revision is .Some
+            state.pending = true
+            // A hint arriving during an HTTP refresh needs its own fresh
+            // read. One bit suffices even when a request stalls.
+            state.retry = state.request != 0
+            read(mut state, mut cmds)
+        },
+        .Socket(.Closed { code: 1008, .. }) => state = Reader { denied: true },
+        .Socket(_) => {
+            state.live = false
+            state.pending = false
+        },
+        .Read(id, result) => {
+            if state.request != id.raw() { return }
+            state.request = 0
+            if result is .Err(.Status(status, _)) && (status == 401 || status == 403) {
+                state = Reader { denied: true }
+                return
+            }
+            if result is .Ok(response) {
+                if response.status == 200 && !state.retry {
+                    state.body = response.text()
+                    if state.pending {
+                        state.pending = false
+                        cmds.socket_send("field", r#"{"id":1,"channel":"Field","action":"refresh"}"#)
+                    }
+                    return
+                }
+            }
+            if state.retry {
+                state.retry = false
+                read(mut state, mut cmds)
+            } else { state.live = false }
+        },
+        .Poll => { if !state.live { read(mut state, mut cmds) } },
+        .Fallback => {
+            state.http_only = true
+            state.live = false
+            state.pending = false
+            read(mut state, mut cmds)
+        },
+    }
+}
+
+priv fn draw(state: Reader, mut view: web.View<Change>) {
+    let mode = if state.denied { "Denied" } else if state.live { "WebSocket" } else { "HTTP" }
+    view.cls_text("output", "mode", mode)
+    view.cls_text("output", "snapshot", state.body)
+    if !state.denied {
+        view.button("fallback", "HTTP refresh", .Fallback, class: "fallback")
+    }
+}
+
+@export("bw_call")
+pub fn bw_call(op: u32, handle: u64, arg: u32, input: [u8], mut out: [u8]) -> u64 {
+    web.host.dispatch(web.App.new("field", draw, on).listen(listen), op, handle, arg, input, mut out)
+}

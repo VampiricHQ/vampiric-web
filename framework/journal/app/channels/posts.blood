@@ -32,35 +32,6 @@ priv layer LocalChannelStats: ChannelStats {
     fn subscriptions() -> u64 { topics.load(.Acquire) }
 }
 
-priv fn posts_handshake(req: http.Request) -> Option<http.ResponseHead> {
-    if req.method() != .Get || !req.head.upgrade || req.head.minor != 1 || req.head.chunked ||
-       req.head.content_length != 0 || !req.query().is_empty() { return .None }
-    let span = req.head.headers
-    let start = span.off.to_u64()
-    let text = http.text(req.rx.view_of(), start, start + span.len.to_u64()) ?? return .None
-    let seen: Vec<str> = []
-    for line in text.lines() {
-        if line.is_empty() { continue }
-        let header = line.split_once(":") ?? return .None
-        for name in ["Connection", "Upgrade", "Sec-WebSocket-Key", "Sec-WebSocket-Version", "Origin", "Host", "Cookie"] {
-            if !header.before.eq_ignore_ascii_case(name) { continue }
-            if seen.contains(name) { return .None }
-            seen.push(name.clone())
-        }
-    }
-    if !(req.header("Upgrade") ?? "").eq_ignore_ascii_case("websocket") ||
-       req.header("Sec-WebSocket-Version") != .Some("13") { return .None }
-    let key = req.header("Sec-WebSocket-Key") ?? return .None
-    if key.len() != 24 { return .None }
-    let nonce = std.enc.base64_decode_vec(key, .Standard) ?? return .None
-    if nonce.len() != 16 || std.enc.base64_str(nonce, .Standard) != key { return .None }
-    let head = http.ResponseHead.new(101)
-    head = head.with_header("Connection", "Upgrade") ?? return .None
-    head = head.with_header("Upgrade", "websocket") ?? return .None
-    head = head.with_header("Sec-WebSocket-Accept", http.websocket_accept_key(key)) ?? return .None
-    .Some(head)
-}
-
 priv linear struct ChannelJob {
     socket: http.DetachedConn
     session: vamp_web.ChannelSession
@@ -92,7 +63,7 @@ priv layer PostsChannel(host: str, queue: std.sync.Channel<ChannelJob>): http.Ex
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
         if meta.route_id != POSTS_CHANNEL { return http.Exchange.handle(meta, mut req, body) }
-        let head = posts_handshake(req) ?? return .Reply(http.Response.status(400))
+        let head = vamp_server.channel_handshake(req) ?? return .Reply(http.Response.status(400))
         if req.header("Host") != .Some(host.clone()) || req.header("Origin") != .Some("http://$host") {
             return .Reply(http.Response.status(403))
         }
