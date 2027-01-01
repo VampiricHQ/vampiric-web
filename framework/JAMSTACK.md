@@ -11,9 +11,9 @@ The [application guide](APPLICATIONS.md) shows how to start a server, a static s
 
 ## Try a database-backed site
 
-Use [Vamp CLI 0.0.18](https://github.com/VampiricHQ/cli/releases/tag/v0.0.18), Blood 0.0.24 and access to the pinned Hemocortex dependencies. After [installing the CLI](https://github.com/VampiricHQ/cli#install-for-your-user), run `vamp new field_notes` and press Enter four times for a static blog with Studio, Blood WebAssembly and daisyUI. In scripts, `vamp new field_notes --yes` does the same thing.
+Use [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19), Blood 0.0.24 and access to the pinned Hemocortex dependencies. After [installing the CLI](https://github.com/VampiricHQ/cli#install-for-your-user), run `vamp new field_notes` and press Enter four times for a static blog with Studio, automatic enhancement and daisyUI. In scripts, `vamp new field_notes --yes` does the same thing.
 
-In the 0.0.19 Web and CLI source builds, `--yes` uses [automatic enhancement](web/ISLANDS.md). The archive gets a details button. Home and article pages stay script-free. Choose `--static --hemocortex --islands` to add a reading goal, or `--static --hemocortex --wasm` to use the 0.0.18 client.
+In 0.0.19, `--yes` uses [automatic enhancement](web/ISLANDS.md). The archive gets a details button. Home and article pages stay script-free. Choose `--static --hemocortex --islands` to add a reading goal, or `--static --hemocortex --wasm` to use the 0.0.18 client.
 
 The following example uses the same blog with plain HTML and CSS. To add a **Larger text** button, replace `--no-wasm` with `--preact`. For Tailwind alone, append `--style tailwind`. See [browser code in static pages](web/STATIC.md#browser-code-in-static-pages) for the Wasm tools and client API.
 

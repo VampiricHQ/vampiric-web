@@ -18,6 +18,7 @@
 - [x] Verify the updated runtime and unchanged dependency lock against a fresh `vamp new --yes` app. Check the [three demo updates](roadmap/PROGRESS.md#web-and-cli-0019-checkpoints).
 - [x] Repeat the [252-page Blood Web comparison](bench/blood_web/README.md#web-0019-development-check). Keep the 12-pair check, 48-pair run and observed outliers.
 - [x] Build and test the updated Web and CLI guides and company overview locally using each site's deployment pins.
+- [x] Verify the standalone static runtime after moving its HTML route check into the fixed-page package. Keep the five-file [regression test](framework/test/static_subset_tests.blood) in the integration suite.
 - [ ] Publish matching 0.0.19 packages and installer after release verification. Existing projects keep their chosen frontend.
 - [ ] Publish the updated guides and verify the public instructions against the released binaries.
 - [ ] Compare a generated persistent server and a static export on the target Cloud host. Verify storage, public responses and denied requests before claiming hosted parity.

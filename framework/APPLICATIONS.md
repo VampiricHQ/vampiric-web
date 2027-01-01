@@ -1,27 +1,27 @@
 # One resource in a static site, a server or a JSON API
 
 Start with the output you want to deploy. Follow the [installation guide](https://github.com/VampiricHQ/cli#install-for-your-user)
-for [Vamp CLI 0.0.18](https://github.com/VampiricHQ/cli/releases/tag/v0.0.18)
+for [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19)
 and install Blood 0.0.24. The CLI copies Web and Server into
 `framework/vamp_web/` and `framework/vamp_server/` in each new app. Use
 `--local /absolute/path/to/framework/web` to try a matching development checkout.
 The release supports [mixed delivery](#keep-the-archive-static-and-add-a-private-preview)
-and [island starters](web/ISLANDS.md). Islands also need a pinned DOM host.
+and [island starters](web/ISLANDS.md). The CLI bundles the pinned DOM host.
 The `--local` option selects the runtime source. It leaves the installed
 CLI executable unchanged.
 
 ## Choose a project
 
-With matching **0.0.19 source builds**, the first frontend choice and the default for `--static` and `--full-stack` are [automatic enhancement](web/ISLANDS.md). The default blog uses one small script on the archive. Choose 4 for working islands or 5 for the original Wasm client. Both island starters support Hemocortex. No separate Blood Web checkout is needed.
+In **0.0.19**, the first frontend choice and the default for `--static` and `--full-stack` are [automatic enhancement](web/ISLANDS.md). The default blog uses one small script on the archive. Choose 4 for working islands or 5 for the original Wasm client. Both island starters support Hemocortex. No separate Blood Web checkout is needed.
 
-With **0.0.18**, run `vamp new journal` in a terminal. The wizard asks up to four questions.
+Run `vamp new journal` in a terminal. The wizard asks up to four questions.
 
 1. **Mode** defaults to static. Choose server to serve HTML and JSON together.
    The JSON API preset skips the browser questions and leaves out views and assets.
 2. **Database** defaults to Hemocortex with Studio. Choose 2 for pages in
    code on a static site or SQLite on a server.
-3. **Frontend** defaults to Blood WebAssembly. Choose 2 for Preact or 3
-   for HTML and CSS.
+3. **Frontend** defaults to Automatic. Choose 2 for Preact, 3 for HTML and CSS,
+   4 for Wasm islands or 5 for the original Blood Wasm client.
 4. **Styling** defaults to daisyUI with Tailwind. Choose 2 for Tailwind alone.
 
 Four Enters match `vamp new journal --yes`. Choosing 2 at each step matches
@@ -31,7 +31,7 @@ override takes the wizard defaults. Explicit modes keep their own defaults.
 
 | Starting point | Edit first | What `vamp build --release` produces |
 | --- | --- | --- |
-| `vamp new journal --yes` | [Studio](JAMSTACK.md) and `clients/browser/main.blood` | Static blog with the Blood browser module |
+| `vamp new journal --yes` | [Studio](JAMSTACK.md) and `app/pages/publication.blood` | Static blog with one archive script |
 | `vamp new field_notes --static --no-wasm` | `app/pages/pages.blood`, `config/static.blood` | Public files in `dist/` |
 | `vamp new myblog --static --hemocortex` | `app/data/publication.blood`, `app/pages/publication.blood` | Static blog with published articles, covers and ordered galleries |
 | `vamp new garden --full-stack --no-wasm` | `config/routes.blood` and a generated resource | Server bundle with assets |
@@ -44,9 +44,13 @@ JSON service. The service checks each caller's access.
 
 ### Choose the browser code
 
-Explicit `--static` projects start with HTML and CSS. Explicit `--full-stack`
-projects include SQLite and a Blood browser package. Both modes accept
-one frontend flag and either `--style daisyui` or `--style tailwind`.
+Explicit `--static` projects start with fixed pages. Explicit `--full-stack`
+projects use SQLite unless you choose Hemocortex. Both modes select browser
+assets per page by default. You can choose one frontend flag and either
+`--style daisyui` or `--style tailwind`.
+
+- `--islands` adds working [Blood components](web/ISLANDS.md). Run
+  `vamp doctor --browser` to check the Wasm tools.
 
 - `--wasm` builds the rule in `clients/browser/main.blood`. Check the
   toolchain with `vamp doctor --browser`. Static projects include a
@@ -143,7 +147,7 @@ flow or production session clock.
 ### Add the preview to a public-only app
 
 Start in `framework/` on Linux with Bash, Blood 0.0.24 and Vamp CLI
-0.0.18 on PATH. Use a fresh static starter for its framework packages,
+0.0.19 on PATH. Use a fresh static starter for its framework packages,
 then copy only the public Field Notes sources.
 
 ```bash

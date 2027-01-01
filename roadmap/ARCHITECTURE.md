@@ -47,7 +47,7 @@ require additional tools, services or explicit environment settings.
 1. Pick the [pinned compiler](../CONTRIBUTING.md#run-framework-tests), check
    the workspace lock and select an explicit `VAMP_CLI` for integration
    tests. Use a matching CLI checkout for features still in development.
-   In particular the 0.0.18 installer predates the 0.0.19 automatic starter.
+   For the automatic starter use Web and CLI 0.0.19.
 2. Pass an absolute Web source path to `vamp new --local` when working
    across checkouts. Check the generated lock, vendored runtime and CLI
    factory tests. A changed runtime must fall back to compilation until

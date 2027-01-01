@@ -4,6 +4,11 @@ The [verified checklist](../ROADMAP.md#verified-work) covers **111 of 112 tasks*
 
 ## Web and CLI 0.0.19 checkpoints
 
+### December 31, 2026 · Release preparation
+
+- **Fixed** — The small static runtime used by the documentation sites missed a helper from the mixed delivery planner. The new standalone check builds the five Blood modules without the rest of Web. All 32 route and delivery checks passed after moving the helper. Real site updates now check successfully.
+- **Verified locally** — The CLI checks and lints use the pinned compiler with a bounded allowance for cold builds. The pinned Blood Web hosts, license, templates and browser module matched their sources. The release keeps the previously verified Studio binary.
+
 ### December 31, 2026 · Default browser behavior
 
 - **Merged** — [Web #317](https://github.com/VampiricHQ/web/pull/317) and [CLI #3](https://github.com/VampiricHQ/cli/pull/3) add automatic per-page enhancement to the wizard, `--yes`, static sites and full-stack apps. A conventional Blood interaction opts its page into Wasm. The pinned hosts and license ship with the CLI source. Explicit HTML, Preact, Wasm and API modes remain available.
