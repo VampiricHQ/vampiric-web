@@ -81,6 +81,8 @@ Set `VAMP_CLI` to the absolute CLI executable path. E02, E09 and E11 read browse
 
 ## E06 Buy a product from a mixed storefront
 
+- [x] A [fresh storefront](../examples/storefront/README.md) served its exported landing page and cached public editions. The [packaged trial](../framework/test/storefront_tests.blood) rejected a stale price, confirmed the revised basket in Chromium, then settled exactly once after the buyer closed the browser.
+
 **Requires** X12 V10
 
 **Files** New `examples/storefront/` and `framework/test/storefront_tests.blood`.

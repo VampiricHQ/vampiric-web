@@ -25,6 +25,7 @@ priv extern service Dom {
     @c_symbol("vamp_hook_fail") fn fail_cb() -> std.ffi.CFn<u64>
     @c_symbol("vamp_hook_input") fn input_cb() -> std.ffi.CFn<u64>
     @c_symbol("vamp_hook_toggle") fn toggle_cb() -> std.ffi.CFn<u64>
+    @c_symbol("vamp_hook_document") fn document_cb() -> std.ffi.CFn<u64>
 }
 
 priv fn fixture_path(url: str) -> Option<str> {
@@ -37,6 +38,7 @@ priv fn fixture_path(url: str) -> Option<str> {
         "vamp-host" => .Some("/journal.wasm"),
         "vamp-unavailable" => .Some("/blocked.wasm"),
         "vamp-behaviors" => .Some("behaviors"),
+        "vamp-document" => .Some("document"),
         "vamp-sqlite" => .Some("sqlite"),
         "editor/posts/new" | "editor/posts" | "editor/posts/1/edit" => .Some("editor"),
         _ => .None,
@@ -191,6 +193,7 @@ priv fn load(page: u64, world: u64) needs { Dom, WasmApi, Page, Network, Reader,
     if ctx == 0 { return }
     defer WasmApi.unref(ctx)
     if path == "sqlite" { bind_sqlite(ctx); return }
+    if path == "document" { bind_document(ctx); return }
     if path == "reader" { bind_editor(ctx); bind_reader(ctx); return }
     let editor = path == "editor" || path == "behaviors"
     if !editor {
@@ -240,6 +243,7 @@ pub fn main(extension: u64) {
         if false {
             created(0, 0, 0); release_world(0, 0); load(0, 0); ready(0, 0)
             unavailable(0, 0); input(0, 0); toggle(0, 0)
+            document_key(0, 0)
             page_ops_roots()
             network_roots()
             sqlite_roots()

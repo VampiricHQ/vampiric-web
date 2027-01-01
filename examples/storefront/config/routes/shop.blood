@@ -1,0 +1,32 @@
+namespace storefront
+
+priv fn shop_handle(req: http.Request, action: str, config: AppConfig) -> http.Response
+    needs { sql.Db, std.sys.Clock } {
+    if action == "landing" {
+        if config.landing.is_empty() { return http.Response.status(404) }
+        return vamp_server.public_html_response(req, http.Response.text(200, config.landing.clone())
+            .with_content_type(vamp_web.HTML_CONTENT_TYPE))
+    }
+    shop(req, action)
+}
+
+priv fn shop_routes() -> ResourceRoutes {
+    ResourceRoutes {
+        origin: "config/routes/shop.blood",
+        resource: .{
+            name: "Book", model: "app/data/order.blood", reader: "product",
+            controller: "app/actions/shop.blood", view: "app/pages/shop.blood",
+            migrations: ["database/changes/001_shop.blood"], request_test: "test/shop_tests.blood",
+        },
+        endpoints: [
+            .{ method: .Get, pattern: "/", name: "landing", handler: "shop" },
+            .{ method: .Get, pattern: "/en/books/{id}/", name: "product", handler: "shop" },
+            .{ method: .Post, pattern: "/basket", name: "add", handler: "shop" },
+            .{ method: .Post, pattern: "/checkout", name: "checkout", handler: "shop" },
+            .{ method: .Post, pattern: "/sandbox/paid", name: "payment", handler: "shop" },
+            .{ method: .Get, pattern: "/sandbox/return", name: "return_to_orders", handler: "shop" },
+            .{ method: .Get, pattern: "/orders", name: "history", handler: "shop" },
+            .{ method: .Get, pattern: "/orders/{id}", name: "receipt", handler: "shop" },
+        ],
+    }
+}

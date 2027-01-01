@@ -34,6 +34,8 @@ test "retry delays cap at eight seconds and start at half a second" {
 }
 
 test "the native extension is inert outside the loopback fixtures" {
+    assert fixture_path("http://127.0.0.1:3012/vamp-document") == .Some("document")
+    assert fixture_path("http://127.0.0.1:3012/vamp-document?remote") is .None
     assert fixture_path("http://127.0.0.1:3012/vamp-host") == .Some("/journal.wasm")
     assert fixture_path("http://127.0.0.1:65535/vamp-unavailable") == .Some("/blocked.wasm")
     assert fixture_path("http://127.0.0.1:3012/editor/posts/new") == .Some("editor")
@@ -47,6 +49,16 @@ test "the native extension is inert outside the loopback fixtures" {
         "http://127.0.0.1:3012/posts/2/edit"] {
         assert fixture_path(url) is .None
     }
+}
+
+test "document shortcuts leave clipboard and unrelated shortcuts to WebKit" {
+    assert document_action("KeyI", false) == .Some("emphasis")
+    assert document_action("KeyK", false) == .Some("link")
+    assert document_action("KeyZ", false) == .Some("undo")
+    assert document_action("KeyL", true) == .Some("bullet")
+    assert document_action("KeyN", true) == .Some("number")
+    for key in ["KeyC", "KeyV", "KeyX", "KeyL", "KeyN"] { assert document_action(key, false) is .None }
+    assert document_action("KeyZ", true) is .None
 }
 
 test "reader markup accepts only known links and the current story editor" {

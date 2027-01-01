@@ -179,6 +179,8 @@ For browser trials install matching Chromium and ChromeDriver binaries. For W09 
 
 ## B14 Edit a formatted document in an ordinary browser
 
+- [x] [Document trials](../framework/test/browser/document_editor_tests.blood) passed with ordinary Chromium controls and the [opt-in WebKitGTK keyboard host](../tools/webkit/README.md#edit-a-structured-document). Both forms produced the same typed tree and escaped output.
+
 **Requires** B09 I05
 
 **Files** [Structured editor](../framework/web/RICH_TEXT.md), `framework/web/{rich_editor,rich_text}.blood`, new `framework/test/browser/document_editor_tests.blood`.
@@ -186,7 +188,7 @@ For browser trials install matching Chromium and ChromeDriver binaries. For W09 
 1. Add keyboard commands for emphasis, links, lists and undo to the existing structured form. Map selections to typed blocks through a pinned host. Keep the existing controls when selection APIs are unavailable.
 2. Exercise an [attachment in the editor](https://guides.rubyonrails.org/action_text_overview.html), plain-text paste, rejected links and a concurrent edit. Preserve the user's draft and focus for explicit conflict resolution. Check attachment access again on save and render.
 
-**Verify** Run `blood test --engine native test/browser/document_editor_tests.blood`. Round-trip the same document through enhanced and ordinary forms. Compare the block tree, escaped HTML and plain text after undo, reload and access loss.
+**Verify** For both hosts use the [WebKit dependencies](../tools/webkit/README.md#edit-a-structured-document) and run `VAMP_TEST_WEBKIT=1 xvfb-run -a dbus-run-session -- blood test --engine native test/browser/document_editor_tests.blood`. Round-trip the same document through enhanced and ordinary forms. Compare the block tree, escaped HTML and plain text after undo, reload and access loss.
 
 **Stop** Report unsupported browser operations individually. Keep raw HTML import disabled.
 

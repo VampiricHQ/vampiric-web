@@ -1,0 +1,124 @@
+namespace vamp_test
+
+priv fn payment_callback(port: u16, token: str) -> u16
+    needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let req = http.ClientRequest.post("http://127.0.0.1:$port/sandbox/paid")
+        .with_header("Authorization", "Bearer $token")?.with_text_body("paid")
+    http.Client.execute(req.with_timeout(.{ total_ms: 5000 }))?.status
+}
+
+priv fn shop_journey(port: u16, a: str, b: str, token: str, session: str)
+    needs { http.Client, sql.Db, std.sys.Clock, std.r#test.Asserts }
+    fails { sql.Error, http.ClientError, http.InvalidHeader, vamp_browser.BrowserError } {
+    let _ = sql"INSERT INTO visitors VALUES ($a, 1), ($b, 2)".exec()?
+    let first = "shop=$a"
+    let other = "shop=$b"
+    let book = "/en/books/1/"
+    let initial = trial_request(port, book)?
+    assert initial.status == 200 && initial.body.contains("1200 CAD cents") && initial.etag is .Some
+    assert trial_request(port, "/en/books/2/", first)?.body.contains("White oak")
+    // The first shopper follows the exported link with scripts disabled.
+    let origin = "http://127.0.0.1:$port"
+    story_visit(session, origin, "/")?
+    story_text(session, "h1", "Paper mill")?
+    let cookie = """
+        {"cookie":{"name":"shop","value":"$a","path":"/","httpOnly":true,"sameSite":"Strict"}}
+        """
+    let _ = vamp_browser.webdriver("POST", "$session/cookie", cookie)?
+    story_click(session, "a[href='/en/books/1/']")?
+    story_click(session, "button[name=book]")?
+    story_text(session, "p", "Total 1200 CAD cents")?
+    let basket = trial_request(port, "/basket", other, "book=1")?
+    assert basket.status == 200 && basket.private && basket.body.contains("Total 1200")
+    assert trial_request(port, book, first)?.body == initial.body
+    assert trial_request(port, book, other)?.body == initial.body
+    let _ = sql"UPDATE cart_variants SET unit = 1450, price_id = 'price_river_new' WHERE id = 1".exec()?
+    let changed = trial_request(port, book, other, "", initial.etag ?? "")?
+    assert changed.status == 200 && changed.body.contains("1450 CAD cents")
+    assert changed.etag != initial.etag
+    let cached = sql"SELECT page FROM catalog WHERE path = $book".scalar<str>()?
+    assert changed.body == cached && !cached.contains(a) && !cached.contains(b)
+    assert !cached.contains("Total") && !cached.contains("Receipt") && !cached.contains("order=")
+    let stale = trial_request(port, "/checkout", other, "order=2")?
+    assert stale.status == 409 && stale.private && stale.body.contains("Price changed")
+    story_click(session, "button[name=order]")?
+    story_text(session, "h1", "Price changed")?
+    assert sql"SELECT COUNT(*) FROM cart_holds".scalar<i64>()? == 0
+    story_click(session, "a[href='/']")?
+    story_click(session, "a[href='/en/books/1/']")?
+    story_text(session, "h1", "River blue")?
+    story_text(session, "p", "1450 CAD cents")?
+    story_click(session, "button[name=book]")?
+    story_text(session, "p", "Total 1450 CAD cents")?
+    assert trial_request(port, "/checkout", other, "order=3")?.status == 404
+    story_click(session, "button[name=order]")?
+    story_text(session, "h1", "Payment pending")?
+    story_text(session, "a[href='/sandbox/return']", "Return to the shop")?
+    let _ = vamp_browser.webdriver("DELETE", session)?
+    assert trial_request(port, "/orders/3", first)?.status == 404
+
+    // A shopper's opaque session cannot substitute for the payment record.
+    let _ = sql"INSERT INTO recordings VALUES ($token, 'cs_test_mill_3', 'cart-1-3', 1450, 'cad')".exec()?
+    assert payment_callback(port, "missing")? == 404
+    assert payment_callback(port, a)? == 404
+    assert sql"SELECT COUNT(*) FROM cart_fulfillments".scalar<i64>()? == 0
+    assert payment_callback(port, token)? == 204
+    assert payment_callback(port, token)? == 204
+    assert sql"SELECT COUNT(*) FROM cart_fulfillments".scalar<i64>()? == 1
+    assert sql"SELECT stock FROM cart_variants WHERE id = 1".scalar<i64>()? == 0
+    assert sql"SELECT stock FROM cart_variants WHERE id = 2".scalar<i64>()? == 3
+    let history = trial_request(port, "/orders", first)?
+    assert history.private && history.body.contains("href=\"/orders/3\"")
+    let result = trial_request(port, "/orders/3", first)?
+    assert result.status == 200 && result.private && result.body.contains("Paid 1450 CAD cents")
+    assert !trial_request(port, "/orders", other)?.body.contains("Receipt")
+    assert trial_request(port, "/orders/3", other)?.status == 404
+    assert trial_request(port, "/orders/3")?.status == 404
+    assert trial_request(port, book, first)?.body == cached
+}
+
+@timeout(ms: 2_400_000)
+test "a fresh mixed storefront confirms the changed price and fulfills once without a customer redirect" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+              std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let app = fresh_trial(temp.path(), "storefront", ["vamp_cart"],
+            "        Dep { name: \"vamp_cart\", caps: [.Clock, .Fs, .Stdio] },")?
+        register_trial(app, "Book", "shop", "stock_001(), shop_002()", "stock_seed()")?
+        replace_fixture("${app.root}/config/app.blood", "priv struct AppConfig {",
+            "priv struct AppConfig {\n    landing: str = \"\",")?
+        replace_fixture("${app.root}/main.blood", "config.assets = assets",
+            "config.assets = assets\n    config.landing = std.sys.Fs.read_text(\"site/index.html\") ?? \"\"")?
+        replace_fixture("${app.root}/main.blood", "let args = std.os.args()", r#"let args = std.os.args()
+    if args == ["export-shop"] {
+        provide { std.sys.SystemFs } {
+            std.sys.Fs.make_dir_all("site")?
+            std.sys.write_text("site/index.html", landing().as_str())?
+        }
+        return 0
+    }"#)?
+        ship_trial(app, "shop")?
+        run_trial(app, ["export-shop"])?
+        assert std.sys.Fs.list("${app.payload}/site")?.len() == 1
+        let page = std.sys.Fs.read_text("${app.payload}/site/index.html")?
+        assert page.contains("/en/books/1/") && page.contains("/en/books/2/") && !page.contains("orders")
+        let server = start_trial(app)?
+        defer server.abort()
+        let port = ready_port(mut server)?
+        assert trial_request(port, "/")?.body == page
+        assert trial_request(port, "/app.sqlite3")?.status == 404
+        let chromium = std.sys.which("chromium", .BinaryOnly) ?? fail std.NotFound {}
+        let chrome = std.sys.which("chromedriver", .BinaryOnly) ?? fail std.NotFound {}
+        let (driver, endpoint) = vamp_browser.start_driver(chrome, temp.path())?
+        defer driver.abort()
+        let session = vamp_browser.open_session(endpoint, chromium, "${temp.path()}/customer", .Html)?
+        provide { sql.sqlite.Open(app.db, .{}) } {
+            shop_journey(port, std.enc.hex_str(std.sys.Random.bytes(32)?), std.enc.hex_str(std.sys.Random.bytes(32)?),
+                std.enc.hex_str(std.sys.Random.bytes(32)?), session)?
+        }
+        stop(mut server)?
+    }
+}

@@ -100,6 +100,42 @@ stored JSON. If the additional controls would exceed that limit for an
 older document, the editor keeps the original controls available.
 Shorten the text and save to make room for block styles.
 
+### Apply a selection to a structured part
+
+The [WebKitGTK trial](../../tools/webkit/README.md#edit-a-structured-document)
+adds keyboard shortcuts to one form. Include
+`vamp_web.rich_shortcuts(doc, "body")` once alongside
+`vamp_web.rich_form(doc, "body", true)`. The shortcut help and destination
+field stay hidden until the host finds selection and submission support.
+Large documents keep the ordinary controls when space is tight.
+
+| Command in a text part | Result |
+| --- | --- |
+| Ctrl+I | Emphasize the selected text. |
+| Ctrl+K | Link the selection to the destination entered above the editor. |
+| Ctrl+Shift+L or Ctrl+Shift+N | Make the block a bulleted or numbered item. |
+| Ctrl+Z | Restore the previous command's draft when it is still current. |
+
+After checking the session, CSRF token, ownership and request size, split
+the controls by name. Decode all `body_*` fields with `edit_rich_text`.
+Pass just the five `doc_*` fields to `rich_shortcut`. A normal submit
+returns `.None`. Apply a returned `(selection, command)` with
+`rich_command(draft, "body", selection, command)`. The
+[textarea offsets](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#textFieldSelection)
+count UTF-16 units. The server rejects a range inside a surrogate pair,
+across fields or through an attachment. Text pasted into a textarea stays
+literal. HTML import and nested inline styles remain unavailable.
+
+Keep undo state on the server, scoped to the editor, document and current
+draft. Pass a previous document to `rich_shortcut` only when the submitted
+draft still matches the result of the last command. The fixture keeps
+one previous command. Handle `RichIssue.Conflict` without silently
+discarding a user's work. On a stale save, display the latest authorized
+version alongside the submitted draft. Supply the name of the textarea
+as the optional fourth argument to `rich_form` to restore focus. Require
+an explicit review before submitting against the new revision. Repeat
+attachment checks on both save and render.
+
 ### Exercise a generated editor
 
 The generated helper accepts the same name and value pairs as the browser.

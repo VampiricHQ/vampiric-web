@@ -1,0 +1,105 @@
+namespace storefront
+
+priv layer Mill: vamp_cart.Pricing {
+    fn adjustments(tx: sql.Tx, cart: vamp_cart.Cart, subtotal: i64) -> vamp_cart.Adjustments fails { sql.Error } {
+        vamp_cart.Adjustments {}
+    }
+}
+
+// The public projection and its cached bytes share the same database snapshot.
+// Stock is checked in the private quote, never displayed on the product page.
+priv fn product(req: http.Request, id: i64, now: i64) -> http.Response
+    needs { sql.Db } fails { sql.Error, vamp_web.RouteIssue } {
+    let item = vamp_web.named_route(1, .{ name: "product", method: "GET",
+        pattern: "/books/{id}/", handler: "shop", origin: "config/routes/shop.blood" })
+    item.access = .Public
+    let plan = vamp_web.route_plan([item], [.En])?
+    let page = plan.rows()[0].on_demand(.Server, "mill-1", [.Id(id)], 60_000)?
+    let path: str = "${page.path()}"
+    let until = now + page.lifetime_ms().to_i64() / 1000
+    let markup = sql.tx_write(|mut tx: sql.Tx| -> str {
+        let unit = tx.scalar<i64>(sql"SELECT COALESCE(MAX(unit), -1) FROM cart_variants WHERE shop = 1
+            AND id = $id AND listed = 1")?
+        if unit < 0 { return "" }
+        let hit = tx.scalar<str>(sql"SELECT COALESCE(MAX(page), '') FROM catalog
+            WHERE path = $path AND unit = $unit AND expires > $now")?
+        if !hit.is_empty() { return hit }
+        let body = book(id, unit).into_str()
+        let _ = tx.exec(sql"INSERT INTO catalog VALUES ($path, $unit, $body, $until)
+            ON CONFLICT(path) DO UPDATE SET unit = excluded.unit, page = excluded.page, expires = excluded.expires")?
+        body
+    })?
+    if markup.is_empty() { return http.Response.status(404).with_header("Cache-Control", "no-store") }
+    vamp_server.public_html_response(req, http.Response.text(200, markup).with_content_type(vamp_web.HTML_CONTENT_TYPE))
+}
+
+priv fn add_book(buyer: i64, variant: i64, now: i64) -> vamp_cart.Quote
+    needs { sql.Db, vamp_cart.Pricing } fails { sql.Error, vamp_cart.Issue } {
+    sql.tx_write(|mut tx: sql.Tx| -> vamp_cart.Quote {
+        let _ = tx.exec(sql"INSERT INTO baskets (buyer, quote) VALUES ($buyer, '')")?
+        let order = tx.scalar<i64>(sql"SELECT last_insert_rowid()")?
+        let cart = vamp_cart.Cart { shop: 1, buyer, order }
+        let quote = vamp_cart.quote(tx, cart, [.{ variant, quantity: 1 }], now + 300)?
+        let _ = tx.exec(sql"UPDATE baskets SET quote = ${std.json.encode(quote)} WHERE id = $order AND buyer = $buyer")?
+        quote
+    })?
+}
+
+priv fn checkout(buyer: i64, order: i64, now: i64) -> http.Response
+    needs { sql.Db, vamp_cart.Pricing } fails { sql.Error, vamp_cart.Issue } {
+    let text = sql"SELECT COALESCE(MAX(quote), '') FROM baskets WHERE buyer = $buyer AND id = $order".scalar<str>()?
+    if text.is_empty() { return http.Response.status(404) }
+    let quote = std.json.decode<vamp_cart.Quote>(text) ?? fail sql.Error.Usage
+    if quote.cart.buyer != buyer || quote.cart.order != order { fail sql.Error.Usage }
+    let _ = vamp_cart.reserve(quote, now, quote.expires + 600)?
+    // A deterministic sandbox session makes a retried checkout harmless.
+    if !vamp_cart.attach(quote.cart, "cs_test_mill_$order", now)? { fail sql.Error.Transaction }
+    http.Response.html(202, html"""
+        <main><h1>Payment pending</h1><a href="/sandbox/return">Return to the shop</a></main>
+        """)
+}
+
+@derive(sql.Row)
+priv struct RecordedPayment {
+    buyer: i64, order_id: i64, session: str, reference: str, amount: i64, currency: str
+}
+
+// The sandbox records a confirmed payment independently. No return URL,
+// cookie, amount or order ID supplied by the browser can mark an order paid.
+priv fn reconcile(token: str, now: i64) -> http.Response
+    needs { sql.Db } fails { sql.Error, vamp_cart.Issue } {
+    let rows = sql"SELECT h.buyer, h.order_id, r.session, r.reference, r.amount, r.currency
+        FROM recordings r JOIN cart_holds h ON h.shop = 1 AND r.session = h.session_id
+        WHERE r.ticket = $token".query_as<RecordedPayment>()?
+    if rows.len() != 1 { return http.Response.status(404) }
+    let row = rows[0]
+    let result = vamp_cart.confirm(.{ shop: 1, buyer: row.buyer, order: row.order_id },
+        .{ session: row.session.clone(), reference: row.reference.clone(), amount: row.amount,
+            currency: row.currency.clone(), live: false, paid: true }, now)?
+    http.Response.status(if result == .Expired { 409 } else { 204 })
+}
+
+priv fn receipt(buyer: i64, id: i64) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let text = sql"SELECT COALESCE(MAX(quote), '') FROM cart_holds WHERE shop = 1 AND buyer = $buyer
+        AND order_id = $id AND state = 'fulfilled'".scalar<str>()?
+    if text.is_empty() { return http.Response.status(404) }
+    let quote = std.json.decode<vamp_cart.Quote>(text) ?? fail sql.Error.Usage
+    http.Response.html(200, html"<main><h1>Receipt $id</h1><p>Paid ${quote.total} CAD cents</p></main>")
+}
+
+@derive(Copy, sql.Row)
+priv struct Purchased { order_id: i64 }
+
+priv fn purchases(buyer: i64) -> http.Response needs { sql.Db } fails { sql.Error, html.Error } {
+    let rows = sql"SELECT order_id FROM cart_holds WHERE shop = 1 AND buyer = $buyer
+        AND state = 'fulfilled' ORDER BY order_id DESC LIMIT 25".query_as<Purchased>()?
+    let items = Vec.new<html.Html>()
+    for row in rows {
+        let href = html.Url.parse_local("/orders/${row.order_id}")?
+        items.push(html"""
+            <li><a href="$href">Receipt ${row.order_id}</a></li>
+            """)
+    }
+    let links = html.Html.concat(items)
+    http.Response.html(200, html"<main><h1>Order history</h1><ul>$links</ul></main>")
+}

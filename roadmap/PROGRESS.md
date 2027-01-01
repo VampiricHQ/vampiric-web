@@ -1,8 +1,10 @@
 # Progress and completion notes
 
-The [verified checklist](../ROADMAP.md#verified-work) covers **163 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
+The [verified checklist](../ROADMAP.md#verified-work) covers **165 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
 
 ## January 1, 2027 · Local application trials
+
+- **E06** — Web and the generated SQLite app passed focused check, lint and native tests. A relocated CLI 0.0.19 release served the export and kept basket data out of cached HTML. The first quote at 1,200 CAD cents returned 409 after repricing. With scripts disabled the buyer followed the recovery link, confirmed 1,450 cents and closed Chromium before returning. Malformed and unknown callback tickets returned 404. Two recorded callbacks produced one fulfillment and one stock deduction. Only the buyer could reopen the receipt from history. Payment delivery used a local fixture.
 
 - **E07** — The map package passed check, lint and six tests per engine. The generated app passed 22 tests and the [relocated server trial](../framework/test/marketplace_tests.blood) passed with no skips. Two visitors competed for one seat. After cancellation, the other visitor booked at the same local hour and downloaded an updated calendar entry. Map pins matched the list destinations. A separate local Chromium run used Tab and Enter with scripts disabled. The checked-in native trial compares the HTML without a browser.
 
@@ -64,6 +66,7 @@ The source packages under [extensions](../extensions/README.md) have independent
 
 ## January 1, 2027 · Local framework checks
 
+- **B14** — All four [document cases](../framework/test/browser/document_editor_tests.blood), 26 regressions and four WebKit host tests passed with frozen check and clean lint. WebKitGTK 2.54.3 used real selections, plain clipboard paste, emphasis, link rejection and correction, both list styles and one command undo. Script-free Chromium 159 and the native host matched the tree, escaped markup and plain text. A concurrent writer forced explicit review with the draft and focus intact. Revoking the attachment blocked a save and redacted the next read. The [native extension](../tools/webkit/README.md#edit-a-structured-document) runs only on the loopback fixture. The stock Blood DOM host lacks textarea offsets. Raw HTML import stays disabled.
 - **A04** — All five [account cases](../framework/test/account_lifecycle_tests.blood), 14 regressions and three CLI generator tests passed. Two workers shared a `vamp_throttle` counter and only one redeemed a recovery code. Pending enrollment, expiry, replay, factor downgrade and revoked sessions were denied. Two Chromium profiles verified individual and full logout across restarts. The development CLI generated a [staff app](../examples/staff/README.md) that passed frozen check, both migrations and all five native session and MFA cases with `vamp_auth` 0.0.2 and Botan 3.14.1. Identity data was fictional, mail stayed in a local recorder and live sign-in remains disabled.
 
 - **Roadmap checks** — The [helper](../tools/roadmap/main.blood) now checks the opening totals in both documents and compares each brief with the verified checklist. It ignores older dated totals. Check and lint passed, all 11 tests passed on both engines, and the helper checked all 172 briefs. Completion still requires the feature's own evidence.

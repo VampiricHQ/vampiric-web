@@ -28,10 +28,10 @@ priv fn rich_has_blocks(doc: RichDocument) -> bool {
 // job_name, the largest valid session token, a revision, the method override
 // and one clicked submit button. add_paragraph and remove_63_127 tie for
 // longest action. Legacy documents may still need the original control set.
-priv fn check_editor_size(doc: RichDocument, blocks: bool = false, prefix: u64 = 64) fails { RichIssue } {
+priv fn check_editor_size(doc: RichDocument, blocks: bool = false, prefix: u64 = 64, extra: u64 = 0) fails { RichIssue } {
     let expanded = blocks || rich_has_blocks(doc)
     let bytes = "form_token=".len() + 128 + "&revision=9223372036854775807&_method=PATCH".len()
-    bytes += 1 + prefix + "_action=add_paragraph".len()
+    bytes += 1 + prefix + "_action=add_paragraph".len() + extra
     for i in 0..doc.paragraphs.len() {
         let row = doc.paragraphs[i]
         if expanded { bytes += 1 + prefix + "_${i}_block=".len() + row.block.len() }
@@ -156,8 +156,120 @@ pub fn edit_rich_text(doc: RichDocument, field: str, submitted: [(str, str)]) ->
     result
 }
 
+// Skip continuation bytes. An astral scalar occupies two code units,
+// but the position between the two surrogates has no UTF-8 boundary.
+priv fn rich_byte(text: str, unit: u64) -> u64 fails { RichIssue } {
+    let units = 0u64
+    for i in 0..text.len() {
+        let lead = text.byte(i)
+        if lead >= 128 && lead < 192 { continue }
+        if unit == units { return i }
+        units += if lead >= 240 { 2u64 } else { 1u64 }
+    }
+    if unit != units { fail .Document }
+    text.len()
+}
+
+/// Validate the five doc_* controls independently of the document fields.
+/// An ordinary submit has no shortcut. Only supply an undo snapshot if it
+/// belongs to this editor and the submitted draft is unchanged.
+pub fn rich_shortcut(pairs: [(str, str)], previous: Option<RichDocument> = .None)
+    -> Option<(RichSelection, RichCommand)> fails { RichIssue } {
+    if pairs.is_empty() { return .None }
+    let values = checked_fields(pairs, ["doc_control", "doc_start", "doc_end", "doc_command", "doc_link"])
+        ?? fail RichIssue.Document
+    if values[3].is_empty() {
+        if !values[0].is_empty() || !values[1].is_empty() || !values[2].is_empty() { fail .Document }
+        return .None
+    }
+    let range = RichSelection { control: values[0].clone(), start: values[1].parse_u64() ?? fail RichIssue.Document,
+        end: values[2].parse_u64() ?? fail RichIssue.Document }
+    let command: RichCommand = match values[3] {
+        "emphasis" => .Emphasis,
+        "link" => .Link(values[4].clone()),
+        "bullet" => .Bullet,
+        "number" => .Number,
+        "undo" => .Undo(previous.clone() ?? fail RichIssue.Conflict),
+        _ => fail RichIssue.Document,
+    }
+    .Some((range, command))
+}
+
+/// First decode all ordinary form controls with edit_rich_text. Formatting
+/// changes only the named part or its block. Recheck every resulting tree.
+pub fn rich_command(doc: RichDocument, field: str, range: RichSelection, command: RichCommand)
+    -> RichDocument fails { RichIssue } {
+    let _ = encode_rich_text(doc)?
+    if !job_name(field) { fail .Document }
+    for i in 0..doc.paragraphs.len() {
+        let row = doc.paragraphs[i]
+        for j in 0..row.spans.len() {
+            if range.control != "${field}_${i}_${j}_text" { continue }
+            if command is .Undo(previous) {
+                let _ = encode_rich_text(previous)?
+                return previous.clone()
+            }
+            let selected = row.spans[j]
+            let start = rich_byte(selected.text, range.start)?
+            let end = rich_byte(selected.text, range.end)?
+            if start > end { fail .Document }
+            let result = doc.clone()
+            if command is .Bullet || command is .Number {
+                result.paragraphs[i].block = if command is .Bullet { "bullet" } else { "number" }
+            } else {
+                if start == end || selected.kind == "attachment" { fail .Document }
+                let spans: Vec<RichSpan> = []
+                for k in 0..j { spans.push(row.spans[k].clone()) }
+                if start > 0 {
+                    let before = selected.clone()
+                    before.text = selected.text[0..start].clone()
+                    spans.push(before)
+                }
+                let marked = RichSpan { kind: "emphasis", text: selected.text[start..end].clone() }
+                if command is .Link(href) {
+                    marked.kind = "link"
+                    marked.href = href.clone()
+                }
+                spans.push(marked)
+                if end < selected.text.len() {
+                    let after = selected.clone()
+                    after.text = selected.text[end..selected.text.len()].clone()
+                    spans.push(after)
+                }
+                for k in (j + 1)..row.spans.len() { spans.push(row.spans[k].clone()) }
+                result.paragraphs[i].spans = spans
+            }
+            let _ = encode_rich_text(result)?
+            return result
+        }
+    }
+    fail .Document
+}
+
+/// Add once inside a structured form with a compatible host. Leave the
+/// ordinary controls alone when there is no room for the shortcut fields.
+pub fn rich_shortcuts(doc: RichDocument, field: str) -> html.Html fails { RichIssue, html.Error } {
+    let _ = encode_rich_text(doc)?
+    if !job_name(field) { fail .Document }
+    // Four hidden values plus a percent-encoded HTTPS or local destination.
+    if (try check_editor_size(doc, true, field.len(), 256 + 3 * 2048)) is .Err(_) {
+        return html.Html.empty()
+    }
+    html.strict"""
+        <div id="doc-shortcuts" hidden>
+        <input type="hidden" id="doc-control" name="doc_control">
+        <input type="hidden" id="doc-start" name="doc_start">
+        <input type="hidden" id="doc-end" name="doc_end">
+        <input type="hidden" id="doc-command" name="doc_command">
+        <label>Link destination<input id="doc-link" name="doc_link" maxlength="2048"></label>
+        <p>With keyboard support, select text and use Ctrl+I for emphasis or Ctrl+K for a link.
+        Ctrl+Shift+L creates a bulleted item, Ctrl+Shift+N a numbered item and Ctrl+Z undoes a command.</p>
+        </div>
+        """?
+}
+
 /// Progressive enhancement uses the same server-side representation and needs no browser script.
-pub fn rich_form(doc: RichDocument, field: str, enhanced: bool) -> html.Html fails { RichIssue, html.Error } {
+pub fn rich_form(doc: RichDocument, field: str, enhanced: bool, focus: str = "") -> html.Html fails { RichIssue, html.Error } {
     let _ = encode_rich_text(doc)?
     if !job_name(field) { fail .Document }
     let newline = "\n"
@@ -210,6 +322,7 @@ pub fn rich_form(doc: RichDocument, field: str, enhanced: bool) -> html.Html fai
             let attachment = html.Attrs.new().flag("selected", span.kind == "attachment")
             let legend = "Block ${i + 1}, part ${j + 1}"
             let remove = "remove_${i}_$j"
+            let active = html.Attrs.new().flag("autofocus", focus == "${key}_text")
             let blob = if span.blob > 0 { "${span.blob}" } else { "" }
             controls.push(html.strict"""
                 <fieldset class="fieldset">
@@ -221,7 +334,7 @@ pub fn rich_form(doc: RichDocument, field: str, enhanced: bool) -> html.Html fai
                   <option value="link" $link>Link</option>
                   <option value="attachment" $attachment>Attachment</option>
                 </select></label>
-                <label>Text<textarea class="textarea w-full" name="${key}_text">$newline${span.text}</textarea></label>
+                <label>Text<textarea class="textarea w-full" name="${key}_text" $active>$newline${span.text}</textarea></label>
                 <label>Link<input class="input" type="text" name="${key}_href" value="${span.href}"></label>
                 <label>Attachment ID<input class="input" inputmode="numeric" name="${key}_blob" value="$blob"></label>
                 <button class="btn btn-ghost" name="${field}_action" value="$remove" type="submit">Remove part</button>

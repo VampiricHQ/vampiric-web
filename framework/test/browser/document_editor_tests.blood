@@ -1,0 +1,468 @@
+namespace vamp_test
+
+test "keyboard edits map UTF-16 ranges to one typed part and undo the exact tree" {
+    let doc = vamp_web.RichDocument { paragraphs: [.{ spans: [.{ text: "é🌲line!" }] }] }
+    let range = vamp_web.RichSelection { control: "body_0_0_text", start: 1, end: 3 }
+    let marked = vamp_web.rich_command(doc, "body", range, .Emphasis)?
+    assert marked.paragraphs[0].spans == [
+        vamp_web.RichSpan { text: "é" }, .{ kind: "emphasis", text: "🌲" }, .{ text: "line!" },
+    ]
+    assert vamp_web.rich_command(marked, "body", range, .Undo(doc.clone()))? == doc
+    assert (try vamp_web.rich_command(doc, "body", range, .Link("http://example.invalid"))) is .Err(.Url)
+    range.end = 2
+    assert (try vamp_web.rich_command(doc, "body", range, .Emphasis)) is .Err(.Document)
+}
+
+test "commands reject foreign controls, partial attachments, empty marks and oversized trees" {
+    assert vamp_web.rich_shortcut([])? is .None
+    let fields: Vec<(str, str)> = [("doc_control", "body_0_0_text"), ("doc_start", "0"), ("doc_end", "2"),
+        ("doc_command", "undo"), ("doc_link", "")]
+    assert (try vamp_web.rich_shortcut(fields)) is .Err(.Conflict)
+    fields.push(("doc_control", "body_1_0_text"))
+    assert (try vamp_web.rich_shortcut(fields)) is .Err(.Document)
+    let large = starting_document()
+    large.paragraphs[1].spans[0].text = std.text.repeat("a", 60_000)
+    assert vamp_web.rich_shortcuts(large, "body")?.as_str().is_empty()
+    assert vamp_web.rich_form(large, "body", true)?.as_str().contains("body_1_0_text")
+    let doc = vamp_web.RichDocument { paragraphs: [.{ spans: [
+        .{ text: "abc" }, .{ kind: "attachment", text: "Map", blob: 1 },
+    ] }] }
+    let range = vamp_web.RichSelection { control: "other_0_0_text", start: 1, end: 2 }
+    assert (try vamp_web.rich_command(doc, "body", range, .Bullet)) is .Err(.Document)
+    range.control = "body_0_1_text"
+    assert (try vamp_web.rich_command(doc, "body", range, .Emphasis)) is .Err(.Document)
+    range.control = "body_0_0_text"
+    range.end = 1
+    assert (try vamp_web.rich_command(doc, "body", range, .Emphasis)) is .Err(.Document)
+    assert vamp_web.rich_command(doc, "body", range, .Number)?.paragraphs[0].block == "number"
+    range.end = 4
+    assert (try vamp_web.rich_command(doc, "body", range, .Link("/trail"))) is .Err(.Document)
+    range.end = 2
+    for _ in 0..126 { doc.paragraphs[0].spans.push(.{ text: "" }) }
+    let _ = vamp_web.encode_rich_text(doc)?
+    assert (try vamp_web.rich_command(doc, "body", range, .Emphasis)) is .Err(.Size)
+}
+
+priv fn document_key() -> vamp_server.RichKey {
+    vamp_server.RichKey { owner: 7, model: "Post", record: 1, field: "body" }
+}
+
+priv fn starting_document() -> vamp_web.RichDocument {
+    vamp_web.RichDocument { paragraphs: [
+        .{ spans: [.{ text: "Spruce" }, .{ text: "Guide" }] },
+        .{ spans: [.{ text: "" }] },
+        .{ spans: [.{ text: "Map" }] },
+    ] }
+}
+
+priv fn final_document() -> vamp_web.RichDocument {
+    vamp_web.RichDocument { paragraphs: [
+        .{ block: "bullet", spans: [.{ kind: "emphasis", text: "Spruce" }, .{ kind: "link", text: "Guide", href: "/trail" }] },
+        .{ spans: [.{ text: "<oak> &" }] },
+        .{ spans: [.{ kind: "attachment", text: "Map", blob: 1 }] },
+    ] }
+}
+
+priv layer DocumentAccess: vamp_web.AccessPolicy {
+    fn allows(actor: u64, owner: u64, _operation: vamp_web.Access) -> bool { actor == owner }
+}
+
+priv layer DocumentIdentities: vamp_web.Identities needs { vamp_web.Identities } {
+    fn active(actor: u64) -> bool { actor == 7 }
+    ..
+}
+
+priv layer DocumentSessions: vamp_web.Sessions needs { vamp_web.Sessions } {
+    fn actor(handle: str) -> Option<u64> fails { vamp_web.SessionError } {
+        if handle == "editor" { return .Some(7) }
+        .None
+    }
+    ..
+}
+
+// A single editor and one trusted undo snapshot per disposable database.
+// The second writer touches only the published revision, never this draft.
+priv fn editor_page(doc: vamp_web.RichDocument, revision: i64, status: u16, message: str, focus: str = "")
+    -> http.Response needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy }
+    fails { sql.Error, vamp_web.RichIssue } {
+    let view = vamp_server.render_private_rich(document_key(), "editor")?
+    let page = """
+        <!doctype html><meta charset="utf-8"><title>Trail notes</title><link rel="icon" href="data:,">
+        <h1>$message</h1><article>${view.markup.as_str()}</article>
+        """
+    if !view.plain.contains("[attachment unavailable]") {
+        let controls = vamp_web.rich_form(doc, "body", true, focus) ?? fail vamp_web.RichIssue.Document
+        let keys = vamp_web.rich_shortcuts(doc, "body") ?? fail vamp_web.RichIssue.Document
+        let action = if status == 409 { "Replace reviewed version" } else { "Save" }
+        page.push("""
+            <textarea id="copy" aria-label="Clipboard sample">&lt;oak&gt; &amp;</textarea>
+            <form method="post" action="/vamp-document" id="document-editor">
+            <input type="hidden" name="revision" value="$revision">
+            <input type="hidden" name="token" value="fixture">
+            ${keys.as_str()}${controls.as_str()}
+            <button id="save" name="choice" value="save">$action</button>
+            </form>
+            """)
+    }
+    http.Response.text(status, move page).with_content_type("text/html; charset=utf-8").with_header("Cache-Control", "no-store")
+}
+
+// Put the user back in the first part whose text differs from the saved
+// version, even if a formatting command also changed another part.
+priv fn review_control(draft: vamp_web.RichDocument, latest: vamp_web.RichDocument) -> str {
+    for i in 0..draft.paragraphs.len() {
+        for j in 0..draft.paragraphs[i].spans.len() {
+            if i >= latest.paragraphs.len() || j >= latest.paragraphs[i].spans.len() ||
+                draft.paragraphs[i].spans[j].text != latest.paragraphs[i].spans[j].text {
+                return "body_${i}_${j}_text"
+            }
+        }
+    }
+    "body_0_0_text"
+}
+
+priv fn document_submit(req: http.Request, host: str) -> http.Response
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy }
+    fails { sql.Error, vamp_web.RichIssue } {
+    let invalid = http.Response.status(400)
+    let input = vamp_server.mutation_input(req, host, false, .Form) ?? return invalid
+    if input.origin != .Some("http://$host") || input.form_token != .Some("fixture") { return http.Response.status(403) }
+    let body = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? return invalid
+    let out: Vec<(str, str)> = []
+    let parts: Vec<(str, str)> = []
+    let keys: Vec<(str, str)> = []
+    let fields = http.parse_query_pairs(body) ?? return invalid
+    for pair in fields {
+        if pair.0.starts_with("body_") { parts.push(pair.clone()) }
+        else if pair.0.starts_with("doc_") { keys.push(pair.clone()) }
+        else { out.push(pair.clone()) }
+    }
+    let values = vamp_web.checked_fields(out, ["token", "revision", "choice"], ["choice"]) ?? return invalid
+    let expected = vamp_web.positive_id(values[1]) ?? return invalid
+    let state = sql"SELECT draft FROM scratch".scalar<str>()?
+    let current = vamp_web.parse_rich_text(state)?
+    let draft = vamp_web.edit_rich_text(current, "body", parts)?
+    let previous = sql"SELECT previous FROM scratch".scalar<str>()?
+    let undo: Option<vamp_web.RichDocument> = if draft == current && !previous.is_empty() {
+        .Some(vamp_web.parse_rich_text(previous)?)
+    } else { .None }
+    let shortcut = match try vamp_web.rich_shortcut(keys, undo) {
+        .Ok(value) => value,
+        .Err(.Conflict) => return editor_page(draft, expected, 200, "No earlier command")?,
+        .Err(_) => return invalid,
+    }
+    if shortcut is .None && values[2] == "save" {
+        let revision = try {
+            sql.tx_write(|mut tx: sql.Tx| -> i64 {
+                vamp_server.save_rich_text(tx, document_key(), "editor", expected, draft)?
+            })?
+        } catch {
+            vamp_web.RichIssue.Conflict => {
+                let fresh = vamp_server.read_rich_text(document_key(), "editor")? ?? fail vamp_web.RichIssue.Denied
+                return editor_page(draft, fresh.revision, 409, "Review changes", review_control(draft, fresh.document))?
+            },
+            vamp_web.RichIssue.Denied => return editor_page(draft, expected, 403, "Access changed")?,
+            _ => ?,
+        }
+        let encoded = vamp_web.encode_rich_text(draft)?
+        let _ = sql"UPDATE scratch SET draft = $encoded, previous = ''".exec()?
+        return editor_page(draft, revision, 200, "Saved")?
+    }
+    if shortcut is .Some((range, command)) {
+        if values[2] != "false" { return invalid }
+        let before = if command is .Undo(_) { "" } else { vamp_web.encode_rich_text(draft)? }
+        return match try vamp_web.rich_command(draft, "body", range, command) {
+            .Ok(next) => remember_document(next, expected, before, range.control)?,
+            .Err(.Url) => editor_page(draft, expected, 422, "Check link", range.control)?,
+            .Err(issue) => fail issue,
+        }
+    }
+    remember_document(draft, expected, state, "")?
+}
+
+priv fn remember_document(changed: vamp_web.RichDocument, expected: i64, before: str, focus: str) -> http.Response
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy }
+    fails { sql.Error, vamp_web.RichIssue } {
+    let encoded = vamp_web.encode_rich_text(changed)?
+    let _ = sql"UPDATE scratch SET draft = $encoded, previous = $before".exec()?
+    editor_page(changed, expected, 200, "Draft", focus)?
+}
+
+priv fn competing_document() -> i64
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy }
+    fails { sql.Error, vamp_web.RichIssue } {
+    let other = starting_document()
+    other.paragraphs[1].spans[0].text = "Other draft"
+    sql.tx_write(|mut tx: sql.Tx| -> i64 {
+        vamp_server.save_rich_text(tx, document_key(), "editor", 1, other)?
+    })?
+}
+
+priv layer DocumentFixture(host: str): http.App
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Get, "/vamp-document", 1)?
+        router.add(.Post, "/vamp-document", 2)?
+        router.add(.Post, "/fixture/other", 3)?
+        router.add(.Post, "/fixture/revoke", 4)?
+        router.add(.Get, "/fixture/undo", 5)?
+        router.add(.Get, "/fixture/reload", 6)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        let failed = http.Response.status(500)
+        if req.route_id == 1 {
+            let current = vamp_server.read_rich_text(document_key(), "editor") ?? return failed
+            let saved = current ?? return failed
+            return editor_page(saved.document, saved.revision, 200, "Edit") ?? return failed
+        }
+        if req.route_id == 2 { return document_submit(req, host) ?? return failed }
+        if req.route_id == 5 {
+            let expected = starting_document()
+            expected.paragraphs[1].spans[0].text = "<oak> &"
+            let raw = sql"SELECT draft FROM scratch".scalar<str>() ?? return failed
+            let draft = vamp_web.parse_rich_text(raw) ?? return failed
+            let view = vamp_web.render_rich_text(draft, []) ?? return failed
+            if draft != expected || view.markup.as_str() != "<p>SpruceGuide</p><p>&lt;oak&gt; &amp;</p><p>Map</p>" ||
+                view.plain != "SpruceGuide\n<oak> &\nMap" { return failed }
+            return http.Response.status(204)
+        }
+        if req.route_id == 6 {
+            let current = vamp_server.read_rich_text(document_key(), "editor") ?? return failed
+            let saved = current ?? return failed
+            let view = vamp_server.render_private_rich(document_key(), "editor") ?? return failed
+            let expected = vamp_web.render_rich_text(final_document(), [1]) ?? return failed
+            if saved.revision != 3 || saved.document != final_document() ||
+                view.markup.as_str() != expected.markup.as_str() || view.plain != "SpruceGuide\n<oak> &\nMap" { return failed }
+            return http.Response.status(204)
+        }
+        if req.route_id == 3 {
+            let _ = competing_document() ?? return failed
+        } else {
+            let _ = sql"DELETE FROM vamp_attachments WHERE owner_id = 7 AND blob_id = 1".exec() ?? return failed
+        }
+        http.Response.status(204)
+    }
+}
+
+priv const DOC_FIRST: str = "textarea[name=body_0_0_text]"
+priv const DOC_SECOND: str = "textarea[name=body_0_1_text]"
+priv const DOC_PASTE: str = "textarea[name=body_1_0_text]"
+
+priv fn document_input(session: str, selector: str, keys: str, submits: bool = false)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let field = vamp_browser.element(session, selector)?
+    let payload = "{\"text\":\"$keys\"}"
+    let endpoint = "$session/element/$field/value"
+    if submits { vamp_browser.navigate(session, endpoint, payload)? }
+    else { let _ = vamp_browser.webdriver("POST", endpoint, payload)? }
+}
+
+priv fn document_option(session: str, name: str, value: str)
+    needs { http.Client } fails { http.ClientError, vamp_browser.BrowserError } {
+    let option = vamp_browser.element(session, "select[name=$name] option[value=$value]")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$option/click")?
+}
+
+priv fn document_focus(session: str, selector: str, expected: str)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let element = vamp_browser.element(session, selector)?
+    let start = std.sys.Clock.now()
+    while vamp_browser.element_id(vamp_browser.webdriver("GET", "$session/element/active")?)? != element {
+        if std.sys.Clock.now() - start > 3_000_000_000 {
+            fail vamp_browser.BrowserError.Unexpected("missing focus on $selector")
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    let value = vamp_browser.webdriver("GET", "$session/element/$element/property/value")?
+    if value != .Str(expected.clone()) { fail vamp_browser.BrowserError.Unexpected("lost draft at $selector") }
+}
+
+priv fn document_journey(session: str, port: u16, keys: bool, mut stage: str)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let base = "http://127.0.0.1:$port"
+    story_visit(session, base, "/vamp-document")?
+    if keys {
+        let _ = vamp_browser.element(session, "#doc-shortcuts:not([hidden])")?
+        stage = "plain text clipboard"
+        document_input(session, "#copy", "\\uE009ac")?
+        document_input(session, DOC_PASTE, "\\uE009v")?
+        stage = "emphasis"
+        document_input(session, DOC_FIRST, "\\uE009ai", true)?
+        let _ = vamp_browser.element(session, "select[name=body_0_0_kind] option[value=emphasis][selected]")?
+        stage = "undo"
+        document_input(session, DOC_FIRST, "\\uE009z", true)?
+        let _ = vamp_browser.element(session, "select[name=body_0_0_kind] option[value=text][selected]")?
+        let draft = vamp_browser.element(session, DOC_PASTE)?
+        if vamp_browser.webdriver("GET", "$session/element/$draft/property/value")? != .Str("<oak> &") {
+            fail vamp_browser.BrowserError.Unexpected("undo lost pasted text")
+        }
+        if http.Client.execute(http.ClientRequest.get("$base/fixture/undo"))?.status != 204 {
+            fail vamp_browser.BrowserError.Unexpected("undo changed the tree or render")
+        }
+        stage = "reapply emphasis"
+        document_input(session, DOC_FIRST, "\\uE009ai", true)?
+        stage = "refuse link"
+        document_input(session, "#doc-link", "//example.invalid")?
+        document_input(session, DOC_SECOND, "\\uE009ak", true)?
+        story_text(session, "h1", "Check link")?
+        document_focus(session, DOC_SECOND, "Guide")?
+        stage = "link"
+        document_input(session, "#doc-link", "/trail")?
+        document_input(session, DOC_SECOND, "\\uE009ak", true)?
+        let _ = vamp_browser.element(session, "input[name=body_0_1_href][value='/trail']")?
+        stage = "numbered list"
+        document_input(session, DOC_FIRST, "\\uE009\\uE008n", true)?
+        let _ = vamp_browser.element(session, "select[name=body_0_block] option[value=number][selected]")?
+        stage = "bulleted list"
+        document_input(session, DOC_FIRST, "\\uE009\\uE008l", true)?
+        let _ = vamp_browser.element(session, "select[name=body_0_block] option[value=bullet][selected]")?
+    } else {
+        stage = "ordinary formatting controls"
+        let _ = vamp_browser.element(session, "#doc-shortcuts[hidden]")?
+        document_input(session, DOC_PASTE, "<oak> &")?
+        document_option(session, "body_0_0_kind", "emphasis")?
+        document_option(session, "body_0_1_kind", "link")?
+        document_input(session, "input[name=body_0_1_href]", "/trail")?
+        document_option(session, "body_0_block", "bullet")?
+    }
+    stage = "attach"
+    document_option(session, "body_2_0_kind", "attachment")?
+    document_input(session, "input[name=body_2_0_blob]", "1")?
+    stage = "another writer"
+    if http.Client.execute(http.ClientRequest.post("$base/fixture/other"))?.status != 204 {
+        fail vamp_browser.BrowserError.Unexpected("concurrent save failed")
+    }
+    stage = "stale save"
+    story_click(session, "#save")?
+    story_text(session, "h1", "Review changes")?
+    story_text(session, "article p:nth-child(2)", "Other draft")?
+    story_text(session, "#save", "Replace reviewed version")?
+    document_focus(session, DOC_PASTE, "<oak> &")?
+    stage = "explicit resolution"
+    story_click(session, "#save")?
+    story_text(session, "h1", "Saved")?
+    stage = "reload"
+    story_visit(session, base, "/vamp-document")?
+    story_text(session, "article ul li em", "Spruce")?
+    story_text(session, "article li a[href='/trail']", "Guide")?
+    story_text(session, "article p:nth-child(2)", "<oak> &")?
+    story_text(session, "article a[href='/attachments/1']", "Map")?
+    if http.Client.execute(http.ClientRequest.get("$base/fixture/reload"))?.status != 204 {
+        fail vamp_browser.BrowserError.Unexpected("reload changed the tree or render")
+    }
+    stage = "revoke"
+    if http.Client.execute(http.ClientRequest.post("$base/fixture/revoke"))?.status != 204 {
+        fail vamp_browser.BrowserError.Unexpected("revocation failed")
+    }
+    document_input(session, DOC_PASTE, "retry")?
+    story_click(session, "#save")?
+    story_text(session, "h1", "Access changed")?
+    story_text(session, "article span", "[attachment unavailable]")?
+    story_visit(session, base, "/vamp-document")?
+    story_text(session, "article span", "[attachment unavailable]")?
+}
+
+priv fn document_trial(session: str, keys: bool)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.r#test.Asserts, http.Client,
+            std.tasks.Tasks }
+    fails { sql.Error, vamp_web.RichIssue, vamp_web.StorageIssue, std.sys.IoError, http.RouteConflict } {
+    provide {
+        sql.sqlite.Memory, vamp_server.BlobStorage.Memory, vamp_web.Sessions.Disabled, DocumentSessions,
+        vamp_web.Identities.Disabled, DocumentIdentities, DocumentAccess,
+        http.WorkerLane.None, http.Ticker.None, http.PipeLane.None, http.SseHub.None,
+    } {
+        let _ = sql.migrate([
+            sql.Migration { version: 1, name: "queue", up: vamp_web.job_schema(false) },
+            sql.Migration { version: 2, name: "storage", up: vamp_web.storage_schema(false) },
+            sql.Migration { version: 3, name: "rich", up: vamp_web.rich_text_schema() },
+        ])?
+        let blob = vamp_server.stage_blob(.{ filename: "map.txt", content_type: "text/plain", bytes: [65u8] }, 1)?
+        let initial = starting_document()
+        sql.tx_write(|mut tx: sql.Tx| {
+            vamp_server.attach_blob(tx, blob, 7, "map", true)?
+            let _ = vamp_server.save_rich_text(tx, document_key(), "editor", 0, initial)?
+        })?
+        let encoded = vamp_web.encode_rich_text(initial)?
+        let _ = sql"CREATE TABLE scratch (draft TEXT, previous TEXT)".exec()?
+        let _ = sql"INSERT INTO scratch VALUES ($encoded, '')".exec()?
+        let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
+        defer handle.release()
+        let port = handle.port()
+        let error = provide { DocumentFixture("127.0.0.1:$port"), http.Exchange.FromApp } {
+            scope {
+                let client = fork {
+                    defer handle.shutdown()
+                    let stage = "open"
+                    try {
+                        document_journey(session, port, keys, mut stage)?
+                        ""
+                    } catch {
+                        vamp_browser.BrowserError.Startup => "browser startup failed",
+                        vamp_browser.BrowserError.Unexpected(reason) => "$stage $reason",
+                        vamp_browser.BrowserError.Request(reason) => "$stage $reason",
+                        err => "$stage HTTP exchange failed $err",
+                    }
+                }
+                try { server.run()? } catch {
+                    err => {
+                        let _ = std.tasks.Task.join_ok(move client)
+                        fail err
+                    },
+                }
+                std.tasks.Task.join_ok(move client)
+            }
+        }
+        if !error.is_empty() { std.r#test.fail_msg(error) }
+        let saved = vamp_server.read_rich_text(document_key(), "editor")? ?? fail vamp_web.RichIssue.Document
+        assert saved.revision == 3 && saved.document == final_document()
+        let expected = vamp_web.render_rich_text(final_document(), []) ?? fail vamp_web.RichIssue.Document
+        let redacted = vamp_server.render_private_rich(document_key(), "editor")?
+        assert redacted.plain == expected.plain && redacted.plain == "SpruceGuide\n<oak> &\n[attachment unavailable]"
+        assert redacted.markup.as_str() == expected.markup.as_str()
+        assert redacted.markup.as_str().contains("<p>&lt;oak&gt; &amp;</p>")
+        assert !redacted.markup.as_str().contains("/attachments/")
+    }
+}
+
+@timeout(ms: 180_000)
+test "ordinary Chromium form preserves a draft across a conflict and rechecks attachment access" {
+    provide { PublicationTest, std.tasks.PoolTasks, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let path = std.sys.which("chromedriver", .BinaryOnly) ?? ""
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? ""
+        if path.is_empty() || browser.is_empty() { std.r#test.skip("requires Chromium and ChromeDriver") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let (driver, endpoint) = vamp_browser.start_driver(path, temp.path())?
+        defer driver.abort()
+        let session = vamp_browser.open_session(endpoint, browser, temp.join("profile")?, .Html)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", session) }
+        document_trial(session, false)?
+    }
+}
+
+@timeout(ms: 300_000)
+test "WebKit selections, keyboard commands and plain paste round trip the same document" {
+    provide { PublicationTest, std.sys.SystemStdio, std.tasks.PoolTasks,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        if std.sys.Env.var("VAMP_TEST_WEBKIT") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_WEBKIT=1 in a private X display for the WebKitGTK keyboard probe")
+        }
+        let driver_path = std.sys.which("WebKitWebDriver", .BinaryOnly) ?? ""
+        if driver_path.is_empty() || std.sys.Env.var("DISPLAY") is .None {
+            std.r#test.fail_msg("VAMP_TEST_WEBKIT=1 needs WebKitWebDriver and an isolated X display")
+        }
+        let home = std.r#test.TempDir.new_in("/tmp", "vamp-document")?
+        defer home.close_quiet()
+        let host = home.join("vamp-document")?
+        let extension = home.join("modules")?
+        std.sys.Fs.create_dir(extension)?
+        webkit_build("vamp_webkit_host.main", host, false, "doc-host")?
+        webkit_build("vamp_host_extension.main", "$extension/libvamp.so", true, "doc-host")?
+        let (driver, endpoint) = start_webkit_driver(driver_path, home.path(), extension)?
+        defer driver.abort()
+        let session = webkit_session(mut driver, endpoint, host)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", session) }
+        document_trial(session, true)?
+    }
+}

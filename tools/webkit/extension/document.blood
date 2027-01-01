@@ -1,0 +1,72 @@
+namespace vamp_host_extension
+
+priv fn document_action(code: str, shift: bool) -> Option<str> {
+    match code {
+        "i" | "I" | "KeyI" if !shift => .Some("emphasis"),
+        "k" | "K" | "KeyK" if !shift => .Some("link"),
+        "l" | "L" | "KeyL" if shift => .Some("bullet"),
+        "n" | "N" | "KeyN" if shift => .Some("number"),
+        "z" | "Z" | "KeyZ" if !shift => .Some("undo"),
+        _ => .None,
+    }
+}
+
+// One isolated, loopback-only fixture. The native form still owns the
+// text, focus, clipboard and submission. No selection means no shortcut.
+@c_fn("vamp_hook_document")
+priv fn document_key(event: u64, _tag: u64) needs { Dom, WasmApi, Reader } {
+    if !take_flag(WasmApi.property(event, c"ctrlKey")) { return }
+    for key in [c"defaultPrevented", c"metaKey", c"altKey", c"repeat", c"isComposing"] {
+        if take_flag(WasmApi.property(event, key)) { return }
+    }
+    let shift = take_flag(WasmApi.property(event, c"shiftKey"))
+    let command = document_action(string_prop(event, c"key"), shift)
+        ?? (document_action(string_prop(event, c"code"), shift) ?? return)
+    let form = wasm_object(event, c"currentTarget")
+    let target = wasm_object(event, c"target")
+    defer wasm_unref(form)
+    defer wasm_unref(target)
+    if form == 0 || string_prop(target, c"tagName") != "TEXTAREA" { return }
+    let name = string_prop(target, c"name")
+    if !name.starts_with("body_") || !name.ends_with("_text") { return }
+    let start = wasm_scalar(WasmApi.property(target, c"selectionStart")) ?? return
+    let end = wasm_scalar(WasmApi.property(target, c"selectionEnd")) ?? return
+    if start == end && (command == "emphasis" || command == "link") { return }
+    let submit = wasm_object(form, c"requestSubmit")
+    defer wasm_unref(submit)
+    if submit == 0 || WasmApi.is_function(submit) == 0 { return }
+    let ctx = WasmApi.context(event)
+    for (key, value) in [(c"doc-control", name), (c"doc-start", "$start"), (c"doc-end", "$end"), (c"doc-command", command)] {
+        let node = element(ctx, key)
+        if node == 0 { return }
+        defer WasmApi.unref(node)
+        set_string(node, c"value", value)
+    }
+    wasm_unref(method(event, c"preventDefault", []))
+    wasm_unref(method(form, c"requestSubmit", []))
+}
+
+priv fn bind_document(ctx: u64) needs { Dom, WasmApi } {
+    let form = element(ctx, c"document-editor")
+    if form == 0 { return }
+    defer WasmApi.unref(form)
+    let keys = element(ctx, c"doc-shortcuts")
+    let selector = Dom.string(ctx, c"textarea[name^=body_]")
+    let first = method(form, c"querySelector", [selector])
+    let submit = wasm_object(form, c"requestSubmit")
+    defer wasm_unref(keys)
+    defer wasm_unref(selector)
+    defer wasm_unref(first)
+    defer wasm_unref(submit)
+    if keys == 0 || first == 0 || WasmApi.is_object(first) == 0 ||
+        submit == 0 || WasmApi.is_function(submit) == 0 { return }
+    let _ = wasm_scalar(WasmApi.property(first, c"selectionStart")) ?? return
+    let _ = wasm_scalar(WasmApi.property(first, c"selectionEnd")) ?? return
+    let handler = callback(ctx, Dom.document_cb())
+    defer wasm_unref(handler)
+    if listen(form, c"keydown", handler, true) {
+        let hidden = Dom.string(ctx, c"hidden")
+        defer wasm_unref(hidden)
+        wasm_unref(method(keys, c"removeAttribute", [hidden]))
+    }
+}

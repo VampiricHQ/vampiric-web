@@ -1,0 +1,62 @@
+namespace storefront
+
+priv fn private_shop(req: http.Request, action: str, now: i64) -> http.Response
+    needs { sql.Db, vamp_cart.Pricing } fails { sql.Error, vamp_cart.Issue, html.Error } {
+    if action == "payment" {
+        let auth = req.header("Authorization") ?? ""
+        let token = auth.strip_prefix("Bearer ") ?? return http.Response.status(404)
+        if token.len() != 64 { return http.Response.status(404) }
+        return reconcile(token, now)?
+    }
+    let cookie = req.header("Cookie") ?? ""
+    if !cookie.starts_with("shop=") { return http.Response.status(404) }
+    let buyer = customer(cookie[5..])?
+    if buyer <= 0 { return http.Response.status(404) }
+    if action == "return_to_orders" { return http.Response.status(303).with_header("Location", "/orders") }
+    if action == "history" { return purchases(buyer)? }
+    if action == "receipt" {
+        return receipt(buyer, vamp_web.positive_id(req.param(0) ?? "") ?? return http.Response.status(404))?
+    }
+    let host = req.header("Host") ?? ""
+    if !host.starts_with("127.0.0.1:") || req.header("Origin") != .Some("http://$host") {
+        return http.Response.status(403)
+    }
+    let input = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? return http.Response.status(400)
+    let fields = http.parse_query_pairs(input) ?? return http.Response.status(400)
+    if fields.len() != 1 { return http.Response.status(400) }
+    let value = vamp_web.positive_id(fields[0].1) ?? return http.Response.status(400)
+    if action == "add" && fields[0].0 == "book" { return offer_page(add_book(buyer, value, now)?) }
+    if action == "checkout" && fields[0].0 == "order" { return checkout(buyer, value, now)? }
+    http.Response.status(400)
+}
+
+priv fn customer(ticket: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COALESCE(MAX(buyer), 0) FROM visitors WHERE ticket = $ticket".scalar<i64>()?
+}
+
+priv fn shop_result(req: http.Request, action: str, now: i64) -> http.Response
+    needs { sql.Db, vamp_cart.Pricing } fails { sql.Error, vamp_cart.Issue, html.Error } {
+    try { private_shop(req, action, now)? } catch {
+        vamp_cart.Issue.Changed => http.Response.html(409, html"""
+            <main><h1>Price changed</h1>
+            <p>Review a new quote before checkout.</p>
+            <a href="/">See current prices</a></main>
+            """),
+        vamp_cart.Issue.Unavailable => http.Response.text(409, "Sold out"),
+        vamp_cart.Issue.Expired | vamp_cart.Issue.Conflict => http.Response.text(409, "Start a new order"),
+        _ => ?,
+    }
+}
+
+priv fn shop(req: http.Request, action: str) -> http.Response needs { sql.Db, std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    if action == "product" {
+        let id = vamp_web.positive_id(req.param(0) ?? "") ?? return http.Response.status(404)
+        if id > 2 { return http.Response.status(404) }
+        return product(req, id, now) ?? http.Response.status(503)
+    }
+    let response = provide { Mill } {
+        shop_result(req, action, now) ?? http.Response.status(503)
+    }
+    response.with_header("Cache-Control", "private, no-store")
+}

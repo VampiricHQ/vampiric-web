@@ -1,0 +1,25 @@
+namespace storefront
+
+test "a quote is private and its price cannot be supplied by a shopper" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        let _ = sql.migrate(migrations())?
+        for row in seed_app() { let _ = row.exec()? }
+        let _ = sql"INSERT INTO visitors VALUES ('first', 7), ('second', 8)".exec()?
+        let headers = "Host: 127.0.0.1:8000\r\nOrigin: http://127.0.0.1:8000\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+        let first = "${headers}Cookie: shop=first\r\n"
+        let second = "${headers}Cookie: shop=second\r\n"
+        assert http.call(.Get, "/en/books/1/").status == 200
+        assert http.call(.Get, "/en/books/3/").status == 404
+        assert http.call(.Post, "/basket", first, "book=1&price=1").status == 400
+        assert http.call(.Post, "/basket", "Cookie: shop=first\r\n", "book=1").status == 403
+        assert http.call(.Post, "/basket", first, "book=1").status == 200
+        assert http.call(.Post, "/checkout", second, "order=1").status == 404
+        assert http.call(.Post, "/checkout", first, "order=1").status == 202
+        let back = http.call(.Get, "/sandbox/return", first)
+        assert back.status == 303 && back.header("Location") == .Some("/orders")
+        assert http.call(.Post, "/sandbox/paid", first, "order=1").status == 404
+        assert http.call(.Get, "/orders/1", first).status == 404
+        let _ = sql"UPDATE cart_variants SET listed = 0 WHERE id = 1".exec()?
+        assert http.call(.Get, "/en/books/1/").status == 404
+    }
+}

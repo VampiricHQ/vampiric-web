@@ -81,6 +81,42 @@ and [WebDriver checks](../../framework/test/browser/page_ops_tests.blood).
 These fixtures do not install click interception or automatic refresh
 in generated applications.
 
+## Edit a structured document
+
+From `framework/`, run the [document trial](../../framework/test/browser/document_editor_tests.blood)
+with Chromium, ChromeDriver and the Linux dependencies above.
+
+```sh
+VAMP_TEST_WEBKIT=1 xvfb-run -a dbus-run-session -- blood test --engine native test/browser/document_editor_tests.blood
+```
+
+Only the loopback path `/vamp-document` binds the
+[native keyboard listener](extension/document.blood). Its one form has
+ID `document-editor` and the field name `body`. The listener reads
+`selectionStart` and `selectionEnd` from one textarea, sets the hidden
+command fields and calls `requestSubmit`. WebKit handles clipboard input.
+Use a private X display for the clipboard check. See the
+[server operations](../../framework/web/RICH_TEXT.md#apply-a-selection-to-a-structured-part).
+
+The [pinned Blood DOM keyboard event](https://github.com/anomalyco/blood-web/blob/6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa/js/blood-dom.js#L1432-L1441)
+reports keys and modifiers but omits the textarea offsets. The stock
+Chromium trial uses ordinary controls with scripts disabled. The WebKit
+extension is fixture-only. The January 1, 2027 Linux x86-64 run used
+Blood 0.0.24, WebKitGTK 2.54.3, WebKitWebDriver 2.54.5 and Chromium 159.
+
+| Operation | Ordinary controls | Native WebKitGTK trial |
+| --- | --- | --- |
+| Apply emphasis | Style selector | Ctrl+I |
+| Link selected text | Style and link fields | Destination field and Ctrl+K |
+| Make a list item | Block selector | Ctrl+Shift+L or Ctrl+Shift+N |
+| Undo a formatting command | No command history | One server snapshot |
+| Paste plain text | Native textarea, clipboard untested here | Ctrl+C and Ctrl+V on the private display |
+| Resolve a stale save | Review and resubmit | Review and resubmit |
+| Select across parts or blocks | Unsupported | Unsupported |
+| Import HTML or preserve pasted styles | Disabled | Disabled |
+
+Touch selection and other browser engines remain untested.
+
 ## Test the packaged client
 
 Use the dependencies above plus `wasm-validate` on PATH. From `framework/`,
