@@ -71,3 +71,76 @@ test "retired denials are inert while a live denial clears every active source" 
     reader.reply(city, 401, "")
     assert reader.count() == 0 && reader.stories().is_empty()
 }
+
+test "invalid story changes require a fresh read instead of advancing a stale cursor" {
+    let reader = story_wire.Reader.new()
+    let source = reader.subscribe()
+    let row = story_wire.Story { id: 2, revision: 1, title: "Lake" }
+    let next = story_wire.Story { id: 2, revision: 2, title: "Snow" }
+    let first = story_wire.Batch { snapshot: .Some(.{ cursor: 1, rows: [row.clone()] }) }
+    let changes: Vec<story_wire.Delta> = [
+        .{ cursor: 2 },
+        .{ cursor: 2, changed: [row.clone()] },
+        .{ cursor: 2, changed: [.{ id: 2, revision: 3, title: "Jump" }] },
+        .{ cursor: 2, changed: [next.clone(), next.clone()] },
+        .{ cursor: 2, removed: [2], added: [next.clone()] },
+    ]
+    for change in changes {
+        reader.receive(source, first)
+        assert reader.cursor(source) == 1
+        let batch = story_wire.Batch { deltas: [change.clone()] }
+        reader.reply(source, 200, std.json.encode(batch))
+        assert reader.phase(source) == .Retry && reader.stories().is_empty()
+    }
+    reader.receive(source, first)
+    let valid = story_wire.Delta { cursor: 2, changed: [next.clone()] }
+    reader.receive(source, .{ deltas: [valid.clone(), valid.clone()] })
+    assert reader.cursor(source) == 2 && reader.stories() == [next.clone()]
+}
+
+test "replayed snapshots keep canonical order and cannot replace a committed cursor" {
+    let reader = story_wire.Reader.new()
+    let source = reader.subscribe()
+    let a = story_wire.Story { id: 1, revision: 1, title: "Lake" }
+    let b = story_wire.Story { id: 2, revision: 1, title: "Ridge" }
+    reader.receive(source, .{ snapshot: .Some(.{ cursor: 0, rows: [a.clone(), b.clone()] }) })
+    assert reader.phase(source) == .Retry
+    reader.receive(source, .{ snapshot: .Some(.{ cursor: 0, rows: [a.clone()] }) })
+    reader.receive(source, .{ deltas: [.{ cursor: 1, added: [b.clone()] }] })
+    reader.receive(source, .{ snapshot: .Some(.{ cursor: 1, rows: [b.clone(), a.clone()] }) })
+    assert reader.cursor(source) == 1 && reader.stories() == [b.clone(), a.clone()]
+    reader.receive(source, .{ snapshot: .Some(.{ cursor: 1, rows: [a.clone()] }) })
+    assert reader.phase(source) == .Retry && reader.stories().is_empty()
+}
+
+test "a rejected poll cannot commit a snapshot or a valid prefix of deltas" {
+    let reader = story_wire.Reader.new()
+    let source = reader.subscribe()
+    let lake = story_wire.Story { id: 1, revision: 1, title: "Lake" }
+    let initial = story_wire.Batch { snapshot: .Some(.{ cursor: 1, rows: [lake.clone()] }) }
+    let snow = story_wire.Story { id: 1, revision: 2, title: "Snow" }
+    let replies: Vec<story_wire.Batch> = [
+        .{ snapshot: .Some(.{ cursor: 2, rows: [snow.clone()] }), deltas: [.{ cursor: 3, removed: [1] }] },
+        .{ deltas: [.{ cursor: 2, changed: [snow.clone()] }, .{ cursor: 3, removed: [99] }] },
+    ]
+    reader.receive(source, initial)
+    for reply in replies {
+        reader.reply(source, 200, std.json.encode(reply))
+        assert reader.phase(source) == .Retry && reader.stories().is_empty()
+        reader.receive(source, initial)
+        assert reader.cursor(source) == 1 && reader.stories() == [lake.clone()]
+    }
+}
+
+test "buffered stream changes commit together with their initial snapshot" {
+    let reader = story_wire.Reader.new()
+    let source = reader.subscribe()
+    let lake = story_wire.Story { id: 1, revision: 1, title: "Lake" }
+    let initial = story_wire.Batch { snapshot: .Some(.{ cursor: 1, rows: [lake.clone()] }) }
+    reader.receive(source, .{ deltas: [.{ cursor: 2, removed: [1] }, .{ cursor: 3, removed: [99] }] })
+    assert reader.phase(source) == .Subscribing
+    reader.receive(source, initial)
+    assert reader.phase(source) == .Retry && reader.stories().is_empty()
+    reader.receive(source, initial)
+    assert reader.cursor(source) == 1 && reader.stories() == [lake.clone()]
+}

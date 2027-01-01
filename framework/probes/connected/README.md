@@ -62,9 +62,15 @@ its navigation link, refresh form and sign-out form if Wasm fails.
 
 The [reader](shared/reader.blood) tracks up to four distinct sources,
 retains at most three buffered updates per source, reconciles by ID and
-revision and forgets retired subscriptions. A failed poll clears just that
-source's titles. A retry requires a fresh snapshot before showing them
-again. Native tests cover overlapping
+revision and forgets retired subscriptions. It shares the [wire checks](shared/projection.blood)
+with the SQLite replica. Snapshots contain at most two rows in descending
+ID order. A new delta must change the window, use each ID only once and
+advance each edited row by one revision. A repeated delta is ignored.
+Each reply contains a snapshot, up to three deltas, or neither when idle.
+The reader commits the cursor only after accepting the entire reply and
+any updates buffered before the snapshot. A failed poll or invalid update
+clears just that source's titles. A retry requires a fresh snapshot before
+showing them again. Native tests cover overlapping
 sources and late deliveries. The [browser test](../../test/browser/connected_tests.blood)
 uses two independent Chromium profiles. It redelivers an update,
 disconnects one profile through network controls, withdraws a story,

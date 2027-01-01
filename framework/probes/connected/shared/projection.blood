@@ -39,6 +39,46 @@ pub struct Batch {
     pub deltas: Vec<Delta> = []
 }
 
+// Both the in-memory reader and the SQLite replica consume this projection.
+// A snapshot is the public window in server order, never an arbitrary set.
+priv fn valid_window(rows: [Story]) -> bool {
+    if rows.len() > 2 || (rows.len() == 2 && rows[0].id <= rows[1].id) { return false }
+    for row in rows { if !displayable(row) { return false } }
+    true
+}
+
+// A cursor advances only when the window changes. Each ID participates in
+// exactly one operation and both the previous and new window fit two rows.
+priv fn Delta.valid(delta: Delta) -> bool {
+    if delta.cursor <= 0 || delta.changed.len() + delta.removed.len() > 2 ||
+       delta.changed.len() + delta.added.len() > 2 { return false }
+    let ids: Vec<i64> = []
+    for id in delta.removed {
+        if id <= 0 || ids.contains(id) { return false }
+        ids.push(id)
+    }
+    for row in delta.changed {
+        if !displayable(row) || ids.contains(row.id) { return false }
+        ids.push(row.id)
+    }
+    for row in delta.added {
+        if !displayable(row) || ids.contains(row.id) { return false }
+        ids.push(row.id)
+    }
+    !ids.is_empty()
+}
+
+/// Both publishers send a fresh snapshot, a short replay or an idle reply.
+/// Only the receiver can check cursor continuity against its current view.
+pub fn Batch.valid(batch: Batch) -> bool {
+    if batch.snapshot is .Some(fresh) {
+        return batch.deltas.is_empty() && fresh.cursor >= 0 && valid_window(fresh.rows)
+    }
+    if batch.deltas.len() > 3 { return false }
+    for delta in batch.deltas { if !delta.valid() { return false } }
+    true
+}
+
 pub fn find_story(rows: [Story], id: i64) -> Option<u64> {
     for i in 0..rows.len() { if rows[i].id == id { return .Some(i) } }
     .None

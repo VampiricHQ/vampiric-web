@@ -87,53 +87,53 @@ pub fn Reader.reply(mut reader: Reader, id: u32, status: u16, body: str) {
     if reader.cursor(id) < 0 { reader.retry(id) }
 }
 
-priv fn valid(rows: [Story]) -> bool {
-    if rows.len() > 2 { return false }
-    for i in 0..rows.len() {
-        let row = rows[i]
-        if !displayable(row) || find_story(rows, row.id) != .Some(i) {
-            return false
-        }
+priv fn apply_delta(mut source: Source, delta: Delta) -> bool {
+    if source.phase != .Ready {
+        if source.pending.len() >= 3 { return false }
+        source.pending.push(delta.clone())
+        return true
     }
+    if delta.cursor <= source.cursor { return true }
+    if delta.cursor != source.cursor + 1 { return false }
+    for id in delta.removed {
+        if find_story(source.rows, id) is .None { return false }
+        source.rows.retain(|row| row.id != id)
+    }
+    for row in delta.changed {
+        let i = find_story(source.rows, row.id) ?? return false
+        if row.revision - 1 != source.rows[i].revision { return false }
+        source.rows[i] = row.clone()
+    }
+    for row in delta.added { source.rows.push(row.clone()) }
+    source.rows.sort_by { a, b => b.id.cmp(a.id) }
+    if !valid_window(source.rows) { return false }
+    source.cursor = delta.cursor
     true
 }
 
-priv fn apply_delta(mut source: Source, delta: Delta) {
-    if source.phase != .Ready {
-        if source.pending.len() >= 3 { retry(mut source); return }
-        source.pending.push(delta.clone())
-        return
+priv fn apply_batch(mut source: Source, batch: Batch) -> bool {
+    if !batch.valid() { return false }
+    if batch.snapshot is .Some(fresh) {
+        if fresh.cursor < source.cursor ||
+           (source.phase == .Ready && fresh.cursor == source.cursor && fresh.rows != source.rows) { return false }
+        source.rows = fresh.rows.clone()
+        source.cursor = fresh.cursor
+        source.phase = .Ready
+        let pending = std.mem.replace(mut source.pending, [])
+        for delta in pending { if !apply_delta(mut source, delta) { return false } }
     }
-    if delta.cursor <= source.cursor { return }
-    if delta.cursor != source.cursor + 1 { retry(mut source); return }
-    let rows = source.rows.clone()
-    for id in delta.removed {
-        if find_story(rows, id) is .None { retry(mut source); return }
-        rows.retain(|row| row.id != id)
-    }
-    for row in delta.changed {
-        let i = find_story(rows, row.id) ?? { retry(mut source); return }
-        if row.revision > rows[i].revision { rows[i] = row.clone() }
-    }
-    for row in delta.added { rows.push(row.clone()) }
-    if !valid(rows) { retry(mut source); return }
-    source.rows = rows
-    source.cursor = delta.cursor
+    for delta in batch.deltas { if !apply_delta(mut source, delta) { return false } }
+    true
 }
 
 pub fn Reader.receive(mut reader: Reader, id: u32, batch: Batch) {
+    if batch.snapshot is .None && batch.deltas.is_empty() { return }
     for source in mut reader.active {
         if source.id != id { continue }
-        if batch.snapshot is .Some(fresh) {
-            if fresh.cursor < 0 || fresh.cursor < source.cursor || !valid(fresh.rows) { retry(mut source); return }
-            source.rows = fresh.rows.clone()
-            source.cursor = fresh.cursor
-            source.phase = .Ready
-            let pending = std.mem.replace(mut source.pending, [])
-            for delta in pending { apply_delta(mut source, delta) }
-        }
-        if batch.deltas.len() > 3 { retry(mut source); return }
-        for delta in batch.deltas { apply_delta(mut source, delta) }
+        // Commit the cursor only after the entire reply and any buffered
+        // stream updates have passed. A bad tail must not block recovery.
+        let next = source.clone()
+        if apply_batch(mut next, batch) { source = next } else { retry(mut source) }
         return
     }
 }
