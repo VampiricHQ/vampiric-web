@@ -56,19 +56,22 @@ pub fn EngineMount.routes(mount: EngineMount, host: [NamedRoute], local: [NamedR
 
 /// Keep the endpoint order, parameter locations and wire types of the service.
 pub fn EngineMount.api(mount: EngineMount, contract: ApiSchema) -> ApiSchema fails { UnsupportedApi } {
-    if !mount.valid() || contract.version != 1 || contract.endpoints.is_empty() { fail UnsupportedApi {} }
-    let result = ApiSchema {}
-    for endpoint in contract.endpoints {
-        if !engine_word(endpoint.operation) { fail UnsupportedApi {} }
-        let mounted = endpoint.clone()
-        mounted.path = mount.path(endpoint.path) ?? fail UnsupportedApi {}
-        mounted.operation = "${mount.scope}_${endpoint.operation}"
-        for prior in result.endpoints {
-            if prior.operation == mounted.operation || (prior.path == mounted.path && prior.method == mounted.method) {
-                fail UnsupportedApi {}
-            }
-        }
-        result.endpoints.push(mounted)
+    if contract.version != 1 { fail UnsupportedApi {} }
+    // Project the schema through the same mount as the host router. Renaming a
+    // parameter does not make an overlapping endpoint a distinct route.
+    let local: Vec<NamedRoute> = []
+    for i in 0..contract.endpoints.len() {
+        let endpoint = contract.endpoints[i]
+        local.push(named_route(i.to_u32() + 1, .{
+            method: endpoint.method.clone(), pattern: endpoint.path.clone(), name: endpoint.operation.clone(),
+            handler: endpoint.operation.clone(), origin: mount.scope.clone(),
+        }))
+    }
+    let mounted = mount.routes([], local) ?? fail UnsupportedApi {}
+    let result = contract.clone()
+    for i in 0..mounted.len() {
+        result.endpoints[i].path = mounted[i].info.pattern.clone()
+        result.endpoints[i].operation = mounted[i].info.name.clone()
     }
     result
 }

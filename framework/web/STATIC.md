@@ -182,7 +182,11 @@ or database capability is required to plan pages.
 | `/notes/first` | `/notes/first/` | `notes/first/index.html` |
 | `/404.html` | `/404.html` | `404.html` |
 
-Select only public GET routes with a name, handler and positive unique ID.
+Select public HTML GET routes with a name, handler and positive unique ID.
+For compatibility, `static_pages` accepts a fixed route with unspecified
+access or an empty output type. An explicit viewer restriction or non-HTML
+output such as JSON fails the plan. The shared export planner in
+[delivery.blood](delivery.blood) requires explicit public access.
 Expand data into concrete routes before planning. An editor flag, parameter,
 unsafe character, hidden segment or duplicate file fails the whole plan.
 Route segments start with a lowercase ASCII letter or digit and may also
