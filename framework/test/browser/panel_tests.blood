@@ -1,0 +1,156 @@
+namespace vamp_test
+
+test "panel states keep stable IDs and local retry links" {
+    let frame = vamp_web.Frame.Named("tasks")
+    assert frame.loading("Tasks")?.as_str().contains("tasks-loading")
+    assert frame.failed("/team/tasks")?.as_str().contains("href=\"/team/tasks\"")
+    assert (try frame.failed("//outside.example")) is .Err
+    assert (try vamp_web.Frame.Named("bad id").loading("Notes")) is .Err
+}
+
+priv fn panel_state(port: u16, expected: str)
+    needs { http.Client, std.sys.Clock, std.r#test.Asserts } fails { http.ClientError } {
+    let deadline = http.read_deadline(std.sys.Clock.now(), 2_500)
+    loop {
+        let state = fetch(port, "/fixture/state", 200)?
+        if state == expected { return }
+        if std.sys.Clock.now() >= deadline { std.r#test.fail_msg("expected $expected got $state") }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+priv fn panel_focus(session: str, selector: str)
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, vamp_browser.BrowserError } {
+    let id = vamp_browser.element(session, selector)?
+    let active = vamp_browser.element_id(vamp_browser.webdriver("GET", "$session/element/active")?)?
+    std.r#test.assert_eq("focus on $selector", active, id)
+}
+
+priv fn task_dialog(session: str, base: str)
+    needs { http.Client, std.sys.Clock, std.r#test.Asserts } fails { http.ClientError, vamp_browser.BrowserError } {
+    let task = vamp_browser.element(session, "#task")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$task/value", r#"{"text":"\uE007"}"#)?
+    story_text(session, "#detail:not([hidden]) h2", "Task 42")?
+    let _ = vamp_browser.element(session, "#panels[inert]")?
+    panel_focus(session, "#close")?
+    assert vamp_browser.webdriver("GET", "$session/url")? == .Str("$base/tasks/42")
+}
+
+priv fn check_dialog(session: str, base: str)
+    needs { http.Client, std.sys.Clock, std.r#test.Asserts } fails { http.ClientError, vamp_browser.BrowserError } {
+    task_dialog(session, base)?
+    let close = vamp_browser.element(session, "#close")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$close/value", r#"{"text":"\uE004"}"#)?
+    panel_focus(session, "#close")?
+    let _ = vamp_browser.webdriver("POST", "$session/back")?
+    let _ = vamp_browser.element(session, "#detail[hidden]")?
+    panel_focus(session, "#task")?
+    assert vamp_browser.webdriver("GET", "$session/url")? == .Str("$base/team")
+    let _ = vamp_browser.webdriver("POST", "$session/forward")?
+    story_text(session, "#detail:not([hidden]) h2", "Task 42")?
+    panel_focus(session, "#close")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$close/value", r#"{"text":"\uE00C"}"#)?
+    let _ = vamp_browser.element(session, "#detail[hidden]")?
+    panel_focus(session, "#task")?
+    task_dialog(session, base)?
+    warm_click(session, "#close")?
+    panel_focus(session, "#task")?
+}
+
+@timeout(ms: 1_200_000)
+test "authorized panels stream independently, preserve sibling edits on retry, and enhance a full task page" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+              std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup, http.TlsNone,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let source = std.sys.Env.var("VAMP_BLOOD_WEB") ?? ""
+        if source.is_empty() { std.r#test.skip("set VAMP_BLOOD_WEB to the pinned Blood Web checkout") }
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? ""
+        let driver = std.sys.which("chromedriver", .BinaryOnly) ?? ""
+        assert !browser.is_empty() && !driver.is_empty()
+        let temp = std.r#test.TempDir.new_in("/tmp", "panel-proof")?
+        defer temp.close_quiet()
+        let module = temp.join("panels.wasm")?
+        let bin = temp.join("panels")?
+        let server = fixture_command("blood")
+        server.args = ["build", "http_bench.panels.main", "--dev", "--frozen", "--slot", "v12-server", "-o", bin.clone()]
+        server.timeout_ns = 600_000_000_000
+        let compiled = std.sys.Process.run_status(server)?
+        std.r#test.assert_eq(compiled.stderr, compiled.status, .Code(0))
+        let wasm = fixture_command("blood")
+        wasm.args = ["build", "panel_visits.bw_open_entry", "--slot", "v12-wasm", "--frozen",
+            "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--opt", "z", "--lto", "full", "-o", module.clone()]
+        wasm.timeout_ns = 600_000_000_000
+        let built = std.sys.Process.run_status(wasm)?
+        std.r#test.assert_eq(built.stderr, built.status, .Code(0))
+        let cmd = std.sys.command(bin)
+        cmd.args = ["$source/js/blood-dom.min.js", module.clone()]
+        cmd.timeout_ns = 90_000_000_000
+        let child = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+        defer child.abort()
+        let port = ready_port(mut child)?
+        let base = "http://127.0.0.1:$port"
+        for path in ["/team", "/team/tasks", "/team/status", "/tasks/42"] {
+            assert !fetch(port, path, 403)?.contains("Task 42")
+        }
+        let denied = http.ClientRequest.get("$base/team").with_header("Cookie", "team=guest")?
+        let forbidden = http.Client.execute(denied)?
+        assert forbidden.status == 403 && forbidden.headers.get("Transfer-Encoding") is .None
+        assert !forbidden.text()?.contains("dashboard")
+        panel_state(port, "pages=0 waiting=0 cancelled=0")?
+        let member = http.ClientRequest.get("$base/team").with_header("Cookie", "team=member")?
+        let buffered = http.Client.execute(member.clone().with_header("If-None-Match", "\"other\"")?)?
+        assert buffered.status == 200 && buffered.headers.get("Transfer-Encoding") is .None
+        assert buffered.text()?.contains("status-retry")
+        let (service, endpoint) = vamp_browser.start_driver(driver, temp.path())?
+        defer service.abort()
+        let session = vamp_browser.open_session(endpoint, browser, temp.join("profile")?, .Streaming)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", session) }
+        story_visit(session, base, "/fixture/login")?
+        story_text(session, "main #team h1", "Team dashboard")?
+        story_text(session, "#tasks a", "Task 42")?
+        story_text(session, "#status-loading", "Loading Progress…")?
+        let note = vamp_browser.element(session, "#note")?
+        behavior_input_key(session, "#note", "Keep this")?
+        panel_state(port, "pages=1 waiting=1 cancelled=0")?
+        std.sys.Stdio.write_out("Chromium rendered Task 42 and accepted input with ${fetch(port, "/fixture/state", 200)?}\n")?
+        assert http.Client.execute(http.ClientRequest.post("$base/fixture/release"))?.status == 204
+        story_text(session, "#status-message", "This panel is unavailable.")?
+        let _ = vamp_browser.element(session, "[data-bw-entry='retry'][data-bw-hydrated]")?
+        let _ = vamp_browser.element(session, "[data-bw-entry='team'][data-bw-hydrated]")?
+        warm_click(session, "#status-retry")?
+        story_text(session, "#status-message", "Three reviews complete")?
+        panel_focus(session, "#status-message")?
+        check_dialog(session, base)?
+        assert vamp_browser.element(session, "#note")? == note
+        assert vamp_browser.webdriver("GET", "$session/element/$note/property/value")? == .Str("Keep this")
+        task_dialog(session, base)?
+        block_story_requests(session, ["*/panels.wasm"])?
+        vamp_browser.navigate(session, "$session/refresh")?
+        story_text(session, "main h1", "Task 42")?
+        story_text(session, "main p", "Review the spring calendar.")?
+        story_click(session, "main a")?
+        story_text(session, "#task", "Task 42")?
+        story_click(session, "#status-retry")?
+        story_text(session, "main p", "Three reviews complete")?
+        story_click(session, "main a")?
+        story_click(session, "#task")?
+        story_text(session, "main h1", "Task 42")?
+        assert http.Client.execute(member)?.text()? == buffered.text()?
+        assert http.Client.execute(http.ClientRequest.post("$base/fixture/hold"))?.status == 204
+        let stream = http.HttpStream.open(member, .{ allow_http: true, allow_private_ips: true })?
+        defer stream.close()
+        assert stream.status() == 200 && stream.header("Transfer-Encoding") == .Some("chunked")
+        assert stream.next_chunk()? is .Some
+        panel_state(port, "pages=1 waiting=1 cancelled=0")?
+        assert http.Client.execute(member)?.status == 503
+        stream.abort()
+        panel_state(port, "pages=0 waiting=0 cancelled=1")?
+        // No release. The bounded read must still emit its own error and close the document.
+        let timeout = member.with_timeout(.{ headers_ms: 3000, idle_ms: 16_000, total_ms: 20_000 })
+        assert http.Client.execute(timeout)?.text()? == buffered.text()?
+        panel_state(port, "pages=0 waiting=0 cancelled=1")?
+        std.sys.Stdio.write_out("After disconnect and deadline ${fetch(port, "/fixture/state", 200)?}\n")?
+        stop(mut child)?
+    }
+}

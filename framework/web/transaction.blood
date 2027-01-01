@@ -18,3 +18,41 @@ pub fn PendingChanges.dispatch(move changes: PendingChanges) needs { Events } {
         if !Events.resource_changed(topic) { Events.record_miss() }
     }
 }
+
+/// Derive tenant and actor from the authenticated session. The application
+/// names the operation and encodes all validated inputs in canonical order.
+pub struct MutationRequest {
+    pub tenant: i64
+    pub actor: i64
+    pub operation: str
+    pub key: str
+    pub intent: str
+}
+
+@derive(Copy, Eq)
+pub enum MutationIssue { Invalid, Denied, Conflict, Unavailable }
+
+pub fn MutationRequest.valid(request: MutationRequest) -> bool {
+    if request.tenant <= 0 || request.actor <= 0 || request.intent.is_empty() ||
+        request.operation.is_empty() || request.operation.len() > 64 ||
+        request.key.is_empty() || request.key.len() > 192 { return false }
+    for value in [request.operation.clone(), request.key.clone()] {
+        for i in 0..value.len() {
+            if value.byte(i) < 33 || value.byte(i) > 126 { return false }
+        }
+    }
+    true
+}
+
+/// Freeze this table in an application migration alongside the writes it protects.
+pub fn mutation_schema() -> str {
+    "CREATE TABLE vamp_mutation_receipts (
+        tenant_id BIGINT NOT NULL,
+        actor_id BIGINT NOT NULL,
+        operation TEXT NOT NULL,
+        request_key TEXT NOT NULL,
+        intent_digest TEXT NOT NULL,
+        result_id BIGINT CHECK (result_id > 0),
+        PRIMARY KEY (tenant_id, actor_id, operation, request_key)
+    )"
+}

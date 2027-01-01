@@ -1,0 +1,103 @@
+namespace vamp_server
+
+@derive(sql.Row)
+priv struct PgDefinition { name: str, definition: str }
+
+@derive(sql.Row)
+priv struct PgVersion { version: i64, name: str, checksum: str }
+
+// Scope this format to ordinary permanent tables in public. An unknown
+// namespace member, view, trigger, policy or partition makes the whole
+// receipt unusable. Never substitute a partial list after a catalog error.
+priv fn unsupported_catalog(tx: sql.Tx) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    tx.scalar_opt<str>(sql"WITH relations AS (
+            SELECT * FROM pg_class WHERE relnamespace = 'public'::regnamespace
+        ), unsupported(name) AS (
+            SELECT 'schema ' || quote_ident(nspname) FROM pg_namespace
+                WHERE nspname NOT IN ('public', 'information_schema') AND left(nspname, 3) <> 'pg_'
+            UNION ALL SELECT 'extension ' || quote_ident(extname) FROM pg_extension WHERE extname <> 'plpgsql'
+            UNION ALL SELECT pg_describe_object(classid, objid, objsubid) FROM pg_depend
+                WHERE refclassid = 'pg_namespace'::regclass AND refobjid = 'public'::regnamespace
+                AND classid NOT IN ('pg_class'::regclass, 'pg_constraint'::regclass)
+            UNION ALL SELECT pg_describe_object('pg_class'::regclass, oid, 0) FROM relations
+                WHERE relkind NOT IN ('r', 'i', 'S') OR relpersistence <> 'p' OR relispartition
+                OR relhassubclass OR relrowsecurity OR relforcerowsecurity OR (relkind = 'r' AND relreplident <> 'd')
+            UNION ALL SELECT 'trigger ' || quote_ident(tgname) FROM pg_trigger
+                WHERE NOT tgisinternal AND tgrelid IN (SELECT oid FROM relations)
+            UNION ALL SELECT 'policy ' || quote_ident(polname) FROM pg_policy
+                WHERE polrelid IN (SELECT oid FROM relations)
+            UNION ALL SELECT 'rule ' || quote_ident(rulename) FROM pg_rewrite
+                WHERE rulename <> '_RETURN' AND ev_class IN (SELECT oid FROM relations)
+            UNION ALL SELECT 'index ' || quote_ident(c.relname) FROM pg_index i JOIN relations c ON c.oid = i.indexrelid
+                WHERE NOT (i.indisvalid AND i.indisready AND i.indislive) OR i.indisclustered
+        ) SELECT name FROM unsupported ORDER BY convert_to(name, 'UTF8') LIMIT 1")?
+}
+
+// The definitions include ordinal positions and PostgreSQL's ordered
+// key lists. No row contents, sequence counters, OIDs or server paths.
+priv fn catalog_objects(tx: sql.Tx) -> Vec<vamp_web.SchemaObject> needs { sql.Db }
+    fails { sql.Error, vamp_web.CatalogIssue } {
+    let rows = tx.query_as<PgDefinition>(sql"WITH relations AS (
+            SELECT c.*, quote_ident(c.relname) AS label FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
+        ), objects(name, definition) AS (
+            SELECT 'table ' || c.label, json_build_array(am.amname, c.reloptions)::text
+                FROM relations c JOIN pg_am am ON am.oid = c.relam WHERE c.relkind = 'r'
+            UNION ALL SELECT 'column ' || c.label || '.' || quote_ident(a.attname),
+                json_build_array(a.attnum, format_type(a.atttypid, a.atttypmod), a.attnotnull,
+                    a.attidentity, a.attgenerated, col.collname, pg_get_expr(d.adbin, d.adrelid))::text
+                FROM relations c JOIN pg_attribute a ON c.oid = a.attrelid
+                LEFT JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+                LEFT JOIN pg_collation col ON col.oid = a.attcollation
+                WHERE c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
+            UNION ALL SELECT 'constraint ' || c.label || '.' || quote_ident(k.conname),
+                json_build_array(pg_get_constraintdef(k.oid), k.convalidated, k.condeferrable, k.condeferred)::text
+                FROM relations c JOIN pg_constraint k ON k.conrelid = c.oid
+            UNION ALL SELECT 'index ' || c.label, pg_get_indexdef(c.oid) FROM relations c WHERE c.relkind = 'i'
+            UNION ALL SELECT 'sequence ' || c.label, json_build_array(format_type(s.seqtypid, NULL), s.seqstart,
+                s.seqincrement, s.seqmin, s.seqmax, s.seqcache, s.seqcycle, owner.label, a.attname)::text
+                FROM relations c JOIN pg_sequence s ON s.seqrelid = c.oid
+                LEFT JOIN pg_depend dep ON dep.classid = 'pg_class'::regclass AND dep.objid = c.oid
+                    AND dep.refclassid = 'pg_class'::regclass AND dep.deptype IN ('a', 'i')
+                LEFT JOIN relations owner ON owner.oid = dep.refobjid
+                LEFT JOIN pg_attribute a ON a.attrelid = owner.oid AND a.attnum = dep.refobjsubid
+        ) SELECT name, definition FROM objects ORDER BY convert_to(name, 'UTF8')")?
+    let objects: Vec<vamp_web.SchemaObject> = []
+    let last = ""
+    for row in move rows {
+        if row.name.cmp(last) != .Greater || row.definition.is_empty() { fail vamp_web.CatalogIssue.Incomplete }
+        last = row.name.clone()
+        objects.push(.{ name: row.name, definition: row.definition })
+    }
+    if objects.is_empty() { fail vamp_web.CatalogIssue.Incomplete }
+    objects
+}
+
+/// Use the pool opened for the chosen writer. The schema and migration
+/// history must describe a single snapshot, even if another release starts.
+pub fn postgres_schema(database: vamp_web.DatabaseSelection, endpoint: vamp_web.DatabaseEndpoint)
+    -> vamp_web.SchemaSnapshot needs { sql.Db } fails { sql.Error, vamp_web.CatalogIssue } {
+    if sql.Db.dialect() != .Postgres || database.group().writer != endpoint { fail vamp_web.CatalogIssue.Writer }
+    sql.tx(|mut tx: sql.Tx| -> vamp_web.SchemaSnapshot {
+        let _ = tx.exec(sql"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")?
+        let _ = tx.exec(sql"SET LOCAL search_path TO pg_catalog, public")?
+        let _ = tx.exec(sql"SET LOCAL TIME ZONE 'UTC'")?
+        let _ = tx.exec(sql"SET LOCAL DateStyle TO 'ISO, YMD'")?
+        let _ = tx.exec(sql"SET LOCAL quote_all_identifiers TO off")?
+        if !tx.scalar<bool>(sql"SELECT NOT pg_is_in_recovery() AND current_setting('transaction_read_only') = 'off'")? {
+            fail vamp_web.CatalogIssue.Writer
+        }
+        if unsupported_catalog(tx)? is .Some(name) { fail vamp_web.CatalogIssue.Unsupported(name) }
+        let objects = catalog_objects(tx)?
+        let ledger = tx.query_as<PgVersion>(sql"SELECT version, name, checksum FROM public.schema_migrations ORDER BY version")?
+        let migrations: Vec<vamp_web.SchemaMigration> = []
+        let previous = 0i64
+        for row in move ledger {
+            if row.version <= previous || row.name.is_empty() || row.checksum.is_empty() { fail vamp_web.CatalogIssue.Incomplete }
+            previous = row.version
+            migrations.push(.{ version: row.version, name: row.name, checksum: row.checksum })
+        }
+        if migrations.is_empty() { fail vamp_web.CatalogIssue.Incomplete }
+        vamp_web.SchemaSnapshot { format: 2, adapter: "postgres", writer: endpoint.name.clone(), migrations,
+            tables: [], objects }
+    })?
+}

@@ -20,7 +20,7 @@ priv fn exportable(route: NamedRoute) -> bool {
 }
 
 priv fn expand_page(routes: [NamedRoute], index: u64, keys: [PathKey], origin: str,
-                    mut files: Map<str, str>, mut pages: Vec<ExportPage>) fails { RouteIssue } {
+                    mut files: Map<str, str>, mut pages: Vec<ExportPage>, planned: bool) fails { RouteIssue } {
     let route = routes[index]
     let path = route.path(keys) ?? fail RouteIssue {
         first: route.info.origin.clone(), second: origin.clone(), index, reason: "invalid export keys",
@@ -43,6 +43,10 @@ priv fn expand_page(routes: [NamedRoute], index: u64, keys: [PathKey], origin: s
         let bare = page.url.strip_suffix("/") ?? page.url
         for alias in [bare.clone(), page.url.clone(), "/${page.file}"] {
             if (try other.parameters(alias)) is .Ok {
+                // Only a single compiled router can guarantee precedence
+                // across owners. Independent mixed releases remain strict.
+                if planned && other.access == .Public && alias == path &&
+                   literal_first(route.info.pattern, other.info.pattern) { continue }
                 fail RouteIssue { first: other.info.origin.clone(), second: origin.clone(), index,
                                   reason: "static output shadows request route $alias" }
             }
@@ -55,6 +59,10 @@ priv fn expand_page(routes: [NamedRoute], index: u64, keys: [PathKey], origin: s
 /// Fixed public pages appear once. Dynamic pages appear only for the supplied
 /// public projection. Record order within a route is the caller's stable order.
 pub fn export_pages(routes: [NamedRoute], records: [ExportKey]) -> Vec<ExportPage> fails { RouteIssue } {
+    project_pages(routes, records, false)?
+}
+
+priv fn project_pages(routes: [NamedRoute], records: [ExportKey], planned: bool) -> Vec<ExportPage> fails { RouteIssue } {
     validate_routes(routes)?
     let indices = Map.with_capacity<u32, u64>(routes.len())
     let groups: Vec<Vec<u64>> = []
@@ -81,12 +89,313 @@ pub fn export_pages(routes: [NamedRoute], records: [ExportKey]) -> Vec<ExportPag
         let route = routes[i]
         if !route.export { continue }
         if route.kinds.is_empty() {
-            expand_page(routes, i, [], route.info.origin, mut files, mut pages)?
+            expand_page(routes, i, [], route.info.origin, mut files, mut pages, planned)?
         } else {
             for j in groups[i] {
-                expand_page(routes, i, records[j].keys, records[j].origin, mut files, mut pages)?
+                expand_page(routes, i, records[j].keys, records[j].origin, mut files, mut pages, planned)?
             }
         }
     }
     pages
+}
+
+/// The plan is private build and dispatch data. Only the files named by
+/// pages() are publishable, never controller names or rule locations.
+pub struct PlannedHeader { pub field: RouteHeader, pub origin: str }
+pub struct PlannedRoute {
+    pub route: NamedRoute
+    pub locale: Locale
+    pub owner: RouteOwner
+    pub owner_origin: str
+    pub action: RouteAction
+    pub action_origin: str
+    pub headers: Vec<PlannedHeader> = []
+    pub target: Option<u64> = .None
+}
+
+pub struct PlannedPage { pub row: u64, pub output: ExportPage }
+
+pub struct RoutePlan {
+    priv rows: Vec<PlannedRoute> = []
+    priv pages: Vec<PlannedPage> = []
+    priv outputs: Map<str, u64> = Map.new()
+}
+
+pub fn RoutePlan.rows(plan: RoutePlan) -> [PlannedRoute] { plan.rows }
+pub fn RoutePlan.pages(plan: RoutePlan) -> [PlannedPage] { plan.pages }
+
+/// A deferred page is still owned by a server. It never puts an old
+/// document in the public tree. The renderer sees only typed public
+/// route input and the release identity, without a viewer or session.
+pub struct DeferredPage {
+    priv release: str
+    priv locale: Locale
+    priv route: u32
+    priv path: str
+    priv keys: Vec<PathKey>
+    priv ttl_ms: u64
+}
+
+pub fn PlannedRoute.on_demand(row: PlannedRoute, host: RouteOwner, release: str,
+                              keys: [PathKey], ttl_ms: u64) -> DeferredPage fails { RouteIssue } {
+    let invalid = rule_issue(row.route.info.origin, "generation requires a public server HTML GET, release and lifetime", 0)
+    if host != .Server || row.owner != .Server || row.route.export || !exportable(row.route) ||
+       row.action != .Here || release.trim().is_empty() || ttl_ms == 0 { fail invalid }
+    let path = row.route.path(keys) ?? fail invalid
+    DeferredPage { release: release.clone(), locale: row.locale, route: row.route.id, path, keys: keys.to_vec(), ttl_ms }
+}
+
+pub fn DeferredPage.path(page: DeferredPage) -> view str { page.path }
+pub fn DeferredPage.locale(page: DeferredPage) -> Locale { page.locale }
+pub fn DeferredPage.route(page: DeferredPage) -> u32 { page.route }
+pub fn DeferredPage.keys(page: DeferredPage) -> [PathKey] { page.keys }
+pub fn DeferredPage.lifetime_ms(page: DeferredPage) -> u64 { page.ttl_ms }
+
+/// Do not derive a file name from request input. A dynamic key with no
+/// published record has no static response, even if a file is present.
+pub fn RoutePlan.file(plan: RoutePlan, row: u64, path: str) -> Option<str> {
+    let i = plan.outputs.get(path) ?? return .None
+    let page = plan.pages[i]
+    if page.row != row { return .None }
+    .Some(page.output.page.file.clone())
+}
+
+/// Forward only when a fresh lookup would select the named target. The
+/// HTTP router chooses a path before consulting its allowed methods.
+pub fn RoutePlan.link(plan: RoutePlan, target: u64, keys: [PathKey]) -> Option<str> {
+    if target >= plan.rows.len() { return .None }
+    let row = plan.rows[target]
+    let path = row.route.path(keys) ?? return .None
+    if plan.outputs.lookup(path) is .Some(i) {
+        if plan.pages[i].row != target { return .None }
+    } else if row.owner == .Static { return .None }
+    for i in 0..target {
+        let prior = plan.rows[i].route.info.pattern
+        if intersects(prior, path) && literal_first(prior, row.route.info.pattern) { return .None }
+    }
+    .Some(path)
+}
+
+priv fn rule_issue(origin: str, reason: str, index: u64) -> RouteIssue {
+    RouteIssue { first: origin.clone(), second: origin.clone(), index, reason: reason.clone() }
+}
+
+priv fn check_rule(rule: RouteRule, origin: str, index: u64) fails { RouteIssue } {
+    if origin.trim().is_empty() { fail rule_issue(origin, "missing rule source", index) }
+    for i in 0..rule.headers.len() {
+        let field = rule.headers[i]
+        // Framing, cookies, redirects, authorization and language are
+        // controlled by the server or controller, never a delivery rule.
+        let allowed = false
+        for name in ["Cache-Control", "Content-Security-Policy", "Permissions-Policy", "Referrer-Policy",
+                     "X-Frame-Options", "X-Content-Type-Options", "X-Robots-Tag"] {
+            if field.name.eq_ignore_ascii_case(name) { allowed = true }
+        }
+        for j in 0..field.value.len() {
+            if field.value.byte(j) < 32 || field.value.byte(j) > 126 { allowed = false }
+        }
+        if !allowed || field.value.trim().is_empty() { fail rule_issue(origin, "invalid delivery header", index) }
+        for j in 0..i {
+            if field.name.eq_ignore_ascii_case(rule.headers[j].name) {
+                fail rule_issue(origin, "duplicate delivery header", index)
+            }
+        }
+    }
+}
+
+priv fn apply_rule(mut row: PlannedRoute, rule: RouteRule, origin: str) {
+    if rule.owner is .Some(owner) { row.owner = owner; row.owner_origin = origin.clone() }
+    if rule.action is .Some(action) { row.action = action.clone(); row.action_origin = origin.clone() }
+    for field in rule.headers {
+        let next = PlannedHeader { field: field.clone(), origin: origin.clone() }
+        let added = for i in 0..row.headers.len() {
+            if field.name.eq_ignore_ascii_case(row.headers[i].field.name) {
+                row.headers[i] = next.clone()
+                break true
+            }
+        } else { false }
+        if !added { row.headers.push(move next) }
+    }
+}
+
+// Compare the first position at which one template has a literal
+// and the other has a parameter. Equal shapes still need validate_routes.
+priv fn literal_first(a: str, b: str) -> bool {
+    let left = a.split("/")
+    let right = b.split("/")
+    if left.len() != right.len() { return left.len() < right.len() }
+    for i in 0..left.len() {
+        if parameter(left[i]) != parameter(right[i]) { return parameter(right[i]) }
+    }
+    false
+}
+
+priv fn route_pattern(path: str) -> bool {
+    if path == "/" { return true }
+    let raw = path.strip_prefix("/") ?? return false
+    let body = raw.strip_suffix("/") ?? raw
+    if body == "up" || body == "ready" || body == "assets" || body.starts_with("assets/") { return false }
+    for part in body.split("/") {
+        if parameter(part) {
+            for i in 1..(part.len() - 1) {
+                let c = part.byte(i)
+                if c == '_' || std.text.is_ascii_alpha(c) || (i > 1 && std.text.is_ascii_digit(c)) { continue }
+                return false
+            }
+        } else if !public_file(part) { return false }
+    }
+    true
+}
+
+priv fn prepare_routes(routes: [NamedRoute], groups: [RouteGroup], defaults: RouteRule, origin: str)
+    -> Vec<PlannedRoute> fails { RouteIssue } {
+    check_rule(defaults, origin, 0)?
+    let ordered = groups.to_vec()
+    for i in 0..ordered.len() {
+        let group = ordered[i]
+        check_rule(group.rule, group.origin, i)?
+        if !route_pattern(group.prefix) || group.prefix.contains("{") ||
+           (group.prefix != "/" && group.prefix.ends_with("/")) {
+            fail rule_issue(group.origin, "expected a literal group prefix", i)
+        }
+        let n = i
+        while n > 0 && ordered[n - 1].prefix.len() > ordered[n].prefix.len() {
+            ordered.swap(n - 1, n)
+            n -= 1
+        }
+        for j in 0..n {
+            if ordered[j].prefix == ordered[n].prefix {
+                fail RouteIssue { first: ordered[j].origin.clone(), second: ordered[n].origin.clone(),
+                                  index: i, reason: "duplicate route group" }
+            }
+        }
+    }
+    let prepared: Vec<PlannedRoute> = []
+    for i in 0..routes.len() {
+        let route = routes[i]
+        let source = route.info.origin
+        let path = route.info.pattern
+        let method = route.info.method
+        if route.info.editor && route.access == .Public {
+            fail static_issue(route, i, "an editor route needs explicit protected access")
+        }
+        if route.id == 0 || route.info.name.trim().is_empty() || !route_pattern(path) ||
+           route.access == .Unspecified || (method != "GET" && method != "POST" &&
+           method != "PUT" && method != "DELETE" && method != "PATCH") {
+            fail static_issue(route, i, "expected a named route, explicit access and a supported method (GET owns HEAD)")
+        }
+        check_rule(route.rule, source, i)?
+        let row = PlannedRoute { route: route.clone(), locale: .En, owner: .Server, action: .Here,
+                                 owner_origin: origin.clone(), action_origin: origin.clone() }
+        apply_rule(mut row, defaults, origin)
+        for group in ordered {
+            if group.prefix == "/" || path == group.prefix || path.starts_with("${group.prefix}/") {
+                apply_rule(mut row, group.rule, group.origin)
+            }
+        }
+        if route.export {
+            if route.rule.owner == .Some(.Server) { fail static_issue(route, i, "conflicting delivery owners") }
+            row.owner = .Static
+            row.owner_origin = source.clone()
+        }
+        apply_rule(mut row, route.rule, source)
+        row.route.export = row.owner == .Static
+        if row.route.export && (!exportable(route) || row.action != .Here) {
+            fail RouteIssue { first: source.clone(), second: row.owner_origin.clone(), index: i,
+                              reason: "static delivery requires an explicitly public HTML GET without forwarding" }
+        }
+        prepared.push(move row)
+        let n = i
+        while n > 0 && literal_first(prepared[n].route.info.pattern, prepared[n - 1].route.info.pattern) {
+            prepared.swap(n - 1, n)
+            n -= 1
+        }
+    }
+    prepared
+}
+
+priv fn link_targets(mut rows: Vec<PlannedRoute>) fails { RouteIssue } {
+    let names = Map.new<str, u64>()
+    for i in 0..rows.len() { let _ = names.put(rows[i].route.info.name.clone(), i) }
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let name = match row.action {
+            .Here => continue,
+            .Redirect(name) => name.clone(),
+            .Rewrite(name) => name.clone(),
+        }
+        let target = names.get(name) ?? fail rule_issue(row.action_origin, "unknown route destination $name", i)
+        let dest = rows[target].route
+        if row.route.info.method != "GET" || dest.info.method != "GET" || row.route.kinds != dest.kinds {
+            fail RouteIssue { first: row.action_origin.clone(), second: dest.info.origin.clone(),
+                              index: i, reason: "forwarding needs GETs with matching keys" }
+        }
+        for j in (i + 1)..rows.len() {
+            let other = rows[j].route
+            if other.info.method == "GET" && other.access != .Public &&
+               intersects(row.route.info.pattern, other.info.pattern) {
+                fail RouteIssue { first: row.action_origin.clone(), second: other.info.origin.clone(),
+                                  index: i, reason: "alias shadows a protected route" }
+            }
+        }
+        rows[i].target = .Some(target)
+    }
+    for i in 0..rows.len() {
+        let at = i
+        for _ in 0..rows.len() {
+            let next = rows[at].target ?? break
+            if next == i {
+                fail RouteIssue { first: rows[i].action_origin.clone(), second: rows[at].action_origin.clone(),
+                                  index: i, reason: "cyclic route destination" }
+            }
+            at = next
+        }
+    }
+}
+
+/// Supply one registry and one public key list for all locale mounts.
+/// Headers inherit by name. Group prefixes are literal segment boundaries
+/// and the closest group wins. Legacy export=true counts as a local
+/// static setting. All forwards run on the server and preserve GET/HEAD
+/// and typed positional keys. Only the app can authorize a request.
+pub fn route_plan(routes: [NamedRoute], locales: [Locale], records: [ExportKey] = [],
+                  groups: [RouteGroup] = [], defaults: RouteRule = RouteRule {},
+                  origin: str = "config/routes.blood") -> RoutePlan fails { RouteIssue } {
+    if locales.is_empty() { fail rule_issue(origin, "missing locale mount", 0) }
+    let rows = prepare_routes(routes, groups, defaults, origin)?
+    let effective: Vec<NamedRoute> = []
+    let ids = Map.new<u32, u64>()
+    for i in 0..rows.len() {
+        effective.push(rows[i].route.clone())
+        let _ = ids.put(rows[i].route.id, i)
+    }
+    let pages = project_pages(effective, records, true)?
+    link_targets(mut rows)?
+    let plan = RoutePlan {}
+    for i in 0..locales.len() {
+        let locale = locales[i]
+        for j in 0..i {
+            if locales[j] == locale { fail rule_issue(origin, "duplicate locale mount", i) }
+        }
+        let base = plan.rows.len()
+        for row in rows {
+            let mounted = row.clone()
+            mounted.locale = locale
+            mounted.route.info.pattern = locale.mount(row.route.info.pattern)
+            if row.target is .Some(target) { mounted.target = .Some(base + target) }
+            plan.rows.push(move mounted)
+        }
+        for item in pages {
+            let index = ids.get(item.route_id) ?? fail rule_issue(origin, "unknown export route", i)
+            let output = item.clone()
+            output.path = locale.mount(item.path)
+            output.page.url = locale.mount(item.page.url)
+            output.page.file = "${locale.tag()}/${item.page.file}"
+            output.page.id = plan.pages.len().to_u32() + 1
+            let _ = plan.outputs.put(output.page.url.clone(), plan.pages.len())
+            let _ = plan.outputs.put(output.path.clone(), plan.pages.len())
+            plan.pages.push(.{ row: base + index, output })
+        }
+    }
+    plan
 }

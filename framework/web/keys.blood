@@ -21,3 +21,20 @@ pub fn key_path(parts: [i64]) -> str fails { InvalidPath } {
     }
     std.text.join(segments, "/")
 }
+
+/// Canonical fields for a forward keyset. Scope is a stable encoding of
+/// the report, authorized viewer, order and normalized filters. Its digest
+/// prevents mixing lists by mistake. Always authorize the query again.
+pub fn report_position(scope: str, sort: i64, parts: [i64]) -> (str, str) fails { InvalidPath } {
+    if scope.is_empty() { fail InvalidPath {} }
+    let digest = std.enc.hex_32(std.crypto.sha256(scope))
+    ("$digest:$sort", key_path(parts)?)
+}
+
+pub fn report_resume(scope: str, position: (str, str), arity: u64) -> (i64, Vec<i64>) fails { InvalidPath } {
+    let split = position.0.split_once(":") ?? fail InvalidPath {}
+    let sort = split.after.parse_i64() ?? fail InvalidPath {}
+    let parts = key_parts(position.1.split("/"), arity)?
+    if report_position(scope, sort, parts)? != position { fail InvalidPath {} }
+    (sort, move parts)
+}

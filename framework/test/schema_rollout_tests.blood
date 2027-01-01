@@ -1,0 +1,230 @@
+namespace vamp_test
+
+priv fn edition_group() -> vamp_web.DatabaseSelection fails { vamp_web.DatabaseSelectionError } {
+    let primary = vamp_web.database_group("primary", 1)
+    let issues = vamp_web.database_group("editions", 2)
+    issues.replicas.push(.{ name: "reader", connections: 1 })
+    vamp_web.select_database([primary, issues], "editions")?
+}
+
+priv fn rollout_pool(pg: PgFixture, writer: vamp_web.DatabaseEndpoint) -> sql.pg.PoolConfig needs { std.sys.Fs }
+    fails { vamp_web.InvalidDatabase, std.sys.IoError, std.Malformed } {
+    if writer.name != "editions" { fail vamp_web.InvalidDatabase {} }
+    let config = vamp_web.local_postgres(std.sys.Fs.read_text(pg.config_path)?)?
+    sql.pg.PoolConfig {
+        pg: .{ host: "127.0.0.1", port: config.port, user: config.user.clone(), password: config.password.clone(),
+               database: config.database.clone(), sslmode: .Disable, connect_timeout_ms: 3000 },
+        max_size: writer.connections, acquire_timeout_ms: 3000,
+    }
+}
+
+priv fn edition_registry() -> Vec<sql.Migration> {
+    [
+        .{ version: 1, name: "jobs", up: vamp_web.job_schema(true) },
+        .{ version: 2, name: "checkpoints", up: vamp_web.checkpoint_schema() },
+        .{ version: 3, name: "editions", up: "CREATE TABLE writers (generation BIGINT PRIMARY KEY);
+            CREATE TABLE authors (tenant BIGINT, id BIGINT, PRIMARY KEY (tenant, id));
+            CREATE TABLE editions (id BIGINT PRIMARY KEY, tenant BIGINT NOT NULL, author BIGINT NOT NULL,
+                title TEXT NOT NULL DEFAULT 'draft', revision BIGINT NOT NULL DEFAULT 1 CHECK (revision > 0),
+                FOREIGN KEY (tenant, author) REFERENCES authors (tenant, id));
+            CREATE INDEX editions_by_author ON editions (author, tenant DESC, id)" },
+        .{ version: 4, name: "expand", up: "ALTER TABLE editions ADD COLUMN heading TEXT" },
+        .{ version: 5, name: "contract", up: "ALTER TABLE writers ADD CONSTRAINT compatible CHECK (generation >= 2);
+            ALTER TABLE editions ADD CONSTRAINT reconciled CHECK (heading IS NOT DISTINCT FROM title);
+            ALTER TABLE editions ALTER COLUMN heading SET NOT NULL;
+            ALTER TABLE editions DROP COLUMN title" },
+    ]
+}
+
+@timeout(ms: 180_000)
+test "named PostgreSQL writer matches a clean data-free replay and reports drift by object" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemFs, std.sys.Net.Live, std.sys.Clock.Live,
+              std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        if std.sys.Env.var("VAMP_TEST_PG") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_PG=1 with initdb, pg_ctl and createdb on PATH")
+        }
+        let root = std.r#test.TempDir.new()?
+        defer root.close_quiet()
+        let pg = start_pg(root.join("writer")?)?
+        defer pg.stop_quiet()
+        let replay = start_pg(root.join("replay")?)?
+        defer replay.stop_quiet()
+        let database = edition_group()?
+        let writer = database.endpoint(.Schema)?
+        let registry = edition_registry()
+        let expected = provide { sql.pg.Open(rollout_pool(replay, writer)?) } {
+            assert sql.migrate(registry.slice(0, 4))? == 4
+            vamp_server.postgres_schema(database, writer)?
+        }
+        provide { sql.pg.Open(rollout_pool(pg, writer)?) } {
+            assert sql.migrate(registry.slice(0, 4))? == 4
+            let _ = sql"INSERT INTO authors (tenant, id) VALUES (1, 2)".exec()?
+            let _ = sql"INSERT INTO editions (tenant, author, id, title) VALUES (1, 2, 8, 'Private story')".exec()?
+            let actual = vamp_server.postgres_schema(database, writer)?
+            let dump = vamp_web.schema_text(actual)
+            assert dump == vamp_web.schema_text(expected)
+            assert dump == vamp_web.schema_text(vamp_server.postgres_schema(database, writer)?)
+            assert actual.writer == "editions" && actual.migrations.len() == 4
+            assert dump.contains("draft") && dump.contains("FOREIGN KEY (tenant, author)")
+            assert dump.contains("author, tenant DESC, id") && dump.contains("PRIMARY KEY (tenant, id)")
+            assert !dump.contains("Private story") && !dump.contains(root.path())
+            let replica = database.endpoint(.StaleRead("reader"))?
+            let refused = try { let _ = vamp_server.postgres_schema(database, replica)?; false }
+                catch { vamp_web.CatalogIssue.Writer => true, _ => ? }
+            assert refused
+            let _ = sql"DROP INDEX editions_by_author".exec()?
+            let drift = vamp_server.postgres_schema(database, writer)?
+            assert vamp_web.schema_difference(expected, drift) == .Some("index editions_by_author")
+            let _ = sql"CREATE INDEX editions_by_author ON editions (tenant DESC, author, id)".exec()?
+            let reordered = vamp_server.postgres_schema(database, writer)?
+            assert vamp_web.schema_difference(expected, reordered) == .Some("index editions_by_author")
+            let _ = sql"DROP INDEX editions_by_author".exec()?
+            let _ = sql"CREATE INDEX editions_by_author ON editions (author, tenant DESC, id)".exec()?
+            let _ = sql"ALTER TABLE editions ALTER COLUMN title SET DEFAULT 'changed'".exec()?
+            let changed = vamp_server.postgres_schema(database, writer)?
+            assert vamp_web.schema_difference(expected, changed) == .Some("column editions.title")
+            let _ = sql"CREATE VIEW unsupported_notes AS SELECT title FROM editions".exec()?
+            let unsupported = try { let _ = vamp_server.postgres_schema(database, writer)?; "" }
+                catch { vamp_web.CatalogIssue.Unsupported(name) => name, _ => ? }
+            assert unsupported.contains("unsupported_notes")
+            let _ = sql"DROP VIEW unsupported_notes".exec()?
+            let _ = sql"CREATE TYPE edition_state AS ENUM ('issued', 'archived')".exec()?
+            let extra = try { let _ = vamp_server.postgres_schema(database, writer)?; "" }
+                catch { vamp_web.CatalogIssue.Unsupported(name) => name, _ => ? }
+            assert extra.contains("edition_state")
+        }
+    }
+}
+
+@derive(sql.Row, Eq)
+priv struct OldEdition { id: i64, title: str, revision: i64 }
+
+// A legacy instance only knows title. A compatible instance writes both
+// representations until the maintenance window closes.
+priv fn legacy_title(id: i64, title: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE editions SET title = $title, revision = revision + 1 WHERE id = $id
+        AND EXISTS (SELECT 1 FROM writers WHERE generation = 1)".exec()? == 1
+}
+
+priv fn dual_title(id: i64, title: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE editions SET title = $title, heading = $title, revision = revision + 1 WHERE id = $id
+        AND EXISTS (SELECT 1 FROM writers WHERE generation = 2)".exec()? == 1
+}
+
+// Walk a bounded range of positive IDs per batch. The second pass revisits
+// earlier rows that an old instance could have edited behind the cursor.
+priv fn edition_batch(lease: vamp_server.JobLease, now: i64, interrupt: bool = false) -> bool
+    needs { sql.Db } fails { sql.Error } {
+    let workflow = vamp_web.Workflow { version: 1, steps: [
+        .{ name: "copy", batch_size: 2 }, .{ name: "reconcile", batch_size: 2 }
+    ] }
+    sql.tx_write(|mut tx: sql.Tx| -> bool {
+        let .Ready(batch) = vamp_server.begin_batch(tx, lease, workflow, now)? else { fail sql.Error.Transaction }
+        if batch.step == "reconcile" && tx.scalar<i64>(sql"SELECT COUNT(*) FROM writers WHERE generation < 2")? != 0 {
+            fail sql.Error.Usage
+        }
+        let end = batch.cursor + batch.limit
+        let rows = tx.query_as<OldEdition>(sql"SELECT id, title, revision FROM editions
+            WHERE id > ${batch.cursor} AND id <= $end AND heading IS DISTINCT FROM title ORDER BY id")?
+        for row in rows {
+            // A second checkout commits after our SELECT and before UPDATE.
+            if row.id == 3 && batch.step == "copy" && !interrupt {
+                let worker = tx.scalar<i64>(sql"SELECT pg_backend_pid()::bigint")?
+                if worker == sql"SELECT pg_backend_pid()::bigint".scalar<i64>()? || !dual_title(3, "concurrent")? {
+                    fail sql.Error.Usage
+                }
+            }
+            let _ = tx.exec(sql"UPDATE editions SET heading = ${row.title}
+                WHERE id = ${row.id} AND revision = ${row.revision} AND heading IS DISTINCT FROM title")?
+        }
+        let finished = !tx.scalar<bool>(sql"SELECT EXISTS (SELECT 1 FROM editions WHERE id > $end)")?
+        let done = vamp_server.finish_batch(tx, lease, workflow, batch, batch.limit, finished, now)?
+        if interrupt { fail sql.Error.Transaction }
+        done
+    })?
+}
+
+priv fn next_copy(now: i64) -> vamp_server.JobLease needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    vamp_server.claim_job("default", now)? ?? fail sql.Error.NotFound
+}
+
+@timeout(ms: 180_000)
+test "expand, resume after rollback, reconcile overlapping writers and contract only when safe" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemFs, std.sys.Net.Live, std.sys.Clock.Live,
+              std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, vamp_web.Events.Disabled } {
+        if std.sys.Env.var("VAMP_TEST_PG") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_PG=1 with initdb, pg_ctl and createdb on PATH")
+        }
+        let root = std.r#test.TempDir.new()?
+        defer root.close_quiet()
+        let pg = start_pg(root.join("writer")?)?
+        defer pg.stop_quiet()
+        let clean = start_pg(root.join("replay")?)?
+        defer clean.stop_quiet()
+        let registry = edition_registry()
+        let database = edition_group()?
+        let writer = database.endpoint(.Schema)?
+        let expected = provide { sql.pg.Open(rollout_pool(clean, writer)?) } {
+            assert sql.migrate(registry)? == 5
+            assert sql"SELECT COUNT(*) FROM editions".scalar<i64>()? == 0
+            vamp_server.postgres_schema(database, writer)?
+        }
+        provide { sql.pg.Open(rollout_pool(pg, writer)?) } {
+            assert sql.migrate(registry.slice(0, 3))? == 3
+            let _ = sql"INSERT INTO authors VALUES (7, 20)".exec()?
+            let _ = sql"INSERT INTO writers VALUES (1)".exec()?
+            let _ = sql"INSERT INTO editions (id, tenant, author, title) VALUES
+                (1, 7, 20, 'first'), (2, 7, 20, 'second'), (3, 7, 20, 'third'), (4, 7, 20, 'fourth')".exec()?
+            assert sql.migrate(registry.slice(0, 4))? == 1
+            let _ = sql"INSERT INTO writers VALUES (2)".exec()?
+            assert sql"SELECT COUNT(*) FROM editions WHERE heading IS NULL".scalar<i64>()? == 4
+            assert legacy_title(1, "legacy")?
+            let _ = vamp_server.enqueue([.{ name: "Backfill" }], vamp_web.record_job("Backfill", 1))?
+            assert !edition_batch(next_copy(100)?, 100)?
+            assert sql"SELECT COUNT(*) FROM editions WHERE heading IS NOT NULL".scalar<i64>()? == 2
+            assert dual_title(2, "compatible")?
+            let stale = next_copy(101)?
+            assert (try edition_batch(stale, 101, true)) is .Err(.Transaction)
+            assert sql"SELECT cursor FROM vamp_checkpoints".scalar<i64>()? == 2
+            assert sql"SELECT COUNT(*) FROM editions WHERE heading IS NULL".scalar<i64>()? == 2
+            let replacement = next_copy(161)?
+            assert (try edition_batch(stale, 161)) is .Err(.Transaction)
+            assert !edition_batch(replacement, 161)?
+            assert sql"SELECT COUNT(*) FROM editions WHERE heading IS DISTINCT FROM title".scalar<i64>()? == 0
+
+            // All values match, but generation one is still able to write.
+            assert (try sql.migrate(registry)) is .Err(_)
+            assert sql"SELECT COUNT(*) FROM schema_migrations".scalar<i64>()? == 4
+            assert legacy_title(1, "late edit")?
+            let reconcile = next_copy(162)?
+            assert (try edition_batch(reconcile, 162)) is .Err(.Usage)
+            let _ = sql"DELETE FROM writers WHERE generation = 1".exec()?
+            assert !legacy_title(2, "too late")?
+            // The writer is gone, but row one diverged after the first pass.
+            assert (try sql.migrate(registry)) is .Err(_)
+            assert sql"SELECT COUNT(*) FROM schema_migrations".scalar<i64>()? == 4
+            assert !edition_batch(reconcile, 162)?
+            let last = next_copy(163)?
+            assert edition_batch(last, 163)?
+            assert vamp_server.finish_job(last, .Complete, 163)?
+            assert sql"SELECT complete FROM vamp_checkpoints".scalar<i64>()? == 1
+            assert sql"SELECT COUNT(*) FROM editions WHERE heading IS DISTINCT FROM title".scalar<i64>()? == 0
+            assert sql.migrate(registry)? == 1
+            assert sql.migrate(registry)? == 0
+            let values = sql"SELECT id, heading AS title, revision FROM editions ORDER BY id".query_as<OldEdition>()?
+            let wanted: Vec<OldEdition> = [
+                .{ id: 1, title: "late edit", revision: 3 },
+                .{ id: 2, title: "compatible", revision: 2 },
+                .{ id: 3, title: "concurrent", revision: 2 },
+                .{ id: 4, title: "fourth", revision: 1 },
+            ]
+            assert values == wanted
+            assert (try sql"INSERT INTO writers VALUES (1)".exec()) is .Err(_)
+            assert (try sql"UPDATE editions SET heading = NULL WHERE id = 1".exec()) is .Err(_)
+            assert sql"SELECT COUNT(*) FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'editions' AND column_name = 'title'".scalar<i64>()? == 0
+            let actual = vamp_server.postgres_schema(database, writer)?
+            assert vamp_web.schema_text(actual) == vamp_web.schema_text(expected)
+        }
+    }
+}

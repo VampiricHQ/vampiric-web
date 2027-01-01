@@ -1,0 +1,38 @@
+namespace field_notes
+
+@derive(std.Json)
+priv struct Guide {
+    id: str
+    revision: str
+    slug: str
+    title: str
+    body: str
+    author: str
+    includes: Vec<str>
+}
+
+@derive(std.Json)
+priv struct Author { id: str, revision: str, name: str }
+
+@derive(std.Json)
+priv struct Guides { complete: bool, rows: Vec<Guide> }
+
+@derive(std.Json)
+priv struct Authors { complete: bool, rows: Vec<Author> }
+
+priv fn guide_pages(guides: Guides, authors: Authors) -> Vec<vamp_web.CollectionPage> fails { vamp_web.RouteIssue } {
+    let pages = vamp_web.Collection<Guide> { name: "guides", origin: "guides.json", route: .Some(GUIDE),
+        complete: guides.complete, rows: guides.rows.clone() }
+    let people = vamp_web.Collection<Author> { name: "authors", origin: "authors.json",
+        complete: authors.complete, rows: authors.rows.clone() }
+    let articles = pages.snapshot(|guide| {
+        let references: Vec<vamp_web.CollectionRef> = [.{ collection: "authors", key: guide.author.clone() }]
+        for id in guide.includes { references.push(.{ collection: "guides", key: id.clone() }) }
+        vamp_web.CollectionEntry { key: guide.id.clone(), revision: guide.revision.clone(),
+            references, keys: [.Slug(guide.slug.clone())] }
+    })
+    let bylines = people.snapshot(|author| vamp_web.CollectionEntry {
+        key: author.id.clone(), revision: author.revision.clone(),
+    })
+    vamp_web.collection_pages(guide_routes(), [articles, bylines])?
+}

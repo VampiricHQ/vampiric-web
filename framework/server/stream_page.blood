@@ -20,6 +20,37 @@ pub struct PageCounts {
     pub peak_bytes: u64,
 }
 
+/// A bounded, cancellable read on a worker. Stop when the monotonic
+/// deadline expires or the page closes. None selects this panel's retry.
+pub shareable service PanelReads {
+    fn read(id: http.ConnId, frame: vamp_web.Frame, deadline_ns: u64) -> Option<vamp_web.PageSection> from {}
+}
+
+priv fn send_panel(id: http.ConnId, panel: vamp_web.Panel, body: Option<vamp_web.PageSection>, until: u64)
+    -> bool needs { PageStreams, std.sys.Clock } {
+    let section = panel.section(body) ?? return false
+    while PageStreams.state(id) == .Busy {
+        if std.sys.Clock.now() >= until { return false }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    (try PageStreams.append(id, section)) is .Ok
+}
+
+/// Start independent work together, but only the owning producer writes
+/// to the page. The caller admits the pair after checking both policies.
+pub fn stream_panels(id: http.ConnId, first: vamp_web.Panel, second: vamp_web.Panel, deadline_ns: u64)
+    needs { PageStreams, PanelReads, std.sys.Clock, std.tasks.Tasks } {
+    if PageStreams.state(id) == .Closed { return }
+    scope {
+        let later = fork { PanelReads.read(id, second.frame, deadline_ns) }
+        let initial = PanelReads.read(id, first.frame, deadline_ns)
+        let sent = send_panel(id, first, initial, deadline_ns)
+        if !sent { PageStreams.finish(id, true) }
+        let next = std.tasks.Task.join_ok(move later)
+        if sent { PageStreams.finish(id, !send_panel(id, second, next, deadline_ns)) }
+    }
+}
+
 /// One layer per reactor. A live generational connection owns at most one
 /// page because the HTTP pull transport closes the connection at EOF.
 pub shareable service PageStreams {

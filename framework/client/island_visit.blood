@@ -1,5 +1,36 @@
 namespace vamp_client
 
+/// A preauthorized dialog stays in its owning document. Only unmodified
+/// local links matching its exact URL can create a history entry.
+@derive(Copy, Eq)
+pub enum DialogChange { Native, Open, Close, RetainFocus }
+
+pub struct DialogVisit {
+    priv list: str
+    priv detail: str
+    priv open: bool = false
+}
+
+pub fn DialogVisit.new(list: str, detail: str) -> Option<DialogVisit> {
+    if !visit_path(list) || !visit_path(detail) || list == detail { return .None }
+    .Some(DialogVisit { list: list.clone(), detail: detail.clone() })
+}
+
+pub fn DialogVisit.navigate(mut dialog: DialogVisit, path: str, modified: bool = false) -> DialogChange {
+    if modified { return .Native }
+    if path == dialog.detail && !dialog.open { dialog.open = true; return .Open }
+    if path == dialog.list && dialog.open { dialog.open = false; return .Close }
+    .Native
+}
+
+/// The single close control is the only tab stop in this read-only view.
+pub fn DialogVisit.key(mut dialog: DialogVisit, key: str) -> DialogChange {
+    if !dialog.open { return .Native }
+    if key == "Escape" { dialog.open = false; return .Close }
+    if key == "Tab" { return .RetainFocus }
+    .Native
+}
+
 /// Only pages with a server-supplied, inert shell can advance in place.
 /// The host retains all ordinary link behavior for any other destination.
 @derive(std.Json)

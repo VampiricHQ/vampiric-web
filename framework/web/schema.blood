@@ -52,6 +52,16 @@ pub struct SchemaMigration {
     pub checksum: str,
 }
 
+/// PostgreSQL supplies canonical expressions for defaults, constraints and
+/// indexes. Preserve key order and names without executing snapshot content.
+@derive(std.Json, Eq)
+pub struct SchemaObject {
+    pub name: str
+    pub definition: str
+}
+
+pub enum CatalogIssue { Writer, Unsupported(str), Incomplete }
+
 @derive(std.Json, Eq)
 pub struct SchemaSnapshot {
     pub format: u64 = 1,
@@ -59,11 +69,14 @@ pub struct SchemaSnapshot {
     pub migrations: Vec<SchemaMigration>,
     pub tables: Vec<SchemaTable>,
     pub ledger: Option<SchemaTable> = .None,
+    @std.Json(omit_empty) pub writer: str = "",
+    @std.Json(omit_empty) pub objects: Vec<SchemaObject> = [],
 }
 
 pub fn schema_difference(expected: SchemaSnapshot, actual: SchemaSnapshot) -> Option<str> {
     if actual.format != expected.format { return .Some("format") }
     if actual.adapter != expected.adapter { return .Some("adapter") }
+    if actual.writer != expected.writer { return .Some("writer") }
     if actual.ledger != expected.ledger { return .Some("migration history") }
     for i in 0..expected.migrations.len() {
         let row = expected.migrations[i]
@@ -86,6 +99,17 @@ pub fn schema_difference(expected: SchemaSnapshot, actual: SchemaSnapshot) -> Op
     }
     if actual.tables.len() > expected.tables.len() {
         return .Some("table ${actual.tables[expected.tables.len()].name}")
+    }
+    for i in 0..expected.objects.len() {
+        let entry = expected.objects[i]
+        if i >= actual.objects.len() { return .Some(entry.name.clone()) }
+        let found = actual.objects[i]
+        if found != entry {
+            return .Some(if found.name.cmp(entry.name) == .Less { found.name.clone() } else { entry.name.clone() })
+        }
+    }
+    if actual.objects.len() > expected.objects.len() {
+        return .Some(actual.objects[expected.objects.len()].name.clone())
     }
     .None
 }

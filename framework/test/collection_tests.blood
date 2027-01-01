@@ -1,0 +1,214 @@
+namespace vamp_test
+
+test "a missing collection reference identifies the source row and the expected collection" {
+    let notes = vamp_web.Collection<str> { name: "notes", origin: "notes.json", complete: true, rows: ["fern"] }
+    let people = vamp_web.Collection<str> { name: "people", origin: "people.json", complete: true, rows: [] }
+    let sources = [
+        notes.snapshot(|key| vamp_web.CollectionEntry { key: key.clone(), revision: "1",
+            references: [.{ collection: "people", key: "sam" }] }),
+        people.snapshot(|key| vamp_web.CollectionEntry { key: key.clone(), revision: "1" }),
+    ]
+    let .Err(issue) = try vamp_web.collection_pages([], sources) else {
+        std.r#test.fail_msg("a missing author was accepted")
+        return
+    }
+    assert issue.first == "notes.json[0]" && issue.second == "people.json"
+    assert issue.reason.contains("people") && issue.reason.contains("sam")
+}
+
+test "data cannot declare a URL and page routes obey the normal public export checks" {
+    let source = vamp_web.Collection<str> { name: "notes", origin: "notes.json", complete: true, rows: ["fern"] }
+    let route = vamp_web.named_route(12, .{ method: "GET", name: "note", handler: "notes_show",
+        pattern: "/notes/{slug}/", origin: "config/routes.blood" })
+    route.export = true
+    route.access = .Public
+    assert (try vamp_web.collection_pages([route.clone()], [])) is .Err
+    let data = source.snapshot(|key| vamp_web.CollectionEntry { key: key.clone(), revision: "1", keys: [.Slug(key.clone())] })
+    assert (try vamp_web.collection_pages([route.clone()], [data])) is .Err
+    source.route = .Some(12)
+    let pages = source.snapshot(|key| vamp_web.CollectionEntry { key: key.clone(), revision: "1", keys: [.Slug(key.clone())] })
+    let result = vamp_web.collection_pages([route.clone()], [pages.clone()])?
+    assert result.len() == 1 && result[0].output.path == "/notes/fern/"
+    assert result[0].inputs.len() == 1 && result[0].inputs[0].source.key == "fern"
+    route.access = .PerViewer
+    assert (try vamp_web.collection_pages([route], [pages])) is .Err
+    source.rows = []
+    let empty = source.snapshot(|key| vamp_web.CollectionEntry { key: key.clone(), revision: "1" })
+    assert (try vamp_web.collection_pages([], [empty])) is .Err
+}
+
+@derive(std.Json)
+priv struct TestGuide {
+    id: str
+    revision: str = "a"
+    slug: str
+    title: str
+    body: str
+    author: str
+    includes: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct TestAuthor { id: str, revision: str = "a", name: str }
+
+@derive(std.Json)
+priv struct TestGuides { complete: bool = true, rows: Vec<TestGuide> }
+
+@derive(std.Json)
+priv struct TestAuthors { complete: bool = true, rows: Vec<TestAuthor> }
+
+@derive(std.Json)
+priv struct GuideTrace { file: str, inputs: Vec<vamp_web.CollectionInput> }
+
+priv fn build_guides(root: str, stage: str, reuse: bool, errors: [str])
+    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.sys.Fs.create_dir(stage)?
+    let context = vamp_web.RebuildContext { root: "$root/last/site", renderer: "guides", toolchain: "0.0.24" }
+    if reuse && std.sys.Fs.exists("$root/last")? {
+        context.previous = .Some(std.json.decode<vamp_web.RebuildReport>(std.sys.Fs.read_text("$root/last/rebuild.json")?)?)
+    }
+    std.sys.write_text("$stage/rebuild-context.json", std.json.encode(context))?
+    let cmd = std.sys.command("$root/guides")
+    cmd.cwd = root.clone()
+    cmd.args = ["$stage/site"]
+    cmd.timeout_ns = 10_000_000_000
+    let result = std.sys.Process.run_status(cmd)?
+    let expected = if errors.is_empty() { 0u8 } else { 2u8 }
+    std.r#test.assert_eq(result.stderr, result.status, .Code(expected))
+    for error in errors { assert result.stderr.contains(error) }
+}
+
+priv fn guide_tree(stage: str) -> Vec<str>
+    needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let files = Vec.new<str>()
+    orchard_files("$stage/site", "", mut files)?
+    files.sort()
+    let tree = Vec.new<str>()
+    for file in files {
+        assert file.starts_with("guides/") && file.ends_with("index.html")
+        let text = std.sys.Fs.read_text("$stage/site/$file")?
+        assert !text.contains(".json") && !text.contains("PRIVATE")
+        tree.push("$file\n$text")
+    }
+    tree
+}
+
+priv fn publish_guides(root: str, pages: TestGuides, authors: TestAuthors, rendered: [str],
+                       errors: [str] = [], removed: [str] = [])
+    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.sys.write_text("$root/guides.json", std.json.encode(pages))?
+    std.sys.write_text("$root/authors.json", std.json.encode(authors))?
+    let stage = "$root/current"
+    let last = "$root/last"
+    if !errors.is_empty() {
+        let old = guide_tree(last)?
+        let metadata = std.sys.Fs.read_text("$last/rebuild.json")?
+        build_guides(root, stage, true, errors)?
+        assert !std.sys.Fs.exists("$stage/site")?
+        assert !std.sys.Fs.exists("$stage/rebuild.json")?
+        assert guide_tree(last)? == old && std.sys.Fs.read_text("$last/rebuild.json")? == metadata
+        std.sys.Fs.remove_tree(stage)?
+        return
+    }
+    build_guides(root, stage, true, [])?
+    build_guides(root, "$root/clean", false, [])?
+    let actual = guide_tree(stage)?
+    assert actual == guide_tree("$root/clean")? && actual.len() == pages.rows.len() + 1
+    let sources = std.sys.Fs.read_text("$stage/sources.json")?
+    assert sources == std.sys.Fs.read_text("$root/clean/sources.json")?
+    let report = std.json.decode<vamp_web.RebuildReport>(std.sys.Fs.read_text("$stage/rebuild.json")?)?
+    assert report.valid() && report.pages.len() == actual.len()
+    if std.sys.Fs.exists(last)? {
+        let prior = std.json.decode<vamp_web.RebuildReport>(std.sys.Fs.read_text("$last/rebuild.json")?)?
+        assert report.removed_since(prior) == .Some(removed.to_vec())
+        prior.checksum = "invalid"
+        assert report.removed_since(prior) is .None
+    }
+    let count = 0u64
+    for page in report.pages {
+        if page.reused { continue }
+        count += 1
+        let expected = false
+        for slug in rendered { if page.file == "guides/${slug}index.html" { expected = true } }
+        std.r#test.assert_eq(page.file, expected, true)
+    }
+    assert count == rendered.len()
+    std.sys.Fs.remove_tree("$root/clean")?
+    if std.sys.Fs.exists(last)? { std.sys.Fs.remove_tree(last)? }
+    std.sys.Fs.rename(stage, last)?
+}
+
+@timeout(ms: 600000)
+test "typed guide and author snapshots reuse only unaffected outputs and preserve the previous edition on failure" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        build_example("field_notes.guides.main", "$root/guides", "guide-collections")?
+        let guides = TestGuides { rows: [
+            .{ id: "one", slug: "fern", title: "Fern", body: "Green", author: "one" },
+            .{ id: "two", slug: "moss", title: "Moss", body: "Cool", author: "one" },
+            .{ id: "three", slug: "oak", title: "Oak", body: "Tall", author: "two" },
+        ] }
+        let people = TestAuthors { rows: [
+            .{ id: "one", name: "Sam" }, .{ id: "two", name: "June" }, .{ id: "absent", name: "PRIVATE" },
+        ] }
+        let site = "$root/last/site/guides"
+        publish_guides(root, guides, people, ["", "fern/", "moss/", "oak/"])?
+        let trace = std.json.decode<Vec<GuideTrace>>(std.sys.Fs.read_text("$root/last/sources.json")?)?
+        assert trace.len() == 4 && trace[0].inputs.len() == 5
+        assert trace[1].file == "guides/fern/index.html" && trace[1].inputs.len() == 2
+        assert trace[1].inputs[0].source == vamp_web.CollectionRef { collection: "guides", key: "one" }
+        assert trace[1].inputs[1].source == vamp_web.CollectionRef { collection: "authors", key: "one" }
+        assert std.sys.Fs.read_text("$site/fern/index.html")?.contains("By Sam")
+        assert std.sys.Fs.read_text("$site/oak/index.html")?.contains("By June")
+        publish_guides(root, guides, people, [])?
+        people.rows[0].name = "Sam & Alex"
+        people.rows[0].revision = "b"
+        publish_guides(root, guides, people, ["", "fern/", "moss/"])?
+        for file in ["index.html", "fern/index.html", "moss/index.html"] {
+            assert std.sys.Fs.read_text("$site/$file")?.contains("Sam &amp; Alex")
+        }
+        people.rows[2].revision = "b"
+        publish_guides(root, guides, people, [])?
+        people.rows = [people.rows[0].clone(), people.rows[2].clone(), people.rows[1].clone()]
+        publish_guides(root, guides, people, [])?
+        guides.rows[1].slug = "forest-moss"
+        publish_guides(root, guides, people, ["", "forest-moss/"], [], ["guides/moss/index.html"])?
+        assert !std.sys.Fs.exists("$site/moss")?
+        let index = std.sys.Fs.read_text("$site/index.html")?
+        assert index.contains("/guides/forest-moss/") && !index.contains("/guides/moss/")
+        guides.rows[0].includes = ["two"]
+        guides.rows[1].includes = ["three"]
+        publish_guides(root, guides, people, ["", "fern/", "forest-moss/"])?
+        assert std.sys.Fs.read_text("$site/fern/index.html")?.contains("Tall")
+        guides.rows[2].body = "Very tall"
+        publish_guides(root, guides, people, ["", "fern/", "forest-moss/", "oak/"])?
+        assert std.sys.Fs.read_text("$site/fern/index.html")?.contains("Very tall")
+        guides.rows[2].includes = ["one"]
+        publish_guides(root, guides, people, [], ["cyclic inclusion", "guides.json[2]", "guides.json[0]"])?
+        guides.rows[2].includes = []
+        guides.rows[0].author = "missing"
+        publish_guides(root, guides, people, [], ["missing reference authors/missing", "guides.json[0]", "authors.json"])?
+        guides.rows[0].author = "one"
+        people.rows[1].id = "one"
+        publish_guides(root, guides, people, [], ["duplicate key", "authors.json[0]", "authors.json[1]"])?
+        people.rows[1].id = "absent"
+        guides.rows[1].slug = "oak"
+        publish_guides(root, guides, people, [], ["duplicate static output", "guides.json[1]", "guides.json[2]"])?
+        guides.rows[1].slug = "forest-moss"
+        let _ = guides.rows.pop()?
+        guides.complete = false
+        publish_guides(root, guides, people, [], ["incomplete collection guides"])?
+        guides.complete = true
+        publish_guides(root, guides, people, [], ["missing reference guides/three", "guides.json[1]"])?
+        guides.rows[1].includes = []
+        publish_guides(root, guides, people, ["", "fern/", "forest-moss/"], [], ["guides/oak/index.html"])?
+        assert !std.sys.Fs.exists("$site/oak")? && !std.sys.Fs.read_text("$site/fern/index.html")?.contains("Very tall")
+        guides.rows = []
+        publish_guides(root, guides, people, [""], [], ["guides/fern/index.html", "guides/forest-moss/index.html"])?
+        publish_guides(root, guides, people, [])?
+    }
+}

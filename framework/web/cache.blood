@@ -4,6 +4,8 @@ namespace vamp_web
 @derive(std.Json, Eq)
 pub struct FragmentKey {
     pub app: str,
+    /// Omit only for representations shared by the entire application.
+    @std.Json(omit_empty) pub tenant: Option<u64> = .None,
     pub environment: str,
     pub generation: i64,
     pub locale: str,
@@ -17,7 +19,7 @@ pub struct FragmentKey {
 pub struct UnknownFragment {}
 
 pub fn FragmentKey.digest(key: FragmentKey) -> str fails { UnknownFragment } {
-    if key.generation < 1 || key.app.is_empty() || key.environment.is_empty() || key.locale.is_empty() ||
+    if key.tenant == .Some(0) || key.generation < 1 || key.app.is_empty() || key.environment.is_empty() || key.locale.is_empty() ||
        key.format.is_empty() || key.template.is_empty() || key.target.is_empty() || key.versions.is_empty() {
         fail UnknownFragment {}
     }
@@ -45,6 +47,8 @@ priv struct MemoryFragment { digest: str, value: str, expires_ms: i64 }
 
 /// Tests supply explicit clock ticks. Reading expired data removes it.
 pub struct MemoryFragments { priv entries: Vec<MemoryFragment> = [] }
+
+pub fn MemoryFragments.new() -> MemoryFragments { MemoryFragments {} }
 
 pub fn MemoryFragments.get(mut cache: MemoryFragments, key: FragmentKey, now_ms: i64) -> Option<str> {
     cache.lookup(key, now_ms, .None)

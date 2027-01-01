@@ -1,0 +1,254 @@
+namespace vamp_test
+
+priv fn planned(id: u32, name: str, path: str, access: vamp_web.PageAccess = .Public) -> vamp_web.NamedRoute {
+    let row = vamp_web.named_route(id, .{
+        name: name.clone(), method: "GET", pattern: path.clone(), handler: name.clone(), origin: "routes:$id",
+    })
+    row.access = access
+    row
+}
+
+priv layer PlanHandlers(root: str): vamp_server.RouteHandlers needs { std.sys.Fs } {
+    fn allowed(req: http.Request, row: vamp_web.PlannedRoute, keys: [vamp_web.PathKey]) -> bool {
+        let token = req.header("Cookie") ?? return false
+        if row.route.id == 2 { return token == "session=editor" }
+        if row.route.id == 8 { return token == "session=reviewer" }
+        row.route.id == 5 && token == "session=editor" && keys.len() == 1 && keys[0] == .Slug("fern")
+    }
+    fn render(_req: http.Request, row: vamp_web.PlannedRoute, _keys: [vamp_web.PathKey]) -> http.Response {
+        http.Response.ok("${row.locale.tag()}:${row.route.info.name}")
+    }
+    fn published(file: str) -> http.Response {
+        let body = std.sys.Fs.read_text("$root/$file") ?? return http.Response.status(500)
+        http.Response.ok(move body)
+    }
+}
+
+priv fn visit_route(path: str, status: u16, body: str, cookie: str = "") -> http.Response
+    needs { http.App, std.r#test.Asserts } {
+    let get = http.call(.Get, path, cookie)
+    let head = http.call(.Head, path, cookie)
+    std.r#test.assert_eq(path, get.status, status)
+    std.r#test.assert_eq(path, head.status, status)
+    assert get.headers == head.headers && get.content_type == head.content_type
+    if !body.is_empty() { std.r#test.assert_eq(path, std.bytes.to_str(get.body.as_bytes()) ?? "", body) }
+    // HEAD keeps the full representation until serialization for an
+    // accurate Content-Length. Only the GET may transmit the actual bytes.
+    let full = std.bytes.Bytes.new()
+    let empty = std.bytes.Bytes.new()
+    let date = "Thu, 31 Dec 2026 20:00:00 GMT"
+    http.write_response(mut full, get.clone(), date, false, .Full)
+    http.write_response(mut empty, move head, date, false, .HeadOnly)
+    let wire = full.into_str() ?? ""
+    let headers = empty.into_str() ?? ""
+    assert headers.ends_with("\r\n\r\n") && wire.starts_with(headers)
+    assert wire.len() == headers.len() + get.body.len()
+    get
+}
+
+test "delivery orders literal segments before parameters regardless of declaration order" {
+    let variable = planned(1, "guide", "/guides/{slug}/")
+    let exact = planned(2, "new", "/guides/new/", .Authenticated)
+    let plan = vamp_web.route_plan([variable, exact], [.En, .Fr])?
+    assert plan.rows().len() == 4
+    assert plan.rows()[0].route.info.pattern == "/en/guides/new/"
+    assert plan.rows()[1].route.info.pattern == "/en/guides/{slug}/"
+    provide { std.sys.SystemFs, PlanHandlers(""), vamp_server.PlannedApp(plan) } {
+        for lang in ["en", "fr"] {
+            let _ = visit_route("/$lang/guides/fern/", 200, "$lang:guide")
+            let _ = visit_route("/$lang/guides/new/", 404, "")
+            let _ = visit_route("/$lang/guides/new/", 200, "$lang:new", "Cookie: session=editor")
+            let _ = visit_route("/$lang/guides/%6Eew/", 404, "")
+        }
+        let _ = visit_route("/es/guides/fern/", 404, "")
+        assert http.call(.Post, "/fr/guides/new/").status == 405
+    }
+}
+
+test "static pages and live exceptions inherit individual settings with their sources" {
+    let defaults = vamp_web.RouteRule { owner: .Some(.Server), headers: [
+        .{ name: "Referrer-Policy", value: "same-origin" }, .{ name: "Cache-Control", value: "no-cache" },
+    ] }
+    let groups: Vec<vamp_web.RouteGroup> = [
+        .{ prefix: "/library/notes", origin: "routes:notes", rule: .{
+            headers: [.{ name: "Cache-Control", value: "max-age=60" }],
+        } },
+        .{ prefix: "/library", origin: "routes:library", rule: .{
+            owner: .Some(.Static), headers: [.{ name: "Cache-Control", value: "max-age=30" }],
+        } },
+    ]
+    let article = planned(1, "article", "/library/notes/{id}/")
+    let index = planned(2, "index", "/library/notes/")
+    let edit = planned(3, "edit", "/library/edit/", .Authenticated)
+    edit.rule.owner = .Some(.Server)
+    let live = planned(4, "library_card", "/library-card/")
+    index.rule.headers = [.{ name: "cache-control", value: "max-age=120" }]
+    let keys: Vec<vamp_web.ExportKey> = [.{ route_id: 1, keys: [.Id(17)], origin: "notes:17" }]
+    let plan = vamp_web.route_plan([article, index, edit, live], [.En, .Fr], keys, groups, defaults, "routes:app")?
+    assert plan.pages().len() == 4
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        for item in plan.pages() {
+            let row = plan.rows()[item.row]
+            let lang = row.locale.tag()
+            let page = item.output.page
+            assert row.owner == .Static && row.owner_origin == "routes:library"
+            assert row.headers[0].origin == "routes:app"
+            assert row.headers[1].origin == (if row.route.id == 1 { "routes:notes" } else { "routes:2" })
+            assert page.file == (if row.route.id == 1 { "$lang/library/notes/17/index.html" }
+                                 else { "$lang/library/notes/index.html" })
+            let file = "$root/${page.file}"
+            std.sys.Fs.make_dir_all(std.path.parent(file) ?? root)?
+            std.sys.write_text(file, "$lang:${row.route.info.name}")?
+        }
+        provide { PlanHandlers(root), vamp_server.PlannedApp(plan) } {
+            for lang in ["en", "fr"] {
+                let detail = visit_route("/$lang/library/notes/17/", 200, "$lang:article")
+                assert detail.header("Cache-Control") == .Some("max-age=60")
+                assert detail.header("Content-Language") == .Some(lang.clone())
+                let home = visit_route("/$lang/library/notes/", 200, "$lang:index")
+                assert home.header("Cache-Control") == .Some("max-age=120")
+                assert home.header("Referrer-Policy") == .Some("same-origin")
+                let miss = visit_route("/$lang/library/notes/18/", 404, "")
+                assert miss.header("Cache-Control") == .Some("private, no-store")
+                let _ = visit_route("/$lang/library/edit/", 404, "")
+                let card = visit_route("/$lang/library-card/", 200, "$lang:library_card")
+                assert card.header("Cache-Control") == .Some("no-cache")
+            }
+        }
+    }
+}
+
+test "a public fixed export wins over a live parameter across unrelated short patterns" {
+    let variable = planned(1, "guide", "/guides/{slug}")
+    let divider = planned(2, "elsewhere", "/team")
+    let exact = planned(3, "about", "/guides/about")
+    exact.rule.owner = .Some(.Static)
+    let plan = vamp_web.route_plan([variable, divider, exact], [.En])?
+    assert plan.pages().len() == 1
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        std.sys.Fs.make_dir_all("$root/en/guides/about")?
+        std.sys.write_text("$root/en/guides/about/index.html", "Exported")?
+        provide { PlanHandlers(root), vamp_server.PlannedApp(plan) } {
+            let _ = visit_route("/en/guides/about", 200, "Exported")
+            let _ = visit_route("/en/guides/about/", 200, "Exported")
+            let _ = visit_route("/en/guides/elsewhere", 200, "en:guide")
+        }
+    }
+}
+
+test "redirects keep their mount and rewrites enforce access on the entire chain" {
+    let guide = planned(1, "guide", "/guide/{slug}/")
+    let literal = planned(2, "new", "/guide/new/", .Authenticated)
+    let legacy = planned(3, "legacy", "/old/{slug}/")
+    let preview = planned(4, "preview", "/see/{slug}/")
+    let draft = planned(5, "draft", "/editor/{slug}/", .PerViewer)
+    let older = planned(6, "older", "/archive/{slug}/")
+    let exception = planned(7, "exception", "/old/today/")
+    let guarded = planned(8, "guarded", "/guard/{slug}/", .Authenticated)
+    let submit = planned(9, "submit", "/guide/{slug}/")
+    submit.info.method = "POST"
+    let publish = planned(10, "publish", "/guide/publish/")
+    publish.info.method = "POST"
+    exception.rule.action = .Some(.Here)
+    preview.rule.action = .Some(.Rewrite("draft"))
+    preview.rule.headers = [.{ name: "X-Robots-Tag", value: "noindex" }]
+    older.rule.action = .Some(.Rewrite("preview"))
+    guarded.rule.action = .Some(.Rewrite("draft"))
+    draft.rule.headers = [.{ name: "Cache-Control", value: "public, max-age=3600" }]
+    let group = vamp_web.RouteGroup {
+        prefix: "/old", origin: "routes:legacy", rule: .{ action: .Some(.Redirect("guide")) },
+    }
+    let plan = vamp_web.route_plan([guide, literal, legacy, preview, draft, older, exception, guarded, submit, publish],
+                                   [.En, .Fr], [], [group])?
+    provide { std.sys.SystemFs, PlanHandlers(""), vamp_server.PlannedApp(plan) } {
+        for lang in ["en", "fr"] {
+            let moved = visit_route("/$lang/old/caf%C3%A9/", 307, "")
+            assert moved.header("Location") == .Some("/$lang/guide/caf%C3%A9/")
+            let _ = visit_route("/$lang/old/today/", 200, "$lang:exception")
+            let _ = visit_route("/$lang/old/new/", 404, "")
+            let _ = visit_route("/$lang/guide/publish/", 405, "")
+            let _ = visit_route("/$lang/old/publish/", 404, "")
+            assert http.call(.Post, "/$lang/guide/fern/").status == 200
+            for prefix in ["see", "editor", "archive"] {
+                let _ = visit_route("/$lang/$prefix/fern/", 404, "")
+                let _ = visit_route("/$lang/$prefix/rose/", 404, "", "Cookie: session=editor")
+                let visible = visit_route("/$lang/$prefix/fern/", 200, "$lang:draft", "Cookie: session=editor")
+                assert visible.header("Location") is .None
+                assert visible.header("Cache-Control") == .Some("private, no-store")
+                if prefix != "editor" { assert visible.header("X-Robots-Tag") == .Some("noindex") }
+            }
+            let _ = visit_route("/$lang/guard/fern/", 404, "", "Cookie: session=editor")
+            let _ = visit_route("/$lang/guard/fern/", 404, "", "Cookie: session=reviewer")
+        }
+    }
+}
+
+test "ambiguous routes, unsafe headers and cycles report their declarations before staging" {
+    let a = planned(1, "alpha", "/notes/{slug}/")
+    let b = planned(2, "beta", "/notes/{name}/")
+    assert (try vamp_web.route_plan([a.clone(), b.clone()], [.En])) is
+        .Err(vamp_web.RouteIssue { first: "routes:1", second: "routes:2", reason: "overlapping routes", .. })
+    b.info.pattern = "/other/{name}/"
+    let group = vamp_web.RouteGroup { prefix: "/notes", origin: "a:1", rule: .{} }
+    let same = vamp_web.RouteGroup { prefix: "/notes", origin: "b:2", rule: .{} }
+    assert (try vamp_web.route_plan([a.clone()], [.En], [], [group, same])) is
+        .Err(vamp_web.RouteIssue { first: "a:1", second: "b:2", reason: "duplicate route group", .. })
+    assert (try vamp_web.route_plan([a.clone()], [.En, .En])) is .Err
+    assert (try vamp_web.route_plan([a.clone()], [])) is .Err
+    for name in ["Content-Length", "Set-Cookie", "Location", "Access-Control-Allow-Origin"] {
+        a.rule.headers = [.{ name: name.clone(), value: "*" }]
+        assert (try vamp_web.route_plan([a.clone()], [.En])) is .Err
+    }
+    a.rule.headers = [.{ name: "Cache-Control", value: "private\r\nLocation: /bad" }]
+    assert (try vamp_web.route_plan([a.clone()], [.En])) is .Err
+    a.rule.headers = [.{ name: "Cache-Control", value: "private" }, .{ name: "cache-control", value: "public" }]
+    assert (try vamp_web.route_plan([a.clone()], [.En])) is .Err
+    a.rule.headers = []
+    a.rule.action = .Some(.Redirect("missing"))
+    assert (try vamp_web.route_plan([a.clone(), b.clone()], [.En])) is .Err
+    a.rule.action = .Some(.Redirect("beta"))
+    b.rule.action = .Some(.Rewrite("alpha"))
+    assert (try vamp_web.route_plan([a.clone(), b.clone()], [.En])) is
+        .Err(vamp_web.RouteIssue { first: "routes:1", second: "routes:2", reason: "cyclic route destination", .. })
+    b.rule.action = .None
+    b.info.method = "POST"
+    assert (try vamp_web.route_plan([a.clone(), b], [.En])) is .Err
+    let fixed = planned(3, "beta", "/other/")
+    assert (try vamp_web.route_plan([a, fixed], [.En])) is .Err
+}
+
+test "a rule cannot export a protected route or let a forwarding or file alias hide one" {
+    let alias = planned(1, "alias", "/posts/edit/")
+    let edit = planned(2, "edit", "/posts/{slug}/", .PerViewer)
+    let target = planned(3, "target", "/about/")
+    alias.rule.action = .Some(.Rewrite("target"))
+    assert (try vamp_web.route_plan([edit.clone(), alias.clone(), target.clone()], [.En])) is
+        .Err(vamp_web.RouteIssue { first: "routes:1", second: "routes:2", reason: "alias shadows a protected route", .. })
+    let rule = vamp_web.RouteRule { owner: .Some(.Static) }
+    let group = vamp_web.RouteGroup { prefix: "/posts", origin: "routes:static", rule: rule.clone() }
+    assert (try vamp_web.route_plan([edit.clone()], [.Fr], [], [group])) is
+        .Err(vamp_web.RouteIssue { first: "routes:2", second: "routes:static", .. })
+    alias.rule.owner = .Some(.Static)
+    assert (try vamp_web.route_plan([alias, target], [.Fr])) is .Err
+    edit.rule = rule
+    for access in [vamp_web.PageAccess.PerViewer, .Authenticated, .Unspecified] {
+        edit.access = access
+        assert (try vamp_web.route_plan([edit.clone()], [.En])) is .Err
+    }
+    edit.access = .Public
+    edit.info.editor = true
+    assert (try vamp_web.route_plan([edit.clone()], [.En])) is .Err
+    edit.info.editor = false
+    for path in ["/posts/edit", "/posts/edit/", "/posts/edit/index.html"] {
+        let private = planned(4, "admin", path, .Authenticated)
+        let keys = vamp_web.ExportKey { route_id: 2, keys: [.Slug("edit")], origin: "data:5" }
+        assert (try vamp_web.route_plan([edit.clone(), private], [.En], [keys])) is
+            .Err(vamp_web.RouteIssue { first: "routes:4", second: "data:5", .. })
+    }
+}

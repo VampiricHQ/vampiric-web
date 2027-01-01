@@ -55,6 +55,8 @@ For a proposed connector, search `vamp docs extensions` and Blood’s standard p
 
 ## Proposed priorities
 
+The [extension roadmap](../roadmap/17-extensions.md) turns these priorities into numbered projects. It distinguishes additions to existing packages from new candidates and links them to [fresh app trials](../roadmap/18-applications.md). Use the [reviewed catalog](README.md#extension-catalog) for available integrations.
+
 1. **Unblock private workflows.** Review identity providers, demonstrate two-tenant isolation and prove storage access and revocation against a disposable object store.
 2. **Make lists and operations reliable.** Exercise typed filters on a real directory, measure query counts and add redacted error reporting through [existing instrumentation](../framework/web/instrumentation.blood).
 3. **Expand on demonstrated demand.** Choose optional integrations from application requirements. Check the [published packages](README.md) before proposing a new extension.

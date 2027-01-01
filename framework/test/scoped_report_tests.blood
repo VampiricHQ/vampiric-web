@@ -1,0 +1,175 @@
+namespace vamp_test
+
+test "a report cursor requires the original filters, scope and full ordered key" {
+    let key = vamp_web.report_position("company-7", 20260101, [7, 21])?
+    assert vamp_web.report_resume("company-7", key, 2)? == (20260101i64, [7i64, 21i64])
+    assert (try vamp_web.report_resume("company-8", key, 2)) is .Err
+    assert (try vamp_web.report_resume("company-7", key, 3)) is .Err
+    for bad in ["07/21", "7/21/3", "7", "7/0"] {
+        assert (try vamp_web.report_resume("company-7", (key.0.clone(), bad.clone()), 2)) is .Err
+    }
+    assert (try vamp_web.report_position("", 1, [1, 2])) is .Err
+}
+
+@derive(sql.Row, Eq, Copy)
+priv struct CustomerTotal {
+    opened: i64
+    shop: i64
+    customer: i64
+    purchases: i64
+    cents: i64
+}
+
+priv struct PositionedTotal { total: CustomerTotal, position: (str, str) }
+priv struct CustomerPage { rows: Vec<CustomerTotal> = [], next: Option<str> = .None }
+
+priv fn total_cursor(row: PositionedTotal) -> vamp_pagination.Cursor {
+    .{ value: row.position.0.clone(), id: row.position.1.clone() }
+}
+
+// The application supplies both identities. User input has one declared
+// numeric predicate and one cursor. All data values remain bound.
+priv fn order_report(tenant: i64, viewer: i64, pairs: [(str, str)], limit: i64)
+    -> CustomerPage needs { sql.Db } fails { sql.Error } {
+    let filters = vamp_filters.parse(pairs, [.AtLeast("cents")], extras: ["after"]) ?? fail sql.Error.Usage
+    let minimum = filters.at_least("cents") ?? 0
+    if minimum < 0 || viewer <= 0 || tenant <= 0 { fail sql.Error.Usage }
+    let window = vamp_pagination.keyset(pairs, key: "after", limit: limit) ?? fail sql.Error.Usage
+    let scope = "customer-orders/asc/$tenant/$viewer/$minimum"
+    let day = 0i64
+    let shop = 0i64
+    let customer = 0i64
+    if window.after is .Some(raw) {
+        let (sort, key) = vamp_web.report_resume(scope, (raw.value.clone(), raw.id.clone()), 2) ?? fail sql.Error.Usage
+        day = sort
+        shop = key[0]
+        customer = key[1]
+    }
+    let fetch = window.fetch
+    // Keep child visibility in the joins so a customer with no visible
+    // orders survives. A repeated order contributes all visible lines once.
+    let result = sql"SELECT c.opened, c.shop, c.customer, COUNT(DISTINCT o.purchase) AS purchases,
+            CAST(COALESCE(SUM(l.cents), 0) AS BIGINT) AS cents
+        FROM customers c
+        LEFT JOIN purchases o ON o.tenant=c.tenant AND o.shop=c.shop AND o.customer=c.customer AND o.visible=1
+        LEFT JOIN lines l ON l.tenant=o.tenant AND l.shop=o.shop AND l.purchase=o.purchase AND l.visible=1
+        WHERE c.tenant=$tenant AND c.viewer=$viewer AND c.visible=1
+          AND (c.opened,c.shop,c.customer) > ($day,$shop,$customer)
+        GROUP BY c.tenant,c.opened,c.shop,c.customer
+        HAVING COALESCE(SUM(l.cents), 0) >= $minimum
+        ORDER BY c.opened,c.shop,c.customer LIMIT $fetch".query_as<CustomerTotal>()?
+    let positioned: Vec<PositionedTotal> = []
+    for row in result {
+        let position = vamp_web.report_position(scope, row.opened, [row.shop, row.customer]) ?? fail sql.Error.Usage
+        positioned.push(.{ total: row, position })
+    }
+    let links = vamp_pagination.finish(window, mut positioned, total_cursor) ?? fail sql.Error.Usage
+    let page = CustomerPage { next: links.next }
+    for row in positioned { page.rows.push(row.total) }
+    page
+}
+
+priv fn customer_fixture() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"CREATE TABLE customers (tenant BIGINT, shop BIGINT, customer BIGINT, opened BIGINT,
+        viewer BIGINT, visible BIGINT, PRIMARY KEY(tenant,shop,customer))".exec()?
+    let _ = sql"CREATE TABLE purchases (tenant BIGINT, shop BIGINT, customer BIGINT, purchase BIGINT,
+        visible BIGINT, PRIMARY KEY(tenant,shop,purchase))".exec()?
+    let _ = sql"CREATE TABLE lines (tenant BIGINT, shop BIGINT, purchase BIGINT, cents BIGINT, visible BIGINT)".exec()?
+    let _ = sql"INSERT INTO customers VALUES
+        (1,1,1,10,7,1),(1,1,2,10,7,1),(1,2,1,10,7,1),(1,1,3,11,7,1),
+        (1,1,4,12,7,0),(1,1,5,10,8,1),(2,1,1,10,7,1)".exec()?
+    let _ = sql"INSERT INTO purchases VALUES
+        (1,1,1,1,1),(1,1,1,2,1),(1,2,1,1,1),(1,1,3,3,0),(1,1,4,4,1),(2,1,1,1,1)".exec()?
+    let _ = sql"INSERT INTO lines VALUES
+        (1,1,1,100,1),(1,1,1,100,1),(1,1,1,999,0),(1,1,2,50,1),
+        (1,2,1,70,1),(1,1,3,900,1),(1,1,4,800,1),(2,1,1,700,1)".exec()?
+}
+
+// A bounded CSV export for this numeric projection. Stop at the
+// configured row cap rather than returning a silently truncated file.
+priv fn export_totals(tenant: i64, viewer: i64, max_rows: u64) -> str needs { sql.Db } fails { sql.Error } {
+    if max_rows > 1000 { fail sql.Error.Usage }
+    let lines: Vec<str> = []
+    let params: Vec<(str, str)> = []
+    loop {
+        let page = order_report(tenant, viewer, params, 2)?
+        for row in page.rows {
+            if lines.len() == max_rows { fail sql.Error.Usage }
+            lines.push("${row.opened},${row.shop},${row.customer},${row.purchases},${row.cents}\n")
+        }
+        let token = page.next ?? break
+        params = [("after", token)]
+    }
+    std.text.join(lines, "")
+}
+
+priv fn compare_report() needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    customer_fixture()?
+    let one = CustomerTotal { opened: 10, shop: 1, customer: 1, purchases: 2, cents: 100 + 100 + 50 }
+    let two = CustomerTotal { opened: 10, shop: 1, customer: 2, purchases: 0, cents: 0 }
+    let three = CustomerTotal { opened: 10, shop: 2, customer: 1, purchases: 1, cents: 70 }
+    let four = CustomerTotal { opened: 11, shop: 1, customer: 3, purchases: 0, cents: 0 }
+    let expected = [one, two, three, four]
+    for size in [1i64, 2i64, 3i64, 100i64] {
+        let parameters: Vec<(str, str)> = []
+        let seen: Vec<CustomerTotal> = []
+        loop {
+            let page = provide { sql.QueryBudget(1) } {
+                let batch = order_report(1, 7, parameters, size)?
+                assert sql.QueryBudgetCtrl.used() == 1
+                batch
+            }
+            assert page.rows.len() <= size.to_u64()
+            for row in page.rows { seen.push(row) }
+            assert seen.len() <= expected.len()
+            let next = page.next ?? break
+            parameters = [("after", next)]
+        }
+        assert seen == expected
+    }
+    let other = order_report(2, 7, [], 10)?
+    assert other.rows.len() == 1 && other.rows[0].cents == 700
+    let filtered = order_report(1, 7, [("cents_gteq", "1")], 1)?
+    assert filtered.rows == [one]
+    let token = filtered.next ?? fail sql.Error.Usage
+    let params = [("after", token.clone()), ("cents_gteq", "1")]
+    assert order_report(1, 7, params, 1)?.rows == [three]
+    provide { sql.QueryBudget(2) } {
+        assert export_totals(1, 7, 4)? == "10,1,1,2,250\n10,1,2,0,0\n10,2,1,1,70\n11,1,3,0,0\n"
+        assert sql.QueryBudgetCtrl.used() == 2
+    }
+    assert (try export_totals(1, 7, 3)) is .Err(.Usage)
+    provide { sql.QueryBudget(1) } {
+        assert (try order_report(2, 7, params, 1)) is .Err(.Usage)
+        assert (try order_report(1, 8, params, 1)) is .Err(.Usage)
+        assert (try order_report(1, 7, [("after", token)], 1)) is .Err(.Usage)
+        assert (try order_report(1, 7, [("sort", "customer")], 1)) is .Err(.Usage)
+        assert (try order_report(1, 7, [("cents_gteq", "one")], 1)) is .Err(.Usage)
+        assert sql.QueryBudgetCtrl.used() == 0
+    }
+}
+
+test "scoped customer totals and bounded exports agree on SQLite" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } { compare_report()? }
+}
+
+@timeout(ms: 150_000)
+test "scoped customer totals and bounded exports agree on PostgreSQL" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemFs, std.sys.Net.Live, std.sys.Clock.Live,
+              std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, std.tasks.PoolTasks } {
+        if std.sys.Env.var("VAMP_TEST_PG") != .Some("1") { std.r#test.skip("set VAMP_TEST_PG=1 with PostgreSQL tools") }
+        let root = std.r#test.TempDir.new()?
+        defer root.close_quiet()
+        let pg = start_pg(root.join("pg")?)?
+        defer pg.stop_quiet()
+        let config = vamp_web.local_postgres(std.sys.Fs.read_text(pg.config_path)?)?
+        let pool = sql.pg.PoolConfig {
+            pg: .{ host: "127.0.0.1", port: config.port, user: config.user.clone(), password: config.password.clone(),
+                   database: config.database.clone(), sslmode: .Disable, connect_timeout_ms: 3000 },
+            max_size: 1, acquire_timeout_ms: 5000,
+        }
+        provide { sql.pg.Open(pool) } { compare_report()? }
+        pg.stop()?
+        assert !pg.running()
+    }
+}

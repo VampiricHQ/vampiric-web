@@ -147,6 +147,7 @@ Always run each registry against its own adapter and database.
 | Unique and foreign key failures | Passed | Passed | Passed |
 | Query budget and nested rollback | Passed | Passed | Passed |
 | Journal reader visibility after commit | Passed | Passed | Passed |
+| [Last seat, lost response and confirmation job](web/JOBS.md#recover-a-reservation-after-a-lost-response) | Requires two connections | Passed | Passed |
 | Checkout timeout and server restart | No pool | No pool | Passed |
 
 The ordinary suite skips live cases. To run them, put matching PostgreSQL
@@ -161,10 +162,60 @@ VAMP_TEST_PG=1 blood test --engine native test/pg_fixture_tests.blood
 VAMP_TEST_PG=1 blood test --engine native web/database_pg_tests.blood
 VAMP_TEST_PG=1 blood test --engine native journal/test/adapter_tests.blood
 VAMP_TEST_PG=1 blood test --engine native test/journal_pg_tests.blood
+VAMP_TEST_PG=1 blood test --engine native test/reservation_tests.blood
+VAMP_TEST_PG=1 blood test --engine native test/scoped_report_tests.blood
+VAMP_TEST_PG=1 blood test --engine native test/schema_rollout_tests.blood
 ```
 
 Each opted-in test must execute. Missing tools, startup failure or a skipped
 live case means the adapter has not been verified on that machine.
+
+### Batch a customer report
+
+The [report fixture](test/scoped_report_tests.blood) accepts one declared
+minimum total and an optional forward cursor. It scopes customers by the
+authenticated tenant and viewer, filters child rows inside their joins and
+counts distinct purchases. A customer with no visible order stays in the
+report with a zero total.
+
+Order by opening date and the **entire** customer key, shop then customer
+ID. Pass the normalized filters, order and viewer scope to
+[`report_position` and `report_resume`](web/keys.blood). The scope digest
+detects accidental cursor reuse. The query still checks access on every
+batch. The fixture pins `vamp_filters` and `vamp_pagination` as test-only
+dependencies and bounds the export by both batch size and total rows.
+
+Each statement sees its own database snapshot. A customer moved across a
+cursor between statements may be skipped or repeated. For an export
+that must reflect a single instant, read from a consistent snapshot or
+materialize the authorized rows first.
+
+### Rehearse a PostgreSQL rollout
+
+Use `selection.endpoint(.Schema)` to choose the named writer, open its pool
+and call [`vamp_server.postgres_schema`](server/postgres_schema.blood) with
+the selection and endpoint. Repeat against an empty disposable database
+after applying the same migration registry. Compare `vamp_web.schema_text`
+byte for byte and use `vamp_web.schema_difference` to name the first drift.
+Treat the snapshot as data. Only the application registry supplies migrations.
+
+The PostgreSQL 18.7 fixture uses ordinary tables in `public`. Its format 2
+receipt captures the ledger and ordered catalog definitions in one
+repeatable-read transaction. It includes default expressions, constraints,
+indexes and sequence definitions. Row values and sequence counters stay
+out. Compare on matching server versions. Extra application schemas,
+views, custom types, triggers and other unsupported objects stop the
+comparison. Privileges and deployment settings are outside this structural
+check. The SQLite format and CLI commands remain unchanged.
+
+The [release rehearsal](test/schema_rollout_tests.blood) adds a nullable
+heading while the old writer still edits titles. A compatible writer
+updates both columns. The backfill scans two positive IDs per transaction,
+checks the revision before copying and commits progress with the changes.
+After retiring the old writer, a second pass reconciles earlier edits.
+The final migration refuses any registered old writer or unequal pair
+before making the heading required and removing the title. Production
+releases need their own writer drain and lock budget.
 
 ## Opt into protected fields
 

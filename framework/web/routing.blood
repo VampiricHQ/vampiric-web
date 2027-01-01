@@ -8,6 +8,27 @@ pub enum PathKind { Id, Slug }
 @derive(Copy, Eq)
 pub enum PageAccess { Unspecified, Public, Authenticated, PerViewer }
 
+@derive(Copy, Eq)
+pub enum RouteOwner { Static, Server }
+
+/// A destination is a route name. Here cancels an inherited redirect or rewrite.
+@derive(Eq)
+pub enum RouteAction { Here, Redirect(str), Rewrite(str) }
+
+@derive(Eq)
+pub struct RouteHeader { pub name: str, pub value: str }
+
+/// Each setting can be inherited independently. Access always belongs to
+/// the registration, so a group can never waive a controller's checks.
+@derive(Eq)
+pub struct RouteRule {
+    pub owner: Option<RouteOwner> = .None
+    pub action: Option<RouteAction> = .None
+    pub headers: Vec<RouteHeader> = []
+}
+
+pub struct RouteGroup { pub prefix: str, pub rule: RouteRule, pub origin: str }
+
 @derive(Eq)
 pub enum PathKey { Id(i64), Slug(str) }
 
@@ -41,6 +62,7 @@ pub struct NamedRoute {
     pub kinds: Vec<PathKind> = []
     pub access: PageAccess = .Unspecified
     pub export: bool = false
+    pub rule: RouteRule = RouteRule {}
 }
 
 priv fn read_route(spec: Resource, scope: str, pattern: str, kinds: Vec<PathKind>, action: ReadAction) -> NamedRoute {

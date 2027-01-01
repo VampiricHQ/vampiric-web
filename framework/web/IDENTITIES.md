@@ -35,6 +35,34 @@ let actor = match (try vamp_web.require_access(visit.handle, owner, .Download)) 
 
 Use `owner_scope` to constrain a private query before loading records. Use `permitted` to decide whether to show an action, then recheck permission when executing it. A sign-in check alone grants no access to private data.
 
+## Keep one tenant through a request, job or subscription
+
+Treat the selected workspace as a candidate. Call
+`vamp_web.tenant_scope(handle, tenant, .Read)` for each request and provide
+a `TenantPolicy` that checks current membership for the exact operation.
+The default denies access. Bind the tenant and owner predicates in the
+query before reading the row. Return the same missing response on denial.
+Clear any request-local state before the next request on that worker.
+
+- For a write, repeat the check inside the transaction. Save the tenant,
+  actor and complete record key on an application work request. Pass its
+  ID to `record_job` and call `enqueue_in` in the same transaction.
+  A worker supplies `vamp_server.JobTenants` to reload those references
+  and calls `lease.tenant_request` before applying a scoped effect.
+- For a private connection, call `vamp_web.tenant_channel` for every new
+  session and reconnect. Use `receive` to authorize commands. Call
+  `delivery` with the event's tenant and channel name before loading
+  private data. Drop denied updates and close the revoked connection.
+- Only shared public output belongs in the fragment cache. Include
+  `tenant: .Some(tenant)` in each public key, along with the representation
+  versions. Invalidate the matching key after a committed change.
+
+The [boundary fixture](../test/tenant_boundary_tests.blood) uses the
+reviewed `vamp_permissions` extension for the application policy. Run
+`blood test --engine native test/tenant_boundary_tests.blood` from
+`framework/`. The same actor belongs to two workspaces with identical
+story IDs and slugs. Revoking one membership leaves the other active.
+
 ## Review the boundaries
 
 - Check `config/routes/sessions.blood` for the five form endpoints. Do not add endpoints for absent adapters.

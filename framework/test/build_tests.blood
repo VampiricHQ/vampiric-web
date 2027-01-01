@@ -7,7 +7,9 @@ priv fn fixture_command(program: str) -> std.sys.Command needs { std.sys.Env } {
     if program == "blood" {
         let env: Vec<str> = ["BLOOD_TOOLCHAIN=0.0.24", "BLOOD_TOOLCHAIN_AUTO=0"]
         for (key, value) in std.sys.Env.vars() {
-            if key != "BLOOD_TOOLCHAIN" && key != "BLOOD_TOOLCHAIN_AUTO" {
+            // ACTIVE belongs to the parent launcher's dispatch. Inheriting
+            // it makes a different default compiler ignore our pin.
+            if key != "BLOOD_TOOLCHAIN" && key != "BLOOD_TOOLCHAIN_AUTO" && key != "BLOOD_TOOLCHAIN_ACTIVE" {
                 env.push("$key=$value")
             }
         }
@@ -20,6 +22,7 @@ test "fixture compiler uses the workspace pin without changing the environment o
     provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.28")
         std.sys.Env.Test.set("BLOOD_TOOLCHAIN_AUTO", "1")
+        std.sys.Env.Test.set("BLOOD_TOOLCHAIN_ACTIVE", "0.0.24")
         std.sys.Env.Test.set("BLOOD_JOBS", "2")
         let env = fixture_command("blood").env ?? fail std.NotFound {}
         assert env == ["BLOOD_TOOLCHAIN=0.0.24", "BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_JOBS=2"]

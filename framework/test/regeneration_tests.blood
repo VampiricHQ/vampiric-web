@@ -1,0 +1,260 @@
+namespace vamp_test
+
+priv shareable service ProductSource {
+    fn count() -> u64
+    fn set(revision: u64)
+    fn time(now: u64)
+    fn pause()
+    fn started() -> bool
+    fn resume()
+    fn reject()
+}
+
+priv layer Products: vamp_server.PageSource, ProductSource {
+    let clock: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(1)
+    let revision: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(1)
+    let renders: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let hold: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+    let refuse: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+    let entered: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    let released: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    fn count() -> u64 { renders.load(.Acquire) }
+    fn set(value: u64) { revision.store(value, .Release) }
+    fn time(now: u64) { clock.store(now, .Release) }
+    fn pause() { hold.store(true, .Release) }
+    fn started() -> bool { entered.wait_timeout(5_000_000_000) }
+    fn resume() { released.notify_all() }
+    fn reject() { refuse.store(true, .Release) }
+    fn now_ms() -> u64 { clock.load(.Acquire) }
+    fn visibility(page: vamp_web.DeferredPage) -> vamp_web.PageVisibility {
+        let rev = revision.load(.Acquire)
+        if rev == 0 { return .Withdrawn }
+        if rev == 999 { return .Unknown }
+        let tag = if page.route() == 2 { "categories" } else { "products" }
+        .Public(.{ revision: "$rev", tags: [tag] })
+    }
+    fn render(page: vamp_web.DeferredPage, source: vamp_web.PageRevision) -> Option<str> {
+        let _ = renders.fetch_add(1, .AcqRel)
+        if hold.swap(false, .AcqRel) {
+            entered.notify_all()
+            if !released.wait_timeout(10_000_000_000) { return .None }
+        }
+        if refuse.swap(false, .AcqRel) { return .None }
+        .Some("${page.path()}@${source.revision}")
+    }
+}
+
+priv fn catalog_routes() -> vamp_web.RoutePlan fails { vamp_web.RouteIssue } {
+    let detail = vamp_web.named_route(1, .{ name: "item", method: "GET", pattern: "/items/{id}/",
+        handler: "show", origin: "catalog:1" })
+    let listing = vamp_web.named_route(2, .{ name: "category", method: "GET", pattern: "/categories/{slug}/",
+        handler: "index", origin: "catalog:2" })
+    detail.access = .Public
+    listing.access = .Public
+    vamp_web.route_plan([detail, listing], [.En, .Fr])?
+}
+
+test "deferred generation needs a public server GET, a known release and positive lifetime" {
+    let plan = catalog_routes()?
+    let row = plan.rows()[0]
+    let page = row.on_demand(.Server, "R1", [.Id(9)], 100)?
+    assert page.path() == "/en/items/9/"
+    assert (try row.on_demand(.Static, "R1", [.Id(9)], 100)) is .Err
+    assert (try row.on_demand(.Server, "", [.Id(9)], 100)) is .Err
+    assert (try row.on_demand(.Server, "R1", [.Id(9)], 0)) is .Err
+    assert (try row.on_demand(.Server, "R1", [.Slug("bad")], 5)) is .Err
+    let invalid = row.clone()
+    invalid.route.access = .Authenticated
+    assert (try invalid.on_demand(.Server, "R1", [.Id(9)], 5)) is .Err
+    invalid.route.access = .Public
+    invalid.owner = .Static
+    assert (try invalid.on_demand(.Server, "R1", [.Id(9)], 5)) is .Err
+}
+
+test "cold readers coalesce while bounded admission leaves warm hits available" {
+    let plan = catalog_routes()?
+    let page = plan.rows()[0].on_demand(.Server, "R1", [.Id(9)], 100)?
+    let other = plan.rows()[0].on_demand(.Server, "R1", [.Id(10)], 100)?
+    let warm = plan.rows()[0].on_demand(.Server, "R1", [.Id(11)], 100)?
+    provide { Products, std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let cache = vamp_server.Regenerator.new(.{ pending: 2 })
+        defer cache.close()
+        assert cache.read(warm)? == "/en/items/11/@1"
+        ProductSource.pause()
+        let finished = std.sync.WaitFlag.new()
+        scope {
+            let first = fork { cache.read(page) ?? "" }
+            let held = ProductSource.started()
+            let second = fork {
+                let result = cache.read(page) ?? ""
+                finished.notify_all()
+                result
+            }
+            let deadline = http.read_deadline(std.sys.Clock.now(), 3_000)
+            while cache.pending() < 2 && std.sys.Clock.now() < deadline {
+                if finished.wait_timeout(1_000_000) { break }
+            }
+            let pending = cache.pending()
+            let blocked = try cache.read(other)
+            let hit = cache.read(warm) ?? ""
+            ProductSource.resume()
+            let one = std.tasks.Task.join_ok(move first)
+            let two = std.tasks.Task.join_ok(move second)
+            assert held && pending == 2 && blocked is .Err(vamp_server.PageFailure.Busy)
+            assert hit == "/en/items/11/@1" && one == "/en/items/9/@1" && two == one
+        }
+        assert cache.pending() == 0 && ProductSource.count() == 2
+    }
+}
+
+priv fn change_category(commit: bool) -> vamp_web.PendingChanges needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> vamp_web.PendingChanges {
+        let _ = tx.exec(sql"INSERT INTO categories VALUES (1)")?
+        let changes = vamp_web.PendingChanges {}
+        changes.invalidate_page(.Tag("categories"))
+        changes.invalidate_page(.Tag("categories"))
+        if !commit { fail sql.Error.Transaction }
+        changes
+    })?
+}
+
+test "expiry and committed category or path hints leave unaffected pages warm" {
+    let plan = catalog_routes()?
+    let item = plan.rows()[0].on_demand(.Server, "R1", [.Id(9)], 100)?
+    let french = plan.rows()[2].on_demand(.Server, "R1", [.Id(9)], 100)?
+    let future = plan.rows()[0].on_demand(.Server, "R2", [.Id(9)], 100)?
+    let listing = plan.rows()[1].on_demand(.Server, "R1", [.Slug("plants")], 10)?
+    let translated = plan.rows()[3].on_demand(.Server, "R1", [.Slug("plants")], 10)?
+    provide { Products, std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let cache = vamp_server.Regenerator.new()
+        defer cache.close()
+        let _ = sql"CREATE TABLE categories (id INTEGER PRIMARY KEY)".exec()?
+        assert cache.read(item)? == "/en/items/9/@1"
+        assert cache.read(french)? == "/fr/items/9/@1"
+        assert cache.read(future)? == "/en/items/9/@1"
+        assert cache.read(listing)? == "/en/categories/plants/@1"
+        assert cache.read(translated)? == "/fr/categories/plants/@1"
+        assert ProductSource.count() == 5
+        ProductSource.time(10)
+        assert (try change_category(false)) is .Err(sql.Error.Transaction)
+        assert sql"SELECT COUNT(*) FROM categories".scalar<i64>()? == 0
+        let _ = cache.read(listing)?
+        assert ProductSource.count() == 5
+        ProductSource.time(11)
+        let _ = cache.read(listing)?
+        let _ = cache.read(translated)?
+        assert ProductSource.count() == 7
+        let changes = change_category(true)?
+        assert changes.topics.len() == 1 && sql"SELECT COUNT(*) FROM categories".scalar<i64>()? == 1
+        cache.committed(changes)
+        let _ = cache.read(listing)?
+        let _ = cache.read(translated)?
+        let _ = cache.read(item)?
+        let _ = cache.read(french)?
+        assert ProductSource.count() == 9
+        let path = vamp_web.PendingChanges {}
+        path.invalidate_page(.Path("/fr/items/9/"))
+        cache.committed(path)
+        let _ = cache.read(item)?
+        let _ = cache.read(listing)?
+        assert ProductSource.count() == 9
+        let _ = cache.read(french)?
+        assert ProductSource.count() == 10
+    }
+}
+
+test "failed and oversized renders do not install bytes or retain a pending slot" {
+    let plan = catalog_routes()?
+    let page = plan.rows()[0].on_demand(.Server, "R1", [.Id(9)], 100)?
+    let other = plan.rows()[0].on_demand(.Server, "R1", [.Id(11)], 100)?
+    provide { Products } {
+        let cache = vamp_server.Regenerator.new(.{ pages: 1, pending: 1, bytes_per_page: 14 })
+        defer cache.close()
+        ProductSource.reject()
+        assert (try cache.read(page)) is .Err(vamp_server.PageFailure.Unavailable)
+        assert cache.pending() == 0
+        assert cache.read(page)? == "/en/items/9/@1"
+        assert (try cache.read(other)) is .Err(vamp_server.PageFailure.Unavailable)
+        assert cache.read(page)? == "/en/items/9/@1"
+        assert ProductSource.count() == 3 && cache.pending() == 0
+        ProductSource.time(101)
+        ProductSource.reject()
+        assert (try cache.read(page)) is .Err(vamp_server.PageFailure.Unavailable)
+        assert cache.read(page)? == "/en/items/9/@1" && ProductSource.count() == 5
+    }
+}
+
+test "withdrawal, changes and invalidation during refresh retire the late render" {
+    let plan = catalog_routes()?
+    let page = plan.rows()[0].on_demand(.Server, "R1", [.Id(9)], 100)?
+    for revision in [0u64, 2, 1] {
+        provide { Products, std.tasks.PoolTasks } {
+            let cache = vamp_server.Regenerator.new()
+            defer cache.close()
+            assert cache.read(page)? == "/en/items/9/@1"
+            ProductSource.time(101)
+            ProductSource.pause()
+            scope {
+                let pending = fork { try cache.read(page) }
+                let held = ProductSource.started()
+                if revision == 1 {
+                    let hints = vamp_web.PendingChanges {}
+                    hints.invalidate_page(.Tag("products"))
+                    cache.committed(hints)
+                } else { ProductSource.set(revision) }
+                ProductSource.resume()
+                let result = std.tasks.Task.join_ok(move pending)
+                assert held
+                if revision == 0 { assert result is .Err(vamp_server.PageFailure.Withdrawn) }
+                else { assert result is .Err(vamp_server.PageFailure.Unavailable) }
+            }
+            assert cache.pending() == 0 && ProductSource.count() == 2
+            if revision == 0 { assert (try cache.read(page)) is .Err(vamp_server.PageFailure.Withdrawn) }
+            else { assert cache.read(page)? == "/en/items/9/@$revision" && ProductSource.count() == 3 }
+        }
+    }
+}
+
+priv fn close_deferred(move cache: vamp_server.Regenerator) { cache.close() }
+
+priv layer OnDemand: vamp_server.RouteHandlers needs { vamp_server.PageSource } {
+    let cache: vamp_server.Regenerator = vamp_server.Regenerator.new()
+    defer close_deferred(move cache)
+
+    fn allowed(_req: http.Request, _row: vamp_web.PlannedRoute, _keys: [vamp_web.PathKey]) -> bool { false }
+    fn published(_file: str) -> http.Response { http.Response.status(500) }
+    fn render(req: http.Request, row: vamp_web.PlannedRoute, keys: [vamp_web.PathKey]) -> http.Response {
+        let page = row.on_demand(.Server, "R1", keys, 100) ?? return http.Response.status(500)
+        cache.response(req, page)
+    }
+}
+
+test "GET and HEAD validators follow visibility even on a warm page" {
+    let plan = catalog_routes()?
+    provide { Products, OnDemand, vamp_server.PlannedApp(plan) } {
+        let path = "/en/items/9/"
+        let response = http.call(.Get, path)
+        assert response.status == 200 && response.header("Content-Language") == .Some("en")
+        assert response.header("Cache-Control") == .Some("no-cache")
+        let tag = response.header("ETag") ?? fail std.NotFound {}
+        let condition = "If-None-Match: W/$tag"
+        assert http.call(.Head, path, condition).status == 304
+        assert http.call(.Get, path, condition).status == 304 && ProductSource.count() == 1
+        ProductSource.set(2)
+        let fresh = http.call(.Get, path, condition)
+        assert fresh.status == 200 && fresh.header("ETag") != .Some(tag.clone())
+        assert std.bytes.to_str(fresh.body.as_bytes())? == "/en/items/9/@2"
+        let validator = "If-None-Match: ${fresh.header("ETag") ?? ""}"
+        ProductSource.set(999)
+        let unavailable = http.call(.Get, path, validator)
+        assert unavailable.status == 503 && unavailable.header("ETag") is .None
+        assert unavailable.header("Cache-Control") == .Some("private, no-store")
+        ProductSource.set(0)
+        for method in [http.Method.Get, .Head] {
+            let missing = http.call(method, path, validator)
+            assert missing.status == 404 && missing.header("ETag") is .None
+            assert !(std.bytes.to_str(missing.body.as_bytes()) ?? "").contains("/en/items/9/")
+        }
+        assert ProductSource.count() == 2
+    }
+}

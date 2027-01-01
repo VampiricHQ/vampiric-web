@@ -11,15 +11,18 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio }
         provide { sql.sqlite.Open(args[1], .{}) } {
             if args[0] == "export" && args.len() == 4 {
                 export_site(site, at, args[3])?
-            } else if args[0] == "serve" && args.len() == 3 {
+            } else if (args[0] == "serve" || args[0] == "editorial") && args.len() == 3 {
                 provide { std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Net.Live, std.sys.Poll.Live,
-                          std.tasks.PoolTasks, Reader(site, at), http.Exchange.FromApp, http.Ticker.None,
+                          std.tasks.PoolTasks, http.Ticker.None,
                           http.SseHub.None, http.PipeLane.None, http.WorkerLane.None } {
                     let signals = std.sys.Signals.open([.Int, .Term])?
                     defer { let _ = try signals.close() }
                     let (server, handle) = vamp_server.bind(.{})?
                     defer handle.release()
-                    vamp_server.serve(move server, signals)?
+                    let host = if args[0] == "editorial" { "127.0.0.1:${handle.port()}" } else { "" }
+                    provide { ExportRequests, Reader(site, at, host, std.sys.Clock.now()), http.Exchange.FromApp } {
+                        vamp_server.serve(move server, signals)?
+                    }
                 }
             } else { return 2 }
         }

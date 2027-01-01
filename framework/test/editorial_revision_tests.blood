@@ -1,0 +1,212 @@
+namespace vamp_test
+
+priv fn editorial_fixture(db: str) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    delivery_fixture(db)?
+    provide { sql.sqlite.Open(db, .{}) } {
+        let _ = sql"ALTER TABLE posts ADD COLUMN approved_revision INTEGER NOT NULL DEFAULT 1".exec()?
+        let _ = sql"ALTER TABLE posts ADD COLUMN publication_version INTEGER NOT NULL DEFAULT 1".exec()?
+        let _ = sql"CREATE TABLE post_revisions (post_id INTEGER, revision INTEGER, title TEXT, body TEXT,
+            PRIMARY KEY (post_id, revision))".exec()?
+        let _ = sql"CREATE TABLE sessions (token_digest TEXT PRIMARY KEY, editor_id INTEGER, csrf TEXT,
+            expires_at INTEGER)".exec()?
+        let _ = sql"CREATE TABLE review_grants (editor_id INTEGER, post_id INTEGER, revision INTEGER,
+            expires_at INTEGER, PRIMARY KEY (editor_id,post_id,revision))".exec()?
+        let _ = sql"CREATE TABLE export_requests (topic TEXT NOT NULL)".exec()?
+        let _ = sql"INSERT INTO post_revisions VALUES (1,2,'Spring & thaw','Snow <melts>'),
+            (1,3,'HIDDEN LEAVES','UNPUBLISHED TEXT'),(2,2,'OTHER STORY','OTHER DRAFT')".exec()?
+        let _ = sql"INSERT INTO review_grants VALUES (10,1,2,52000),(11,1,3,52000),
+            (12,1,3,43200),(13,1,2,52000)".exec()?
+        for (editor, name) in [(10i64,"alice"), (11i64,"bob"), (12i64,"late"), (13i64,"expired")] {
+            let digest = std.enc.hex_32(std.crypto.sha256("$name-session"))
+            let expires = if editor == 13 { 43200i64 } else { 52000i64 }
+            let csrf = "form-$name"
+            let _ = sql"INSERT INTO sessions VALUES ($digest,$editor,$csrf,$expires)".exec()?
+        }
+    }
+}
+
+priv fn private_review(port: u16, name: str, route: str, status: u16, form: str = "", foreign: bool = false) -> str
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, http.InvalidHeader } {
+    let origin = "http://127.0.0.1:$port"
+    let url = "$origin/editor/posts/$route/"
+    let request = if form.is_empty() { http.ClientRequest.get(url) } else {
+        http.ClientRequest.post(url).with_text_body(form)
+            .with_header("Origin", if foreign { "https://outside.example" } else { origin })?
+            .with_header("Content-Type", "application/x-www-form-urlencoded")?
+    }
+    if !name.is_empty() { request = request.with_header("Cookie", "session=$name-session")? }
+    let reply = http.Client.execute(request.with_timeout(.{ total_ms: 5000 }))?
+    std.r#test.assert_eq("$route response", reply.status, status)
+    assert reply.headers.get("Cache-Control") == .Some("private, no-store")
+    assert reply.headers.get("Referrer-Policy") == .Some("same-origin")
+    if status == 303 {
+        assert reply.headers.get("Location") == .Some(if route.ends_with("/publish") { "/posts/1/" } else { "/" })
+    }
+    let text = reply.text()?
+    if status != 200 { assert !text.contains("Spring") && !text.contains("HIDDEN") && !text.contains("form-") }
+    text
+}
+
+priv fn safe_edition(text: str, approved: bool) -> bool {
+    !text.contains("HIDDEN LEAVES") && !text.contains("UNPUBLISHED TEXT") && !text.contains("OTHER DRAFT")
+        && !text.contains("SECRET DRAFT") && !text.contains("PRIVATE BODY") && !text.contains("/editor/")
+        && !text.contains("form-alice") && !text.contains("form-bob") && !text.contains("-session")
+        && (approved || (!text.contains("Spring") && !text.contains("melts")))
+}
+
+priv fn review_export(exe: str, db: str, root: str, port: u16, approved: bool, visible: bool)
+    needs { std.sys.Fs, std.sys.Process, http.Client, std.r#test.Asserts }
+    fails { std.sys.IoError, std.Malformed, http.ClientError } {
+    let cmd = std.sys.command(exe)
+    cmd.args = ["export", db.clone(), "43200", root.clone()]
+    let result = std.sys.Process.run_status(cmd)?
+    std.r#test.assert_eq("editorial rebuild", result.status, .Code(0))
+    assert safe_edition(result.stdout, false) && safe_edition(result.stderr, false)
+    let files = Vec.new<str>()
+    orchard_files(root, "", mut files)?
+    for file in files { assert safe_edition(std.sys.Fs.read_text("$root/$file")?, approved) }
+    assert !std.sys.Fs.exists("$root/editor")?
+    assert std.sys.Fs.exists("$root/posts/1/index.html")? == visible
+    let archive = fetch(port, "/", 200)?
+    assert archive == std.sys.Fs.read_text("$root/index.html")?
+    assert archive.contains("/posts/1/") == visible
+    let detail = fetch(port, "/posts/1/", if visible { 200 } else { 404 })?
+    assert safe_edition(detail, approved)
+    if visible {
+        assert detail == std.sys.Fs.read_text("$root/posts/1/index.html")?
+        assert detail.contains("Frost &amp; ice") == !approved
+        assert detail.contains("Snow &lt;melts&gt;") == approved
+    }
+}
+
+priv fn review_logs(mut app: std.sys.IoChild) needs { std.r#test.Asserts } fails { std.sys.IoError } {
+    let err = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.new()
+    while app.read_stderr_within(mut err, 3_000_000_000)? > 0 { assert err.len() < 8192 }
+    while app.read_stdout_within(mut out, 3_000_000_000)? > 0 { assert out.len() < 8192 }
+    let text = err.to_str() ?? ""
+    assert safe_edition(text, false) && safe_edition(out.to_str() ?? "", false)
+    assert text == "posts refresh requested\nposts refresh requested\n"
+}
+
+@timeout(ms: 900000)
+test "editorial previews and approval never replace a different public revision" {
+    provide { PublicationTest, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let exe = temp.join("notes")?
+        let db = temp.join("posts.sqlite3")?
+        build_example("field_notes.main", exe, "editorial-approval")?
+        editorial_fixture(db)?
+        let cmd = std.sys.command(exe)
+        cmd.args = ["editorial", db.clone(), "43200"]
+        let app = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Capture,
+            own_group: true, reset_sigpipe: true })?
+        defer app.abort()
+        let port = ready_port(mut app)?
+        let first = "1/revisions/2"
+        let second = "1/revisions/3"
+        let alice = private_review(port, "alice", "$first/preview", 200)?
+        let bob = private_review(port, "bob", "$second/preview", 200)?
+        assert alice.contains("Preview of revision 2") && alice.contains("Spring &amp; thaw") && !alice.contains("HIDDEN")
+        assert bob.contains("Preview of revision 3") && bob.contains("UNPUBLISHED TEXT") && !bob.contains("Spring")
+        assert alice.contains("action=\"/editor/posts/$first/exit/\"") && alice.contains("Exit preview")
+        assert alice.contains("name=\"expected_revision\" value=\"1\"") && bob.contains("name=\"expected_revision\" value=\"1\"")
+        let a = "token=${token(alice)?}"
+        let b = "token=${token(bob)?}"
+        for who in ["", "bob", "expired"] { let _ = private_review(port, who, "$first/preview", 404)? }
+        for who in ["alice", "late"] { let _ = private_review(port, who, "$second/preview", 404)? }
+        let _ = private_review(port, "alice", "2/revisions/2/preview", 404)?
+        let _ = private_review(port, "alice", "$first/publish", 400, a)?
+        let _ = private_review(port, "alice", "$first/publish", 400, "$a&expected_revision=1&expected_revision=1")?
+        let _ = private_review(port, "alice", "$first/publish", 403, "$a&expected_revision=1", true)?
+        let _ = private_review(port, "alice", "$first/publish", 403, "$b&expected_revision=1")?
+        let _ = private_review(port, "bob", "$first/publish", 404, "$b&expected_revision=1")?
+        let _ = private_review(port, "late", "$second/publish", 404, "$b&expected_revision=1")?
+        review_export(exe, db, temp.join("original")?, port, false, true)?
+        provide { sql.sqlite.Open(db, .{}) } {
+            assert sql"SELECT COUNT(*) FROM export_requests".scalar<i64>()? == 0
+            let _ = sql"UPDATE review_grants SET expires_at=43200 WHERE editor_id=10".exec()?
+        }
+        let _ = private_review(port, "alice", "$first/preview", 404)?
+        let _ = private_review(port, "alice", "$first/publish", 404, "$a&expected_revision=1")?
+        provide { sql.sqlite.Open(db, .{}) } {
+            let _ = sql"UPDATE review_grants SET expires_at=52000 WHERE editor_id=10".exec()?
+            let _ = sql"CREATE TRIGGER hold_approval AFTER UPDATE OF approved_revision ON posts
+                BEGIN SELECT RAISE(ABORT, 'approval cancelled'); END".exec()?
+        }
+        let _ = private_review(port, "alice", "$first/publish", 503, "$a&expected_revision=1")?
+        assert fetch(port, "/posts/1/", 200)?.contains("Frost &amp; ice")
+        provide { sql.sqlite.Open(db, .{}) } {
+            assert sql"SELECT COUNT(*) FROM export_requests".scalar<i64>()? == 0
+            let _ = sql"DROP TRIGGER hold_approval".exec()?
+        }
+        let _ = private_review(port, "alice", "$first/publish", 303, "$a&expected_revision=1")?
+        let _ = private_review(port, "bob", "$second/publish", 409, "$b&expected_revision=1")?
+        let _ = private_review(port, "bob", "$second/withdraw", 409, "$b&expected_revision=2")?
+        let _ = private_review(port, "alice", "$first/withdraw", 409, "$a&expected_revision=1")?
+        let current = private_review(port, "alice", "$first/preview", 200)?
+        assert current.contains("Withdraw") && current.contains("name=\"expected_revision\" value=\"2\"")
+        let published = temp.join("published")?
+        review_export(exe, db, published, port, true, true)?
+        provide { sql.sqlite.Open(db, .{}) } {
+            assert sql"SELECT COUNT(*) FROM export_requests".scalar<i64>()? == 1
+        }
+        let _ = private_review(port, "alice", "$first/withdraw", 303, "$a&expected_revision=2")?
+        let stale = http.ClientRequest.get("http://127.0.0.1:$port/posts/1/").with_header("If-None-Match", "*")?
+        let gone = http.Client.execute(stale.with_timeout(.{ total_ms: 5_000 }))?
+        assert gone.status == 404 && gone.headers.get("Cache-Control") == .Some("no-store")
+        assert safe_edition(gone.text()?, false)
+        let _ = private_review(port, "bob", "$second/publish", 409, "$b&expected_revision=2")?
+        let _ = private_review(port, "bob", "$second/exit", 403, b, true)?
+        let _ = private_review(port, "bob", "$second/exit", 303, b)?
+        let _ = private_review(port, "bob", "$second/preview", 404)?
+        let _ = private_review(port, "bob", "$second/publish", 404, "$b&expected_revision=3")?
+        let _ = private_review(port, "alice", "$first/preview", 200)?
+        assert std.sys.Fs.read_text("$published/posts/1/index.html")?.contains("Spring &amp; thaw")
+        review_export(exe, db, temp.join("withdrawn")?, port, false, false)?
+        provide { sql.sqlite.Open(db, .{}) } {
+            assert sql"SELECT COUNT(*) FROM export_requests WHERE topic='posts'".scalar<i64>()? == 2
+        }
+        stop(mut app)?
+        review_logs(mut app)?
+    }
+}
+
+// An Origin header constructed by the socket client cannot catch a
+// browser suppressing the header because of the page's referrer policy.
+@timeout(ms: 900000)
+test "Chromium submits the revision preview forms without scripts" {
+    provide { PublicationTest, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let driver_path = std.sys.which("chromedriver", .BinaryOnly) ?? ""
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? ""
+        if driver_path.is_empty() || browser.is_empty() { std.r#test.skip("requires Chromium and ChromeDriver") }
+        let exe = temp.join("notes")?
+        build_example("field_notes.main", exe, "editorial-browser")?
+        let db = temp.join("posts.sqlite3")?
+        editorial_fixture(db)?
+        let cmd = std.sys.command(exe)
+        cmd.args = ["editorial", db.clone(), "43200"]
+        let app = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+        defer app.abort()
+        let port = ready_port(mut app)?
+        let (driver, endpoint) = vamp_browser.start_driver(driver_path, temp.path())?
+        defer driver.abort()
+        let session = vamp_browser.open_session(endpoint, browser, temp.join("profile")?, .Html)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", session) }
+        demo_open(session, port, "/")?
+        let _ = vamp_browser.webdriver("POST", "$session/cookie", r#"{"cookie":{"name":"session","value":"alice-session","path":"/","httpOnly":true}}"#)?
+        let path = "/editor/posts/1/revisions/2/"
+        for (action, target) in [("publish", "/posts/1/"), ("withdraw", "/"), ("exit", "/")] {
+            demo_open(session, port, "${path}preview/")?
+            let button = vamp_browser.element(session, "form[action='${path}$action/'] button")?
+            vamp_browser.navigate(session, "$session/element/$button/click")?
+            let url = vamp_browser.webdriver("GET", "$session/url")?.as_str() ?? ""
+            std.r#test.assert_eq("$action redirected to $url", url, "http://127.0.0.1:$port$target")
+        }
+        let _ = private_review(port, "alice", "1/revisions/2/preview", 404)?
+        stop(mut app)?
+    }
+}

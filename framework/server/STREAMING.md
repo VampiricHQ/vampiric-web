@@ -60,3 +60,50 @@ through the article in 116,159 ns. With an unread response of more than
 pages and zero outstanding producers after completion. These are observations
 from one correctness run. Browser paint, reverse-proxy buffering and
 comparative performance remain unmeasured.
+
+## Render two independent dashboard panels
+
+The [team dashboard](../probes/http_bench/panels.blood) checks the page,
+task list and progress permissions before opening a stream. Its fixed
+memberships, login route and delay controls belong to a disposable loopback
+fixture. In an application, use the current authenticated principal and
+authorize the detail and retry routes independently on every request.
+
+Pass the loading states from `Frame.loading` and an inner layout to
+`nested_stream_page`. The inner layout places the supplied content exactly
+once inside the regular site layout. A missing or duplicated slot fails
+before the response starts. The same layout accepts the complete buffered
+body for conditional requests and other ineligible reads.
+
+After admission, call `stream_panels` from a worker with the two panel
+descriptions and a monotonic deadline. The two `PanelReads.read` calls
+run concurrently. Only the owning worker appends sections, in document
+order. A read returning `.None` selects its own error and retry link.
+Cancellation is cooperative. Each read must bound its allocations, give
+external work a timeout and stop when the deadline arrives or
+`PageStreams.state(id)` becomes `.Closed`. The fixture caps active pages at
+one and delayed work at twelve seconds.
+
+The [Blood Wasm example](../probes/wasm/panels/main.blood) retries a
+failed panel in place. Its task link opens an already authorized, read-only
+dialog. Tab stays on its single close button. Back, Escape and Close return
+focus to the task link. Direct visits and reloads use the same URL to
+serve a complete detail page. Ordinary links also work without the module.
+
+Use matching Chromium and ChromeDriver binaries on `PATH`. Set
+`VAMP_BLOOD_WEB` to the [pinned checkout](../web/ISLANDS.md#build-the-island-examples)
+for this fixture. From `framework/`, run
+
+```sh
+BLOOD_NO_VERDICT_CACHE=1 blood test --frozen --engine native --show-output test/browser/panel_tests.blood
+```
+
+**Browser buffering.** On Linux with Chromium 159 over direct loopback,
+the [test](../test/browser/panel_tests.blood) read the rendered task link
+and entered a note while the progress read was still held. It checked
+that the same input retained its value after retry and dialog navigation.
+This verifies usability before completion without measuring paint latency.
+
+**Proxy buffering.** This run used no reverse proxy. The response sends
+`X-Accel-Buffering: no`. Verify the partial document independently through
+the deployment's actual proxy and compression settings.

@@ -1,0 +1,39 @@
+namespace field_notes
+
+@derive(std.Json)
+priv struct GuideSources { file: str, inputs: Vec<vamp_web.CollectionInput> }
+
+/// As with the Orchard exporter, the first argument is the public output
+/// directory. Check both complete projections before touching the stage.
+pub fn guides_export() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, vamp_web.PublicationError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let out = args[0]
+    let stage = std.path.parent(out) ?? return 2
+    let notes = std.sys.Fs.read_regular_bounded_nofollow("guides.json", 1_048_576)?
+    let people = std.sys.Fs.read_regular_bounded_nofollow("authors.json", 1_048_576)?
+    let guides = std.json.decode_bytes<Guides>(notes.view_of()) ?? return 2
+    let authors = std.json.decode_bytes<Authors>(people.view_of()) ?? return 2
+    let pages = try { guide_pages(guides, authors)? } catch {
+        issue => {
+            std.sys.Stdio.write_err_bytes_no_sigpipe("${issue.first} and ${issue.second} — ${issue.reason}\n")?
+            return 2
+        },
+    }
+    let plan = vamp_web.PublicationPlan { origin: "https://guides.example", pages: [] }
+    let inputs = Vec.new<Option<vamp_web.PageInputs>>()
+    let sources = Vec.new<GuideSources>()
+    for page in pages {
+        plan.pages.push(.{ path: page.output.path.clone(), view: "app/pages/guide.blood", html_bytes: 0 })
+        inputs.push(.Some(page.dependencies(.{ record: "none", listing: "none", boundary: "public",
+            layout: "guides", locale: "en", media: "none", assets: "none" })))
+        sources.push(.{ file: page.output.page.file.clone(), inputs: page.inputs.clone() })
+    }
+    std.sys.Fs.make_dir_all(out)?
+    let _ = vamp_web.rebuild_publication(out, mut plan, inputs, |i| guide_page(pages, guides, authors, i))?
+    let trace = std.sys.Fs.open("$stage/sources.json", .CreateNew)?
+    defer std.sys.Fs.close_quiet(move trace)
+    std.sys.Fs.write_all(trace, std.json.encode(sources))?
+    0
+}

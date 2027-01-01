@@ -1,0 +1,28 @@
+namespace field_notes
+
+priv fn guide_page(pages: [vamp_web.CollectionPage], guides: Guides, authors: Authors, i: u64) -> html.Html {
+    let content = Vec.new<html.Html>()
+    let bylines = Map.new<str, str>()
+    for input in pages[i].inputs {
+        if input.source.collection == "authors" {
+            bylines.insert(input.source.key.clone(), authors.rows[input.row].name.clone())
+        }
+    }
+    if pages[i].output.route_id == GUIDES {
+        for page in pages {
+            if page.output.route_id != GUIDE { continue }
+            let guide = guides.rows[page.inputs[0].row]
+            let author = bylines.lookup(guide.author) ?? ""
+            content.push(html"<li><a href=\"${page.output.page.url}\">${guide.title}</a> by $author</li>")
+        }
+        return html"<!doctype html><title>Field Guides</title><ul>${html.Html.concat(content)}</ul>"
+    }
+    let title = guides.rows[pages[i].inputs[0].row].title
+    for input in pages[i].inputs {
+        if input.source.collection != "guides" { continue }
+        let guide = guides.rows[input.row]
+        let author = bylines.lookup(guide.author) ?? ""
+        content.push(html"<article><h1>${guide.title}</h1><p>By $author</p><p>${guide.body}</p></article>")
+    }
+    html"<!doctype html><title>$title</title>${html.Html.concat(content)}"
+}

@@ -55,6 +55,35 @@ pub struct RebuildContext {
 
 priv fn rebuild_digest(data: str) -> str { std.enc.hex_32(std.crypto.sha256(data)) }
 
+/// The canonical path includes every encoded parameter. The release
+/// identifies renderer and layout inputs. Data revisions are checked
+/// separately so a concurrent edit cannot create a second writer.
+pub fn DeferredPage.identity(page: DeferredPage) -> str {
+    let fields: Vec<str> = [page.release.clone(), page.locale.tag(), "${page.route}", page.path.clone()]
+    rebuild_digest(std.json.encode(fields))
+}
+
+/// Complete public projection revision. For a listing it includes
+/// membership and ordering. Use Unknown when coverage is uncertain.
+@derive(Eq)
+pub struct PageRevision {
+    pub revision: str
+    pub tags: Vec<str> = []
+}
+
+pub enum PageVisibility { Public(PageRevision), Withdrawn, Unknown }
+
+pub enum PageInvalidation { Path(str), Tag(str) }
+
+/// Record in the transaction's pending list. Pass only the successfully
+/// committed list to the worker, just as for ordinary reader events.
+pub fn PendingChanges.invalidate_page(mut changes: PendingChanges, target: PageInvalidation) {
+    match target {
+        .Path(path) => changes.record("page:path:$path"),
+        .Tag(tag) => changes.record("page:tag:$tag"),
+    }
+}
+
 priv fn dependency_key(input: Option<PageInputs>, plan: PublicationPlan, index: u64) -> Option<PageFingerprint> {
     let item = input ?? return .None
     if item.record.is_empty() || item.listing.is_empty() || item.boundary.is_empty() ||
@@ -87,6 +116,20 @@ pub fn RebuildReport.valid(report: RebuildReport) -> bool {
            page.digest.len() != 64 || !std.enc.is_lower_hex(page.digest) { return false }
     }
     true
+}
+
+/// Compare two complete publication plans. These names describe the
+/// previous edition only. Always replace from a fresh stage, never unlink
+/// paths supplied by a report. Damaged reports cannot establish removals.
+pub fn RebuildReport.removed_since(report: RebuildReport, previous: RebuildReport) -> Option<Vec<str>> {
+    if !report.valid() || !previous.valid() { return .None }
+    let files = Set.new<str>()
+    for page in report.pages { let _ = files.insert(page.file.clone()) }
+    let removed = Vec.new<str>()
+    for page in previous.pages {
+        if !files.contains(page.file) { removed.push(page.file.clone()) }
+    }
+    .Some(removed)
 }
 
 priv fn changed(a: PageFingerprint, b: PageFingerprint) -> str {

@@ -33,3 +33,48 @@ pub fn mutation_input(req: http.Request, host: str, secure: bool, format: Mutati
     if input.form_token is .None { fail .Denied }
     input
 }
+
+/// Check current access to the requested operation or to a stored result.
+/// Apply database changes and enqueue work on the supplied transaction only.
+pub service MutationHandler {
+    fn allowed(tx: sql.Tx, request: vamp_web.MutationRequest, result: Option<i64>) -> bool fails { sql.Error }
+    fn apply(tx: sql.Tx, request: vamp_web.MutationRequest, mut pending: vamp_web.PendingChanges)
+        -> i64 fails { sql.Error, vamp_web.MutationIssue, vamp_web.JobIssue }
+}
+
+@derive(sql.Row)
+priv struct MutationReceipt { intent_digest: str, result_id: i64 }
+
+/// Claim before applying the operation, including when two requests arrive
+/// with the same key. Propagate commit errors without retrying the handler.
+/// A client can resubmit the same request to resolve an uncertain response.
+pub fn mutate_once(request: vamp_web.MutationRequest) -> i64
+    needs { sql.Db, MutationHandler, vamp_web.Events } fails { sql.Error, vamp_web.MutationIssue, vamp_web.JobIssue } {
+    if !request.valid() { fail vamp_web.MutationIssue.Invalid }
+    let digest = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(request.intent)))
+    let (id, pending) = sql.tx_write(|mut tx: sql.Tx| -> (i64, vamp_web.PendingChanges) {
+        let changes = vamp_web.PendingChanges {}
+        let inserted = tx.exec(sql"INSERT INTO vamp_mutation_receipts
+            (tenant_id, actor_id, operation, request_key, intent_digest)
+            VALUES (${request.tenant}, ${request.actor}, ${request.operation}, ${request.key}, $digest)
+            ON CONFLICT (tenant_id, actor_id, operation, request_key) DO NOTHING")?
+        if inserted == 0 {
+            let prior = tx.query_one<MutationReceipt>(sql"SELECT intent_digest, result_id FROM vamp_mutation_receipts
+                WHERE tenant_id = ${request.tenant} AND actor_id = ${request.actor}
+                AND operation = ${request.operation} AND request_key = ${request.key}")?
+            if !MutationHandler.allowed(tx, request, .Some(prior.result_id))? { fail vamp_web.MutationIssue.Denied }
+            if prior.intent_digest != digest { fail vamp_web.MutationIssue.Conflict }
+            return (prior.result_id, changes)
+        }
+        if !MutationHandler.allowed(tx, request, .None)? { fail vamp_web.MutationIssue.Denied }
+        let result = MutationHandler.apply(tx, request, mut changes)?
+        if result <= 0 || tx.exec(sql"UPDATE vamp_mutation_receipts SET result_id = $result
+            WHERE tenant_id = ${request.tenant} AND actor_id = ${request.actor}
+            AND operation = ${request.operation} AND request_key = ${request.key} AND result_id IS NULL")? != 1 {
+            fail sql.Error.Transaction
+        }
+        (result, changes)
+    })?
+    pending.dispatch()
+    id
+}

@@ -1,0 +1,109 @@
+namespace panel_visits
+
+priv const TEAM: str = "/team"
+priv const TASK: str = "/tasks/42"
+
+priv struct Visit {
+    dialog: vamp_client.DialogVisit
+    retry: str
+    mounted: bool = false
+    waiting: bool = false
+}
+
+@export("bw_open_entry")
+pub fn bw_open_entry(entry: [u8], state: [u8]) -> u64 {
+    let mode = std.bytes.to_str(entry) ?? return 0
+    let route = std.bytes.to_str(state) ?? return 0
+    if mode == "retry" {
+        if route != "/team/tasks" && route != "/team/status" { return 0 }
+    } else if mode != "team" || route != TEAM { return 0 }
+    let dialog = vamp_client.DialogVisit.new(TEAM, TASK) ?? return 0
+    std.hot.box_new(Visit { dialog, retry: if mode == "team" { "" } else { route.clone() } })
+}
+
+@export("bw_mount")
+pub fn bw_mount(handle: u64, mut out: [u8]) -> u32 {
+    let view = std.hot.try_box_take<Visit>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move view) }
+    if view.mounted { return 0 }
+    view.mounted = true
+    let f = island_dom.Frame.new()
+    if view.retry.is_empty() {
+        // Dashboard body, detail link, dialog and its sole close control.
+        for id in 11u8..15u8 { f.ops.push_bytes([13, id]) }
+        f.ops.push_bytes([9, 12, 1, 12, 9, 14, 1, 14, 9, 14, 5, 15])
+        f.command(22, 1, "popstate")
+    } else {
+        f.ops.push_bytes([13, 1, 13, 2, 9, 2, 1, 2])
+    }
+    f.write(mut out)
+}
+
+@export("bw_resume")
+pub fn bw_resume(handle: u64, mut out: [u8]) -> u32 { bw_mount(handle, mut out) }
+
+priv fn attr(mut f: island_dom.Frame, node: u8, name: str, present: bool) {
+    f.ops.push_bytes([if present { 17u8 } else { 5u8 }, node])
+    f.string(name)
+}
+
+priv fn apply(mut f: island_dom.Frame, change: vamp_client.DialogChange, history: bool) {
+    if change == .Native { return }
+    if !history { f.ops.push_byte(25) }
+    if change == .RetainFocus { f.ops.push_bytes([20, 14]); return }
+    let open = change == .Open
+    attr(mut f, 11, "inert", open)
+    attr(mut f, 13, "hidden", !open)
+    if !history {
+        if open { f.command(4, 0, TASK) } else { f.command(5, 0, TEAM) }
+    }
+    f.command(14, 0, if open { "Task 42" } else { "Team dashboard" })
+    f.ops.push_bytes([20, if open { 14u8 } else { 12u8 }])
+}
+
+@export("bw_event")
+pub fn bw_event(handle: u64, slot: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let view = std.hot.try_box_take<Visit>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move view) }
+    let data = std.bytes.to_str(payload) ?? return 0
+    let f = island_dom.Frame.new()
+    if !view.retry.is_empty() && slot == 2 && data == "0,0" {
+        f.ops.push_byte(25)
+        if !view.waiting {
+            view.waiting = true
+            f.text(1, "Loading…")
+            f.command(28, 2, "GET\n${view.retry}\nVamp-Frame: panel\n\n")
+        }
+    } else if view.retry.is_empty() {
+        let change = match slot {
+            12 => view.dialog.navigate(TASK, data != "0,0"),
+            14 => view.dialog.navigate(TEAM),
+            15 => view.dialog.key((data.split_once("\t") ?? return 0).before),
+            _ => return 0,
+        }
+        apply(mut f, change, false)
+    }
+    f.write(mut out)
+}
+
+@export("bw_notify")
+pub fn bw_notify(handle: u64, kind: u32, token: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let view = std.hot.try_box_take<Visit>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move view) }
+    let f = island_dom.Frame.new()
+    let text = if payload.len() <= 4096 { std.bytes.to_str(payload) ?? "" } else { "" }
+    if token == 1 && kind == 9 && view.retry.is_empty() {
+        apply(mut f, view.dialog.navigate(text), true)
+    } else if token == 2 && view.waiting {
+        view.waiting = false
+        if kind == 3 && (try text.strip_prefix("200\n")) is .Ok(message) && !message.is_empty() {
+            f.text(1, message)
+            attr(mut f, 2, "hidden", true)
+            f.ops.push_bytes([20, 1])
+        } else { f.text(1, "This panel is unavailable.") }
+    }
+    f.write(mut out)
+}
+
+@export("bw_close")
+pub fn bw_close(handle: u64) { std.hot.box_drop<Visit>(handle) }

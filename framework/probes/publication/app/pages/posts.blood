@@ -31,3 +31,24 @@ priv fn show(site: Site, post: Post) -> html.Html {
         <a href="${site.archive.info.pattern}">All notes</a>
         """)
 }
+
+priv fn review_page(key: Selection, draft: Review) -> html.Html {
+    let base = revision_path("${key.post}", "${key.revision}")
+    let token = html"<input type=\"hidden\" name=\"token\" value=\"${draft.csrf}\">"
+    let button = if key.revision > draft.approved_revision { "Publish" } else { "Withdraw" }
+    let action = if key.revision > draft.approved_revision { "${base}publish/" } else { "${base}withdraw/" }
+    let controls = if key.revision > draft.approved_revision ||
+                      (key.revision == draft.approved_revision && draft.published) {
+        html"""
+            <form method="post" action="$action">$token
+            <input type="hidden" name="expected_revision" value="${draft.publication_version}">
+            <button>$button</button></form>
+            """
+    } else { html.Html.empty() }
+    html"""
+        <!doctype html><html lang="en"><head><title>Preview</title></head>
+        <body><header>Preview of revision ${key.revision}
+        <form method="post" action="${base}exit/">$token<button>Exit preview</button></form></header>
+        <main><article><h1>${draft.title}</h1><p>${draft.body}</p></article>$controls</main></body></html>
+        """
+}

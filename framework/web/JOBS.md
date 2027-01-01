@@ -46,6 +46,38 @@ Each enqueue with no key inserts a distinct row.
 Run `blood test --engine native web/jobs_tests.blood server/jobs_tests.blood`
 from the framework workspace for the payload and transaction cases.
 
+## Recover a reservation after a lost response
+
+A job key protects one queue row. To protect the reservation itself, freeze
+`vamp_web.mutation_schema()` in an application migration in the same database
+as the seats and jobs. After session and CSRF checks, construct a
+`vamp_web.MutationRequest` from the authenticated tenant and actor IDs,
+a fixed operation name, the client's retry key and a canonical encoding
+of the validated inputs. For example, parse a positive screening ID once
+and use its decimal string for `intent`. Include every input that changes
+the requested effect. Use a new key for each new request.
+
+Supply a `vamp_server.MutationHandler` and call `vamp_server.mutate_once`.
+The [reservation fixture](../test/reservation_tests.blood) shows both methods.
+
+- `allowed` checks current membership. On replay it also checks the
+  caller's access to the stored record ID. A revoked caller gets `Denied`.
+- `apply` uses the supplied transaction to decrement a positive remaining
+  seat count, insert the reservation and call `enqueue_in`. It returns
+  the reservation ID. A failure rolls back the receipt and all three writes.
+
+The receipt stores the intent digest and resulting ID. For a given tenant,
+actor, operation and key, changing the intent returns `Conflict`. If the
+response is lost, send the same request with the same key. A committed
+receipt returns the ID without another job or wake. Keep receipts for
+the entire retry window. A deleted receipt cannot prevent a duplicate.
+Commit errors propagate to the caller. The helper never retries the handler.
+Send confirmations from the job worker after commit.
+
+With the [PostgreSQL fixture tools](../README.md#database-adapter-checks)
+on PATH, run `VAMP_TEST_PG=1 blood test --engine native test/reservation_tests.blood`
+from `framework/` to exercise both adapters.
+
 ## Generate a background job
 
 From an application created with this version of `vamp`, run

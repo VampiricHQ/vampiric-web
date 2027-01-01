@@ -1,0 +1,182 @@
+namespace vamp_server
+
+/// Supply the same public projection to visibility and rendering. The
+/// renderer may fail rather than reconstruct a revision it no longer has.
+pub shareable service PageSource {
+    fn visibility(page: vamp_web.DeferredPage) -> vamp_web.PageVisibility
+    fn render(page: vamp_web.DeferredPage, revision: vamp_web.PageRevision) -> Option<str> from {}
+    fn now_ms() -> u64
+}
+
+@derive(Copy)
+pub struct PageLimits {
+    pub pending: u64 = 16
+    pub pages: u64 = 256
+    pub bytes_per_page: u64 = 262_144
+}
+
+@derive(Copy, Eq)
+pub enum PageFailure { Withdrawn, Unavailable, Busy }
+
+priv struct Dependency {
+    key: str
+    path: str
+    source: vamp_web.PageRevision
+}
+
+priv struct Rendered {
+    dependency: Dependency
+    body: str
+    created: u64
+}
+
+priv struct Generations {
+    ready: Vec<Rendered> = []
+    rendering: Vec<Dependency> = []
+    pending: u64 = 0
+}
+
+/// Process-local and shared by the release's request workers. The pending
+/// limit includes followers. Source reads and rendering run outside the lock.
+pub struct Regenerator {
+    priv state: std.sync.Mutex<Generations>
+    priv work: std.sync.SingleFlight<str, (), PageFailure>
+    priv limits: PageLimits
+}
+
+pub fn Regenerator.new(limits: PageLimits = PageLimits {}) -> Regenerator {
+    Regenerator { state: std.sync.Mutex.new(Generations {}),
+        work: std.sync.SingleFlight.new<str, (), PageFailure>(), limits }
+}
+
+pub fn Regenerator.close(move cache: Regenerator) {
+    let Regenerator { state, work, limits: _ } = move cache
+    work.release()
+    let _ = std.sync.Mutex.into_inner<Generations>(move state)
+}
+
+pub fn Regenerator.pending(cache: Regenerator) -> u64 {
+    cache.state.with(|mut state: Generations| -> u64 { state.pending })
+}
+
+priv fn changed_page(dep: Dependency, changes: vamp_web.PendingChanges) -> bool {
+    for topic in changes.topics {
+        if topic == "page:path:${dep.path}" { return true }
+        for tag in dep.source.tags { if topic == "page:tag:$tag" { return true } }
+    }
+    false
+}
+
+/// Invoke after commit, before dispatch consumes the same pending list.
+/// Removing an in-progress claim prevents a late render from installing.
+pub fn Regenerator.committed(cache: Regenerator, changes: vamp_web.PendingChanges) {
+    cache.state.with(|mut state: Generations| {
+        let i = 0u64
+        while i < state.ready.len() {
+            if changed_page(state.ready[i].dependency, changes) { let _ = state.ready.swap_remove(i) ?? return }
+            else { i += 1 }
+        }
+        i = 0
+        while i < state.rendering.len() {
+            if changed_page(state.rendering[i], changes) { let _ = state.rendering.swap_remove(i) ?? return }
+            else { i += 1 }
+        }
+    })
+}
+
+priv fn current_page(page: vamp_web.DeferredPage) -> vamp_web.PageRevision
+    needs { PageSource } fails { PageFailure } {
+    match PageSource.visibility(page) {
+        .Withdrawn => fail .Withdrawn,
+        .Unknown => fail .Unavailable,
+        .Public(source) => {
+            if source.revision.trim().is_empty() { fail .Unavailable }
+            source
+        },
+    }
+}
+
+priv fn cached_page(cache: Regenerator, key: str, page: vamp_web.DeferredPage, revision: vamp_web.PageRevision)
+    -> Option<str> needs { PageSource } {
+    let now = PageSource.now_ms()
+    cache.state.with(|mut state: Generations| -> Option<str> {
+        for item in state.ready {
+            if item.dependency.key == key && item.dependency.source == revision && now >= item.created &&
+               now - item.created < page.lifetime_ms() { return .Some(item.body.clone()) }
+        }
+        .None
+    })
+}
+
+priv fn regenerate(cache: Regenerator, key: str, page: vamp_web.DeferredPage)
+    -> std.Result<(), PageFailure> needs { PageSource } {
+    let revision = match (try current_page(page)) {
+        .Ok(revision) => revision,
+        .Err(issue) => return .Err(issue),
+    }
+    // Another flight may have finished between the first lookup and admission.
+    if cached_page(cache, key, page, revision) is .Some { return .Ok(()) }
+    cache.state.with(|mut state: Generations| {
+        state.rendering.push(.{ key: key.clone(), path: page.path().to_owned(), source: revision.clone() })
+    })
+    let body = PageSource.render(page, revision)
+    let latest = try current_page(page)
+    let now = PageSource.now_ms()
+    cache.state.with(|mut state: Generations| -> std.Result<(), PageFailure> {
+        let index = for i in 0..state.rendering.len() {
+            if state.rendering[i].key == key { break i }
+        } else { return .Err(.Unavailable) }
+        let dep = state.rendering.swap_remove(index) ?? return .Err(.Unavailable)
+        let current = match latest {
+            .Ok(current) => current,
+            .Err(issue) => return .Err(issue),
+        }
+        let html = body ?? return .Err(.Unavailable)
+        if current != revision || html.len() > cache.limits.bytes_per_page { return .Err(.Unavailable) }
+        let item = Rendered { dependency: dep, body: html.clone(), created: now }
+        for i in 0..state.ready.len() {
+            if state.ready[i].dependency.key == key { state.ready[i] = move item; return .Ok(()) }
+        }
+        if state.ready.len() >= cache.limits.pages {
+            let _ = state.ready.swap_remove(0) ?? return .Err(.Busy)
+        }
+        state.ready.push(move item)
+        .Ok(())
+    })
+}
+
+/// Recheck visibility on every hit and independently for every waiter.
+/// A failure is never a reason to return expired or unverified bytes.
+pub fn Regenerator.read(cache: Regenerator, page: vamp_web.DeferredPage) -> str
+    needs { PageSource } fails { PageFailure } {
+    let key = page.identity()
+    let source = current_page(page)?
+    if cached_page(cache, key, page, source) is .Some(body) { return body }
+    let admitted = cache.state.with(|mut state: Generations| -> bool {
+        if state.pending >= cache.limits.pending || cache.limits.pages == 0 { return false }
+        state.pending += 1
+        true
+    })
+    if !admitted { fail .Busy }
+    defer { cache.state.with(|mut state: Generations| { state.pending -= 1 }) }
+    let outcome = cache.work.run_cloned(key.clone(), || -> std.Result<(), PageFailure> {
+        regenerate(cache, key, page)
+    }) ?? fail PageFailure.Unavailable
+    let current = current_page(page)?
+    if outcome is .Err(issue) { fail issue }
+    cached_page(cache, key, page, current) ?? fail PageFailure.Unavailable
+}
+
+/// Run on a worker after dispatch. Evaluate conditional headers only once
+/// the selected revision is known to remain publicly readable.
+pub fn Regenerator.response(cache: Regenerator, req: http.Request, page: vamp_web.DeferredPage)
+    -> http.Response needs { PageSource } {
+    if req.method() != .Get && req.method() != .Head { return http.Response.wrong_method("GET, HEAD") }
+    let result = try cache.read(page)
+    match move result {
+        .Err(.Withdrawn) => http.Response.status(404).with_header("Cache-Control", "no-store"),
+        .Err(_) => http.Response.status(503).with_header("Cache-Control", "no-store").with_header("Retry-After", "1"),
+        .Ok(body) => public_html_response(req, http.Response.text(200, body.clone()).with_content_type(vamp_web.HTML_CONTENT_TYPE)
+            .with_header("Content-Language", page.locale().tag())),
+    }
+}

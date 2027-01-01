@@ -106,7 +106,7 @@ pub fn start_driver(driver_path: str, home: str = "") -> (std.sys.IoChild, str)
 }
 
 @derive(Copy, Eq)
-pub enum SessionMode { Html, Scripts, Measure, MeasureScripts }
+pub enum SessionMode { Html, Scripts, Measure, MeasureScripts, Streaming }
 
 pub fn open_session(origin: str, browser: str, profile: str, mode: SessionMode) -> str
     needs { http.Client, std.sys.Clock } fails { BrowserError, http.ClientError } {
@@ -119,11 +119,13 @@ pub fn open_session(origin: str, browser: str, profile: str, mode: SessionMode) 
     }
     let directory = std.json.encode("--user-data-dir=$profile")
     let performance = mode == .Measure || mode == .MeasureScripts
-    let setting: u8 = if mode == .Scripts || mode == .MeasureScripts { 1 } else { 2 }
+    let setting: u8 = if mode == .Scripts || mode == .MeasureScripts || mode == .Streaming { 1 } else { 2 }
+    // Streaming checks need to observe the DOM before the final byte.
+    let wait = if mode == .Streaming { r#""pageLoadStrategy":"none","# } else { "" }
     let logs = if performance { r#""goog:loggingPrefs":{"performance":"ALL"},"# } else { "" }
     let viewport = if performance { r#""--window-size=1280,800","--force-device-scale-factor=1","# } else { "" }
     let payload = """
-        {"capabilities":{"alwaysMatch":{${logs}"browserName":"chrome","goog:chromeOptions":{
+        {"capabilities":{"alwaysMatch":{${logs}${wait}"browserName":"chrome","goog:chromeOptions":{
           "binary":${std.json.encode(browser)},
           "args":["--headless","--disable-background-networking","--disable-dev-shm-usage",$viewport$directory],
           "prefs":{"profile.managed_default_content_settings.javascript":$setting}

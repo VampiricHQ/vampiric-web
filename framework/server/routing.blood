@@ -11,3 +11,109 @@ pub fn validate_routes(routes: [vamp_web.NamedRoute]) fails { http.RouteConflict
         },
     }
 }
+
+/// Authorize the named registration and its typed keys at each protected
+/// hop. The original request still supplies the caller's session. Its
+/// router ID indexes the plan, so dispatch actions by row.route.id.
+pub service RouteHandlers {
+    fn allowed(req: http.Request, row: vamp_web.PlannedRoute, keys: [vamp_web.PathKey]) -> bool
+    fn render(req: http.Request, row: vamp_web.PlannedRoute, keys: [vamp_web.PathKey]) -> http.Response
+    fn published(file: str) -> http.Response
+}
+
+priv fn route_miss() -> http.Response {
+    http.Response.status(404).with_header("Cache-Control", "private, no-store")
+}
+
+priv fn fill_headers(row: vamp_web.PlannedRoute, move result: http.Response) -> http.Response {
+    for header in row.headers {
+        let field = header.field
+        if result.header(field.name) is .None { result = result.with_header(field.name, field.value) }
+    }
+    result
+}
+
+// Keep controller and destination headers. A rewriting route can supply
+// missing fields, but cannot weaken the final action's cache policy.
+priv fn route_response(rows: [vamp_web.PlannedRoute], start: u64, end: u64,
+                       move result: http.Response, restricted: bool) -> http.Response {
+    result = fill_headers(rows[end], move result)
+    let i = start
+    while i != end {
+        result = fill_headers(rows[i], move result)
+        i = rows[i].target ?? return route_miss()
+    }
+    if restricted || result.status >= 400 || result.header("Set-Cookie") is .Some {
+        result = result.with_header("Cache-Control", "private, no-store")
+    }
+    result.with_header("Content-Language", rows[end].locale.tag())
+}
+
+priv fn dispatch_plan(plan: vamp_web.RoutePlan, req: http.Request) -> http.Response needs { RouteHandlers } {
+    let rows = plan.rows()
+    let start = req.route_id.to_u64()
+    let i = start
+    let path = std.bytes.to_str(req.path()) ?? return route_miss()
+    if i >= rows.len() {
+        let alias = i - rows.len()
+        if alias >= plan.pages().len() { return route_miss() }
+        let row = plan.pages()[alias].row
+        let file = plan.file(row, path) ?? return route_miss()
+        return route_response(rows, row, row, RouteHandlers.published(file), false)
+    }
+    let keys = rows[i].route.parameters(path) ?? return route_miss()
+    if (rows[i].route.path(keys) ?? return route_miss()) != path { return route_miss() }
+    let restricted = false
+    loop {
+        let row = rows[i]
+        if row.route.access != .Public {
+            restricted = true
+            if !RouteHandlers.allowed(req, row, keys) { return route_miss() }
+        }
+        if row.target is .Some(target) {
+            let link = plan.link(target, keys) ?? return route_miss()
+            if row.action is .Redirect {
+                let redirect = http.Response.empty(307).with_header("Location", link)
+                return route_response(rows, start, i, move redirect, restricted)
+            }
+            i = target
+            path = link
+            continue
+        }
+        let result = if row.owner == .Static {
+            let file = plan.file(i, path) ?? return route_miss()
+            RouteHandlers.published(file)
+        } else { RouteHandlers.render(req, row, keys) }
+        return route_response(rows, start, i, move result, restricted)
+    }
+}
+
+/// Register the localized patterns from the same plan used at export.
+/// The HTTP router pairs HEAD with GET and strips only the wire body.
+pub layer PlannedApp(plan: vamp_web.RoutePlan): http.App needs { RouteHandlers } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        let rows = plan.rows()
+        for i in 0..rows.len() {
+            let info = rows[i].route.info
+            let method: http.Method = match info.method {
+                "GET" => .Get, "POST" => .Post, "PUT" => .Put, "PATCH" => .Patch, "DELETE" => .Delete,
+                _ => fail .InvalidPattern { index: i, path: info.pattern.clone(), reason: "unsupported delivery method" },
+            }
+            router.add(method, info.pattern, i.to_u32())?
+        }
+        // A declaration like /about has a directory export at /about/.
+        // Add only the canonical aliases of materialized public records.
+        let pages = plan.pages()
+        for i in 0..pages.len() {
+            let output = pages[i].output
+            if output.page.url != output.path {
+                router.add(.Get, output.page.url, (rows.len() + i).to_u32())?
+            }
+        }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(reply) { return reply }
+        dispatch_plan(plan, req)
+    }
+}

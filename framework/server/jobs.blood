@@ -43,3 +43,22 @@ pub fn enqueue(kinds: [vamp_web.JobKind], job: vamp_web.Job)
     changes.dispatch()
     id
 }
+
+/// The queue record points to a durable application request. Load its
+/// original tenant and actor on the job transaction, never from worker state.
+pub service JobTenants {
+    fn requester(tx: sql.Tx, kind: str, request_id: i64) -> Option<vamp_web.TenantScope> fails { sql.Error }
+}
+
+/// Hold the lease while checking access and writing any local effect.
+/// Missing or revoked work has no target. A stale worker must roll back.
+pub fn JobLease.tenant_request(lease: JobLease, tx: sql.Tx, kinds: [vamp_web.JobKind], operation: vamp_web.Access, now: i64)
+    -> Option<(vamp_web.TenantScope, i64)>
+    needs { sql.Db, JobTenants, vamp_web.Identities, vamp_web.AccessPolicy, vamp_web.TenantPolicy }
+    fails { sql.Error, vamp_web.JobIssue } {
+    let record = lease.record(kinds)?
+    if !owns_job(tx, lease, now)? { fail sql.Error.Transaction }
+    let scope = JobTenants.requester(tx, lease.kind, record.record_id)? ?? return .None
+    if !scope.allowed(operation) { return .None }
+    .Some((scope, record.record_id))
+}

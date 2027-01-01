@@ -37,10 +37,19 @@ pub struct PageStream {
 /// is an error before any headers go out. Article text is never scanned.
 pub fn stream_page(title: str, site: str, first: html.Html, options: PageStreamOptions = PageStreamOptions {})
     -> PageStream fails { PageIssue } {
+    nested_stream_page(title, site, first, plain_body, options)?
+}
+
+priv fn plain_body(slot: html.Html) -> html.Html { slot.clone() }
+
+/// Place the renderer-owned slot inside a typed application layout. The
+/// layout must include the slot exactly once, even when rendering a shell.
+pub fn nested_stream_page(title: str, site: str, first: html.Html, nest: fn(html.Html) -> html.Html,
+                          options: PageStreamOptions = PageStreamOptions {}) -> PageStream fails { PageIssue } {
     let limit = options.limit
     if limit == 0 || limit > MAX_PAGE_QUEUE { fail .Limit }
     let slot = html"<template data-vamp-page-section></template>"
-    let layout = page_layout(title, site, slot, options.stylesheet, options.locale, options.visit_revision, options.head)
+    let layout = page_layout(title, site, nest(slot), options.stylesheet, options.locale, options.visit_revision, options.head)
         ?? fail PageIssue.Layout
     let source = layout.into_str()
     let pieces = source.split(slot.into_str())

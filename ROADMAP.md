@@ -2,16 +2,18 @@
 
 **Goal** — Make Vampiric the first choice for a full-stack Blood app, whether it publishes static files, serves requests or does both. Keep the familiar [Rails workflows](https://guides.rubyonrails.org/) and one predictable place to edit a rule. A maintainer or coding agent should be able to find it, change it and prove the result without reading the entire app.
 
-**Today** — **111 of 112 tasks are verified.** This includes checks for [Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) and [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
+**Today** — **120 of 172 tasks are verified.** See the [remaining work](#work-remaining) and [local checks](roadmap/PROGRESS.md). The verified work includes checks for [Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) and [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
 
 **Start here** — Try the [mixed publication guide](framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview) or the [opt-in island starter](framework/web/ISLANDS.md). See the [feature comparison](roadmap/BLOOD-WEB.md) and [paired benchmarks](BENCHMARKS.md#blood-web-comparison) for tradeoffs.
+
+**Plan a new app** — [Choose an application](#choose-an-application) · [Full-stack features](roadmap/15-full-stack.md) · [Rendering and navigation](roadmap/16-modern-web.md) · [Extension roadmap](roadmap/17-extensions.md)
 
 ## Web and CLI 0.0.19 release
 
 - [x] Default new static and full-stack apps to [per-page enhancement](framework/web/ISLANDS.md). Keep explicit HTML, Preact and first-generation Wasm starters available.
 - [x] Render typed toggle and copy buttons with one shared Blood Web script. Discover conventional Blood islands and deliver the Wasm host only on pages that use it.
 - [x] Support both the Hemocortex blog and Hemocortex server with the islands starter. Bundle the pinned upstream hosts and license in the CLI.
-- [x] Review [ownership and checks](roadmap/ARCHITECTURE.md) across all 112 tasks. Align API mounts with router precedence, reject restricted static routes and preserve connected reader state after invalid input.
+- [x] Review [ownership and checks](roadmap/ARCHITECTURE.md) across the original 112 tasks. Align API mounts with router precedence, reject restricted static routes and preserve connected reader state after invalid input.
 - [x] Pin compiler subprocesses in the framework tests, native suite, WebKit builder and HTTP benchmark to Blood 0.0.24.
 - [x] Pass the 466-case native selection, including the five PostgreSQL cases rerun with PostgreSQL 18.7 and the SQLite session tests.
 - [x] Verify automatic loading in Chromium, the portable client in Wasmtime and the docs server over stdio. Run packaged servers without developer tools.
@@ -26,9 +28,22 @@
 - [x] Publish the [updated guides](https://vampiric.dev/docs/) and [Blood Web comparison](https://vampiric.dev/blog/web-0-0-19/). Verify the public installer, CLI update and all 66 site pages.
 - [ ] Compare a generated persistent server and a static export on the target Cloud host. Verify storage, public responses and denied requests before claiming hosted parity.
 
-See the [dated checkpoint log](roadmap/PROGRESS.md#web-and-cli-0019-checkpoints) for evidence and scope. The original task count below tracks the numbered briefs. R04 remains deferred.
+See the [dated checkpoint log](roadmap/PROGRESS.md#web-and-cli-0019-checkpoints) for evidence and scope. The release review covered the original 112 briefs. The hosted comparison is a separate release check. R04 remains open for installed trials.
 
 ## Work remaining
+
+The expanded roadmap covers **24 framework features**, **24 extension projects** and **12 example applications**. Check [verified work](#verified-work) for completed trials. The [installation catalog](extensions/README.md#extension-catalog) lists currently reviewed packages. Each example has its own dependency path and can proceed independently of the mobile trial.
+
+| If you use… | Build on verified work | Next workflows to prove |
+| --- | --- | --- |
+| [Rails](https://guides.rubyonrails.org/) | Models, schema rollout, scoped reports, reservation retries, jobs, mail and tenant isolation | [Full-stack workflows](roadmap/15-full-stack.md) including account recovery, queue controls and cross-process updates |
+| [Gatsby](https://www.gatsbyjs.com/docs/content-and-data/) | Static routes, [typed collections](roadmap/16-modern-web.md#v08-build-pages-from-typed-content-collections), images, incremental rebuilds and SEO | [Source adapters, feeds and search](roadmap/17-extensions.md#x03-turn-local-documents-into-typed-content) and shared themes |
+| [Next.js](https://nextjs.org/docs/app/getting-started/layouts-and-pages) | Mixed releases, [on-demand regeneration](roadmap/16-modern-web.md#v10-generate-public-pages-on-demand-and-refresh-them), revision previews, streamed panels and dialogs | [Shared reads](roadmap/16-modern-web.md#i08-share-typed-reads-across-rendering-and-navigation), client workspaces and offline access |
+| [Nuxt](https://nuxt.com/docs/4.x/guide/concepts/rendering) | Shared views, [route rules](roadmap/16-modern-web.md#v09-resolve-delivery-rules-for-each-named-route), server endpoints and localized pages | [Theme layers](roadmap/17-extensions.md#x02-share-a-theme-between-independently-editable-sites) and deployment adapters |
+
+**First builds** — For the [marketing site](roadmap/18-applications.md#e01-launch-two-marketing-sites-from-one-portfolio), start with X02 on the verified V09 route plan. For the [partner API](roadmap/18-applications.md#e08-integrate-a-partner-through-an-api-only-service), start W08 and X10 in parallel, then add X09 once W08 passes. These two trials exercise static pages, live forms and an API-only service with few new prerequisites. V08 supports the publishing extensions, A05 supports the multi-tenant apps and X01 covers shared extension maintenance.
+
+### Earlier work still open
 
 | Task | Implemented | Next check or blocker |
 | --- | --- | --- |
@@ -40,16 +55,35 @@ Completed briefs preserve the original build steps and file paths. For a path li
 
 [Progress and completion notes](roadmap/PROGRESS.md) link landed work to its checks, record verified scope boundaries and preserve dated checkpoints. Run `blood run tools/roadmap/main.blood -- --next` for the current count and unblocked tasks.
 
+## Choose an application
+
+Run `blood run tools/roadmap/main.blood -- --path E06` for the storefront, or replace E06 with another row's ID. The path includes verified prerequisites. Use `--next` to find open work you can start now. These are planned acceptance tests for fresh Blood apps. A passing example can become a reusable CLI recipe.
+
+| App trial | Delivery | What must work end to end |
+| --- | --- | --- |
+| [E01 · Marketing, portfolio and campaign sites](roadmap/18-applications.md#e01-launch-two-marketing-sites-from-one-portfolio) | Static pages + server form | Change the brand, share a theme and submit a lead without scripts |
+| [E02 · Documentation and blog](roadmap/18-applications.md#e02-publish-a-multilingual-documentation-site-and-blog) | Static | Rename a translated guide and update links, feeds and search together |
+| [E03 · Headless newsroom](roadmap/18-applications.md#e03-run-a-newsroom-with-a-headless-cms) | Mixed + regeneration | Preview a correction, publish one revision and withdraw it during a refresh |
+| [E04 · Admin and reporting](roadmap/18-applications.md#e04-operate-an-internal-staff-back-office) | Server-rendered + jobs | Edit related rows, audit bulk changes and revoke a report download |
+| [E05 · Multi-tenant SaaS](roadmap/18-applications.md#e05-sell-memberships-to-independent-organizations) | Private server app | Invite members, enforce seat limits and expire one organization's trial |
+| [E06 · E-commerce](roadmap/18-applications.md#e06-buy-a-product-from-a-mixed-storefront) | Public catalog + private checkout | Requote a cart and fulfill one order after duplicate callbacks |
+| [E07 · Local directory, marketplace and booking](roadmap/18-applications.md#e07-book-a-class-through-a-provider-marketplace) | Search + transactional server | Match map and list results and book the last seat across a clock change |
+| [E08 · Partner API](roadmap/18-applications.md#e08-integrate-a-partner-through-an-api-only-service) | API only + webhooks | Integrate a client from the contract and recover from a lost acknowledgement |
+| [E09 · Collaborative dashboard](roadmap/18-applications.md#e09-collaborate-in-a-single-page-project-workspace) | Streamed HTML + single-page app | Resolve simultaneous edits and reconnect after access changes |
+| [E10 · Help desk](roadmap/18-applications.md#e10-resolve-a-help-desk-ticket-by-mail-and-web) | Web + email + workers | Thread replies and keep staff notes and files private |
+| [E11 · Offline field guide](roadmap/18-applications.md#e11-carry-an-installable-field-guide-offline) | Installable web app | Reopen offline and survive an interrupted edition update |
+| [E12 · AI knowledge base](roadmap/18-applications.md#e12-ground-an-ai-assistant-in-an-authorized-knowledge-base) | Private search + streamed answers | Cite allowed sources and suppress an answer after access changes |
+
 ## Give one task to a coding agent
 
-Run `blood run tools/roadmap/main.blood -- --next` from the repository root. It lists eligible work in dependency order. Pick one task and use its ID in the brief. For example, to work on shared public pages use the following instruction.
+Run `blood run tools/roadmap/main.blood -- --next` from the repository root. It lists eligible work in dependency order. Pick one task and use its ID in the brief. For example, to work on shared themes use the following instruction.
 
-> Read V01 in `roadmap/13-delivery-modes.md` and verify its prerequisites. Use Blood 0.0.24 for all code, tools and tests. Reproduce the missing behavior first. Implement one tested increment at a time. Report changed paths, checks, results and per-target blockers. Keep unsupported targets open.
+> Read X02 in `roadmap/17-extensions.md` and verify its prerequisites. Use Blood 0.0.24 for all code, tools and tests. Reproduce the missing behavior first. Implement one tested increment at a time. Report changed paths, checks, results and per-target blockers. Keep unsupported targets open.
 
 The Markdown files are the source of truth. For a self-contained prompt, the optional Blood helper runs from the checkout root.
 
 ```sh
-blood run tools/roadmap/main.blood -- V01
+blood run tools/roadmap/main.blood -- X02
 ```
 
 Each brief supplies prerequisites, target files, ordered changes, checks, expected results and a stopping point. Ask for the changed paths and test output. Accept it only after the tests ran and the requested behavior is visible. A reported limitation stays open. Keep the accepted IDs with the work log or issue tracker.
@@ -58,6 +92,8 @@ Each brief supplies prerequisites, target files, ordered changes, checks, expect
 | --- | --- |
 | See the whole build order | `blood run tools/roadmap/main.blood -- --list` |
 | Get the verified count and all available tasks | `blood run tools/roadmap/main.blood -- --next` |
+| Plan the membership app from its prerequisites | `blood run tools/roadmap/main.blood -- --path E05` |
+| Inspect extension upgrade and removal work | `blood run tools/roadmap/main.blood -- X01` |
 | Inspect the path to a combined static and server release | `blood run tools/roadmap/main.blood -- --path V03` |
 | Inspect the path to Wasm islands in both builds | `blood run tools/roadmap/main.blood -- --path I03` |
 | Hand off the ordinary browser experiment | `blood run tools/roadmap/main.blood -- I01` |
@@ -72,6 +108,15 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 
 ## Verified work
 
+- [x] [V12 · Stream a dashboard with nested layouts and independent panels](roadmap/16-modern-web.md#v12-stream-a-dashboard-with-nested-layouts-and-independent-panels)
+- [x] [A05 · Keep tenant boundaries through background work and live updates](roadmap/15-full-stack.md#a05-keep-tenant-boundaries-through-background-work-and-live-updates)
+- [x] [V11 · Preview and publish a specific editorial revision](roadmap/16-modern-web.md#v11-preview-and-publish-a-specific-editorial-revision)
+- [x] [D10 · Report and batch over scoped associations](roadmap/15-full-stack.md#d10-report-and-batch-over-scoped-associations)
+- [x] [V10 · Generate public pages on demand and refresh them](roadmap/16-modern-web.md#v10-generate-public-pages-on-demand-and-refresh-them)
+- [x] [D12 · Rehearse a PostgreSQL schema change across releases](roadmap/15-full-stack.md#d12-rehearse-a-postgresql-schema-change-across-releases)
+- [x] [D11 · Reserve the last seat once](roadmap/15-full-stack.md#d11-reserve-the-last-seat-once)
+- [x] [V08 · Build pages from typed content collections](roadmap/16-modern-web.md#v08-build-pages-from-typed-content-collections)
+- [x] [V09 · Resolve delivery rules for each named route](roadmap/16-modern-web.md#v09-resolve-delivery-rules-for-each-named-route)
 - [x] [F01 · Blood workspace and native entry points](roadmap/01-foundation.md#f01-bootstrap-a-pinned-blood-workspace)
 - [x] J01 · Private drafts and shared SQLite reader query
 - [x] S01 · Native worker pool concurrency probe
@@ -197,6 +242,9 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 | 7a · Static and server delivery | [V01–V07](roadmap/13-delivery-modes.md) | Add a private preview to a static publication without moving public URLs. Compare clean and incremental output, early HTML and transferred bytes |
 | 7b · Wasm islands in parallel | [I01–I07](roadmap/14-islands.md) | Ship no client code on plain pages. Hydrate independent components in both builds and preserve ordinary forms through a failed load |
 | 8 · Connected app experiments | [R01–R04](roadmap/12-connected-apps.md) | Recover authorized subscriptions after a disconnect, compare SQLite replicas with fresh reads and run one reader on the web, iOS and Android from a shared Blood repository |
+| 9 · First two application trials | [E01 and E08](#choose-an-application), X01 | Rebuild two brands, complete a partner integration with no HTML and preserve hand edits through extension upgrades |
+| 10 · Publishing and business apps | E02–E07, E10 and their [extensions](roadmap/17-extensions.md) | Reproduce public output from clean inputs. Exercise permission changes, conflicting writes and repeated delivery in fresh apps |
+| 11 · Rich clients and new targets | E09, E11, E12 and P10 | Demonstrate recovery on real supported hosts, compare ordinary HTML and verify which data may travel to each client |
 
 The table prioritizes outcomes. Use the task's **Requires** line for exact dependencies. For example, scheduling at noon need not wait for a queue. The query checks the clock. Jobs can notify subscribers later.
 
@@ -218,6 +266,10 @@ The table prioritizes outcomes. Use the task's **Requires** line for exact depen
 | [V01–V07](roadmap/13-delivery-modes.md) | Static generation, server rendering and mixed releases | Shared public routes, subpath hosting, page budgets, selective rebuilds, streaming and compression |
 | [I01–I07](roadmap/14-islands.md) | Interactive components on otherwise ordinary pages | Typed Wasm islands, selective loading, server actions, live visits and state-preserving development reloads |
 | [R01–R04](roadmap/12-connected-apps.md) | Connected applications | Authorized collections, reconciliation, offline replicas and installed mobile readers |
+| [D10–D13 · W07–W09 · A04–A05 · B12–B14 · S13 · P09 · T07](roadmap/15-full-stack.md) | Full-stack app workflows | Shared model changes, scoped reporting, transactional writes, identity, service controls and integration helpers |
+| [V08–V12 · I08–I10 · P10](roadmap/16-modern-web.md) | Content, navigation and deployment | Collections, route rules, regeneration, previews, nested layouts, shared reads, client and offline modes, host checks |
+| [X01–X24](roadmap/17-extensions.md) | Optional packages and integrations | Upgrade paths, reusable adapters, independent provider checks and follow-up candidates |
+| [E01–E12](roadmap/18-applications.md) | Application trials | One complete user journey per app, repeated from a fresh project before offering a recipe |
 
 The [one-repository mobile experiment](roadmap/12-connected-apps.md#r04-deliver-the-same-reader-on-ios-and-android) requires installed iOS and Android tests. The [host notes](IDEAS.md) track the existing adapters, the need for a macOS host for iOS and separate ideas for desktop windows and cross-target server bundles.
 

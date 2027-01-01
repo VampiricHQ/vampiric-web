@@ -1,0 +1,287 @@
+namespace vamp_test
+
+priv fn article_key(tenant: u64) -> vamp_web.FragmentKey {
+    .{ app: "editorial", environment: "test", tenant: .Some(tenant), locale: "en", format: "html",
+       generation: 1, template: "story", target: "stories/summit", versions: ["1"] }
+}
+
+test "public fragment keys partition identical slugs without falling back to a global entry" {
+    let west = article_key(10)
+    let east = article_key(20)
+    let global = article_key(10)
+    global.tenant = .None
+    assert east.digest()? != west.digest()? && global.digest()? != west.digest()?
+    assert (try article_key(0).digest()) is .Err(_)
+}
+
+priv layer ArticleSessions: vamp_web.Sessions needs { vamp_web.Sessions } {
+    fn actor(handle: str) -> Option<u64> fails { vamp_web.SessionError } {
+        match handle { "member" => .Some(7), "viewer" => .Some(8), _ => fail .Denied }
+    }
+    ..
+}
+
+priv layer ArticleUsers: vamp_web.Identities needs { vamp_web.Identities } {
+    fn active(actor: u64) -> bool { actor == 7 || actor == 8 }
+    ..
+}
+
+priv layer ArticleOwners: vamp_web.AccessPolicy {
+    fn allows(actor: u64, owner: u64, _op: vamp_web.Access) -> bool { actor == owner }
+}
+
+priv layer ArticleTopics: vamp_web.ChannelPolicy {
+    fn allows(name: str, _owner: u64, _op: vamp_web.Access) -> bool { name == "Articles" }
+}
+
+// Every membership check uses current application data. Accept only the
+// permission scope that the bound tenant and owner predicates implement.
+priv layer ArticleAccess: vamp_web.TenantPolicy needs { sql.Db } {
+    fn allows(scope: vamp_web.TenantScope, operation: vamp_web.Access) -> bool {
+        if scope.tenant > 9223372036854775807 || scope.actor > 9223372036854775807 { return false }
+        let tenant = scope.tenant.to_i64()
+        let actor = scope.actor.to_i64()
+        let level = sql"SELECT access_level FROM members
+            WHERE tenant = $tenant AND actor = $actor".scalar<i64>() ?? return false
+        let action = match operation {
+            .Read => "read", .Write => "write", .Subscribe => "subscribe", .Deliver => "deliver",
+            .Command => "command", .Download => return false,
+        }
+        let rules: Vec<vamp_permissions.Rule> = [.Allow("manage", "article", .Owned)]
+        if level < 2 { rules.push(.Deny("write", "article", .Tenant)) }
+        if level < 1 { rules.push(.Deny("deliver", "article", .Tenant)) }
+        let user = vamp_permissions.Actor { id: scope.actor, tenant: scope.tenant, active: true }
+        let granted = vamp_permissions.scope_for(user, rules, action, "article") ?? return false
+        granted.tenant == scope.tenant && granted.ownership == .Only(scope.actor)
+    }
+}
+
+priv fn article_schema() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([
+        .{ version: 1, name: "queue", up: vamp_web.job_schema(false) },
+        .{ version: 2, name: "stories", up: "CREATE TABLE members (
+                tenant BIGINT, actor BIGINT, access_level BIGINT NOT NULL, PRIMARY KEY (tenant, actor));
+            CREATE TABLE articles (
+                tenant BIGINT, id BIGINT, owner BIGINT, slug TEXT NOT NULL, headline TEXT NOT NULL, note TEXT NOT NULL,
+                PRIMARY KEY (tenant, id), UNIQUE (tenant, slug));
+            CREATE TABLE publish_requests (
+                id INTEGER PRIMARY KEY, tenant BIGINT, actor BIGINT, article BIGINT, headline TEXT NOT NULL,
+                FOREIGN KEY (tenant, article) REFERENCES articles(tenant, id));
+            INSERT INTO members VALUES (10, 7, 2), (20, 7, 2), (10, 8, 1);
+            INSERT INTO articles VALUES (10, 1, 7, 'summit', 'West', 'private west'),
+                (20, 1, 7, 'summit', 'East', 'private east'), (10, 2, 8, 'shore', 'Shore', 'private shore')" },
+    ])?
+}
+
+@derive(Copy)
+priv struct ArticleWorker { scope: Option<vamp_web.TenantScope> = .None }
+
+priv fn ArticleWorker.read(mut worker: ArticleWorker, handle: str, selected: Option<u64>, slug: str) -> Option<str>
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy, vamp_web.TenantPolicy }
+    fails { sql.Error } {
+    worker.scope = .None
+    defer { worker.scope = .None }
+    let tenant = selected ?? return .None
+    worker.scope = vamp_web.tenant_scope(handle, tenant, .Read)
+    let scope = worker.scope ?? return .None
+    let group = scope.tenant.to_i64()
+    let owner = scope.actor.to_i64()
+    sql"SELECT note FROM articles WHERE tenant = $group AND owner = $owner AND slug = $slug".scalar_opt<str>()?
+}
+
+priv fn headline(mut cache: vamp_web.MemoryFragments, tenant: u64) -> str needs { sql.Db } fails { sql.Error } {
+    let key = article_key(tenant)
+    if cache.get(key, 10) is .Some(hit) { return hit }
+    let group = tenant.to_i64()
+    let title = sql"SELECT headline FROM articles WHERE tenant = $group AND slug = 'summit'".scalar<str>()?
+    cache.put(key, 10, .{}, title)
+    title
+}
+
+@derive(sql.Row, Copy)
+priv struct PublicationId { id: i64 }
+
+priv fn queue_headline(handle: str, selected: u64, article: i64, title: str) -> Option<i64>
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy, vamp_web.Events }
+    fails { sql.Error, vamp_web.JobIssue } {
+    let (job_id, changes) = sql.tx_write(|mut tx: sql.Tx| -> (Option<i64>, vamp_web.PendingChanges) {
+        let pending = vamp_web.PendingChanges {}
+        let current = provide { sql.InTx(tx.id()), ArticleAccess } {
+            vamp_web.tenant_scope(handle, selected, .Write)
+        }
+        let scope = current ?? return (.None, pending)
+        let tenant = scope.tenant.to_i64()
+        let owner = scope.actor.to_i64()
+        let request = tx.returning_opt<PublicationId>(sql"INSERT INTO publish_requests (tenant, actor, article, headline)
+            SELECT tenant, owner, id, $title FROM articles WHERE tenant = $tenant AND owner = $owner AND id = $article
+            RETURNING id")? ?? return (.None, pending)
+        let job = vamp_web.record_job("PublishArticle", request.id)
+        let id = vamp_server.enqueue_in(tx, [.{ name: "PublishArticle" }], job, mut pending)?
+        (.Some(id), pending)
+    })?
+    changes.dispatch()
+    job_id
+}
+
+@derive(sql.Row, Copy)
+priv struct RequestOwner { tenant: i64, actor: i64 }
+
+priv layer ArticleJobs: vamp_server.JobTenants needs { sql.Db } {
+    fn requester(tx: sql.Tx, kind: str, request_id: i64) -> Option<vamp_web.TenantScope> fails { sql.Error } {
+        if kind != "PublishArticle" { return .None }
+        let saved = tx.query_opt<RequestOwner>(sql"SELECT tenant, actor FROM publish_requests
+            WHERE id = $request_id")? ?? return .None
+        if saved.tenant <= 0 || saved.actor <= 0 { return .None }
+        .Some(.{ tenant: saved.tenant.to_u64(), actor: saved.actor.to_u64() })
+    }
+}
+
+@derive(sql.Row)
+priv struct RequestedHeadline { article: i64, headline: str }
+
+priv fn run_publication(mut cache: vamp_web.MemoryFragments, expected: i64) -> bool
+    needs { sql.Db, std.sys.Random, vamp_web.Identities, vamp_web.AccessPolicy } fails { sql.Error, vamp_web.JobIssue } {
+    let lease = vamp_server.claim_job("default", 100)? ?? fail sql.Error.NotFound
+    if lease.id != expected { fail sql.Error.Usage }
+    let updated = sql.tx_write(|mut tx: sql.Tx| -> Option<u64> {
+        let current = provide { sql.InTx(tx.id()), ArticleAccess, ArticleJobs } {
+            lease.tenant_request(tx, [.{ name: "PublishArticle" }], .Write, 100)?
+        }
+        let (scope, id) = current ?? return .None
+        let tenant = scope.tenant.to_i64()
+        let owner = scope.actor.to_i64()
+        let saved = tx.query_one<RequestedHeadline>(sql"SELECT article, headline FROM publish_requests
+            WHERE id = $id AND tenant = $tenant AND actor = $owner")?
+        let changed = tx.exec(sql"UPDATE articles SET headline = ${saved.headline}
+            WHERE tenant = $tenant AND id = ${saved.article} AND owner = $owner")?
+        if changed == 1 { .Some(scope.tenant) } else { .None }
+    })?
+    let outcome = if updated is .Some(tenant) {
+        cache.delete(article_key(tenant))
+        vamp_web.JobResult.Complete
+    } else { vamp_web.JobResult.Missing }
+    if !vamp_server.finish_job(lease, outcome, 100)? { fail sql.Error.Transaction }
+    updated is .Some
+}
+
+test "one reused request worker never inherits a workspace, owner or grant" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, vamp_web.Sessions.Disabled, ArticleSessions,
+              vamp_web.Identities.Disabled, ArticleUsers, ArticleOwners, vamp_web.Events.Disabled } {
+        article_schema()?
+        let worker = ArticleWorker {}
+        provide { vamp_web.TenantPolicy.Deny } {
+            assert worker.read("member", .Some(10), "summit")? is .None
+        }
+        provide { ArticleAccess } {
+            assert worker.read("member", .Some(10), "summit")? == .Some("private west")
+            assert worker.scope is .None
+            assert worker.read("member", .None, "summit")? is .None
+            assert worker.read("member", .Some(0), "summit")? is .None
+            assert worker.read("missing", .Some(10), "summit")? is .None
+            assert worker.read("member", .Some(20), "summit")? == .Some("private east")
+            let hidden = worker.read("member", .Some(10), "shore")?
+            assert hidden is .None && hidden == worker.read("member", .Some(10), "missing")?
+            assert worker.read("viewer", .Some(10), "shore")? == .Some("private shore")
+            assert worker.read("viewer", .Some(20), "summit")? is .None
+            assert worker.scope is .None
+        }
+        assert queue_headline("viewer", 10, 2, "not writable")? is .None
+        assert queue_headline("member", 10, 2, "wrong owner")? is .None
+        assert queue_headline("member", 10, 3, "missing")? is .None
+        assert queue_headline("viewer", 20, 1, "wrong tenant")? is .None
+        assert queue_headline("member", 0, 1, "missing context")? is .None
+        assert sql"SELECT COUNT(*) FROM publish_requests".scalar<i64>()? == 0
+        assert sql"SELECT COUNT(*) FROM vamp_jobs".scalar<i64>()? == 0
+    }
+}
+
+// Tenant and topic come from the event source. No event may select an
+// unrelated tenant or materialize a private note before delivery checks.
+priv fn private_update(channel: vamp_web.TenantChannel, tenant: u64, topic: str) -> Option<str>
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy, vamp_web.TenantPolicy,
+            vamp_web.ChannelPolicy } fails { sql.Error } {
+    let scope = channel.delivery(tenant, topic) ?? return .None
+    if !scope.allowed(.Read) { return .None }
+    let group = scope.tenant.to_i64()
+    let owner = scope.actor.to_i64()
+    sql"SELECT headline || ' / ' || note FROM articles WHERE tenant = $group AND owner = $owner
+        AND slug = 'summit'".scalar_opt<str>()?
+}
+
+test "revocation follows one workspace across open channels, reconnect, durable work and public cache" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live,
+              vamp_web.Sessions.Disabled, ArticleSessions, vamp_web.Identities.Disabled, ArticleUsers,
+              ArticleOwners, ArticleTopics, vamp_web.Events.Disabled } {
+        let root = std.r#test.TempDir.new()?
+        defer root.close_quiet()
+        let db = root.join("editorial.sqlite3")?
+        let cache = vamp_web.MemoryFragments.new()
+        let routes = [vamp_web.ChannelRoute { name: "Articles", path: "/articles" }]
+        let subscribe = vamp_web.ChannelRequest { id: 1, channel: "Articles", action: .Subscribe }
+        let refresh = vamp_web.ChannelRequest { id: 1, channel: "Articles", action: .Refresh }
+        let (west, east, revoked, allowed) = provide { sql.sqlite.Open(db, .{}), ArticleAccess } {
+            article_schema()?
+            assert headline(mut cache, 10)? == "West"
+            assert headline(mut cache, 20)? == "East"
+            let west = vamp_web.tenant_channel("member", 10) ?? fail sql.Error.NotFound
+            let east = vamp_web.tenant_channel("member", 20) ?? fail sql.Error.NotFound
+            assert private_update(west, 10, "Articles")? is .None
+            assert west.receive(routes, subscribe, true)?.contains("subscribed")
+            assert east.receive(routes, subscribe, true)?.contains("subscribed")
+            assert private_update(west, 20, "Articles")? is .None
+            assert private_update(west, 10, "Other")? is .None
+            assert private_update(west, 10, "Articles")? == .Some("West / private west")
+            assert private_update(east, 20, "Articles")? == .Some("East / private east")
+            let first = queue_headline("member", 10, 1, "Sunset")? ?? fail sql.Error.NotFound
+            assert run_publication(mut cache, first)?
+            assert cache.get(article_key(10), 10) is .None
+            assert cache.get(article_key(20), 10) == .Some("East")
+            assert headline(mut cache, 10)? == "Sunset"
+            let stop = queue_headline("member", 10, 1, "revoked")? ?? fail sql.Error.NotFound
+            let keep = queue_headline("member", 20, 1, "Sunrise")? ?? fail sql.Error.NotFound
+            assert stop != keep
+            let _ = sql"DELETE FROM members WHERE tenant = 10 AND actor = 7".exec()?
+            assert private_update(west, 10, "Articles")? is .None
+            assert private_update(east, 20, "Articles")? == .Some("East / private east")
+            (west, east, stop, keep)
+        }
+        // A worker opening a new connection must recover both identities
+        // from the saved request and check the current membership.
+        provide { sql.sqlite.Open(db, .{}), ArticleAccess } {
+            assert (try west.receive(routes, refresh, true)) is .Err(.Denied)
+            assert vamp_web.tenant_channel("member", 10) is .None
+            assert vamp_web.tenant_channel("member", 0) is .None
+            assert vamp_web.tenant_channel("anonymous", 20) is .None
+            assert vamp_web.tenant_scope("member", 10, .Read) is .None
+            assert queue_headline("member", 10, 1, "stale")? is .None
+            assert !run_publication(mut cache, revoked)?
+            assert cache.get(article_key(10), 10) == .Some("Sunset")
+            assert cache.get(article_key(20), 10) == .Some("East")
+            assert run_publication(mut cache, allowed)?
+            assert cache.get(article_key(20), 10) is .None
+            assert cache.get(article_key(10), 10) == .Some("Sunset")
+            assert headline(mut cache, 20)? == "Sunrise"
+            assert sql"SELECT headline FROM articles WHERE tenant = 10 AND id = 1".scalar<str>()? == "Sunset"
+            assert private_update(west, 10, "Articles")? is .None
+            assert private_update(east, 20, "Articles")? == .Some("Sunrise / private east")
+            assert east.receive(routes, refresh, true)?.contains("refresh")
+            let fresh = vamp_web.tenant_channel("member", 20) ?? fail sql.Error.NotFound
+            assert private_update(fresh, 20, "Articles")? is .None
+            let _ = fresh.receive(routes, subscribe, true)?
+            assert private_update(fresh, 20, "Articles")? == .Some("Sunrise / private east")
+            provide { vamp_web.Sessions.Disabled } {
+                assert private_update(fresh, 20, "Articles")? is .None
+            }
+            let former_editor = queue_headline("member", 20, 1, "after role change")? ?? fail sql.Error.NotFound
+            let _ = sql"UPDATE members SET access_level = 0 WHERE tenant = 20 AND actor = 7".exec()?
+            assert vamp_web.tenant_scope("member", 20, .Read) is .Some
+            assert !run_publication(mut cache, former_editor)?
+            assert sql"SELECT headline FROM articles WHERE tenant = 20 AND id = 1".scalar<str>()? == "Sunrise"
+            assert private_update(fresh, 20, "Articles")? is .None
+            assert vamp_web.tenant_channel("member", 20) is .None
+            let orphan = vamp_server.enqueue([.{ name: "PublishArticle" }], vamp_web.record_job("PublishArticle", 999))?
+            assert !run_publication(mut cache, orphan)?
+            assert cache.get(article_key(20), 10) == .Some("Sunrise")
+        }
+    }
+}

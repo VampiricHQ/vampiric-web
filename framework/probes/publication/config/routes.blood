@@ -5,6 +5,24 @@ priv const ARTICLE: u32 = 2
 priv const COVER: u32 = 3
 priv const STYLES: u32 = 4
 
+// The guide collection is an independent export like the Orchard fixture.
+priv const GUIDES: u32 = 6
+priv const GUIDE: u32 = 7
+
+priv fn guide_routes() -> Vec<vamp_web.NamedRoute> {
+    let index = vamp_web.named_route(GUIDES, .{
+        method: "GET", pattern: "/guides/", name: "guides", handler: "guides_index", origin: "config/routes.blood",
+    })
+    let show = vamp_web.named_route(GUIDE, .{
+        method: "GET", pattern: "/guides/{slug}/", name: "guide", handler: "guides_show", origin: "config/routes.blood",
+    })
+    index.access = .Public
+    index.export = true
+    show.access = .Public
+    show.export = true
+    [index, show]
+}
+
 priv struct Site {
     archive: vamp_web.NamedRoute
     article: vamp_web.NamedRoute
@@ -24,24 +42,80 @@ priv fn publication_routes() -> Site {
     Site { archive: index, article: show }
 }
 
-priv layer Reader(site: Site, at: i64): http.App needs { sql.Db } {
+priv const REVIEW: u32 = 8
+priv const EXIT_PREVIEW: u32 = 9
+priv const APPROVE: u32 = 10
+priv const WITHDRAW: u32 = 11
+priv fn revision_path(id: str, revision: str) -> str { "/editor/posts/$id/revisions/$revision/" }
+
+priv fn editorial(req: http.Request, host: str, now: i64) -> http.Response needs { sql.Db, vamp_web.Events } {
+    if req.header("Host") != .Some(host.clone()) { return http.Response.status(403) }
+    if !req.query().is_empty() { return http.Response.status(400) }
+    let key = Selection {
+        digest: preview_digest(req.header("Cookie") ?? "") ?? return http.Response.status(404),
+        post: vamp_web.positive_id(req.param(0) ?? "") ?? return http.Response.status(404),
+        revision: vamp_web.positive_id(req.param(1) ?? "") ?? return http.Response.status(404),
+        now,
+    }
+    if req.route_id == REVIEW {
+        let found = review(key) ?? return http.Response.status(503)
+        let draft = found ?? return http.Response.status(404)
+        return http.Response.html(200, review_page(key, draft))
+    }
+    if req.header("Origin") != .Some("http://$host") { return http.Response.status(403) }
+    let text = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? return http.Response.status(400)
+    let pairs = http.parse_query_pairs(text) ?? return http.Response.status(400)
+    let fields = if req.route_id == EXIT_PREVIEW {
+        vamp_web.checked_fields(pairs, ["token"]) ?? return http.Response.status(400)
+    } else { vamp_web.checked_fields(pairs, ["token", "expected_revision"]) ?? return http.Response.status(400) }
+    let expected = if req.route_id == EXIT_PREVIEW { 0i64 }
+        else { vamp_web.positive_id(fields[1]) ?? return http.Response.status(400) }
+    let status = change_publication(key, req.route_id, fields[0], expected) ?? return http.Response.status(503)
+    if status != 303 { return http.Response.status(status) }
+    let site = publication_routes()
+    let location = if req.route_id == APPROVE { site.article.path([.Id(key.post)]) ?? "/" } else { site.archive.info.pattern }
+    http.Response.status(303).with_header("Location", location)
+}
+
+priv layer Reader(site: Site, at: i64, host: str, started: u64): http.App
+    needs { sql.Db, std.sys.Clock, vamp_web.Events } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, site.archive.info.pattern, site.archive.id)?
         b.add(.Get, site.article.info.pattern, site.article.id)?
         b.add(.Get, COVER_PATH, COVER)?
         b.add(.Get, CSS_PATH, STYLES)?
+        if !host.is_empty() {
+            let prefix = revision_path("{id}", "{revision}")
+            b.add(.Get, "${prefix}preview/", REVIEW)?
+            b.add(.Post, "${prefix}exit/", EXIT_PREVIEW)?
+            b.add(.Post, "${prefix}publish/", APPROVE)?
+            b.add(.Post, "${prefix}withdraw/", WITHDRAW)?
+        }
     }
 
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(res) { return res }
+        if !host.is_empty() && req.route_id >= REVIEW {
+            let seconds = ((std.sys.Clock.now() - started) / 1_000_000_000).to_i64()
+            return editorial(req, host, std.i64.saturating_add(at, seconds))
+                .with_header("Cache-Control", "private, no-store")
+                // Preserve Origin on same-site form submissions without
+                // sending preview URLs to another site.
+                .with_header("Referrer-Policy", "same-origin")
+                .with_header("X-Robots-Tag", "noindex")
+        }
         if req.route_id == COVER { return http.Response.text(200, IMAGE.clone()).with_content_type("image/svg+xml") }
         if req.route_id == STYLES { return http.Response.text(200, CSS.clone()).with_content_type("text/css") }
         let id: Option<i64> = if req.route_id == ARTICLE {
             .Some(vamp_web.positive_id(req.param(0) ?? "") ?? return http.Response.status(404))
         } else { .None }
         let rows = visible_posts(at, id) ?? return http.Response.status(503)
-        if id is .Some && rows.is_empty() { return http.Response.status(404) }
+        if id is .Some && rows.is_empty() {
+            let miss = http.Response.status(404)
+            return if host.is_empty() { miss } else { miss.with_header("Cache-Control", "no-store") }
+        }
         let page = if id is .Some { show(site, rows[0]) } else { index(site, rows) }
-        http.Response.html(200, move page)
+        let response = http.Response.html(200, move page)
+        if host.is_empty() { response } else { response.with_header("Cache-Control", "no-store") }
     }
 }

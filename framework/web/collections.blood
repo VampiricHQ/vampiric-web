@@ -1,0 +1,228 @@
+namespace vamp_web
+
+/// A single, ordered public projection. The name is stable across imports.
+/// The origin is a diagnostic location and never part of an output URL.
+/// Omit route for a data collection. Pages use a named parameter route.
+pub struct Collection<T> {
+    pub name: str
+    pub origin: str
+    pub complete: bool
+    pub rows: Vec<T>
+    pub route: Option<u32> = .None
+}
+
+@derive(std.Json, Eq)
+pub struct CollectionRef { pub collection: str, pub key: str }
+
+pub struct CollectionEntry {
+    pub key: str
+    pub revision: str
+    pub references: Vec<CollectionRef> = []
+    pub keys: Vec<PathKey> = []
+}
+
+/// Row is the position in this snapshot's typed input, never its identity.
+@derive(std.Json, Eq)
+pub struct CollectionInput {
+    pub source: CollectionRef
+    pub revision: str
+    pub origin: str
+    pub row: u64
+}
+
+priv struct ContentRow {
+    input: CollectionInput
+    digest: str
+    references: Vec<CollectionRef>
+    keys: Vec<PathKey>
+}
+
+pub struct CollectionSnapshot {
+    priv name: str
+    priv origin: str
+    priv complete: bool
+    priv route: Option<u32>
+    priv rows: Vec<ContentRow>
+}
+
+/// Preserve the declared revision and fingerprint the typed projection too.
+/// A stale revision alone cannot authorize reuse after a field changes.
+pub fn Collection.snapshot<T: std.Json>(collection: Collection<T>, describe: T -> CollectionEntry) -> CollectionSnapshot {
+    let rows = Vec.new<ContentRow>()
+    for i in 0..collection.rows.len() {
+        let value = collection.rows[i]
+        let entry = describe(value)
+        let source = CollectionRef { collection: collection.name.clone(), key: entry.key.clone() }
+        let record: Vec<str> = [std.json.encode(source), entry.revision.clone(), std.json.encode(value), std.json.encode(entry.references)]
+        rows.push(.{
+            input: .{ source, revision: entry.revision.clone(), origin: "${collection.origin}[$i]", row: i },
+            digest: rebuild_digest(std.json.encode(record)), references: entry.references.clone(), keys: entry.keys.clone(),
+        })
+    }
+    CollectionSnapshot { name: collection.name.clone(), origin: collection.origin.clone(),
+        complete: collection.complete, route: collection.route, rows }
+}
+
+pub struct CollectionPage {
+    pub output: ExportPage
+    pub inputs: Vec<CollectionInput>
+    priv fingerprint: str
+}
+
+/// Keep existing dependencies and the unknown-input fallback intact.
+pub fn CollectionPage.dependencies(page: CollectionPage, move inputs: PageInputs) -> PageInputs {
+    if page.output.keys.is_empty() {
+        if !inputs.listing.is_empty() { inputs.listing = "${inputs.listing}/${page.fingerprint}" }
+    } else if !inputs.record.is_empty() { inputs.record = "${inputs.record}/${page.fingerprint}" }
+    move inputs
+}
+
+priv fn collection_issue(first: str, second: str, reason: str) -> RouteIssue {
+    RouteIssue { first: first.clone(), second: second.clone(), reason: reason.clone(), index: 0 }
+}
+
+priv struct ContentGraph {
+    rows: Vec<ContentRow> = []
+    edges: Vec<Vec<u64>> = []
+    exports: Vec<ExportKey> = []
+    pages: Map<str, u64> = Map.new()
+}
+
+priv fn content_graph(routes: [NamedRoute], sources: [CollectionSnapshot]) -> ContentGraph fails { RouteIssue } {
+    let graph = ContentGraph {}
+    let origins = Map.new<str, str>()
+    let positions = Map.new<str, u64>()
+    let registry = Map.new<u32, u64>()
+    let bound = Set.new<u32>()
+    for i in 0..routes.len() { registry.insert(routes[i].id, i) }
+    for source in sources {
+        let origin = source.origin
+        if !source.complete { fail collection_issue(origin, origin, "incomplete collection ${source.name}") }
+        if source.name.trim().is_empty() || origin.trim().is_empty() {
+            fail collection_issue(origin, origin, "missing collection name or location")
+        }
+        if origins.lookup(source.name) is .Some(first) {
+            fail collection_issue(first, origin, "duplicate collection ${source.name}")
+        }
+        origins.insert(source.name.clone(), origin.clone())
+        // A broken binding on an empty fetch must not retire the last
+        // published pages as if it were a valid, now empty collection.
+        let route: Option<u64> = if source.route is .Some(id) {
+            let r = registry.lookup(id) ?? fail collection_issue(origin, origin, "unknown collection route")
+            if !routes[r].export || !exportable(routes[r]) || routes[r].kinds.is_empty() {
+                fail collection_issue(routes[r].info.origin, origin, "expected a public parameter export")
+            }
+            let _ = bound.insert(id)
+            .Some(r)
+        } else { .None }
+        for row in source.rows {
+            let location = row.input.origin
+            let key = row.input.source.key
+            if key.trim().is_empty() || row.input.revision.trim().is_empty() {
+                fail collection_issue(origin, location, "missing key or revision")
+            }
+            let id = std.json.encode(row.input.source)
+            if positions.lookup(id) is .Some(earlier) {
+                fail collection_issue(graph.rows[earlier].input.origin, location, "duplicate key ${source.name}/$key")
+            }
+            let index = graph.rows.len()
+            positions.insert(id, index)
+            if route is .Some(r) {
+                let path = routes[r].path(row.keys) ?? fail collection_issue(routes[r].info.origin, location, "invalid page keys")
+                graph.exports.push(.{ route_id: routes[r].id, keys: row.keys.clone(), origin: location.clone() })
+                graph.pages.insert(path, index)
+            } else if !row.keys.is_empty() {
+                fail collection_issue(origin, location, "data cannot declare route keys")
+            }
+            graph.rows.push(row.clone())
+        }
+    }
+    for route in routes {
+        if route.export && !route.kinds.is_empty() && !bound.contains(route.id) {
+            fail collection_issue(route.info.origin, route.info.origin, "missing collection for ${route.info.name}")
+        }
+    }
+    for row in graph.rows {
+        let direct = Vec.new<u64>()
+        for target in row.references {
+            let next = positions.lookup(std.json.encode(target)) ?? fail collection_issue(row.input.origin,
+                origins.lookup(target.collection) ?? target.collection, "missing reference ${target.collection}/${target.key}")
+            direct.push(next)
+        }
+        graph.edges.push(move direct)
+    }
+    graph
+}
+
+// Iterative depth-first traversal keeps long include chains off the call
+// stack. A shared dependency appears once, in first-use order.
+@derive(Copy)
+priv struct Visit { row: u64, finish: bool = false }
+
+priv fn dependencies(graph: ContentGraph, roots: [u64]) -> Vec<u64> fails { RouteIssue } {
+    let seen = Set.new<u64>()
+    let active = Set.new<u64>()
+    let order = Vec.new<u64>()
+    let stack = Vec.new<Visit>()
+    for root in roots {
+        stack.push(.{ row: root })
+        while !stack.is_empty() {
+            let visit = stack.pop() ?? break
+            let i = visit.row
+            if visit.finish { let _ = active.remove(i); continue }
+            if !seen.insert(i) { continue }
+            order.push(i)
+            let _ = active.insert(i)
+            stack.push(.{ row: i, finish: true })
+            let edges = graph.edges[i]
+            for j in 0..edges.len() {
+                let next = edges[edges.len() - 1 - j]
+                if active.contains(next) {
+                    fail collection_issue(graph.rows[i].input.origin, graph.rows[next].input.origin, "cyclic inclusion")
+                }
+                stack.push(.{ row: next })
+            }
+        }
+    }
+    order
+}
+
+/// Fixed exports index the ordered set of page records. Each parameter
+/// export depends on its own record and everything it references. Build
+/// only from complete snapshots, before creating the new staging tree.
+/// Supply a complete, empty collection to remove the last page on a route.
+pub fn collection_pages(routes: [NamedRoute], sources: [CollectionSnapshot]) -> Vec<CollectionPage> fails { RouteIssue } {
+    let graph = content_graph(routes, sources)?
+    let pages = export_pages(routes, graph.exports)?
+    let all = Vec.new<u64>()
+    for i in 0..graph.rows.len() { all.push(i) }
+    let _ = dependencies(graph, all)?
+    let members = Vec.new<u64>()
+    let links = Vec.new<str>()
+    for item in pages {
+        if item.keys.is_empty() { continue }
+        let row = graph.pages.lookup(item.path) ?? fail collection_issue(item.path, item.path, "missing page record")
+        members.push(row)
+        links.push(std.json.encode(graph.rows[row].input.source))
+        links.push(item.page.url.clone())
+    }
+    let results = Vec.new<CollectionPage>()
+    let member = 0u64
+    for item in pages {
+        let index = item.keys.is_empty()
+        let roots = if index { members.clone() } else { Vec.new<u64>() }
+        if !index {
+            roots.push(members[member])
+            member += 1
+        }
+        let inputs = Vec.new<CollectionInput>()
+        let digests = Vec.new<str>()
+        if index { digests.push(std.json.encode(links)) }
+        for row in dependencies(graph, roots)? {
+            inputs.push(graph.rows[row].input.clone())
+            digests.push(graph.rows[row].digest.clone())
+        }
+        results.push(.{ output: item.clone(), inputs, fingerprint: rebuild_digest(std.json.encode(digests)) })
+    }
+    results
+}

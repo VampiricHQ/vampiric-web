@@ -143,3 +143,42 @@ pub fn ChannelMux.receive(mut mux: ChannelMux, session: ChannelSession, routes: 
     let path = if request.action == .Refresh { route.path.clone() } else { "" }
     std.json.encode(ChannelEvent { id: request.id, channel: route.name, event, path })
 }
+
+/// One tenant per authenticated socket. Reconnect through tenant_channel
+/// with the current session instead of transferring the old bindings.
+pub struct TenantChannel {
+    priv scope: TenantScope
+    priv session: ChannelSession
+    priv mux: ChannelMux
+}
+
+pub fn tenant_channel(handle: str, tenant: u64) -> Option<TenantChannel>
+    needs { Sessions, Identities, AccessPolicy, TenantPolicy } {
+    let scope = tenant_scope(handle, tenant, .Subscribe) ?? return .None
+    let session = channel_open(handle) ?? return .None
+    if scope.actor != session.owner || !scope.allowed(.Deliver) { return .None }
+    .Some(TenantChannel { scope, session, mux: ChannelMux.new() })
+}
+
+priv fn TenantChannel.active(channel: TenantChannel) -> bool
+    needs { Sessions, Identities, AccessPolicy, TenantPolicy } {
+    tenant_scope(channel.session.handle, channel.scope.tenant, .Subscribe) == .Some(channel.scope) &&
+        channel.scope.allowed(.Deliver)
+}
+
+pub fn TenantChannel.receive(mut channel: TenantChannel, routes: [ChannelRoute], request: ChannelRequest, experimental: bool)
+    -> str needs { Sessions, Identities, AccessPolicy, TenantPolicy, ChannelPolicy } fails { ChannelIssue } {
+    if !channel.active() || (request.action != .Subscribe && !channel.scope.allowed(.Command)) { fail .Denied }
+    channel.mux.receive(channel.session, routes, request, experimental)?
+}
+
+/// Check the event's source and the live binding before projecting any
+/// private bytes. A revoked socket and an unbound topic deliver nothing.
+pub fn TenantChannel.delivery(channel: TenantChannel, tenant: u64, topic: str) -> Option<TenantScope>
+    needs { Sessions, Identities, AccessPolicy, TenantPolicy, ChannelPolicy } {
+    if channel.scope.tenant != tenant || !channel.active() || !channel.mux.active(channel.session) { return .None }
+    for binding in channel.mux.bindings {
+        if binding.route.name == topic { return .Some(channel.scope) }
+    }
+    .None
+}

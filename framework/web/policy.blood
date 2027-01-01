@@ -29,3 +29,33 @@ pub fn require_access(handle: str, owner: u64, operation: Access) -> u64
 pub fn permitted(handle: str, owner: u64, operation: Access) -> bool needs { Sessions, Identities, AccessPolicy } {
     (try require_access(handle, owner, operation)) is .Ok(_)
 }
+
+/// A pair of references, never a cached decision. Obtain the actor from
+/// a verified session or the application's durable work request.
+@derive(Copy, Eq)
+pub struct TenantScope { pub tenant: u64, pub actor: u64 }
+
+pub service TenantPolicy default TenantPolicy.Deny {
+    fn allows(scope: TenantScope, operation: Access) -> bool
+}
+
+pub layer TenantPolicy.Deny: TenantPolicy {
+    fn allows(_scope: TenantScope, _operation: Access) -> bool { false }
+}
+
+/// Reload membership and grants at the point of use. The application still
+/// binds both the tenant and its record-level predicates in every query.
+pub fn TenantScope.allowed(scope: TenantScope, operation: Access) -> bool
+    needs { Identities, AccessPolicy, TenantPolicy } {
+    scope.tenant > 0 && scope.actor > 0 && Identities.active(scope.actor) &&
+        AccessPolicy.allows(scope.actor, scope.actor, operation) && TenantPolicy.allows(scope, operation)
+}
+
+/// A tenant selected by a route is a candidate only. A missing or rejected
+/// selection never inherits an earlier request's context.
+pub fn tenant_scope(handle: str, tenant: u64, operation: Access) -> Option<TenantScope>
+    needs { Sessions, Identities, AccessPolicy, TenantPolicy } {
+    let actor = (Sessions.actor(handle) ?? return .None) ?? return .None
+    let scope = TenantScope { tenant, actor }
+    if scope.allowed(operation) { .Some(scope) } else { .None }
+}

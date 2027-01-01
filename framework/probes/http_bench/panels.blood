@@ -1,0 +1,232 @@
+namespace http_bench.panels
+
+// Disposable loopback controls and two fixed fixture memberships.
+priv const TEAM: u32 = 1
+priv const DETAIL: u32 = 2
+priv const RETRY: u32 = 3
+priv const LOGIN: u32 = 4
+priv const CONTROL: u32 = 5
+priv const STATS: u32 = 6
+priv const HOST: u32 = 7
+priv const MODULE: u32 = 8
+priv const CSS: u32 = 9
+
+priv struct Assets { host: Vec<u8>, wasm: Vec<u8> }
+
+priv fn assets() -> Assets needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 2 { fail std.sys.io(.Invalid, "expected host and module") }
+    let host = std.sys.Fs.read_regular_bounded_nofollow(args[0], 65_536)?
+    if std.enc.hex_str(std.crypto.sha256(host.view_of())) != vamp_web.ISLAND_HOST_DIGEST {
+        fail std.sys.io(.Invalid, "unexpected Blood Web DOM host")
+    }
+    let wasm = std.sys.Fs.read_regular_bounded_nofollow(args[1], vamp_web.MAX_ASSET_BYTES)?
+    let _ = vamp_web.fingerprint(vamp_web.CLIENT_ASSET, wasm.view_of()) ?? fail std.sys.io(.Invalid, "expected Wasm")
+    Assets { host: host.into_vec(), wasm: wasm.into_vec() }
+}
+
+priv fn panel(id: str, title: str) -> vamp_web.Panel {
+    vamp_web.Panel { frame: .Named(id.clone()), title: title.clone(), retry: "/team/$id", module: .Some("/panels.wasm") }
+}
+
+priv fn detail() -> html.Html { html"<p>Review the spring calendar.</p>" }
+
+priv fn tasks() -> vamp_web.PageSection {
+    vamp_web.PageSection { body: html"""
+        <a href="/tasks/42" id="task" data-b="12">Task 42</a>
+        <label>Working note <input id="note"></label>
+        """ }
+}
+
+priv fn dashboard(content: html.Html) -> html.Html {
+    let body = html"""
+        <div data-bw-island="team" data-bw-entry="team" data-bw-on="load" data-bw-src="/panels.wasm" data-bw-state="/team">
+          <div data-b="11" id="panels">$content</div>
+          <div role="dialog" aria-modal="true" id="detail" aria-labelledby="name" hidden data-b="13">
+            <h2 id="name">Task 42</h2>${detail()}
+            <button id="close" type="button" data-b="14">Close task</button>
+          </div>
+        </div>
+        """
+    vamp_web.section_layout("team", "Team dashboard", body) ?? html"<p>Unavailable</p>"
+}
+
+priv fn loading() -> html.Html fails { html.Error } {
+    let tasks = vamp_web.Frame.Named("tasks").loading("Tasks")?
+    let status = vamp_web.Frame.Named("status").loading("Progress")?
+    html"$tasks$status"
+}
+
+priv fn head() -> html.Html {
+    html"""
+        <title>Team dashboard · Field office</title><link rel="icon" href="data:,"><script type="module" src="/dom.js"></script>
+        """
+}
+
+priv fn document(title: str, content: html.Html, board: bool = false) -> http.Response {
+    let page = vamp_web.page_layout(title, "Field office", content, "/assets/vamp.css", .En, .None,
+        if board { .Some(head()) } else { .None }) ?? return http.Response.status(500)
+    http.Response.html(200, move page).with_header("Cache-Control", "no-store")
+}
+
+priv fn buffered() -> http.Response {
+    let shell = loading() ?? return http.Response.status(500)
+    let left = panel("tasks", "Tasks").section(.Some(tasks())) ?? return http.Response.status(500)
+    let right = panel("status", "Progress").section(.None) ?? return http.Response.status(500)
+    document("Team dashboard", dashboard(html"$shell${left.body}${right.body}"), true)
+}
+
+priv const STYLES: str = """
+    body { font: 16px/1.5 system-ui; max-width: 44rem; margin: 3rem auto; padding: 0 1rem; }
+    #panels:has(#tasks) #tasks-loading, #panels:has(#status) #status-loading { display: none; }
+    label { display: block; margin-top: 1rem; }
+    #detail { position: fixed; inset: 20% auto auto 50%; transform: translateX(-50%); background: white;
+        padding: 2rem; border: 1px solid; box-shadow: 0 0 0 100vmax #0006; }
+    """
+
+priv shareable service Gate {
+    fn hold(value: bool)
+    fn state() -> str
+}
+
+priv layer TeamData: Gate, vamp_server.PanelReads needs { vamp_server.PageStreams, std.sys.Clock } {
+    let entered: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    let held: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(true)
+    let waiting: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let stopped: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+
+    fn hold(value: bool) { held.store(value, .Release) }
+    fn state() -> str {
+        let count = vamp_server.PageStreams.counts()
+        "pages=${count.active} waiting=${waiting.load(.Acquire)} cancelled=${stopped.load(.Acquire)}"
+    }
+
+    fn read(id: http.ConnId, frame: vamp_web.Frame, deadline_ns: u64) -> Option<vamp_web.PageSection> {
+        if frame.id() == "tasks" {
+            // Force the fixture to fail if the two reads start serially.
+            if !entered.wait_timeout(2_000_000_000) { return .None }
+            return .Some(tasks())
+        }
+        let _ = waiting.fetch_add(1, .AcqRel)
+        defer { let _ = waiting.fetch_sub(1, .AcqRel) }
+        entered.notify_all()
+        while held.load(.Acquire) && std.sys.Clock.now() < deadline_ns {
+            if vamp_server.PageStreams.state(id) == .Closed {
+                let _ = stopped.fetch_add(1, .AcqRel)
+                break
+            }
+            std.sys.Clock.sleep(std.time.millis(2))
+        }
+        .None
+    }
+}
+
+priv fn handle_page(req: http.Request, files: Assets) -> http.Response needs { Gate } {
+    if req.route_id == HOST { return http.Response.bytes(200, files.host.clone()).with_content_type("text/javascript") }
+    if req.route_id == MODULE { return http.Response.bytes(200, files.wasm.clone()).with_content_type("application/wasm") }
+    if req.route_id == CSS { return http.Response.text(200, STYLES.clone()).with_content_type("text/css") }
+    if req.route_id == STATS { return http.Response.text(200, Gate.state()) }
+    if req.route_id == CONTROL {
+        let action = req.param(0) ?? ""
+        if action != "hold" && action != "release" { return http.Response.status(400) }
+        Gate.hold(action == "hold")
+        return http.Response.empty(204)
+    }
+    if req.route_id == LOGIN {
+        return http.Response.empty(303).with_header("Location", "/team")
+            .with_header("Set-Cookie", "team=member; HttpOnly; Path=/; SameSite=Strict")
+    }
+    if req.header("Cookie") != .Some("team=member") { return http.Response.status(403) }
+    if req.route_id == DETAIL {
+        return document("Task 42", html"""
+            <h1>Task 42</h1>${detail()}<a href="/team">Team</a>
+            """)
+    }
+    if req.route_id == RETRY {
+        let name = req.param(0) ?? ""
+        if name != "status" && name != "tasks" { return http.Response.status(404) }
+        let text = if name == "status" { "Three reviews complete" } else { "Task 42" }
+        if req.header("Vamp-Frame") == .Some("panel") {
+            return http.Response.text(200, text.clone()).with_header("Cache-Control", "no-store")
+        }
+        return document("Panel", html"""
+            <p>$text</p><a href="/team">Team</a>
+            """)
+    }
+    http.Response.status(404)
+}
+
+priv layer Dashboard(queue: std.sync.Channel<http.ConnId>, files: Assets): http.Exchange
+    needs { vamp_server.PageStreams, Gate } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Get, "/team", TEAM)?
+        router.add(.Get, "/tasks/42", DETAIL)?
+        router.add(.Get, "/team/{panel}", RETRY)?
+        router.add(.Get, "/fixture/login", LOGIN)?
+        router.add(.Post, "/fixture/{action}", CONTROL)?
+        router.add(.Get, "/fixture/state", STATS)?
+        router.add(.Get, "/dom.js", HOST)?
+        router.add(.Get, "/panels.wasm", MODULE)?
+        router.add(.Get, "/assets/vamp.css", CSS)?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(error) { return .Reply(error) }
+        if meta.route_id != TEAM { return .Reply(handle_page(req, files)) }
+        let cookie = req.header("Cookie") ?? ""
+        let team = cookie == "team=member" || cookie == "team=guest"
+        let can_read_tasks = team
+        let can_read_status = cookie == "team=member"
+        if !team || !can_read_tasks || !can_read_status { return .Reply(http.Response.status(403)) }
+        let reply = vamp_server.page_stream_head(req, 200) ?? return .Reply(buffered())
+        let start = loading() ?? return .Reply(http.Response.status(500))
+        let page = vamp_web.nested_stream_page("Team dashboard", "Field office", start, dashboard, head: .Some(head()))
+            ?? return .Reply(http.Response.status(500))
+        if !vamp_server.PageStreams.start(meta.conn_id, move page) { return .Reply(http.Response.status(503)) }
+        if queue.try_send(meta.conn_id) is .Err {
+            vamp_server.PageStreams.cancel(meta.conn_id)
+            return .Reply(http.Response.status(503))
+        }
+        .Pull { head: reply, flight: http.FlightId.new(meta.conn_id.raw()) }
+    }
+
+    fn pull(meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        if meta.conn_id.raw() != flight.raw() { return .Abort }
+        vamp_server.PageStreams.pull(meta.conn_id, mut out)
+    }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        vamp_server.PageStreams.cancel(meta.conn_id)
+    }
+}
+
+priv fn worker(queue: std.sync.Channel<http.ConnId>)
+    needs { vamp_server.PageStreams, vamp_server.PanelReads, std.sys.Clock, std.tasks.Tasks } {
+    loop {
+        let id = queue.recv() ?? return
+        vamp_server.stream_panels(id, panel("tasks", "Tasks"), panel("status", "Progress"),
+                                  http.read_deadline(std.sys.Clock.now(), 12_000))
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.tasks.PoolTasks, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+        let files = assets()?
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer { let _ = try signals.close() }
+        let (server, handle) = vamp_server.bind(.{ drain_ms: 200 })?
+        defer handle.release()
+        let queue = std.sync.Channel.new<http.ConnId>(1)
+        defer queue.release()
+        provide { vamp_server.PageStreams.Local(handle, 1), TeamData, Dashboard(queue, files) } {
+            scope {
+                let job = fork { worker(queue) }
+                defer std.tasks.Task.join_ok(move job)
+                defer queue.close()
+                vamp_server.serve(move server, signals)?
+            }
+        }
+    }
+    0
+}

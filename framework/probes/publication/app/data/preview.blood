@@ -1,17 +1,97 @@
 namespace field_notes
 
-/// The local probe accepts a previously issued opaque session for one
-/// specific post. Access and content are read in a single query.
-priv fn permitted_preview(cookie: str, id: i64, at: i64) -> Option<Post> needs { sql.Db } {
+priv fn preview_digest(cookie: str) -> Option<str> {
     let token = cookie.strip_prefix("session=") ?? return .None
     if token.is_empty() || token.len() > 128 { return .None }
     for i in 0..token.len() {
         let c = token.byte(i)
         if !(c >= 'a' && c <= 'z') && !std.text.is_ascii_digit(c) && c != '-' { return .None }
     }
-    let token_digest = std.enc.hex_32(std.crypto.sha256(token))
+    .Some(std.enc.hex_32(std.crypto.sha256(token)))
+}
+
+/// The local probe accepts a previously issued opaque session for one
+/// specific post. Access and content are read in a single query.
+priv fn permitted_preview(cookie: str, id: i64, at: i64) -> Option<Post> needs { sql.Db } {
+    let token_digest = preview_digest(cookie) ?? return .None
     let rows = sql"SELECT id, title, body FROM posts WHERE id = $id AND EXISTS
         (SELECT 1 FROM sessions WHERE token_digest = $token_digest AND post_id = $id AND expires_at > $at)"
         .query_as<Post>() ?? return .None
     if rows.len() == 1 { .Some(rows[0].clone()) } else { .None }
+}
+
+// The editorial fixture stores immutable drafts separately from posts.
+// approved_revision identifies the selected content. publication_version
+// advances even on withdrawal so no older approval can restore a page.
+@derive(sql.Row)
+priv struct Review {
+    editor_id: i64
+    csrf: str
+    title: str
+    body: str
+    approved_revision: i64
+    publication_version: i64
+    published: bool
+}
+
+priv struct Selection { digest: str, post: i64, revision: i64, now: i64 }
+
+priv fn review(key: Selection) -> Option<Review> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT s.editor_id, s.csrf, r.title, r.body,
+            p.approved_revision, p.publication_version, p.published
+        FROM sessions s JOIN review_grants g ON g.editor_id = s.editor_id
+        JOIN post_revisions r ON r.post_id = g.post_id AND r.revision = g.revision
+        JOIN posts p ON p.id = r.post_id
+        WHERE s.token_digest = ${key.digest} AND s.expires_at > ${key.now} AND g.expires_at > ${key.now}
+            AND g.post_id = ${key.post} AND g.revision = ${key.revision}".query_as<Review>()?
+    if rows.len() == 1 { .Some(rows[0].clone()) } else { .None }
+}
+
+priv fn edit_revision(key: Selection, action: u32, csrf: str, expected: i64, mut pending: vamp_web.PendingChanges)
+    -> u16 needs { sql.Db } fails { sql.Error } {
+    let draft = review(key)? ?? return 404
+    if csrf.is_empty() || draft.csrf != csrf { return 403 }
+    if action == EXIT_PREVIEW {
+        let _ = sql"DELETE FROM review_grants WHERE editor_id = ${draft.editor_id}
+            AND post_id = ${key.post} AND revision = ${key.revision}".exec()?
+        return 303
+    }
+    let changed = if action == APPROVE {
+        sql"UPDATE posts SET title = ${draft.title}, body = ${draft.body}, published = TRUE,
+                publish_at = NULL, approved_revision = ${key.revision}, publication_version = publication_version + 1
+            WHERE id = ${key.post} AND publication_version = $expected AND approved_revision < ${key.revision}".exec()?
+    } else if action == WITHDRAW {
+        sql"UPDATE posts SET published = FALSE, publication_version = publication_version + 1
+            WHERE id = ${key.post} AND publication_version = $expected AND approved_revision = ${key.revision}
+                AND published = TRUE".exec()?
+    } else { return 404 }
+    if changed != 1 { return 409 }
+    pending.record("posts")
+    303
+}
+
+priv fn change_publication(key: Selection, action: u32, csrf: str, expected: i64)
+    -> u16 needs { sql.Db, vamp_web.Events } fails { sql.Error } {
+    let (status, pending) = sql.tx_write(|mut tx: sql.Tx| -> (u16, vamp_web.PendingChanges) {
+        provide { sql.InTx(tx.id()) } {
+            let changes = vamp_web.PendingChanges {}
+            let status = edit_revision(key, action, csrf, expected, mut changes)?
+            (status, changes)
+        }
+    })?
+    pending.dispatch()
+    status
+}
+
+/// Best-effort request only. The exporter queries the current public
+/// projection when it runs. No draft or editor data enters the queue.
+priv layer ExportRequests: vamp_web.Events needs { sql.Db, std.sys.Stdio } {
+    fn posts_changed(payload: str) -> bool {
+        if payload != "refresh" { return false }
+        let count = sql"INSERT INTO export_requests (topic) VALUES ('posts')".exec() ?? return false
+        if count != 1 { return false }
+        std.sys.Stdio.write_err_bytes_no_sigpipe("posts refresh requested\n") ?? return true
+        true
+    }
+    fn record_miss() { std.sys.Stdio.write_err_bytes_no_sigpipe("posts refresh missed\n") ?? return }
 }

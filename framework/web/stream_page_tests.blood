@@ -1,5 +1,37 @@
 namespace vamp_web
 
+priv fn missing_panel_slot(_slot: html.Html) -> html.Html { html"<section>Empty</section>" }
+
+priv fn duplicate_panel_slot(slot: html.Html) -> html.Html { html"<section>$slot$slot</section>" }
+
+priv fn team_layout(slot: html.Html) -> html.Html {
+    section_layout("team", "Team <office>", slot) ?? html"<p>Unavailable</p>"
+}
+
+test "a nested layout must preserve one insertion point and closes around both panels" {
+    let tasks = Panel { frame: .Named("tasks"), title: "Tasks & notes", retry: "/team/tasks" }
+    let status = Panel { frame: .Named("status"), title: "Progress", retry: "/team/status" }
+    let start = tasks.frame.loading(tasks.title)?
+    assert (try nested_stream_page("Team", "Site", start, missing_panel_slot)) is .Err(.Layout)
+    assert (try nested_stream_page("Team", "Site", start, duplicate_panel_slot)) is .Err(.Layout)
+    let first = tasks.section(.None)?
+    let later = status.section(.Some(PageSection { body: html"<p>Ready</p>" }))?
+    let page = nested_stream_page("Team", "Site", start, team_layout)?
+    let out = std.bytes.Bytes.new()
+    let _ = page.drain_into(mut out, MAX_PAGE_QUEUE)
+    assert out.to_str()?.contains("Team &lt;office&gt;")
+    assert out.to_str()?.ends_with("Loading Tasks &amp; notes…</p>")
+    page.append(first.body)?
+    let _ = page.drain_into(mut out, MAX_PAGE_QUEUE)
+    assert out.to_str()?.contains("tasks-retry") && !out.to_str()?.contains("Ready")
+    page.append(later.body)?
+    page.finish()
+    let _ = page.drain_into(mut out, MAX_PAGE_QUEUE)
+    let body = team_layout(html"$start${first.body}${later.body}")
+    assert out.to_str()? == page_layout("Team", "Site", body)?.as_str()
+    assert !out.to_str()?.contains("status-retry") && out.to_str()?.contains("Ready")
+}
+
 test "an ordered page releases the article and retains the buffered layout" {
     let first = html"<article>Étoile</article>"
     let second = html"<section>Related</section>"

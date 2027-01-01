@@ -1,5 +1,23 @@
 namespace vamp_client
 
+test "a dialog only owns its exact task URL and traps keys while open" {
+    for path in ["/team", "//outside.example", "/../tasks/42", "https://outside.example/", "/tasks/42#edit"] {
+        assert DialogVisit.new("/team", path) is .None
+    }
+    let dialog = DialogVisit.new("/team", "/tasks/42") ?? return std.r#test.fail_msg("missing local dialog")
+    assert dialog.navigate("/tasks/42", true) == .Native
+    assert dialog.key("Escape") == .Native && dialog.key("Tab") == .Native
+    assert dialog.navigate("/tasks/420") == .Native
+    assert dialog.navigate("/tasks/42") == .Open
+    assert dialog.navigate("/tasks/42") == .Native
+    assert dialog.key("Enter") == .Native
+    assert dialog.key("Tab") == .RetainFocus
+    assert dialog.key("Escape") == .Close
+    assert dialog.navigate("/team") == .Native
+    assert dialog.navigate("/tasks/42") == .Open
+    assert dialog.navigate("/team") == .Close
+}
+
 test "only a warm inert visit advances and each owner retires exactly once" {
     let page = WarmPage {
         origin: "http://127.0.0.1:4100", path: "/visits/field", main: "reader",

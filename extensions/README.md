@@ -31,6 +31,8 @@ Only Image currently needs these local steps. Other extensions finish without a 
 
 ## Extension catalog
 
+Looking for a package to build? The [extension roadmap](../roadmap/17-extensions.md) lists proposed integrations, changes to existing packages and the app trials that need them.
+
 Use `vamp docs NAME` to check the exact package version your CLI installs. The same local setup applies across the versions below.
 
 **Evaluate provider integrations offline.** The pinned compiler's `blood guide packages` describes its TLS and cryptography as unaudited pre-alpha. The Stripe client rejects live API keys. With a live transport, Resend can send real email and a hosted chat provider can receive the entire conversation. Test with `http.Client.Stub` and fictional data.

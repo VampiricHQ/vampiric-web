@@ -14,3 +14,50 @@ pub fn Frame.id(frame: Frame) -> str {
 pub fn Frame.matches(frame: Frame, hint: Option<str>) -> bool {
     if hint is .Some(id) { frame.id() == id } else { false }
 }
+
+pub fn Frame.loading(frame: Frame, title: str) -> html.Html fails { html.Error } {
+    let id = frame.id()
+    check_control_id(id)?
+    html.strict"<p role=\"status\" id=\"$id-loading\">Loading $title…</p>"?
+}
+
+pub fn Frame.failed(frame: Frame, retry: str) -> html.Html fails { html.Error } {
+    let id = frame.id()
+    check_control_id(id)?
+    let link = html.Url.parse_local(retry)?
+    html.strict"""
+        <p role="status" id="$id-message" data-b="1" tabindex="-1">This panel is unavailable.</p>
+        <a href="$link" id="$id-retry" data-b="2">Retry</a>
+        """?
+}
+
+pub struct Panel {
+    pub frame: Frame
+    pub title: str
+    pub retry: str
+    pub module: Option<str> = .None
+}
+
+/// Each failure retains a normal full-page link. A module can own a
+/// single failed panel and replace its text without touching its siblings.
+pub fn Panel.section(panel: Panel, body: Option<PageSection>) -> PageSection fails { html.Error } {
+    let id = panel.frame.id()
+    check_control_id(id)?
+    let content = if body is .Some(item) { item.body.clone() }
+    else {
+        let failure = panel.frame.failed(panel.retry)?
+        if panel.module is .Some(path) {
+            let module = html.Url.parse_local(path)?
+            html.strict"""
+                <div data-bw-island="retry" data-bw-entry="retry" data-bw-state="${panel.retry}"
+                     data-bw-src="$module" data-bw-on="load">$failure</div>
+                """?
+        } else { failure }
+    }
+    let section = html.strict"""
+        <section id="$id" aria-labelledby="$id-heading">
+          <h2 id="$id-heading">${panel.title}</h2>$content
+        </section>
+        """?
+    PageSection { body: section }
+}
