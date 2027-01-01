@@ -1,0 +1,48 @@
+namespace host_check
+
+test "probe one pair of distinct origins without paths or credentials" {
+    assert pair("http://127.0.0.1:8080", "http://127.0.0.1:8079")
+    assert pair("https://garden.example", "https://guide.example")
+    assert !pair("https://garden.example", "https://garden.example")
+    assert !pair("https://Garden.example", "https://garden.example")
+    assert !pair("https://garden.example", "http://127.0.0.1:8079")
+    for bad in ["http://garden.example", "https://user@host.example", "https://foo.example/prefix",
+                "http://127.0.0.1:0", "https://host.example?query", "https://", "http://127.0.0.1:1/"] {
+        assert !pair(bad, "https://guide.example")
+        assert !pair("http://127.0.0.1:8000", bad)
+    }
+}
+
+test "public list and detail must identify the single visible record and its database stamp" {
+    let listing = "<a href=\"/posts/1\">Camellia</a>"
+    let detail = "<article id=\"post_1\">Camellia<p>body · Garden stamp 1234567890abcdef1234567890abcdef</p></article>"
+    assert published(listing, detail)
+    assert !published(listing, listing)
+    assert !published(listing, detail.replace("1234", ""))
+    assert !published(listing, detail.replace("1234", "zzz!"))
+    assert !published("$listing<a href=\"/posts/2\">Private</a>", detail)
+}
+
+test "only a lowercase SHA-256 stylesheet fingerprint can select a file" {
+    let fingerprint = digest("body{}")
+    assert stylesheet("<link href=\"/assets/vamp-$fingerprint.css\">")? == fingerprint
+    for bad in ["", "short", "../private", std.text.repeat("A", 64), std.text.repeat("0", 65)] {
+        assert (try stylesheet("<link href=\"/assets/vamp-$bad.css\">")) is .Err(_)
+    }
+}
+
+test "status, content type and draft markers are checked on error pages too" {
+    let req = http.ClientRequest.get("http://127.0.0.1:4000").with_header("Content-Type", "text/html; charset=utf-8")?
+    let res = http.ClientResponse { status: 200, headers: req.headers.clone(), body: std.bytes.of_str("Found") }
+    assert validate(res, "/posts", 200, "text/html")? == "Found"
+    assert (try validate(res, "/posts/2", 404, "")) is .Err(_)
+    assert (try validate(res, "/", 200, "application/json")) is .Err(_)
+    let malformed = http.ClientResponse { status: 404, body: [255] }
+    assert (try validate(malformed, "/posts/2", 404, "")) is .Err(_)
+    let redirect = http.ClientResponse { status: 302 }
+    assert (try validate(redirect, "/posts/2", 404, "")) is .Err(_)
+    for private in ["Unpublished iris", "Hidden greenhouse"] {
+        let leak = http.ClientResponse { status: 404, body: std.bytes.of_str(private) }
+        assert (try validate(leak, "/posts/2", 404, "")) is .Err(_)
+    }
+}

@@ -1,0 +1,103 @@
+namespace story___PLATFORM__
+
+// Disposable development entry points. Never restore an account from
+// saved state. The port is selected when staging, not by an intent.
+priv const SYNC_PORT: u16 = __LOOPBACK_PORT__
+
+priv struct Driver {
+    device: story_transport.Device
+    focused: bool = true
+    suspended: bool = __WAIT_FOR_SURFACE__
+}
+
+priv fn driver_for(handle: u64) -> u64 {
+    std.hot.try_with_box<ReaderHost, u64>(handle, |host: ReaderHost| -> u64 { host.driver }) ?? 0
+}
+
+priv fn start_reader(port: u16) -> u64
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks, std.sys.Threads } {
+    let handle = open_reader()
+    if handle == 0 { return 0 }
+    let device = story_transport.Device.start(port, "b") ?? { let _ = close_reader(handle); return 0 }
+    provide { __PROVIDER__(handle) } {
+        let id = match std.hot.try_box_new(Driver { device: move device }) {
+            .Ok(slot) => slot,
+            .Err(failed) => {
+                let Driver { device: owned, focused: _, suspended: _ } = move failed
+                owned.close()
+                let _ = close_reader(handle)
+                return 0
+            },
+        }
+        std.hot.with_box_mut<ReaderHost, ()>(handle, |mut host: ReaderHost| { host.driver = id })
+    }
+    handle
+}
+
+@export("blood___PLATFORM___open")
+pub fn open_entry(_snapshot: [u8]) -> u64 {
+    provide { std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live, std.tasks.PoolTasks, std.sys.Threads.Live } {
+        __OPEN_READER__
+    }
+}
+
+@export("blood___PLATFORM___close")
+pub fn close_entry(handle: u64) -> bool {
+    __BEFORE_CLOSE__let driver = std.hot.try_box_into_inner<Driver>(driver_for(handle)) ?? return false
+    let Driver { device, focused: _, suspended: _ } = move driver
+    provide { __PROVIDER__(handle) } { device.close() }
+    close_reader(handle)
+}
+
+@export("blood___PLATFORM___lifecycle")
+pub fn lifecycle_entry(handle: u64, action: u32) -> u64 {
+    drive_lifecycle(handle, action)
+}
+
+priv fn drive_lifecycle(handle: u64, action: u32) -> u64 {
+    if action > 2 { return 0 }
+    let id = driver_for(handle)
+    let driver = std.hot.try_box_take<Driver>(id) ?? return 0
+    defer std.hot.box_put(id, move driver)
+    let previous = std.hot.with_box<ReaderHost, Option<story_wire.PollTicket>>(handle,
+        |host: ReaderHost| -> Option<story_wire.PollTicket> { host.delivery.ticket() })
+    provide { __PROVIDER__(handle) } {
+        driver.suspended = action != 1
+        if action == 2 { driver.device.sign_out() }
+        else {
+            if action == 1 { driver.focused = true }
+            let active = driver.device.visible(.{ foreground: !driver.suspended, surface: !driver.suspended })
+            if action == 1 { return if active { 1 } else { 0 } }
+        }
+    }
+    let ticket = previous ?? return 0
+    ticket.serial
+}
+
+@export("blood___PLATFORM___event")
+pub fn event_entry(handle: u64, kind: u32, mods: u32, a: i32, b: i32,
+    now_ns: u64, reduce_motion: bool, text: [u8]) -> u32 {
+    let id = driver_for(handle)
+    let driver = std.hot.try_box_take<Driver>(id) ?? return 0
+    defer std.hot.box_put(id, move driver)
+    provide { __PROVIDER__(handle), ui.WindowHost } {
+        // Blur can mean a cancelled gesture. Clear conservatively until
+        // focus or a fresh touch, without overriding explicit suspension.
+        if kind == ui.engine.EV_BLUR { driver.focused = false }
+        if kind == ui.engine.EV_FOCUS || kind == ui.engine.EV_DOWN { driver.focused = true }
+        let active = driver.device.visible(.{ foreground: driver.focused && !driver.suspended, surface: !driver.suspended })
+        let frame = kind == ui.engine.EV_TICK || kind == ui.engine.EV_RESIZE
+        if active && frame { let _ = driver.device.step(now_ns) }
+        let flags = event_app(handle, kind, mods, a, b, now_ns, reduce_motion, text)
+        if !frame {
+            let update = driver.device.step(now_ns)
+            if kind == ui.engine.EV_BLUR || update == .Clear {
+                let _ = event_app(handle, ui.engine.EV_TICK, 0, 0, 0, now_ns, reduce_motion, [])
+            }
+        }
+        // NativeActivity only schedules another callback on this flag.
+        // The poller separately bounds HTTP frequency and outstanding work.
+        if driver.device.wake_at(now_ns) is .Some { return flags | ui.__PLATFORM__.REQ_WANTS_FRAME }
+        flags
+    }
+}

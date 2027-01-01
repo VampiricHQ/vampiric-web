@@ -5,6 +5,8 @@ namespace story_android
 priv struct ReaderHost {
     screen: Screen = Screen.new()
     delivery: story_wire.Delivery = story_wire.Delivery.new()
+    // Only the opt-in loopback build attaches a transport to the surface.
+    driver: u64 = 0
 }
 
 pub fn open_reader() -> u64 {
@@ -39,9 +41,9 @@ pub fn sign_out(handle: u64) -> Option<story_wire.PollTicket> {
     }) ?? .None
 }
 
-pub fn poll(handle: u64) -> Option<story_wire.PollTicket> {
+pub fn poll(handle: u64, due: bool = true) -> Option<story_wire.PollTicket> {
     std.hot.try_with_box_mut<ReaderHost, Option<story_wire.PollTicket>>(handle, |mut host: ReaderHost| -> Option<story_wire.PollTicket> {
-        host.delivery.claim(handle, mut host.screen.feed)
+        host.delivery.claim(handle, mut host.screen.feed, due)
     }) ?? .None
 }
 
@@ -56,9 +58,21 @@ pub fn titles(handle: u64) -> str {
     std.hot.try_with_box<ReaderHost, str>(handle, |host: ReaderHost| -> str { host.screen.feed.titles() }) ?? ""
 }
 
+pub layer Activity(handle: u64): story_wire.ReaderUI {
+    fn enter() -> bool { activate(handle) }
+    fn leave(logout: bool) {
+        if logout { let _ = sign_out(handle) } else { let _ = suspend(handle) }
+    }
+    fn claim(due: bool) -> Option<story_wire.PollTicket> { poll(handle, due) }
+    fn deliver(ticket: story_wire.PollTicket, status: u16, body: str) -> Option<story_wire.Phase> {
+        if !accept(handle, ticket, status, body) { return .None }
+        std.hot.try_with_box<ReaderHost, story_wire.Phase>(handle,
+            |host: ReaderHost| -> story_wire.Phase { host.screen.feed.phase() })
+    }
+}
+
 // The reader is memory-only. Never restore account data from an OS
 // snapshot or set the snapshot request bit, even for a live session.
-@export("blood_android_open")
 pub fn open_app(_snapshot: [u8]) -> u64 {
     let handle = open_reader()
     if activate(handle) { return handle }
@@ -66,13 +80,11 @@ pub fn open_app(_snapshot: [u8]) -> u64 {
     0
 }
 
-@export("blood_android_close")
 pub fn close_app(handle: u64) -> bool { close_reader(handle) }
 
 @export("blood_android_snapshot")
 pub fn snapshot_app(_handle: u64, mut _out: [u8]) -> u64 { 0 }
 
-@export("blood_android_event")
 pub fn event_app(handle: u64, kind: u32, mods: u32, a: i32, b: i32,
     now_ns: u64, reduce_motion: bool, _text: [u8]) -> u32 needs { ui.WindowHost } {
     let host = std.hot.try_box_take<ReaderHost>(handle) ?? return 0
@@ -85,9 +97,14 @@ pub fn event_app(handle: u64, kind: u32, mods: u32, a: i32, b: i32,
 
 // Optional host extensions. Only the cursor belongs in the HTTP body.
 // Pair each completion with its originating handle and returned serial.
+// A reader with its own worker must have exactly one transport owner.
+priv fn external_transport(handle: u64) -> bool {
+    std.hot.try_with_box<ReaderHost, bool>(handle, |host: ReaderHost| -> bool { host.driver == 0 }) ?? false
+}
+
 @export("blood_android_poll")
 pub fn poll_app(handle: u64, mut cursor: [i64]) -> u64 {
-    if cursor.len() != 1 { return 0 }
+    if cursor.len() != 1 || !external_transport(handle) { return 0 }
     let ticket = poll(handle) ?? return 0
     cursor[0] = ticket.cursor
     ticket.serial
@@ -95,6 +112,7 @@ pub fn poll_app(handle: u64, mut cursor: [i64]) -> u64 {
 
 @export("blood_android_reply")
 pub fn reply_app(handle: u64, serial: u64, status: u16, body: [u8]) -> bool {
+    if !external_transport(handle) { return false }
     let active = std.hot.try_with_box<ReaderHost, Option<story_wire.PollTicket>>(handle,
         |host: ReaderHost| -> Option<story_wire.PollTicket> { host.delivery.ticket() }) ?? return false
     let ticket = active ?? return false
@@ -107,7 +125,6 @@ pub fn reply_app(handle: u64, serial: u64, status: u16, body: [u8]) -> bool {
 
 // 0 = background or surface loss, 1 = active, 2 = sign out. On stop
 // return the serial the host should abort. Activation returns 1 on success.
-@export("blood_android_lifecycle")
 pub fn lifecycle_app(handle: u64, action: u32) -> u64 {
     if action == 1 { return if activate(handle) { 1 } else { 0 } }
     let cancel = match action {

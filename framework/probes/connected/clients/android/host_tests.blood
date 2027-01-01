@@ -1,5 +1,16 @@
 namespace story_android
 
+test "a worker-owned reader cannot be claimed or completed through the external callbacks" {
+    let handle = open_app([])
+    defer { let _ = close_app(handle) }
+    std.hot.with_box_mut<ReaderHost, ()>(handle, |mut host: ReaderHost| { host.driver = 1 })
+    let cursor: Vec<i64> = [88]
+    assert poll_app(handle, mut cursor) == 0 && cursor[0] == 88
+    let ticket = poll(handle) ?? fail std.NotFound {}
+    assert !reply_app(handle, ticket.serial, 403, [])
+    assert suspend(handle) == .Some(ticket)
+}
+
 test "callback requests retire on suspension, sign-out and close" {
     let screen = open_app("ignore old data")
     assert screen != 0 && titles(screen).is_empty()

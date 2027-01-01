@@ -1,0 +1,80 @@
+namespace story_ios
+
+// Model a display link while the real worker completes its loopback call.
+priv fn next_frame() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(16))
+    std.sys.Clock.now()
+}
+
+// Run this only in a separate loopback stage against a fresh fixture.
+// Its account is fictional and logout revokes that account in the fixture.
+test "scene activation alone starts one loopback reader and suspension retires it" {
+    provide { std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live, std.tasks.PoolTasks } {
+        let handle = open_entry("discard saved titles")
+        assert handle != 0
+        defer { let _ = close_entry(handle) }
+        let cursor: Vec<i64> = [99]
+        let binding = SceneBinding {}
+        assert !scene_opened(mut binding, 0)
+        assert scene_opened(mut binding, handle)
+        assert !scene_opened(mut binding, handle)
+        let first = event_entry(handle, ui.engine.EV_RESIZE, 0, 390 * 16, 800 * 16, std.sys.Clock.now(), true, [])
+        assert (first & ui.ios.REQ_WANTS_FRAME) == 0 && titles(handle).is_empty()
+        assert scene_visible(mut binding, true)
+        let sequence = ["Lake · Ridge", "Snow · Lake", "Lake · Ridge", "", "Snow · Lake", ""]
+        for step in 0..sequence.len() {
+            let expected = sequence[step]
+            for _ in 0..320 {
+                let _ = event_entry(handle, ui.engine.EV_TICK, 0, 0, 0, next_frame(), true, [])
+                if titles(handle) == expected { break }
+            }
+            assert titles(handle) == expected
+            if step == 0 {
+                assert poll_app(handle, mut cursor) == 0 && cursor[0] == 99 && !reply_app(handle, 1, 403, "")
+                assert story_transport.command(SYNC_PORT, "a", "/control/publish", true).status == 204
+            } else if step == 1 {
+                assert !scene_visible(mut binding, false)
+                assert !scene_visible(mut binding, false)
+                assert titles(handle).is_empty()
+                let req = event_entry(handle, ui.engine.EV_FOCUS, 0, 0, 0, std.sys.Clock.now(), true, [])
+                assert (req & ui.ios.REQ_WANTS_FRAME) == 0 && titles(handle).is_empty()
+                assert story_transport.command(SYNC_PORT, "a", "/control/withdraw", true).status == 204
+                assert scene_visible(mut binding, true)
+            } else if step == 2 {
+                assert story_transport.command(SYNC_PORT, "a", "/control/offline", true).status == 204
+            } else if step == 3 {
+                assert story_transport.command(SYNC_PORT, "a", "/control/publish", true).status == 204
+                assert story_transport.command(SYNC_PORT, "a", "/control/online", true).status == 204
+                let now = std.sys.Clock.now()
+                let tapped = std.hot.with_box_mut<ReaderHost, bool>(handle, |mut host: ReaderHost| -> bool {
+                    host.screen.has("offline") && !host.screen.has("titles") && host.screen.tap_refresh(now) is .Some
+                })
+                assert tapped
+            } else if step == 4 {
+                assert story_transport.command(SYNC_PORT, "b", "/logout", true).status == 200
+            }
+        }
+        assert !scene_visible(mut binding, true) && lifecycle_entry(handle, 1) == 0
+        scene_closed(mut binding, handle)
+        assert binding.reader == 0
+        assert story_transport.command(SYNC_PORT, "b", "/read/stories/field", false).status == 403
+    }
+}
+
+test "activation before first layout wakes the late reader and ignores a stale close" {
+    let binding = SceneBinding {}
+    assert scene_visible(mut binding, true)
+    let handle = open_entry([])
+    assert handle != 0
+    defer { let _ = close_entry(handle) }
+    assert scene_opened(mut binding, handle)
+    scene_closed(mut binding, 0)
+    assert binding.reader == handle
+    let flags = event_entry(handle, ui.engine.EV_RESIZE, 0, 390 * 16, 800 * 16, 1, true, [])
+    assert (flags & ui.ios.REQ_WANTS_FRAME) != 0
+    assert !scene_visible(mut binding, false)
+    let idle = event_entry(handle, ui.engine.EV_TICK, 0, 0, 0, 2, true, [])
+    assert (idle & ui.ios.REQ_WANTS_FRAME) == 0
+    scene_closed(mut binding, handle)
+    assert binding.reader == 0
+}

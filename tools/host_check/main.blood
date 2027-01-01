@@ -1,0 +1,149 @@
+namespace host_check
+
+/// Only the explicitly local pair can use cleartext HTTP and private addresses.
+priv fn origin(value: str) -> bool {
+    if (try value.strip_prefix("http://127.0.0.1:")) is .Ok(port) {
+        let n = std.num.parse_u16(port) ?? return false
+        return n != 0 && "$n" == port
+    }
+    let name = value.strip_prefix("https://") ?? return false
+    if name.len() > 253 || !name.contains(".") { return false }
+    for label in name.split(".") {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return false }
+        for i in 0..label.len() {
+            if !std.text.is_ascii_alnum(label.byte(i)) && label.byte(i) != '-' { return false }
+        }
+    }
+    true
+}
+
+priv fn pair(server: str, site: str) -> bool {
+    origin(server) && origin(site) && server.ascii_lower_str() != site.ascii_lower_str() &&
+        server.starts_with("https:") == site.starts_with("https:")
+}
+
+priv fn hex_digits(s: str, expected: u64) -> bool {
+    if s.len() != expected { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !std.text.is_ascii_digit(c) && !(c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+priv fn published(listing: str, detail: str) -> bool {
+    if !listing.contains("href=\"/posts/1\"") || !listing.contains("Camellia") || listing.contains("/posts/2") ||
+        !detail.contains("id=\"post_1\"") || !detail.contains("Camellia") { return false }
+    let prefix = detail.split_once("body · Garden stamp ") ?? return false
+    let stamp = prefix.after.split_once("</p>") ?? return false
+    hex_digits(stamp.before, 32)
+}
+
+priv fn digest(text: str) -> str { std.enc.hex_32(std.crypto.sha256(text)) }
+
+@derive(std.Json)
+priv struct Receipt { list: str, post: str, server_css: str, home: str, about: str, site_css: str, manifest: str }
+
+priv struct Failure { reason: str }
+
+priv fn validate(res: http.ClientResponse, path: str, status: u16, media: str) -> str fails { Failure } {
+    if res.status != status { fail Failure { reason: "GET $path expected $status, received ${res.status}." } }
+    let mime = res.headers.get("Content-Type") ?? ""
+    if !media.is_empty() && mime.split(";")[0].trim().ascii_lower_str() != media {
+        fail Failure { reason: "Unexpected content type at $path." }
+    }
+    let body = res.text() ?? fail Failure { reason: "Invalid UTF-8 at $path." }
+    if body.contains("Unpublished iris") || body.contains("Hidden greenhouse") {
+        fail Failure { reason: "Private fixture text at $path." }
+    }
+    body
+}
+
+priv fn get(base: str, path: str, status: u16, media: str = "") -> str
+    needs { http.Client } fails { Failure } {
+    let req = http.ClientRequest.get("$base$path").with_timeout(.{ total_ms: 8_000 })
+        .with_max_response_bytes(4_194_304).with_header("Cache-Control", "no-cache") ?? fail Failure { reason: "Invalid request." }
+    let res = http.Client.execute(req) ?? fail Failure { reason: "GET $path failed." }
+    validate(res, path, status, media)?
+}
+
+priv struct Site { base: str, dist: str }
+
+priv fn exported(site: Site, path: str, media: str) -> str
+    needs { http.Client, std.sys.Fs } fails { Failure } {
+    let file = if path.ends_with("/") { "${path}index.html" } else { path.clone() }
+    let local = std.sys.Fs.read_regular_bounded_nofollow("${site.dist}$file", 4_194_304) ?? fail Failure { reason: "Cannot read $file." }
+    let body = get(site.base, path, 200, media)?
+    if body.is_empty() || std.crypto.sha256(local.view_of()) != std.crypto.sha256(body) {
+        fail Failure { reason: "Static response differs from $file." }
+    }
+    body
+}
+
+priv fn stylesheet(page: str) -> str fails { Failure } {
+    let missing = Failure { reason: "Expected a fingerprinted stylesheet." }
+    let start = page.split_once("href=\"/assets/vamp-") ?? fail missing
+    let end = start.after.split_once(".css\"") ?? fail missing
+    if !hex_digits(end.before, 64) { fail missing }
+    end.before.clone()
+}
+
+priv fn compare(server: str, site: Site) -> Receipt
+    needs { http.Client, std.sys.Fs } fails { Failure } {
+    for path in ["/up", "/ready"] { let _ = get(server, path, 200)? }
+    let listing = get(server, "/posts", 200, "text/html")?
+    let detail = get(server, "/posts/1", 200, "text/html")?
+    if !published(listing, detail) { fail Failure { reason: "Check the visible post and its database stamp." } }
+    let private = get(server, "/posts/2", 404)?
+    let absent = get(server, "/posts/999", 404)?
+    if private != absent { fail Failure { reason: "Private and missing posts differ." } }
+    for path in ["/editor/posts/new", "/release.json"] { let _ = get(server, path, 404)? }
+
+    let server_css = stylesheet(listing)?
+    if stylesheet(detail)? != server_css || digest(get(server, "/assets/vamp-$server_css.css", 200, "text/css")?) != server_css {
+        fail Failure { reason: "Server stylesheet content or fingerprint changed." }
+    }
+    let home = exported(site, "/", "text/html")?
+    let about = exported(site, "/about/", "text/html")?
+    let manifest = exported(site, "/assets/manifest.json", "application/json")?
+    let site_css = stylesheet(home)?
+    let file = "vamp-$site_css.css"
+    if stylesheet(about)? != site_css || !manifest.contains(file) || digest(exported(site, "/assets/$file", "text/css")?) != site_css {
+        fail Failure { reason: "Static stylesheet content or fingerprint changed." }
+    }
+    for path in ["/ready", "/posts/1", "/release.json", "/missing"] { let _ = get(site.base, path, 404)? }
+    Receipt { list: digest(listing), post: digest(detail), server_css, home: digest(home), about: digest(about),
+              site_css, manifest: digest(manifest) }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if (args.len() != 3 && args.len() != 4) || !pair(args[0], args[1]) {
+        std.sys.Stdio.write_err_bytes_no_sigpipe("Usage: host_check SERVER_ORIGIN STATIC_ORIGIN DIST [BEFORE_JSON]\n")?
+        return 2
+    }
+    let local = args[0].starts_with("http:")
+    let result = provide {
+        std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Dns.Live,
+        std.sys.TlsRoots.Live, http.DnsLookup, http.ClientFetch(.{ allow_http: local, allow_private_ips: local }),
+    } { try compare(args[0], Site { base: args[1].clone(), dist: args[2].clone() }) }
+    let .Ok(receipt) = result else {
+        if result is .Err(err) { std.sys.Stdio.write_err_bytes_no_sigpipe("${err.reason}\n")? }
+        return 1
+    }
+    let output = "${std.json.encode(receipt)}\n"
+    if args.len() == 4 {
+        let baseline = try { std.sys.Fs.read_regular_bounded_nofollow(args[3], 1024)? } catch {
+            _ => {
+                std.sys.Stdio.write_err_bytes_no_sigpipe("Cannot read the pre-restart receipt.\n")?
+                return 1
+            },
+        }
+        if std.crypto.sha256(baseline.view_of()) != std.crypto.sha256(output) {
+            std.sys.Stdio.write_err_bytes_no_sigpipe("Responses differ from the pre-restart receipt.\n")?
+            return 1
+        }
+    }
+    std.sys.Stdio.write_out_no_sigpipe(output)?
+    0
+}

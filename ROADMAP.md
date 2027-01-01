@@ -26,13 +26,13 @@
 - [x] Verify the opt-in Web artifact format on the local Cloud platform. Exercise the blog, islands, altered outputs and rollback.
 - [x] Publish matching 0.0.19 packages and verify the public installer on a clean home and over 0.0.18. Existing projects keep their chosen frontend.
 - [x] Publish the [updated guides](https://vampiric.dev/docs/) and [Blood Web comparison](https://vampiric.dev/blog/web-0-0-19/). Verify the public installer, CLI update and all 66 site pages.
-- [ ] Compare a generated persistent server and a static export on the target Cloud host. Verify storage, public responses and denied requests before claiming hosted parity.
+- [ ] [Compare a generated persistent server and a static export](tools/host_check/README.md) on the target Cloud host. Verify storage, public responses and denied requests before claiming hosted parity.
 
 See the [dated checkpoint log](roadmap/PROGRESS.md#web-and-cli-0019-checkpoints) for evidence and scope. The release review covered the original 112 briefs. The hosted comparison is a separate release check. R04 remains open for installed trials.
 
 ## Work remaining
 
-All **24 framework features**, **24 extension projects** and **12 example applications** in this expansion have passed their stated local trials. The earlier [mobile reader](#earlier-work-still-open) and the hosted Cloud comparison remain open. See [verified work](#verified-work) for the tested scope and the [installation catalog](extensions/README.md#extension-catalog) for reviewed packages.
+All **24 framework features**, **24 extension projects** and **12 example applications** in the expansion have passed their stated local trials. The [installed iOS Simulator run](#earlier-work-still-open) remains open under R04. The [Cloud comparison](tools/host_check/README.md#hosted-check-still-required) is a separate release check that needs a persistent volume for SQLite. See [verified work](#verified-work) for the tested scope and the [installation catalog](extensions/README.md#extension-catalog) for reviewed packages.
 
 | If you use… | Build on verified work | Related trials |
 | --- | --- | --- |
@@ -47,7 +47,7 @@ All **24 framework features**, **24 extension projects** and **12 example applic
 
 | Task | Implemented | Next check or blocker |
 | --- | --- | --- |
-| [R04](framework/probes/connected/MOBILE.md) · [Coming soon](https://vampiric.dev/roadmap/#mobile) | Two Blood UI readers, seven callbacks per target, cancellable HTTP and a live comparison with Chromium | Connect [platform hosts](framework/probes/connected/clients/ABI.md#missing-platform-work) to polling and lifecycle events, then verify installed launches and recovery on both platforms |
+| [R04](framework/probes/connected/MOBILE.md) · [Coming soon](https://vampiric.dev/roadmap/#mobile) | [Installed Android 14 reader](tools/story_android/README.md#lifecycle-build) with live updates, Back, pause, window removal, reattachment, withdrawal, recovery and sign-out. [iOS scene and HTTP worker](framework/probes/connected/clients/ABI.md#stage-a-live-ios-scene) tested on Linux. | [Build and launch the Simulator app](tools/story_ios/README.md) on macOS with Xcode. Compare both display builds to Chromium and the API through the same installed trial. |
 
 Completed briefs preserve the original build steps and file paths. For a path like `framework/vamp/commands.blood`, look for [`commands.blood`](https://github.com/VampiricHQ/cli/blob/main/commands.blood) at the CLI repository root. Follow the [current CLI build instructions](https://github.com/VampiricHQ/cli#build-from-source) to work on those commands.
 

@@ -207,17 +207,35 @@ priv layer Stories(host: str, files: BrowserFiles, mobile: bool): http.Exchange
     }
 }
 
+// The ordinary SSE and browser probes keep their ephemeral port. Only an
+// explicit mobile run accepts a fixed port for a device's loopback bridge.
+priv fn fixture_port(args: [str]) -> Option<u16> {
+    if args.is_empty() { return .Some(0) }
+    if args[0] != "--mobile" { return if args.len() == 2 { .Some(0) } else { .None } }
+    if args.len() != 2 && args.len() != 4 { return .None }
+    let port = std.num.parse_u16(args[1]) ?? return .None
+    if port == 0 || "$port" != args[1] { return .None }
+    .Some(port)
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { sql.Error, std.sys.IoError, http.RouteConflict } {
+    let args = std.os.args()
+    let .Some(port) = fixture_port(args) else {
+        std.sys.Stdio.write_err_bytes_no_sigpipe("Usage: connected [--mobile PORT] [HOST_JS STORIES_WASM]\n")?
+        return 2
+    }
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Net.Live, std.sys.Poll.Live,
               std.sys.Clock.Live, std.tasks.PoolTasks, sql.sqlite.Memory, FixtureSessions, Accounts,
               Membership, Readers, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
         seed()?
-        let files = browser_files(std.os.args())?
+        let files = if port == 0 { browser_files(args)? }
+                    else if args.len() == 4 { browser_files([args[2].clone(), args[3].clone()])? }
+                    else { BrowserFiles {} }
         let signals = std.sys.Signals.open([.Int, .Term])?
         defer { let _ = try signals.close() }
-        let (server, handle) = http.BoundServer.bind(.{ tick_ms: .Some(50), drain_ms: 200 })?
+        let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port, tick_ms: .Some(50), drain_ms: 200 })?
         defer handle.release()
-        provide { Stories("127.0.0.1:${handle.port()}", files, false) } { vamp_server.serve(move server, signals)? }
+        provide { Stories("127.0.0.1:${handle.port()}", files, port != 0) } { vamp_server.serve(move server, signals)? }
     }
     0
 }

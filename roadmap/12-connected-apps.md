@@ -55,7 +55,7 @@ The model comes from [Meteor publications and subscriptions](https://guide.meteo
 
 ## R04 Deliver the same reader on iOS and Android
 
-- [ ] The [iOS and Android targets](../framework/probes/connected/MOBILE.md) use the shared reader over separate HTTP requests. Two clean Linux builds matched byte for byte, and the [live test](../framework/probes/connected/live_mobile_tests.blood) compared both surfaces with Chromium and the API on one service. All seven callbacks per library passed a separate driver test. The [native hosts](../framework/probes/connected/clients/ABI.md#missing-platform-work) still need polling and lifecycle integration, an iOS Simulator build with Xcode, and an Android SDK, NDK and emulator or device.
+- [ ] The [iOS and Android targets](../framework/probes/connected/MOBILE.md) share a reader and [Blood polling driver](../framework/probes/connected/clients/ABI.md#drive-a-reader-from-a-blood-host). The [installed Android trial](../framework/probes/connected/MOBILE.md#installed-checks) passed launch, updates, Back, withdrawal, Home and return, retry, clearing and the display edit. Two [lifecycle builds](../tools/story_android/README.md#lifecycle-build) produced identical unsigned APKs. Android 14 delivered pause, window removal and reattachment independently of focus. The [iOS scene](../tools/story_android/scene.blood.in) passed both startup orders against the fixture on Linux. [Build, install and repeat the trial](../tools/story_ios/README.md) on iOS Simulator with Xcode.
 
 **Requires** R02
 

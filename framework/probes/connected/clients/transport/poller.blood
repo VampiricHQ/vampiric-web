@@ -1,0 +1,235 @@
+namespace story_transport
+
+// The UI owns the reader, timer and cancellation source. A single HTTP
+// worker can finish a cancelled attempt after the scene is active again.
+priv struct Request {
+    ticket: story_wire.PollTicket
+    stop: std.tasks.CancelSource
+}
+
+priv struct Result {
+    ticket: story_wire.PollTicket
+    reply: Reply
+}
+
+pub struct Mailbox {
+    priv requests: std.sync.Channel<Request>
+    priv replies: std.sync.Channel<Result>
+}
+
+pub fn Mailbox.new() -> Mailbox {
+    Mailbox { requests: std.sync.Channel.new<Request>(1), replies: std.sync.Channel.new<Result>(1) }
+}
+
+priv struct Worker {
+    port: u16
+    account: str
+    requests: std.sync.Receiver<Request>
+    replies: std.sync.Sink<Result>
+}
+
+priv fn Mailbox.worker(box: Mailbox, port: u16, account: str) -> Worker {
+    let requests = box.requests.with_receiver(|r: std.sync.Receiver<Request>| -> std.sync.Receiver<Request> { r.share() })
+    Worker { port, account: account.clone(), requests: move requests, replies: box.replies.sink() }
+}
+
+priv fn Worker.close(move worker: Worker) {
+    let Worker { port: _, account: _, requests, replies } = move worker
+    requests.release()
+    replies.release()
+}
+
+priv fn Worker.run(move worker: Worker) needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } {
+    defer worker.close()
+    loop {
+        let request = worker.requests.recv() ?? return
+        let Request { ticket, stop } = move request
+        let reply = sync(worker.port, worker.account, ticket, stop.token())
+        stop.close()
+        if worker.replies.send(Result { ticket, reply: move reply }) is .Err { return }
+    }
+}
+
+/// Run once in a scoped worker. The account belongs to that worker for
+/// its entire lifetime. Open a new mailbox when changing accounts.
+pub fn Mailbox.serve(box: Mailbox, port: u16, account: str)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } {
+    box.worker(port, account).run()
+}
+
+pub fn Mailbox.close(box: Mailbox) {
+    box.requests.close()
+    box.replies.close()
+}
+
+priv fn discard_request(move request: Request) {
+    let Request { ticket: _, stop } = move request
+    stop.close()
+}
+
+pub fn Mailbox.release(move box: Mailbox) {
+    let Mailbox { requests, replies } = move box
+    requests.close_drain(discard_request)
+    replies.release()
+}
+
+// An outstanding read has exactly one completion, including after cancel.
+// Do not start its replacement until the worker returns the old slot.
+pub struct Poller {
+    priv active: bool = false
+    priv ended: bool = false
+    priv deadline: u64 = 0
+    priv pending: Option<std.tasks.CancelSource> = .None
+}
+
+pub fn Poller.new() -> Poller { Poller {} }
+
+@derive(Copy)
+pub struct Visibility { pub foreground: bool, pub surface: bool }
+
+/// Enter only when both the scene/activity and its surface are ready.
+/// Repeated notifications do not reset the timer or start a second poll.
+pub fn Poller.visible(mut p: Poller, state: Visibility) -> bool needs { story_wire.ReaderUI } {
+    if p.ended { return false }
+    if state.foreground && state.surface {
+        if !p.active {
+            p.active = story_wire.ReaderUI.enter()
+            p.deadline = 0
+        }
+    } else if p.active {
+        p.active = false
+        story_wire.ReaderUI.leave(false)
+        if p.pending is .Some(stop) { stop.cancel() }
+    }
+    p.active
+}
+
+priv fn cancel(move pending: Option<std.tasks.CancelSource>) {
+    match move pending {
+        .Some(stop) => { stop.cancel(); stop.close() },
+        .None => (),
+    }
+}
+
+pub fn Poller.sign_out(mut p: Poller) needs { story_wire.ReaderUI } {
+    if p.ended { return }
+    p.active = false
+    p.ended = true
+    story_wire.ReaderUI.leave(true)
+    cancel(std.mem.replace(mut p.pending, .None))
+}
+
+pub fn Poller.close(move p: Poller) needs { story_wire.ReaderUI } {
+    if !p.ended { story_wire.ReaderUI.leave(true) }
+    let Poller { active: _, ended: _, deadline: _, pending } = move p
+    cancel(move pending)
+}
+
+pub fn Poller.deadline(p: Poller) -> Option<u64> {
+    if !p.active || p.pending is .Some { return .None }
+    .Some(p.deadline)
+}
+
+/// Hosts without an HTTP completion event can schedule this one-shot
+/// timer instead. Check for a reply without forcing a redraw or another POST.
+pub fn Poller.wake_at(p: Poller, now_ns: u64) -> Option<u64> {
+    if !p.active { return .None }
+    if p.pending is .Some { return .Some(std.u64.saturating_add(now_ns, 16_000_000)) }
+    .Some(if now_ns > p.deadline { now_ns } else { p.deadline })
+}
+
+@derive(Copy, Eq)
+pub enum Update { Idle, Started, Redraw, Clear }
+
+/// Call on a monotonic timer, after input and on worker completion.
+/// Redraw and Clear both need a UI frame. A queued tap bypasses the
+/// deadline. A rejected batch backs off even when its HTTP status was 200.
+pub fn Poller.step(mut p: Poller, box: Mailbox, now_ns: u64) -> Update needs { story_wire.ReaderUI } {
+    if !p.active { return .Idle }
+    // A closed channel can still yield a buffered reply. Retire the view
+    // before reading it, even when the next scheduled poll is not due.
+    if box.requests.is_closed() || box.replies.is_closed() {
+        p.sign_out()
+        return .Clear
+    }
+    if p.pending is .Some {
+        let result = match box.replies.try_recv() {
+            .Ok(response) => response,
+            .Err(.Empty) => return .Idle,
+            .Err(.Closed) => { p.sign_out(); return .Clear },
+        }
+        let stop = std.mem.replace(mut p.pending, .None) ?? return .Idle
+        let cancelled = stop.is_cancelled()
+        stop.close()
+        if !cancelled && !result.reply.cancelled {
+            let phase = story_wire.ReaderUI.deliver(result.ticket, result.reply.status, result.reply.body) ?? return .Idle
+            if phase == .Stopped {
+                p.sign_out()
+                return .Clear
+            }
+            let delay = if phase == .Ready { 500_000_000u64 } else { 2_000_000_000u64 }
+            p.deadline = std.u64.saturating_add(now_ns, delay)
+            return .Redraw
+        }
+    }
+    let ticket = story_wire.ReaderUI.claim(now_ns >= p.deadline) ?? return .Idle
+    let stop = std.tasks.CancelSource.new()
+    let request = Request { ticket, stop: stop.share() }
+    match box.requests.try_send(move request) {
+        .Ok(_) => {
+            cancel(std.mem.replace(mut p.pending, .Some(move stop)))
+            return .Started
+        },
+        .Err(.Full { item }) => discard_request(move item),
+        .Err(.Closed { item }) => discard_request(move item),
+    }
+    stop.close()
+    p.sign_out()
+    .Clear
+}
+
+// Native entry points return after each event. A dedicated worker keeps
+// the HTTP read alive across those returns. It never sees the UI handle.
+pub struct Device {
+    priv box: Mailbox
+    priv thread: std.sys.Thread<()>
+    priv poller: Poller
+}
+
+pub fn Device.start(port: u16, account: str) -> Option<Device>
+    needs { std.sys.Threads, std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } {
+    if port == 0 || (account != "b" && account != "c") { return .None }
+    let box = Mailbox.new()
+    let thread = match std.sys.Thread.spawn(box.worker(port, account), .{}, { move worker =>
+        worker.run()
+    }) {
+        .Ok(handle) => handle,
+        .Err(err) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move err
+            arg.close()
+            box.release()
+            return .None
+        },
+    }
+    .Some(Device { box: move box, thread: move thread, poller: Poller.new() })
+}
+
+pub fn Device.visible(mut device: Device, state: Visibility) -> bool needs { story_wire.ReaderUI } {
+    device.poller.visible(state)
+}
+
+pub fn Device.step(mut device: Device, now_ns: u64) -> Update needs { story_wire.ReaderUI } {
+    device.poller.step(device.box, now_ns)
+}
+
+pub fn Device.wake_at(device: Device, now_ns: u64) -> Option<u64> { device.poller.wake_at(now_ns) }
+
+pub fn Device.sign_out(mut device: Device) needs { story_wire.ReaderUI } { device.poller.sign_out() }
+
+pub fn Device.close(move device: Device) needs { story_wire.ReaderUI } {
+    let Device { box, thread, poller } = move device
+    poller.close()
+    box.close()
+    std.sys.Thread.join(move thread)
+    box.release()
+}

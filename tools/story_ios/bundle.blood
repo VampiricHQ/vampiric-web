@@ -1,0 +1,98 @@
+namespace story_ios_bundle
+
+priv const MIN_IOS: str = "17.0"
+priv const UI_REV: str = "41b020de0f8213cccfbd1d538d937ca0eb4b9c1a"
+priv const UI_HASH: str = "blake3:76cd50b4243a624dffbf2b08739b90cfe4658b4565032c868d433acd2d46a374"
+
+priv fn plist() -> str {
+    """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0">
+    <dict>
+        <key>CFBundleIdentifier</key><string>dev.vampiric.reader</string>
+        <key>CFBundleExecutable</key><string>Reader</string>
+        <key>CFBundleName</key><string>Reader</string>
+        <key>CFBundlePackageType</key><string>APPL</string>
+        <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+        <key>CFBundleVersion</key><string>1</string>
+        <key>CFBundleShortVersionString</key><string>0.0.1</string>
+        <key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>
+        <key>MinimumOSVersion</key><string>$MIN_IOS</string>
+        <key>LSRequiresIPhoneOS</key><true/>
+        <key>UIDeviceFamily</key><array><integer>1</integer></array>
+        <key>UILaunchScreen</key><dict/>
+        <key>UIApplicationSceneManifest</key>
+        <dict>
+            <key>UIApplicationSupportsMultipleScenes</key><false/>
+            <key>UISceneConfigurations</key>
+            <dict>
+                <key>UIWindowSceneSessionRoleApplication</key>
+                <array>
+                    <dict>
+                        <key>UISceneConfigurationName</key><string>Default</string>
+                        <key>UISceneClassName</key><string>UIWindowScene</string>
+                        <key>UISceneDelegateClassName</key><string>VampReaderScene</string>
+                    </dict>
+                </array>
+            </dict>
+        </dict>
+    </dict>
+    </plist>
+    """
+}
+
+priv fn archive_args(out: str) -> Vec<str> {
+    ["build", "story_ios.main", "--release", "--frozen", "--target", "ios-sim-arm64",
+     "--emit", "staticlib", "--emit-header", "$out/BloodApp.h", "-o", "$out/libreader.a"]
+}
+
+priv fn link_args(ui: str, sdk: str, out: str) -> Vec<str> {
+    // -u roots the exported C entry when extracting static archive members.
+    // Keep the native sources in the cache for their relative includes and C23 #embed.
+    let args: Vec<str> = [
+        "--sdk", "iphonesimulator", "clang", "-target", "arm64-apple-ios$MIN_IOS-simulator",
+        "-isysroot", sdk.clone(), "-std=c23", "-fobjc-arc", "-fblocks", "-I", out.clone(),
+        "$ui/ios/BloodViewController.m", "$ui/mac/metal_mac.m",
+        "-Wl,-u,_reader_ios_main", "-Wl,-e,_reader_ios_main", "$out/libreader.a", "-lobjc",
+    ]
+    for framework in ["Foundation", "UIKit", "Metal", "QuartzCore", "CoreVideo", "IOSurface",
+                      "CoreText", "CoreGraphics", "ImageIO", "UniformTypeIdentifiers", "Security"] {
+        args.push("-framework")
+        args.push(framework.clone())
+    }
+    args.push("-o")
+    args.push("$out/Reader.app/Reader")
+    args
+}
+
+@derive(std.Json)
+priv struct Source { url: str, tag: str, commit: str, path: str, hash: str }
+
+@derive(std.Json)
+priv struct PackageInfo {
+    ok: bool
+    name: str
+    cached: bool
+    cache_path: str
+    source: Source
+}
+
+priv fn ui_path(json: str) -> str fails { Issue } {
+    let bad = Issue { message: "Expected the cached Blood 0.0.24 pkg/ui dependency matching framework/package.lock." }
+    let info = std.json.decode<PackageInfo>(json) ?? fail bad
+    if !info.ok || info.name != "ui" || !info.cached || !absolute(info.cache_path) ||
+        info.source.url != "https://github.com/anomalyco/blood.git" || info.source.tag != "v0.0.24" ||
+        info.source.commit != UI_REV || info.source.hash != UI_HASH || info.source.path != "pkg/ui" {
+        fail bad
+    }
+    info.cache_path
+}
+
+priv fn exported(header: str) -> bool {
+    if !header.contains("extern int32_t reader_ios_main(int32_t argc, uint64_t argv);") { return false }
+    for function in ["open", "close", "event", "snapshot", "lifecycle"] {
+        if !header.contains(" blood_ios_$function(") { return false }
+    }
+    true
+}

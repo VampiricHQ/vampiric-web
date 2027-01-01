@@ -8,6 +8,18 @@ priv fn initial_body() -> str {
     std.json.encode(story_wire.Batch { snapshot: .Some(.{ cursor: 0, rows: [.{ id: 1, revision: 1, title: "Ridge" }] }) })
 }
 
+test "the first story clears the Android status bar and keeps a full touch target" {
+    let screen = Screen.new()
+    let _ = screen.event(.Resume)
+    let _ = screen.event(.SurfaceCreated)
+    screen.viewport(1)
+    let ticket = screen.feed.poll() ?? fail std.NotFound {}
+    assert screen.accept(ticket, 200, initial_body()) && screen.has("story_1")
+    let first = screen.surface.inner.window.rect_of(ui.key("field").child("story_1")) ?? fail std.NotFound {}
+    assert first.y >= 64.0 && first.h >= 48.0 && first.x >= 12.0
+    assert first.y < 112.0 && first.y + first.h > 112.0
+}
+
 // No layout step between the input and the host checking its reply.
 priv fn immediate_back(mut screen: Screen, at: u64) -> bool {
     let _ = screen.input(.{ kind: ui.engine.EV_KEY, mods: 0, a: ui.engine.HOST_KEY_ESCAPE, b: 0, t_ns: at })
@@ -85,4 +97,20 @@ test "an offline detail clears and the rendered Retry button reconnects exactly 
     assert !screen.accept(denied, 200, initial_body())
     assert screen.feed.count() == 0 && screen.feed.poll() is .None && screen.feed.titles().is_empty()
     assert !screen.has("story_1") && screen.tap_retry(70) is .None
+}
+
+test "denial presents an empty activity on the next host frame" {
+    let screen = Screen.new()
+    let _ = screen.event(.Resume)
+    let _ = screen.event(.SurfaceCreated)
+    screen.viewport(1)
+    let first = screen.feed.poll() ?? fail std.NotFound {}
+    assert screen.accept(first, 200, initial_body()) && screen.tap_story(1, 10)
+    let pending = screen.feed.poll() ?? fail std.NotFound {}
+    assert screen.accept(pending, 401, "") && !screen.has("detail")
+    provide { ui.WindowHost } {
+        assert screen.frame(1) == 0
+        assert screen.surface.inner.window.pending is .Idle
+        assert screen.surface.inner.shell.a11y_nodes.is_empty() && screen.surface.inner.shell.core.fb.runs.is_empty()
+    }
 }

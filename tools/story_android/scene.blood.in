@@ -1,0 +1,28 @@
+namespace story_ios
+
+// The pinned view can open during layout, before or after scene activation.
+// Keep this ordering independent of UIKit so the loopback trial exercises
+// the same branches as the registered scene callbacks.
+@derive(Copy)
+priv struct SceneBinding {
+    active: bool = false
+    reader: u64 = 0
+}
+
+priv fn scene_opened(mut binding: SceneBinding, handle: u64) -> bool {
+    if handle == 0 || binding.reader != 0 { return false }
+    binding.reader = handle
+    if binding.active { let _ = drive_lifecycle(handle, 1) }
+    true
+}
+
+priv fn scene_closed(mut binding: SceneBinding, handle: u64) {
+    if binding.reader == handle { binding.reader = 0 }
+}
+
+priv fn scene_visible(mut binding: SceneBinding, active: bool) -> bool {
+    binding.active = active
+    if binding.reader == 0 { return active }
+    let accepted = drive_lifecycle(binding.reader, if active { 1 } else { 0 })
+    active && accepted == 1
+}

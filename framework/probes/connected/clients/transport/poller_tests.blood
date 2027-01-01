@@ -1,0 +1,132 @@
+namespace story_transport
+
+priv layer TestReader: story_wire.ReaderUI {
+    fn enter() -> bool { true }
+    fn leave(_logout: bool) {}
+    fn claim(due: bool) -> Option<story_wire.PollTicket> {
+        if !due { return .None }
+        .Some(.{ owner: 1, source: 1, serial: 1, cursor: -1 })
+    }
+    fn deliver(_ticket: story_wire.PollTicket, status: u16, body: str) -> Option<story_wire.Phase> {
+        if status == 403 { return .Some(.Stopped) }
+        if body == "ready" { .Some(.Ready) } else { .Some(.Retry) }
+    }
+}
+
+priv fn complete(box: Mailbox, status: u16, body: str) needs { std.r#test.Asserts } {
+    let .Ok(request) = box.requests.try_recv() else {
+        std.r#test.fail_msg("no work for the HTTP worker")
+        return
+    }
+    let Request { ticket, stop } = move request
+    stop.close()
+    assert box.replies.try_send(.{ ticket, reply: .{ status, body: body.clone() } }) is .Ok
+}
+
+test "a completed denial queued before surface loss cannot close a new subscription" {
+    provide { TestReader } {
+        let box = Mailbox.new()
+        defer box.release()
+        let p = Poller.new()
+        defer p.close()
+        let active = Visibility { foreground: true, surface: true }
+        assert p.visible(active) && p.step(box, 1) == .Started
+        assert p.wake_at(10) == .Some(16_000_010) && p.wake_at(std.u64.MAX) == .Some(std.u64.MAX)
+        complete(box, 403, "")
+        assert !p.visible(.{ foreground: true, surface: false })
+        assert !p.visible(.{ foreground: false, surface: false })
+        assert p.wake_at(10) is .None
+        assert p.visible(active) && p.step(box, 2) == .Started
+        complete(box, 200, "ready")
+        assert p.step(box, 3) == .Redraw && p.deadline() == .Some(500_000_003)
+        assert p.wake_at(4) == .Some(500_000_003) && p.wake_at(600_000_000) == .Some(600_000_000)
+        assert p.step(box, 500_000_003) == .Started
+        complete(box, 200, "malformed")
+        assert p.step(box, 500_000_004) == .Redraw && p.deadline() == .Some(2_500_000_004)
+        assert p.step(box, 2_500_000_004) == .Started
+        complete(box, 403, "")
+        assert p.step(box, 2_500_000_005) == .Clear && !p.visible(active)
+        assert p.deadline() is .None && p.step(box, std.u64.MAX) == .Idle
+    }
+}
+
+test "closing a mailbox before dispatch or during a read retires its reader" {
+    provide { TestReader } {
+        for started in [false, true] {
+            let box = Mailbox.new()
+            defer box.release()
+            let p = Poller.new()
+            defer p.close()
+            let active = Visibility { foreground: true, surface: true }
+            assert p.visible(active)
+            if started { assert p.step(box, 1) == .Started }
+            box.close()
+            assert p.step(box, 2) == .Clear && !p.visible(active)
+        }
+    }
+}
+
+test "closing the worker clears a buffered or already displayed response before the next timer" {
+    provide { TestReader } {
+        for displayed in [false, true] {
+            let box = Mailbox.new()
+            defer box.release()
+            let p = Poller.new()
+            defer p.close()
+            let active = Visibility { foreground: true, surface: true }
+            assert p.visible(active) && p.step(box, 1) == .Started
+            complete(box, 200, "ready")
+            if displayed { assert p.step(box, 2) == .Redraw }
+            box.close()
+            assert p.step(box, 3) == .Clear && p.wake_at(4) is .None
+            assert !p.visible(active) && p.step(box, 5) == .Idle
+        }
+    }
+}
+
+test "sign-out cancels the exact worker and a queued tap bypasses the timer only once" {
+    provide { TestReader } {
+        let box = Mailbox.new()
+        defer box.release()
+        let p = Poller.new()
+        defer p.close()
+        let active = Visibility { foreground: true, surface: true }
+        assert p.visible(active) && p.step(box, 1) == .Started
+        let request = box.requests.recv()?
+        let Request { ticket, stop } = move request
+        defer stop.close()
+        assert ticket.owner == 1 && !stop.is_cancelled()
+        p.sign_out()
+        assert stop.is_cancelled() && !p.visible(active) && p.step(box, 2) == .Idle
+    }
+    let feed = story_wire.MobileFeed.new()
+    let delivery = story_wire.Delivery.new()
+    feed.resume()
+    assert delivery.claim(1, mut feed, false) is .None
+    let queued = feed.poll() ?? fail std.NotFound {}
+    let claim = delivery.claim(1, mut feed, false) ?? fail std.NotFound {}
+    assert claim.serial == queued.serial && delivery.claim(1, mut feed, true) is .None
+    assert delivery.take(claim) == .Some(queued)
+}
+
+test "the native worker spans separate UI callbacks and releases an idle or cancelled thread" {
+    provide { TestReader, std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live,
+              std.tasks.PoolTasks, std.sys.Threads.Live } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer { let _ = try std.sys.Net.close(move listener) }
+        let port = std.sys.Net.local_port(listener)?
+        for start in [false, true] {
+            let device = Device.start(port, "b") ?? fail std.NotFound {}
+            let slot = match std.hot.try_box_new(move device) {
+                .Ok(id) => id,
+                .Err(unsaved) => { unsaved.close(); fail std.NotFound {} },
+            }
+            let value = std.hot.box_take<Device>(slot)
+            assert value.visible(.{ foreground: true, surface: true })
+            if start { assert value.step(1) == .Started }
+            std.hot.box_put(slot, move value)
+            let owned = std.hot.box_into_inner<Device>(slot)
+            owned.close()
+        }
+    }
+}

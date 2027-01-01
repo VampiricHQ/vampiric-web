@@ -1,0 +1,128 @@
+namespace story_ios_bundle
+
+priv struct Issue { message: str }
+
+// The runner accepts arguments as a vector. Paths with spaces reach the
+// compiler and the linker as single arguments, without a shell.
+priv service Tools {
+    fn run(root: str, program: str, args: [str]) -> str fails { Issue }
+}
+
+priv layer Host: Tools needs { std.sys.Process } {
+    fn run(root: str, program: str, args: [str]) -> str fails { Issue } {
+        let command = std.sys.command(program)
+        command.cwd = root.clone()
+        command.args = args.to_vec()
+        command.timeout_ns = 900_000_000_000
+        let result = std.sys.Process.run_status(command) ?? fail Issue {
+            message: "Cannot run $program. Use Blood 0.0.24 on a Mac with Xcode and the iPhone Simulator SDK.",
+        }
+        if result.timed_out { fail Issue { message: "$program timed out in $root." } }
+        if result.status != .Code(0) {
+            fail Issue { message: "$program failed in $root. ${result.stderr}${result.stdout}" }
+        }
+        result.stdout
+    }
+}
+
+priv fn absolute(path: str) -> bool {
+    if !path.starts_with("/") || path.ends_with("/") || path.contains("//") { return false }
+    for part in path.split("/") {
+        if part == "." || part == ".." { return false }
+    }
+    for i in 0..path.len() { if path.byte(i) < 32 || path.byte(i) == 127 { return false } }
+    true
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } fails { Issue } {
+    let bad = Issue { message: "Expected a regular UTF-8 file at $path." }
+    let file = std.sys.Fs.read_regular_bounded_nofollow(path, 4_194_304) ?? fail bad
+    file.into_str() ?? fail bad
+}
+
+priv fn nonempty(path: str) needs { std.sys.Fs } fails { Issue } {
+    let missing = Issue { message: "Missing build input or output at $path." }
+    let file = std.sys.Fs.stat(path) ?? fail missing
+    if file.kind != .File || file.len == 0 { fail missing }
+}
+
+priv fn output_path(out: str, sources: [str]) -> str needs { std.sys.Fs } fails { Issue } {
+    let bad = Issue { message: "Use a new output directory outside the source trees in an existing parent." }
+    let parent = std.path.parent(out) ?? fail bad
+    let resolved = std.sys.Fs.resolve(parent) ?? fail bad
+    for source in sources {
+        let root = std.sys.Fs.resolve(source) ?? fail bad
+        if resolved == root || resolved.starts_with("$root/") { fail bad }
+    }
+    let parts = out.split("/")
+    std.path.join(resolved, parts[parts.len() - 1])
+}
+
+priv fn pinned_ui(root: str) -> str needs { Tools } fails { Issue } {
+    ui_path(Tools.run(root, "blood", ["pkg", "info", "ui", "--json", "--frozen"])?)?
+}
+
+priv fn build(framework: str, stage: str, dest: str) needs { std.sys.Fs, Tools } fails { Issue } {
+    if !absolute(framework) || !absolute(stage) || !absolute(dest) || framework == stage {
+        fail Issue { message: "Expected separate absolute framework, stage and output paths." }
+    }
+    let version = Tools.run(stage, "blood", ["--version"])?.trim()
+    if version != "blood 0.0.24" && !version.starts_with("blood 0.0.24 ") {
+        fail Issue { message: "Select Blood 0.0.24 for the staged reader." }
+    }
+    nonempty("$framework/package.lock")?
+    nonempty("$stage/package.lock")?
+    nonempty("$stage/workspace.blood")?
+    nonempty("$stage/reader/uikit.blood")?
+    nonempty("$stage/reader/scene.blood")?
+    let reader = read("$stage/reader/package.blood")?
+    if !reader.contains("\"story_ios\"") || !reader.contains("\"reader_ios_main\"") {
+        fail Issue { message: "Stage the simulator reader with --ios-simulator-port." }
+    }
+    let ui = pinned_ui(framework)?
+    if pinned_ui(stage)? != ui { fail Issue { message: "Stage and framework resolved different UI paths." } }
+    for file in ["ios/BloodViewController.m", "ios/BloodViewController.h", "mac/metal_mac.m", "mac/ui_abi.h",
+                  "mac/shaders_msl.h", "mac/ui_types.metal.inc", "mac/shaders.metal.inc"] {
+        nonempty("$ui/$file")?
+    }
+    let out = output_path(dest, [framework.clone(), stage.clone(), ui.clone()])?
+    let sdk = Tools.run(stage, "xcrun", ["--sdk", "iphonesimulator", "--show-sdk-path"])?.trim()
+    if !absolute(sdk) { fail Issue { message: "Xcode returned an invalid iPhone Simulator SDK path." } }
+
+    // A failed exclusive mkdir leaves no cleanup obligation and can never
+    // arm the recursive cleanup against a preexisting directory.
+    std.sys.Fs.create_dir_mode(out, 448) ?? fail Issue { message: "Cannot create new output directory $out." }
+    errdefer { let _ = try std.sys.Fs.remove_tree(out) }
+    let app = "$out/Reader.app"
+    let _ = Tools.run(stage, "blood", archive_args(out))?
+    nonempty("$out/libreader.a")?
+    if !exported(read("$out/BloodApp.h")?) {
+        fail Issue { message: "BloodApp.h lacks the expected iOS host entry or scene callbacks." }
+    }
+    std.sys.Fs.create_dir(app) ?? fail Issue { message: "Cannot create $app." }
+    std.sys.Fs.write_atomic("$app/Info.plist", plist()) ?? fail Issue { message: "Cannot write Info.plist." }
+    let _ = Tools.run(out, "plutil", ["-lint", "$app/Info.plist"])?
+    let _ = Tools.run(out, "xcrun", link_args(ui, sdk, out))?
+    nonempty("$app/Reader")?
+    // The linker may already have attached an ad-hoc executable signature.
+    let _ = Tools.run(out, "codesign", ["--force", "--sign", "-", "--timestamp=none", app.clone()])?
+    let _ = Tools.run(out, "codesign", ["--verify", "--strict", app.clone()])?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 3 {
+        std.sys.Stdio.write_err_bytes_no_sigpipe("Usage: story_ios_bundle ABS_FRAMEWORK ABS_STAGE ABS_NEW_OUT\n")?
+        return 2
+    }
+    provide { Host } {
+        try { build(args[0], args[1], args[2])? } catch {
+            error => {
+                std.sys.Stdio.write_err_bytes_no_sigpipe("${error.message}\n")?
+                return 1
+            },
+        }
+    }
+    std.sys.Stdio.write_out_no_sigpipe("Built ${args[2]}/Reader.app for the ARM64 iPhone Simulator. Nothing installed.\n")?
+    0
+}

@@ -2,7 +2,7 @@ namespace android_package
 
 // An inert ELF layout for exercising the parser, never a runnable activity.
 // One load segment covers the table, strings, symbols and empty text.
-priv fn fixture() -> Vec<u8> {
+priv fn fixture(connected: bool = false) -> Vec<u8> {
     let out = binfmt.ByteSink.new()
     out.zeros(1152)
     let _ = out.patch_u32_le(0, binfmt.ELF_MAGIC)
@@ -40,12 +40,18 @@ priv fn fixture() -> Vec<u8> {
     let _ = out.patch_bytes(311, "libreader.so")
     let at = 568u64
     let name_at = 328u64
-    for name in ["ANativeActivity_onCreate", "blood_android_open", "blood_android_close",
-                 "blood_android_event", "blood_android_snapshot"] {
+    let exports: Vec<str> = ["ANativeActivity_onCreate", "blood_android_open", "blood_android_close",
+                             "blood_android_event", "blood_android_snapshot"]
+    if connected {
+        exports.push("blood_android_poll")
+        exports.push("blood_android_reply")
+        exports.push("blood_android_lifecycle")
+    }
+    for name in exports {
         let _ = out.patch_bytes(name_at, name)
         let _ = out.patch_u32_le(at, (name_at - 288).to_u32())
         let _ = out.patch_bytes(at + 4, [18, 0, 3, 0])
-        let _ = out.patch_u64_le(at + 8, 704)
+        let _ = out.patch_u64_le(at + 8, 768)
         name_at += name.len() + 1
         at += 24
     }
@@ -54,15 +60,28 @@ priv fn fixture() -> Vec<u8> {
     let _ = out.patch_u64_le(928, 256)
     let _ = out.patch_u32_le(964, 11)
     let _ = out.patch_u64_le(984, 544)
-    let _ = out.patch_u64_le(992, 144)
+    let _ = out.patch_u64_le(992, at - 544)
     let _ = out.patch_u32_le(1000, 1)
     let _ = out.patch_u64_le(1016, 24)
     let _ = out.patch_u32_le(1028, 1)
     let _ = out.patch_u64_le(1032, 6)
-    let _ = out.patch_u64_le(1040, 704)
-    let _ = out.patch_u64_le(1048, 704)
+    let _ = out.patch_u64_le(1040, 768)
+    let _ = out.patch_u64_le(1048, 768)
     let _ = out.patch_u64_le(1056, 64)
     out.into_vec()
+}
+
+test "connected packaging additionally requires defined poll, reply and lifecycle hooks" {
+    assert inspect_library(fixture(), true) is .None
+    let connected = fixture(true)
+    assert inspect_library(connected) is .Some
+    assert inspect_library(connected, true) is .Some
+    for slot in 6u64..9 {
+        let changed = connected.clone()
+        changed[544 + slot * 24 + 6] = 0
+        assert inspect_library(changed) is .Some
+        assert inspect_library(changed, true) is .None
+    }
 }
 
 test "Android packaging rejects wrong CPU, hidden or undefined exports and foreign runtime dependencies" {
@@ -108,6 +127,8 @@ test "aapt2 links an unsigned NativeActivity package with one checked library an
         assert !std.sys.Fs.exists(target)?
         let library = fixture()
         std.sys.Fs.write(source, library)?
+        assert (try package_reader(framework, source, target, true)) is .Err(.Library)
+        assert !std.sys.Fs.exists(target)?
         let report = package_reader(framework, source, target)?
         assert report.packaging == "unsigned" && report.installation == "untested" && report.launch == "untested"
         let bytes = std.sys.Fs.read(target)?

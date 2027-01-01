@@ -1,10 +1,10 @@
 # Unsigned Android development package
 
 This N04 tool packages an existing Blood UI NativeActivity library for local
-inspection. It cannot compile the generated views into a complete activity.
-The [mobile reader](https://github.com/VampiricHQ/cli/blob/main/MOBILE.md) still needs an Android
-host, lifecycle callbacks, renderer and device checks. Keep using the browser
-while the mobile adapter is experimental.
+inspection. The [R04 build guide](../story_android/README.md) links the
+connected probe with Blood UI's NativeActivity and Vulkan renderer.
+The [generated mobile reader](https://github.com/VampiricHQ/cli/blob/main/MOBILE.md)
+has its own host requirements. Installed behavior remains experimental.
 
 ## Inputs
 
@@ -31,6 +31,11 @@ and `blood_android_{open,close,event,snapshot}`. Direct imports must include
 `libdl.so`. This checks ELF metadata only. Function signatures, dynamic loads
 such as Vulkan and actual behavior require a real host.
 
+For the connected probe, place `--connected` before the three paths.
+This also requires defined global functions for
+`blood_android_{poll,reply,lifecycle}`. It checks the exported symbols
+only. The stock activity does not call those three hooks.
+
 AAPT2 compiles a fixed manifest with no resource references. Blood builds a
 fresh ZIP with just that binary manifest and the compressed library at
 `lib/arm64-v8a/libreader.so`. Native library extraction is enabled. The
@@ -44,7 +49,7 @@ failed check, unavailable tool or output error.
 
 From `tools/android_package/`, run `blood check --frozen`, `blood lint --frozen`
 and `blood test --engine native --frozen`. Set `VAMP_ANDROID_FRAMEWORK` to
-enable the AAPT2 test. The other two tests need no Android tools.
+enable the AAPT2 test. The other three tests need no Android tools.
 
 The fixture is an inert ELF with empty text. It exercises packaging, wrong
 architectures, alignment, hidden or missing callbacks, forbidden imports,

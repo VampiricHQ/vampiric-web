@@ -1,0 +1,71 @@
+namespace story_ios_bundle
+
+priv fn metadata(ui: str) -> str {
+    """
+    {
+      "ok": true, "name": "ui", "cached": true, "cache_path": ${std.json.encode(ui)},
+      "source": {
+        "url": "https://github.com/anomalyco/blood.git", "path": "pkg/ui",
+        "tag": "v0.0.24", "commit": "$UI_REV", "hash": "$UI_HASH"
+      }
+    }
+    """
+}
+
+test "the framework pin selects an existing exact UI revision with its recorded source and digest" {
+    let valid = metadata("/tmp/Blood UI")
+    assert ui_path(valid)? == "/tmp/Blood UI"
+    for bad in ["", "{}", metadata("relative"), valid.replace(UI_REV, "other"),
+                valid.replace(UI_HASH, "blake3:wrong"), valid.replace("pkg/ui", "pkg/ui.android"),
+                valid.replace("v0.0.24", "main"), valid.replace("blood.git", "unknown.git"),
+                valid.replace("\"cached\": true", "\"cached\": false")] {
+        assert (try ui_path(bad)) is .Err(_)
+    }
+}
+
+test "the simulator plan roots the staged entry and keeps paths with spaces intact" {
+    let out = "/private/Reader Build"
+    let arch = archive_args(out)
+    assert arch == ["build", "story_ios.main", "--release", "--frozen", "--target", "ios-sim-arm64",
+        "--emit", "staticlib", "--emit-header", "$out/BloodApp.h", "-o", "$out/libreader.a"]
+    let args = link_args("/pinned UI", "/Active SDK", out)
+    assert args.slice(0, 7) == ["--sdk", "iphonesimulator", "clang", "-target",
+        "arm64-apple-ios17.0-simulator", "-isysroot", "/Active SDK"]
+    for item in ["-std=c23", "-fobjc-arc", "-fblocks", "-Wl,-u,_reader_ios_main", "-Wl,-e,_reader_ios_main",
+                 "/pinned UI/ios/BloodViewController.m", "/pinned UI/mac/metal_mac.m", "$out/libreader.a",
+                 "UIKit", "CoreText", "Metal", "QuartzCore", "CoreVideo", "ImageIO", "IOSurface"] {
+        assert args.contains(item)
+    }
+    assert args[args.len() - 1] == "$out/Reader.app/Reader"
+    assert !args.contains("AppKit") && !args.contains("iphoneos")
+}
+
+test "the bundle declares one iPhone Simulator scene without a storyboard or arbitrary network access" {
+    let xml = plist()
+    assert xml.starts_with("<?xml") && xml.trim().ends_with("</plist>")
+    for item in ["CFBundleIdentifier</key><string>dev.vampiric.reader", "CFBundleExecutable</key><string>Reader",
+                 "CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator",
+                 "UIDeviceFamily</key><array><integer>1</integer></array>",
+                 "MinimumOSVersion</key><string>17.0", "UIApplicationSceneManifest",
+                 "UIApplicationSupportsMultipleScenes</key><false/>", "UIWindowSceneSessionRoleApplication",
+                 "UISceneClassName</key><string>UIWindowScene", "UISceneDelegateClassName</key><string>VampReaderScene"] {
+        assert xml.count(item) == 1
+    }
+    assert xml.count("<dict>") == xml.count("</dict>") && xml.count("<array>") == xml.count("</array>")
+    assert !xml.contains("Storyboard") && !xml.contains("NSAllowsArbitraryLoads")
+}
+
+test "the archive needs an ARM64 entry and the exported scene lifecycle" {
+    assert exported(HEADER)
+    for broken in ["", HEADER.replace("uint64_t argv", "uint32_t argv"),
+                   HEADER.replace("reader_ios_main", "main"), HEADER.replace("blood_ios_lifecycle", "missing")] {
+        assert !exported(broken)
+    }
+}
+
+test "clean absolute paths may contain spaces and must not traverse a parent" {
+    assert absolute("/Users/Developer/Blood Projects")
+    for path in ["", "/", "relative", "/a/../b", "/a//b", "/a/./b", "/a/b/", "/a\nb"] {
+        assert !absolute(path)
+    }
+}

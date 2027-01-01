@@ -1,0 +1,100 @@
+namespace connected
+
+// The clock passed to step is under test control. Only the worker's HTTP
+// timeout and this test's upper bound use wall time.
+priv fn await_update(mut ui: story_transport.Poller, box: story_transport.Mailbox,
+                     at: u64, expected: story_transport.Update)
+    needs { story_wire.ReaderUI, std.sys.Clock } fails { vamp_browser.BrowserError } {
+    let until = http.read_deadline(std.sys.Clock.now(), 1200)
+    loop {
+        let update = ui.step(box, at)
+        if update == expected { return }
+        if update != .Idle || std.sys.Clock.now() >= until {
+            fail vamp_browser.BrowserError.Unexpected("unexpected scheduled poll result at $at")
+        }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+priv fn scheduled_reader(port: u16, box: story_transport.Mailbox, mut ui: story_transport.Poller,
+                         surface_loss: bool, denied: bool)
+    needs { story_wire.ReaderUI, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
+    fails { vamp_browser.BrowserError } {
+    let hidden = story_transport.Visibility { foreground: surface_loss, surface: !surface_loss }
+    let active = story_transport.Visibility { foreground: true, surface: true }
+    if ui.visible(hidden) || ui.step(box, 0) != .Idle ||
+       !ui.visible(active) || ui.deadline() != .Some(0) ||
+       ui.step(box, 1) != .Started || ui.deadline() is .Some {
+        fail vamp_browser.BrowserError.Unexpected("activation needs a foreground reader and an attached surface")
+    }
+    if denied {
+        await_update(mut ui, box, 2, .Clear)?
+        if ui.visible(active) || ui.deadline() is .Some || ui.step(box, 5_000_000_000) != .Idle {
+            fail vamp_browser.BrowserError.Unexpected("a denied session restarted its worker")
+        }
+        return
+    }
+    await_update(mut ui, box, 2, .Redraw)?
+    if !ui.visible(active) || ui.deadline() != .Some(500_000_002) || ui.step(box, 500_000_001) != .Idle {
+        fail vamp_browser.BrowserError.Unexpected("duplicate activation bypassed the refresh interval")
+    }
+    live_control(port, "hold")?
+    if ui.step(box, 500_000_002) != .Started || !held_count(port, "1") ||
+       ui.step(box, 600_000_000) != .Idle || ui.visible(hidden) ||
+       ui.step(box, 700_000_000) != .Idle || ui.deadline() is .Some || !ui.visible(active) {
+        fail vamp_browser.BrowserError.Unexpected("suspension failed to retire the held poll")
+    }
+    // A new request must start before the server releases the old body.
+    // Waiting for a normal HTTP timeout would exceed await_update's limit.
+    await_update(mut ui, box, 800_000_000, .Started)?
+    live_control(port, "resume")?
+    await_update(mut ui, box, 900_000_000, .Redraw)?
+    live_control(port, "offline")?
+    await_update(mut ui, box, 1_400_000_000, .Started)?
+    await_update(mut ui, box, 1_500_000_000, .Redraw)?
+    if ui.deadline() != .Some(3_500_000_000) || ui.step(box, 3_499_999_999) != .Idle {
+        fail vamp_browser.BrowserError.Unexpected("dropped poll did not back off")
+    }
+    live_control(port, "online")?
+    await_update(mut ui, box, 3_500_000_000, .Started)?
+    await_update(mut ui, box, 3_600_000_000, .Redraw)?
+}
+
+// Use the same host handles that the exported callbacks use. Only the
+// worker runs off-thread. One mailbox never changes account or reader.
+priv fn exercise_poller(port: u16, android: bool, denied: bool)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
+    fails { vamp_browser.BrowserError } {
+    let box = story_transport.Mailbox.new()
+    defer box.release()
+    let account = if android && !denied { "c" } else { "b" }
+    scope {
+        let worker = fork { box.serve(port, account) }
+        defer std.tasks.Task.join_ok(move worker)
+        defer box.close()
+        let ui = story_transport.Poller.new()
+        if android {
+            let handle = story_android.open_reader()
+            defer { let _ = story_android.close_reader(handle) }
+            provide { story_android.Activity(handle) } {
+                defer ui.close()
+                scheduled_reader(port, box, mut ui, true, denied)?
+                if story_android.titles(handle) != (if denied { "" } else { "Harbour" }) {
+                    fail vamp_browser.BrowserError.Unexpected("wrong Android projection after scheduled poll")
+                }
+            }
+            if !story_android.titles(handle).is_empty() { fail vamp_browser.BrowserError.Unexpected("Android sign-out retained titles") }
+        } else {
+            let handle = story_ios.open_reader()
+            defer { let _ = story_ios.close_reader(handle) }
+            provide { story_ios.Scene(handle) } {
+                defer ui.close()
+                scheduled_reader(port, box, mut ui, false, denied)?
+                if story_ios.titles(handle) != (if denied { "" } else { "Lake · Ridge" }) {
+                    fail vamp_browser.BrowserError.Unexpected("wrong iOS projection after scheduled poll")
+                }
+            }
+            if !story_ios.titles(handle).is_empty() { fail vamp_browser.BrowserError.Unexpected("iOS sign-out retained titles") }
+        }
+    }
+}

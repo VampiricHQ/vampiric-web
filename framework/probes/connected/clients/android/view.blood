@@ -55,21 +55,33 @@ pub fn Screen.accept(mut screen: Screen, ticket: story_wire.PollTicket, status: 
 
 priv fn draw(feed: story_wire.MobileFeed, mut view: ui.View<Tap>) {
     if feed.phase() == .Stopped { return }
-    let text = view.style(ui.Style { color: .Some(ui.Theme.dark().text) })
-    view.col("field", ui.Box { h: .Fill, gap: 12.0 }) { mut view =>
+    let theme = ui.Theme.dark()
+    let title = view.style(ui.Style { color: .Some(theme.text), font: ui.Font { size_pt: 23.0, face: ui.FACE_SEMIBOLD } })
+    let text = view.style(ui.Style { color: .Some(theme.text), font: ui.Font { size_pt: 16.0 } })
+    let row_style = view.style(ui.Style {
+        bg: .Some(theme.surface), color: .Some(theme.text), radius: 12.0,
+        font: ui.Font { size_pt: 16.0 }, pad: ui.Insets { left: 16.0, top: 13.0, right: 16.0 },
+    })
+    // NativeActivity draws edge to edge without reporting cutout insets.
+    // Reserve the status strip before laying out any pointer targets.
+    view.col("field", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { top: 60.0, left: 20.0, right: 20.0 } }) { mut view =>
+        view.text("heading", "Field notes", title)
         match feed.phase() {
             .Subscribing => view.text("pending", "Connecting…", text),
-            .Retry => view.button("retry", "Retry", .Retry),
+            .Retry => {
+                view.text("offline", "Connection lost", text)
+                view.button_box("retry", "Retry", .Fill, .Fixed(52.0), row_style, .Retry)
+            },
             .Ready => {
                 if feed.detail() is .Some {
                     view.text("detail", feed.titles(), text)
-                    view.button("back", "All stories", .Back)
+                    view.button_box("back", "All stories", .Fill, .Fixed(52.0), row_style, .Back)
                 } else if feed.visible().is_empty() {
                     view.text("empty", "No stories yet.", text)
                 } else {
                     for row in feed.visible() {
                         view.button_box("story_${row.id}", story_wire.story_titles([row.clone()]),
-                            .Fill, .Fixed(48.0), text, .Open(row.id))
+                            .Fill, .Fixed(52.0), row_style, .Open(row.id))
                     }
                 }
             },
@@ -126,7 +138,8 @@ pub fn Screen.requests(screen: Screen) -> u32 {
 }
 
 pub fn Screen.frame(mut screen: Screen, handle: u64) -> u32 needs { ui.WindowHost } {
-    if screen.feed.phase() == .Stopped || handle == 0 { return 0 }
+    // Present an empty scene after denial, including when detail was open.
+    if handle == 0 { return 0 }
     screen.surface.frame_with(screen.feed, handle, draw)
     screen.requests()
 }

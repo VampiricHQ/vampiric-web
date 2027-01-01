@@ -1,0 +1,30 @@
+namespace story_ios_bundle
+
+test "the actual locked UI package reports both native inputs" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, Host } {
+        let ui = pinned_ui("../../framework")?
+        assert read("$ui/ios/BloodViewController.m")?.contains("blood_ios_event(")
+        assert read("$ui/mac/metal_mac.m")?.contains("TARGET_OS_IOS")
+        assert read("$ui/mac/shaders_msl.h")?.contains("#embed")
+    }
+}
+
+test "an existing output and unrelated sibling files survive a failed link on disk" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let base = std.sys.Fs.resolve(temp.path())?
+        sources(base)?
+        let out = "$base/new output"
+        provide { Fixture(base, .Link) } {
+            assert (try build("$base/framework", "$base/stage", out)) is .Err(_)
+            assert !std.sys.Fs.exists(out)?
+            assert read("$base/stage/reader/uikit.blood")? == "fixture"
+        }
+        provide { Fixture(base, .None) } {
+            build("$base/framework", "$base/stage", out)?
+            assert (try build("$base/framework", "$base/stage", out)) is .Err(_)
+            assert read("$out/Reader.app/Info.plist")? == plist()
+        }
+    }
+}

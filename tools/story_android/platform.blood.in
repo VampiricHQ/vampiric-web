@@ -1,0 +1,101 @@
+namespace story_android
+
+// ARM64 only. stage_reader.host_layout verifies every offset below
+// against Clang's layout of the pinned host. Android owns the activity
+// and callback table. All reads and writes stay on its callback thread.
+priv extern service Ndk {
+    fn create(activity: u64, state: u64, len: u64) = "reader_ndk_create"
+    fn pause(activity: u64) = "blood_android_on_pause"
+    fn resume(activity: u64) = "blood_android_on_resume"
+    fn attach(activity: u64, window: u64) = "blood_android_on_native_window_created"
+    fn detach(activity: u64, window: u64) = "blood_android_on_native_window_destroyed"
+    fn redraw(activity: u64, window: u64) = "blood_android_on_native_window_redraw_needed"
+    fn log(priority: i32, tag: std.ffi.CStr, text: std.ffi.CStr) -> i32 = "__android_log_write"
+    @c_symbol("reader_on_pause") fn pause_cb() -> std.ffi.CFn<u64>
+    @c_symbol("reader_on_resume") fn resume_cb() -> std.ffi.CFn<u64>
+    @c_symbol("reader_on_attach") fn attach_cb() -> std.ffi.CFn<u64>
+    @c_symbol("reader_on_detach") fn detach_cb() -> std.ffi.CFn<u64>
+}
+
+priv fn notify(activity: u64, window: u64, action: u32, label: std.ffi.CStr) needs { std.Unsafe, Ndk } {
+    if activity == 0 { return }
+    // Word indexes in ANativeActivity and BloodAndroidHost, byte indexes for flags.
+    let owner = std.ffi.Ptr.from_raw<u64>(activity)
+    let instance = owner.read_at(7)
+    if instance == 0 { return }
+    let host = std.ffi.Ptr.from_raw<u64>(instance)
+    let current = host.read_at(1)
+    if host.read() != activity || (window != 0 && current != window) { return }
+    let handle = host.read_at(8)
+    if handle == 0 { return }
+    let flags = std.ffi.Ptr.from_raw<u8>(instance)
+    if flags.read_at(18740) != 0 || flags.read_at(18742) != 0 { return }
+    if action == 1 {
+        if current == 0 || flags.read_at(18738) != 0 || flags.read_at(18739) != 0 { return }
+        if flags.read_at(18728) == 0 || flags.read_at(18732) == 0 { return }
+    }
+    let result = drive_lifecycle(handle, action)
+    if action == 1 && result != 1 { return }
+    let _ = Ndk.log(4, c"VampReader", label)
+    // The host may have resized while delivery was suspended. Request
+    // a first active frame even if no touch or focus event follows.
+    if action == 1 { Ndk.redraw(activity, current) }
+}
+
+@c_fn("reader_on_pause")
+priv fn on_pause(activity: u64) {
+    provide { std.Unsafe } {
+        provide { Ndk } {
+            notify(activity, 0, 0, c"pause")
+            Ndk.pause(activity)
+        }
+    }
+}
+
+@c_fn("reader_on_resume")
+priv fn on_resume(activity: u64) {
+    provide { std.Unsafe } {
+        provide { Ndk } {
+            Ndk.resume(activity)
+            notify(activity, 0, 1, c"resume")
+        }
+    }
+}
+
+@c_fn("reader_on_detach")
+priv fn on_detach(activity: u64, window: u64) {
+    provide { std.Unsafe } {
+        provide { Ndk } {
+            if window != 0 { notify(activity, window, 0, c"detach") }
+            Ndk.detach(activity, window)
+        }
+    }
+}
+
+@c_fn("reader_on_attach")
+priv fn on_attach(activity: u64, window: u64) {
+    provide { std.Unsafe } {
+        provide { Ndk } {
+            Ndk.attach(activity, window)
+            if window != 0 { notify(activity, window, 1, c"attach") }
+        }
+    }
+}
+
+@export("ANativeActivity_onCreate")
+pub fn platform_create(activity: u64, state: u64, len: u64) {
+    provide { std.Unsafe } {
+        provide { Ndk } {
+            Ndk.create(activity, state, len)
+            if activity == 0 { return }
+            let owner = std.ffi.Ptr.from_raw<u64>(activity)
+            if owner.read() == 0 || owner.read_at(7) == 0 { return }
+            // Only replace callbacks after the stock host has installed its table.
+            let calls = std.ffi.MutPtr.from_raw<u64>(owner.read())
+            calls.write_at(1, Ndk.resume_cb().raw())
+            calls.write_at(3, Ndk.pause_cb().raw())
+            calls.write_at(7, Ndk.attach_cb().raw())
+            calls.write_at(10, Ndk.detach_cb().raw())
+        }
+    }
+}

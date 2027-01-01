@@ -1,0 +1,194 @@
+namespace story_ios
+
+// One foreground iPhone scene. Only the opt-in Simulator stage links
+// these Darwin imports. UIKit owns the delegate and calls on its UI thread.
+@repr(transparent)
+@derive(Copy)
+priv struct Object { priv raw: u64 }
+
+priv extern service Kit {
+    fn launch(argc: i32, argv: u64, principal: u64, delegate: Object) -> i32 = "UIApplicationMain"
+    fn name(cls: Object) -> Object = "NSStringFromClass"
+    fn selector(name: std.ffi.CStr) -> u64 = "sel_registerName"
+    fn protocol_for(name: std.ffi.CStr) -> u64 = "objc_getProtocol"
+    fn new_class(base: Object, name: std.ffi.CStr, bytes: u64) -> Option<Object> = "objc_allocateClassPair"
+    fn conforms(cls: Object, protocol: u64) -> bool = "class_addProtocol"
+    fn add(cls: Object, selector: u64, imp: u64, types: std.ffi.CStr) -> bool = "class_addMethod"
+    fn register(cls: Object) = "objc_registerClassPair"
+    fn associated(obj: Object, key: u64) -> Option<Object> = "objc_getAssociatedObject"
+    fn store(obj: Object, key: u64, value: Option<Object>, policy: u64) = "objc_setAssociatedObject"
+    fn release(obj: Object) = "objc_release"
+    fn pool() -> u64 = "objc_autoreleasePoolPush"
+    fn drain(pool: u64) = "objc_autoreleasePoolPop"
+
+    @c_symbol("reader_ios_connect") fn connect_cb() -> std.ffi.CFn<u64>
+    @c_symbol("reader_ios_activate") fn activate_cb() -> std.ffi.CFn<u64>
+    @c_symbol("reader_ios_suspend") fn suspend_cb() -> std.ffi.CFn<u64>
+    @c_symbol("reader_ios_disconnect") fn disconnect_cb() -> std.ffi.CFn<u64>
+    @c_symbol("reader_ios_window") fn window_cb() -> std.ffi.CFn<u64>
+
+    @objc_class("UIResponder") fn base() -> Object
+    @objc_class("UIWindow") fn window_class() -> Object
+    @objc_class("UIWindowScene") fn scene_class() -> Object
+    @objc_class("BloodViewController") fn controller() -> Object
+    @objc_class("BloodSurface") fn surface_class() -> Object
+    @objc_class("NSNumber") fn number() -> Object
+    @objc_class("NSString") fn string() -> Object
+    @objc_class("NSURL") fn url() -> Object
+    @objc("isKindOfClass:") fn kind(obj: Object, cls: Object) -> bool
+    @objc("alloc") fn alloc(cls: Object) -> Object
+    @objc("initWithWindowScene:") fn window(obj: Object, scene: Object) -> Option<Object>
+    @objc("initWithSnapshotURL:") fn reader(obj: Object, url: Object) -> Option<Object>
+    @objc("stringWithUTF8String:") fn text(cls: Object, value: std.ffi.CStr) -> Object
+    @objc("fileURLWithPath:") fn file(cls: Object, path: Object) -> Object
+    @objc("numberWithUnsignedLongLong:") fn box_number(cls: Object, value: u64) -> Object
+    @objc("unsignedLongLongValue") fn value(obj: Object) -> u64
+    @objc("windowScene") fn scene(window: Object) -> Option<Object>
+    @objc("delegate") fn delegate(scene: Object) -> Option<Object>
+    @objc("setRootViewController:") fn root(window: Object, controller: Option<Object>)
+    @objc("rootViewController") fn current(window: Object) -> Option<Object>
+    @objc("viewIfLoaded") fn view(obj: Object) -> Option<Object>
+    @objc("subviews") fn children(view: Object) -> Object
+    @objc("firstObject") fn first(children: Object) -> Option<Object>
+    @objc("makeKeyAndVisible") fn show(window: Object)
+    @objc("setHidden:") fn hide(window: Object, hidden: bool)
+    @objc("suspend:") fn suspend(view: Object, notification: Option<Object>)
+    @objc("resume:") fn resume(view: Object, notification: Option<Object>)
+}
+
+// The scene manifest allows one window. The window owns its binding,
+// including the opaque Blood handle stored as a number, never a pointer.
+priv fn current_window() -> Option<Object> needs { Kit } {
+    Kit.associated(Kit.controller(), Kit.selector(c"vampReaderWindow"))
+}
+
+priv fn binding_for(window: Object) -> SceneBinding needs { Kit } {
+    let value = Kit.associated(window, Kit.selector(c"vampReaderHandle"))
+    let active = Kit.associated(window, Kit.selector(c"vampReaderActive")) is .Some
+    let reader = if value is .Some(number) { Kit.value(number) } else { 0u64 }
+    SceneBinding { active, reader }
+}
+
+priv fn remember(window: Object, state: SceneBinding) needs { Kit } {
+    // OBJC_ASSOCIATION_RETAIN_NONATOMIC. Only main-thread callbacks use it.
+    let value: Option<Object> = if state.reader == 0 { .None } else { .Some(Kit.box_number(Kit.number(), state.reader)) }
+    Kit.store(window, Kit.selector(c"vampReaderHandle"), value, 1)
+    Kit.store(window, Kit.selector(c"vampReaderActive"), if state.active { .Some(Kit.controller()) } else { .None }, 1)
+}
+
+priv fn remember_open(handle: u64) -> bool needs { Kit } {
+    let window = current_window() ?? return false
+    let state = binding_for(window)
+    if !scene_opened(mut state, handle) { return false }
+    remember(window, state)
+    true
+}
+
+priv fn forget_close(handle: u64) needs { Kit } {
+    let window = current_window() ?? return
+    let state = binding_for(window)
+    scene_closed(mut state, handle)
+    remember(window, state)
+}
+
+priv fn attached(scene: Object) -> Option<Object> needs { Kit } {
+    let window = current_window() ?? return .None
+    let owner = Kit.scene(window) ?? return .None
+    if owner.raw != scene.raw { return .None }
+    .Some(window)
+}
+
+// The pinned controller installs one BloodSurface. Its display link
+// observes application notifications, which can differ from scene events.
+priv fn pinned_surface(window: Object) -> Option<Object> needs { Kit } {
+    let root = Kit.current(window) ?? return .None
+    let view = Kit.view(root) ?? return .None
+    let surface = Kit.first(Kit.children(view)) ?? return .None
+    if !Kit.kind(surface, Kit.surface_class()) { return .None }
+    .Some(surface)
+}
+
+priv fn transition(scene: Object, active: bool) needs { Kit } {
+    let window = attached(scene) ?? return
+    let state = binding_for(window)
+    let visible = scene_visible(mut state, active)
+    remember(window, state)
+    if !visible { Kit.hide(window, true) }
+    if pinned_surface(window) is .Some(surface) {
+        if visible { Kit.resume(surface, .None) } else { Kit.suspend(surface, .None) }
+    }
+    if visible { Kit.show(window) }
+}
+
+@c_fn("reader_ios_window")
+priv fn reader_window(this: Object, _cmd: u64) -> Option<Object> {
+    provide { Kit } {
+        let window = current_window() ?? return .None
+        let scene = Kit.scene(window) ?? return .None
+        let delegate = Kit.delegate(scene) ?? return .None
+        if this.raw != delegate.raw { return .None }
+        .Some(window)
+    }
+}
+
+@c_fn("reader_ios_connect")
+priv fn connect(_this: Object, _cmd: u64, scene: Object, _session: u64, _options: u64) {
+    provide { Kit } {
+        if current_window() is .Some || !Kit.kind(scene, Kit.scene_class()) { return }
+        let window = Kit.window(Kit.alloc(Kit.window_class()), scene) ?? return
+        defer Kit.release(window)
+        // The memory-only reader has no persistent snapshot.
+        let path = Kit.text(Kit.string(), c"/dev/null")
+        let reader = Kit.reader(Kit.alloc(Kit.controller()), Kit.file(Kit.url(), path)) ?? return
+        defer Kit.release(reader)
+        Kit.store(Kit.controller(), Kit.selector(c"vampReaderWindow"), .Some(window), 1)
+        Kit.root(window, .Some(reader))
+    }
+}
+
+@c_fn("reader_ios_activate")
+priv fn activate_scene(_this: Object, _cmd: u64, scene: Object) {
+    provide { Kit } { transition(scene, true) }
+}
+
+@c_fn("reader_ios_suspend")
+priv fn suspend_scene(_this: Object, _cmd: u64, scene: Object) {
+    provide { Kit } { transition(scene, false) }
+}
+
+@c_fn("reader_ios_disconnect")
+priv fn disconnect_scene(_this: Object, _cmd: u64, scene: Object) {
+    provide { Kit } {
+        let window = attached(scene) ?? return
+        transition(scene, false)
+        Kit.root(window, .None)
+        Kit.store(Kit.controller(), Kit.selector(c"vampReaderWindow"), .None, 1)
+    }
+}
+
+priv fn delegate_class(name: std.ffi.CStr, protocol: std.ffi.CStr) -> Option<Object> needs { Kit } {
+    let role = Kit.protocol_for(protocol)
+    if role == 0 { return .None }
+    let cls = Kit.new_class(Kit.base(), name, 0) ?? return .None
+    if !Kit.conforms(cls, role) { return .None }
+    .Some(cls)
+}
+
+@export("reader_ios_main")
+pub fn simulator_main(argc: i32, argv: u64) -> i32 {
+    provide { Kit } {
+        let pool = Kit.pool()
+        defer Kit.drain(pool)
+        let app = delegate_class(c"VampReaderApp", c"UIApplicationDelegate") ?? return 1
+        Kit.register(app)
+        let cls = delegate_class(c"VampReaderScene", c"UIWindowSceneDelegate") ?? return 2
+        if !Kit.add(cls, Kit.selector(c"window"), Kit.window_cb().raw(), c"@@:") ||
+           !Kit.add(cls, Kit.selector(c"scene:willConnectToSession:options:"), Kit.connect_cb().raw(), c"v@:@@@") ||
+           !Kit.add(cls, Kit.selector(c"sceneDidBecomeActive:"), Kit.activate_cb().raw(), c"v@:@") ||
+           !Kit.add(cls, Kit.selector(c"sceneWillResignActive:"), Kit.suspend_cb().raw(), c"v@:@") ||
+           !Kit.add(cls, Kit.selector(c"sceneDidEnterBackground:"), Kit.suspend_cb().raw(), c"v@:@") ||
+           !Kit.add(cls, Kit.selector(c"sceneDidDisconnect:"), Kit.disconnect_cb().raw(), c"v@:@") { return 3 }
+        Kit.register(cls)
+        Kit.launch(argc, argv, 0, Kit.name(app))
+    }
+}

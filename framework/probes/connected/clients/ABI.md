@@ -72,24 +72,111 @@ A Blood host in the same build can use `open_reader()`, `activate`, `poll`,
 [cancellable transport](transport/client.blood). The local handle and
 serial never enter the HTTP body.
 
+## Drive a reader from a Blood host
+
+The [poller](transport/poller.blood) connects a [scene](ios/host.blood)
+or [activity](android/host.blood) to one HTTP worker. The
+[live driver](../mobile/polling_tests.blood) shows each resource's lifetime.
+Use either this path or the seven callbacks for a given handle.
+
+1. On the UI thread, call `open_reader()` and bind `story_ios.Scene(handle)`
+   or `story_android.Activity(handle)`. Create a fresh `Poller` and `Mailbox`
+   per reader. Run `box.serve(port, account)` in a scoped worker. Only the
+   loopback fixture knows these accounts. Change accounts by opening a
+   new handle, mailbox and worker.
+2. Pass the current foreground and surface flags to `visible` on each
+   change. Both must be true to start. Hide the old frame on either loss.
+   Suspension clears the screen and cancels the worker's token. If its
+   reply was already queued, the UI discards it before claiming a new read.
+3. Call `step(box, now_ns)` after activation, input and timer events. Use
+   a monotonic clock and `wake_at(now_ns)` for the next one-shot timer.
+   While a request is in flight it checks for a reply every 16 ms. The
+   next refresh is 500 ms after a valid reply and two seconds after a
+   failed read or bad batch. Refresh and Retry taps bypass that delay.
+4. Request a tick on `Redraw` or `Clear`. A stopped feed presents an empty
+   scene and accessibility tree on the next frame. Hide the native view
+   immediately on denial or sign-out, even if the OS has stopped
+   presenting frames. A denied reader cannot resume.
+5. Close the poller inside the bound UI provider, close the mailbox to
+   wake the worker, join it, release the mailbox and close the handle.
+
+## Stage a live iOS scene
+
+The [reader stager](../../../../tools/story_android/main.blood) also
+accepts `--ios-port`. It copies the iOS screen, shared display rules and
+transport to a fresh workspace. The [loopback adapter](../../../../tools/story_android/live.blood.in)
+binds the worker to `Scene`. It starts suspended, ignores saved account
+data and refuses external polling or replies while it owns the feed.
+The ordinary iOS package keeps the seven host-driven entry points and
+requires no networking capabilities.
+
+Start a [fresh disposable service](../README.md#use-a-fixed-loopback-port-for-a-device)
+on port 48327. From the Web checkout on Linux, exercise the callbacks
+and worker with Blood 0.0.24. The test uses the fixture's writer, signs
+out the fictional reader and needs a new service for each run.
+
+```sh
+export BLOOD_CC=/usr/bin/clang
+out=$(mktemp -d)
+(
+    cd tools/story_android &&
+    blood run stage_reader.main --frozen -- ../../framework "$out/scene" --ios-port 48327
+)
+cp tools/story_android/abi/ios_tests.blood.in "$out/scene/reader/loopback_tests.blood"
+(
+    cd "$out/scene" &&
+    blood check --frozen && blood lint --frozen &&
+    blood test --engine native --frozen reader/loopback_tests.blood &&
+    blood build story_ios.main --release --frozen --emit cdylib --emit-header BloodApp.h -o libreader.so
+)
+```
+
+For an installed trial use [the Simulator builder](../../../../tools/story_ios/README.md)
+on Apple Silicon with Xcode. Its `--ios-simulator-port` stage adds the
+[Blood UIKit entry and delegates](../../../../tools/story_android/uikit.blood.in).
+The ordinary `--ios-port` stage above keeps those imports out of the Linux library.
+The loopback account belongs only in a disposable development build.
+
+The launcher registers a single iPhone window with the
+[UIKit scene lifecycle](https://developer.apple.com/documentation/technotes/tn3187-migrating-to-the-uikit-scene-based-life-cycle).
+The [scene binding](../../../../tools/story_android/scene.blood.in)
+accepts activation before or after the first layout. It suspends the
+worker and hides the window when the scene resigns activity. Restoring
+an active scene resumes the display link. Disconnecting releases the
+controller and its window. The adapter uses the pinned controller's
+`BloodSurface` subview and its `suspend:` and `resume:` methods.
+Recheck these private details whenever the UI dependency changes.
+
 ## Missing platform work
 
-The stock hosts do not drive `poll`, `reply` or `lifecycle`. An integration
-must schedule transport and explicit lifecycle notifications. A resize or
-a pointer cancellation cannot reliably identify backgrounding.
+The stock hosts do not drive `poll`, `reply` or `lifecycle`. The Linux
+driver uses simulated OS notifications. Resize and pointer cancellation
+cannot reliably identify backgrounding.
 
 * [BloodViewController](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/ui/ios/BloodViewController.m)
-  pauses the display link on suspension. It needs a UIKit application entry
-  point, the generated header and static library, and Blood's Metal renderer.
+  pauses the display link on suspension. The Simulator builder supplies
+  the entry point and links the generated library with the pinned host
+  and Metal renderer. The Apple link, signature and installed scene
+  still require verification on a Mac with Xcode.
 * [NativeActivity](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/ui/android/host/native_activity.c)
   handles pause and window loss internally. Its blur event can also cancel
   a touch. The [C23 host and Vulkan bootstrap](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/ui/android/README.md#native-host-c23)
-  must be linked into the Android library to supply `ANativeActivity_onCreate`
-  and the renderer. The probe does not bundle those sources.
+  supply `ANativeActivity_onCreate` and the renderer in the
+  [staged Android build](../../../../tools/story_android/README.md).
+  The [live adapter](../../../../tools/story_android/live.blood.in) starts
+  one `story_transport.Device` thread on open, checks for completions on
+  requested frames and joins on close. External poll and reply calls are
+  disabled while the worker owns the reader. Only the explicit lifecycle
+  callback can distinguish suspension from mere loss of focus.
+  The opt-in [lifecycle build](../../../../tools/story_android/README.md#forward-android-lifecycle-events)
+  forwards OS pause and removal of the current window before the stock
+  handler. It resumes after the host configures an active window and
+  requests a redraw. This path uses a checked ARM64 layout for the pinned
+  host. The installed API 34 run recorded pause, detach and attachment.
 
-The following are target checks only. Neither produced a mobile artifact
-on the Linux host. Clear a Linux-only compiler override before asking
-Blood to discover the target SDK.
+The following are standalone compiler checks. Use the staged build above
+for an APK with a NativeActivity entry point. Clear a Linux-only compiler
+override before asking Blood to discover the target SDK.
 
 ```sh
 w=$(mktemp -d)
@@ -98,6 +185,7 @@ blood build story_ios.main --release --frozen --target ios-sim-arm64 --emit stat
 blood build story_android.main --release --frozen --target android-arm64 --emit cdylib -o "$w/libreader.so"
 ```
 
-Blood reported `no iphonesimulator SDK found; install Xcode or set BLOOD_IOS_SIMULATOR_SDK`
-and `no complete Android NDK found (need clang, ld.lld, sysroot/usr/include, and API 28 crtbegin_so.o); install the Android NDK (API 28+) and set ANDROID_NDK_HOME or ANDROID_HOME, or set BLOOD_CC`.
-Both installed trials remain open.
+The Linux host reported `no iphonesimulator SDK found; install Xcode or set BLOOD_IOS_SIMULATOR_SDK`.
+The Android check first lacked an NDK. A separate AOSP r27 toolchain
+enabled the staged ARM64 build. The [installed Android trial](../MOBILE.md#installed-checks)
+used the SDK's r27 NDK. The iOS trial remains open.

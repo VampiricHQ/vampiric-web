@@ -2,7 +2,7 @@ namespace android_package
 
 // N04 has one supported packaging shape. An executable, another ABI, a
 // missing Blood callback or an extra runtime library must fail before AAPT2.
-priv fn reader_exports(data: [u8], elf: binfmt.Elf64File) -> bool {
+priv fn reader_exports(data: [u8], elf: binfmt.Elf64File, connected: bool) -> bool {
     let index = binfmt.find_section_by_type(elf, 11) ?? return false // SHT_DYNSYM
     let table = elf.shdrs[index]
     let link = table.sh_link.to_u64()
@@ -12,6 +12,11 @@ priv fn reader_exports(data: [u8], elf: binfmt.Elf64File) -> bool {
     let names = binfmt.section_bytes(data, elf, link) ?? return false
     let required: Vec<str> = ["ANativeActivity_onCreate", "blood_android_open", "blood_android_close",
                               "blood_android_event", "blood_android_snapshot"]
+    if connected {
+        required.push("blood_android_poll")
+        required.push("blood_android_reply")
+        required.push("blood_android_lifecycle")
+    }
     let found: Vec<str> = []
     for i in 0..symbols.len() / 24 {
         let pos = i * 24
@@ -32,7 +37,7 @@ priv fn reader_exports(data: [u8], elf: binfmt.Elf64File) -> bool {
     found.len() == required.len()
 }
 
-priv fn inspect_library(data: [u8]) -> Option<Vec<str>> {
+priv fn inspect_library(data: [u8], connected: bool = false) -> Option<Vec<str>> {
     let elf = binfmt.parse_elf64(data)?
     if elf.ehdr.e_type != binfmt.ET_DYN || elf.ehdr.e_machine != binfmt.EM_AARCH64 ||
         binfmt.find_phdr(elf, binfmt.PT_INTERP) is .Some { return .None }
@@ -42,7 +47,7 @@ priv fn inspect_library(data: [u8]) -> Option<Vec<str>> {
     }
     let info = binfmt.dynamic_info(data, elf)?
     if info.soname != .Some("libreader.so") || !info.needed.contains("libc.so") ||
-        !info.needed.contains("libandroid.so") || !reader_exports(data, elf) { return .None }
+        !info.needed.contains("libandroid.so") || !reader_exports(data, elf, connected) { return .None }
     for lib in info.needed {
         if lib != "libandroid.so" && lib != "libc.so" && lib != "liblog.so" &&
             lib != "libm.so" && lib != "libdl.so" { return .None }

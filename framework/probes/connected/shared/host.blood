@@ -9,10 +9,10 @@ pub fn Delivery.new() -> Delivery { Delivery {} }
 
 pub fn Delivery.ticket(delivery: Delivery) -> Option<PollTicket> { delivery.issued }
 
-pub fn Delivery.claim(mut delivery: Delivery, owner: u64, mut feed: MobileFeed) -> Option<PollTicket> {
+pub fn Delivery.claim(mut delivery: Delivery, owner: u64, mut feed: MobileFeed, due: bool = true) -> Option<PollTicket> {
     if owner == 0 || delivery.issued is .Some { return .None }
     let queued = feed.pending()
-    if queued is .None { queued = feed.poll() }
+    if due && queued is .None { queued = feed.poll() }
     let ticket = queued ?? return .None
     ticket.owner = owner
     delivery.issued = .Some(ticket)
@@ -31,4 +31,13 @@ pub fn Delivery.take(mut delivery: Delivery, ticket: PollTicket) -> Option<PollT
 
 pub fn Delivery.cancel(mut delivery: Delivery) -> Option<PollTicket> {
     std.mem.replace(mut delivery.issued, .None)
+}
+
+/// Bound to one reader on its UI thread. A transport worker receives only
+/// a ticket and its own cancellation source, never this provider.
+pub service ReaderUI {
+    fn enter() -> bool
+    fn leave(sign_out: bool)
+    fn claim(due: bool) -> Option<PollTicket>
+    fn deliver(ticket: PollTicket, status: u16, body: str) -> Option<Phase>
 }

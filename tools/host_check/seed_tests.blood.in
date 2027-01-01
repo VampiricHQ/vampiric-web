@@ -1,0 +1,21 @@
+namespace garden
+
+test "seeding twice preserves the first public stamp and keeps the draft private" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        for query in seed_app() { let _ = query.exec()? }
+        let first = post_for_editor(1)?
+        assert first.title == "Camellia" && first.body.starts_with("Garden stamp ")
+        assert post_for_editor(2)?.title == "Unpublished iris"
+        for query in seed_app() { let _ = query.exec()? }
+        assert post_for_editor(1)? == first
+        assert count_visible_posts()? == 1
+        assert find_post(1)? == .Some(first)
+        assert find_post(2)? is .None
+        provide { Application(.{}, app_routes(false)) } {
+            assert http.call(.Get, "/posts/1").status == 200
+            assert http.call(.Get, "/posts/2").status == 404
+            assert http.call(.Get, "/posts/999").status == 404
+        }
+    }
+}

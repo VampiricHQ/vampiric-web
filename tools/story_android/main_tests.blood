@@ -1,0 +1,177 @@
+namespace stage_reader
+
+test "only an explicit loopback port can enable a fixture session" {
+    assert live_port(["src", "dest"]) == .Some(0)
+    assert live_port(["src", "dest", "--live-port", "65535"]) == .Some(65535)
+    assert live_port(["src", "dest", "--lifecycle-port", "48327"]) == .Some(48327)
+    assert live_port(["src", "dest", "--ios-port", "48327"]) == .Some(48327)
+    assert live_port(["src", "dest", "--ios-simulator-port", "48327"]) == .Some(48327)
+    assert live_port(["src", "dest", "--host-test-port", "1"]) == .Some(1)
+    assert live_port(["src", "dest", "--live-port"]) is .None
+    assert live_port(["src", "dest", "--port", "8123"]) is .None
+    for port in ["", "0", "-1", "+1", "01", "65536", "8080 ", "example.com:443", "8\n"] {
+        assert live_port(["src", "dest", "--live-port", port.clone()]) is .None
+        assert live_port(["src", "dest", "--lifecycle-port", port.clone()]) is .None
+        assert live_port(["src", "dest", "--ios-port", port.clone()]) is .None
+        assert live_port(["src", "dest", "--ios-simulator-port", port.clone()]) is .None
+    }
+}
+
+test "loopback build includes a dedicated transport with unchanged locked entries" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let dest = temp.join("live")?
+        let framework = "../../framework"
+        stage(framework, dest, 8123)?
+        let file = read("$dest/reader/package.blood")?
+        assert file.contains("name: \"story_transport\"")
+        assert !file.contains("readerhost") && !std.sys.Fs.exists("$dest/reader/platform.blood")?
+        let source = read("$framework/probes/connected/clients/android/package.blood")?
+        assert (try manifest(source, false, false, true)) is .Err(_)
+        assert (try manifest(source, true, true, true)) is .Err(_)
+        assert (try manifest(file, true)) is .Err(_)
+        let entry = read("$dest/reader/entry.blood")?
+        assert entry.contains("SYNC_PORT: u16 = 8123")
+        assert entry.contains("suspended: bool = false")
+        assert !entry.contains("__LOOPBACK_PORT__")
+        assert read("$dest/transport/poller.blood")? == read("$framework/probes/connected/clients/transport/poller.blood")?
+        assert !std.sys.Fs.exists("$dest/transport/poller_tests.blood")?
+        let lock = read("$dest/package.lock")?
+        assert lock.contains("name: \"http\"")
+        assert !lock.contains("bsqlite")
+        assert locked_subset(read("$framework/package.lock")?, lock)
+        let host = temp.join("linux")?
+        stage(framework, host, 8123, .Linux)?
+        assert read("$host/reader/entry.blood")? == entry
+        assert read("$host/package.lock")? == lock
+        assert !read("$host/reader/package.blood")?.contains("common: Link")
+        assert !std.sys.Fs.exists("$host/reader/android")?
+    }
+}
+
+test "a changed Ffi layout cannot silently omit or duplicate the platform link" {
+    for source in ["Package {}", "ffi: Ffi { symbols: [] common: Link {} }",
+                   "ffi: Ffi { symbols: [] } ffi: Ffi { symbols: [] }"] {
+        assert (try manifest(source)) is .Err(_)
+    }
+}
+
+test "staging preserves the reader and links the locked NativeActivity and Vulkan inputs once" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let dest = temp.join("new workspace")?
+        let framework = "../../framework"
+        let connected = "$framework/probes/connected"
+        let upstream = cache(framework, "ui.android")?
+        let original = read("$connected/clients/android/package.blood")?
+        stage(framework, dest)?
+        let file = read("$dest/reader/package.blood")?
+        assert file == manifest(original)?
+        assert !file.contains("story_transport")
+        assert read("$dest/reader/entry.blood")? == read("$connected/clients/android/entry.blood")?
+        assert read("$connected/clients/android/package.blood")? == original
+        assert read("$dest/reader/host.blood")? == read("$connected/clients/android/host.blood")?
+        assert read("$dest/shared/projection.blood")? == read("$connected/shared/projection.blood")?
+        for name in ["open", "close", "event", "snapshot", "poll", "reply", "lifecycle"] {
+            assert file.split("\"blood_android_$name\"").len() == 2
+        }
+        for name in ["native_activity.c", "bootstrap_android.c", "vulkan_android.c",
+                     "vulkan_text_android.c", "text_android.c", "text_atlas_android.c"] {
+            assert file.split("\"android/host/$name\"").len() == 2
+            assert read("$dest/reader/android/host/$name")? == read("$upstream/host/$name")?
+        }
+        assert !std.sys.Fs.exists("$dest/reader/host_tests.blood")?
+        assert !std.sys.Fs.exists("$dest/reader/android/host/vulkan_android_test.c")?
+        let lock = read("$dest/package.lock")?
+        assert !lock.contains("bsqlite")
+        assert !locked_subset(lock, "Lock { deps: [] }")
+        assert !locked_subset(lock, lock.replace("allow_ffi: true", "allow_ffi: false"))
+        assert !locked_subset(lock, lock.replace("blake3:", "changed:"))
+        assert (try stage(framework, dest)) is .Err(_)
+        assert read("$dest/reader/package.blood")? == file
+    }
+}
+
+test "a private host layout must match the record, field types, widths and offsets" {
+    let dump = " 0 | struct Demo\n 0 |   void * owner\n 8 |   uint64_t handle\n   | [sizeof=16, align=8]\n"
+    let fields = ["0 |   void * owner", "8 |   uint64_t handle"]
+    assert record_matches(dump, "Demo", 16, fields)
+    assert !record_matches(dump, "Other", 16, fields)
+    assert !record_matches(dump, "Demo", 24, fields)
+    for bad in ["$dump$dump", dump.replace("8 |", "7 |"), dump.replace("uint64_t", "uint32_t"),
+                dump.replace("owner", "owner\n 0 |   void * owner"), dump.replace("align=8", "align=4"),
+                dump.replace("8 |", "0 |").replace("0 |   void", "8 |   void"), dump.replace("handle", "renamed")] {
+        assert !record_matches(bad, "Demo", 16, fields)
+    }
+    assert !host_layout(dump)
+}
+
+test "an explicit NDK build archives the pinned host once and fails closed on tool loss" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let dest = temp.join("callbacks")?
+        let framework = "../../framework"
+        assert (try stage(framework, dest, 8123, .Android, temp.join("missing")?)) is .Err(_)
+        assert !std.sys.Fs.exists(dest)?
+        let ndk = std.sys.Env.var("ANDROID_NDK_HOME") ?? ""
+        if ndk.is_empty() { std.r#test.skip("set ANDROID_NDK_HOME to the Linux r27 NDK") }
+        stage(framework, dest, 8123, .Android, ndk)?
+        let file = read("$dest/reader/package.blood")?
+        assert file.contains("libs: [\"readerhost\"")
+        assert !file.contains("native_activity.c") && file.contains("bootstrap_android.c")
+        assert read("$dest/reader/platform.blood")? == read("platform.blood.in")?
+        assert read("$dest/reader/entry.blood")?.contains("suspended: bool = true")
+        assert std.sys.Fs.exists("$dest/reader/android/libreaderhost.a")?
+        let upstream = cache(framework, "ui.android")?
+        assert read("$dest/reader/android/host/native_activity.c")? == read("$upstream/host/native_activity.c")?
+        assert locked_subset(read("$framework/package.lock")?, read("$dest/package.lock")?)
+    }
+}
+
+test "only the Simulator stage registers the UIKit delegates and owns the single window" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let dest = temp.join("sim")?
+        let framework = "../../framework"
+        assert (try stage(framework, dest, 0, .Simulator)) is .Err(_)
+        assert (try stage(framework, dest, 43127, .Simulator, "/unexpected")) is .Err(_)
+        stage(framework, dest, 43127, .Simulator)?
+        let package = read("$dest/reader/package.blood")?
+        assert package.contains("story_ios") && package.contains("UIApplicationMain")
+        assert package.contains("reader_ios_main") && !package.contains("android")
+        let entry = read("$dest/reader/entry.blood")?
+        assert entry.contains("remember_open(handle)") && entry.contains("forget_close(handle)")
+        assert entry.contains("SYNC_PORT: u16 = 43127") && !entry.contains("__")
+        assert read("$dest/reader/scene.blood")? == read("scene.blood.in")?
+        assert read("$dest/reader/uikit.blood")? == read("uikit.blood.in")?
+        assert (try simulator_manifest("no callbacks")) is .Err(_)
+        assert locked_subset(read("$framework/package.lock")?, read("$dest/package.lock")?)
+    }
+}
+
+test "the iOS loopback scene owns its worker and has no Android link inputs" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let dest = temp.join("scene")?
+        let framework = "../../framework"
+        assert (try stage(framework, dest, 0, .Ios)) is .Err(_)
+        assert (try stage(framework, dest, 8123, .Ios, "/missing-ndk")) is .Err(_)
+        stage(framework, dest, 8123, .Ios)?
+        let package = read("$dest/reader/package.blood")?
+        assert package.contains("story_ios") && package.contains("story_transport")
+        assert !package.contains("android") && !package.contains("common: Link")
+        assert !package.contains("UIApplicationMain") && !std.sys.Fs.exists("$dest/reader/uikit.blood")?
+        assert !std.sys.Fs.exists("$dest/reader/android")? && !std.sys.Fs.exists("$dest/reader/platform.blood")?
+        let entry = read("$dest/reader/entry.blood")?
+        assert entry.contains("namespace story_ios") && entry.contains("SYNC_PORT: u16 = 8123")
+        assert entry.contains("Scene(handle)") && entry.contains("ui.ios.REQ_WANTS_FRAME")
+        assert entry.contains("suspended: bool = true") && !entry.contains("android") && !entry.contains("__")
+        assert read("$dest/reader/view.blood")? == read("$framework/probes/connected/clients/ios/view.blood")?
+        assert locked_subset(read("$framework/package.lock")?, read("$dest/package.lock")?)
+    }
+}

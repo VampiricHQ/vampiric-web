@@ -1,0 +1,121 @@
+namespace story_ios_bundle
+
+priv const HEADER: str = """
+    extern int32_t reader_ios_main(int32_t argc, uint64_t argv);
+    extern uint64_t blood_ios_open(const uint8_t *_snapshot_ptr, size_t _snapshot_len);
+    extern bool blood_ios_close(uint64_t handle);
+    extern uint32_t blood_ios_event(uint64_t handle, uint32_t kind);
+    extern uint64_t blood_ios_snapshot(uint64_t handle, uint8_t *out_ptr, size_t out_len);
+    extern uint64_t blood_ios_lifecycle(uint64_t handle, uint32_t action);
+    """
+
+@derive(Copy, Eq)
+priv enum Fault { None, BadVersion, WrongPin, Archive, Header, Link, MissingExecutable, Verify }
+
+priv fn file(path: str, contents: str) needs { std.sys.Fs } fails { Issue } {
+    std.sys.Fs.write_atomic(path, contents) ?? fail Issue { message: "Cannot write fixture file $path." }
+}
+
+// Stand in for the Apple tools on Linux. Only the builder creates the
+// output tree. Each invocation checks its inputs before producing a file.
+priv layer Fixture(base: str, fault: Fault): Tools needs { std.sys.Fs } {
+    fn run(root: str, program: str, args: [str]) -> str fails { Issue } {
+        let out = "$base/new output"
+        let app = "$out/Reader.app"
+        let unexpected = Issue { message: "Unexpected $program command or fixture input." }
+        if program == "blood" && args == ["--version"] {
+            return if fault == .BadVersion { "blood 0.0.240" } else { "blood 0.0.24 (fixture)" }
+        }
+        if program == "blood" && args == ["pkg", "info", "ui", "--json", "--frozen"] {
+            if root != "$base/framework" && root != "$base/stage" { fail unexpected }
+            let data = metadata("$base/ui")
+            if fault == .WrongPin && root == "$base/stage" { return data.replace(UI_REV, "invalid") }
+            return data
+        }
+        if program == "xcrun" && args == ["--sdk", "iphonesimulator", "--show-sdk-path"] {
+            return "/Simulator SDK\n"
+        }
+        if program == "blood" && root == "$base/stage" && args == archive_args(out) {
+            if fault == .Archive { fail unexpected }
+            file("$out/libreader.a", "private archive")?
+            file("$out/BloodApp.h", if fault == .Header { HEADER.replace("argc", "wrong") } else { HEADER })?
+            return ""
+        }
+        if root != out { fail unexpected }
+        if program == "plutil" && args == ["-lint", "$app/Info.plist"] {
+            if read("$app/Info.plist")? != plist() { fail unexpected }
+            return ""
+        }
+        if program == "xcrun" && args == link_args("$base/ui", "/Simulator SDK", out) {
+            if fault == .Link || read("$out/BloodApp.h")? != HEADER { fail unexpected }
+            if fault != .MissingExecutable { file("$app/Reader", "fixture executable")? }
+            return ""
+        }
+        if program == "codesign" && args == ["--force", "--sign", "-", "--timestamp=none", app.clone()] {
+            if read("$app/Reader")? != "fixture executable" { fail unexpected }
+            return ""
+        }
+        if program == "codesign" && args == ["--verify", "--strict", app.clone()] && fault != .Verify {
+            return ""
+        }
+        fail unexpected
+    }
+}
+
+priv fn sources(base: str) needs { std.sys.Fs } fails { std.sys.IoError, Issue } {
+    for dir in ["framework", "stage/reader", "ui/ios", "ui/mac"] { std.sys.Fs.make_dir_all("$base/$dir")? }
+    for name in ["framework/package.lock", "stage/package.lock", "stage/workspace.blood",
+                 "stage/reader/scene.blood", "stage/reader/uikit.blood", "ui/ios/BloodViewController.m",
+                 "ui/ios/BloodViewController.h", "ui/mac/ui_abi.h", "ui/mac/metal_mac.m", "ui/mac/shaders_msl.h",
+                 "ui/mac/ui_types.metal.inc", "ui/mac/shaders.metal.inc"] {
+        file("$base/$name", "fixture")?
+    }
+    file("$base/stage/reader/package.blood", "name: \"story_ios\" symbols: [\"reader_ios_main\"]")?
+}
+
+test "success puts only the executable and property list in the app and refuses replacement" {
+    provide { std.sys.MemFs() } {
+        let base = "/workspace"
+        sources(base)?
+        let dest = "$base/new output"
+        provide { Fixture(base, .None) } {
+            build("$base/framework", "$base/stage", dest)?
+            assert std.sys.Fs.list("$dest/Reader.app")?.len() == 2
+            assert read("$dest/Reader.app/Reader")? == "fixture executable"
+            assert read("$dest/Reader.app/Info.plist")? == plist()
+            assert read("$dest/libreader.a")? == "private archive"
+            assert (try build("$base/framework", "$base/stage", dest)) is .Err(_)
+            assert read("$dest/Reader.app/Reader")? == "fixture executable"
+        }
+    }
+}
+
+test "bad paths, invalid inputs and failed commands never remove preexisting data" {
+    provide { std.sys.MemFs() } {
+        let base = "/workspace"
+        sources(base)?
+        let framework = "$base/framework"
+        let stage = "$base/stage"
+        let dest = "$base/new output"
+        for fault in [Fault.BadVersion, .WrongPin, .Archive, .Header, .Link, .MissingExecutable, .Verify] {
+            provide { Fixture(base, fault) } {
+                assert (try build(framework, stage, dest)) is .Err(_)
+                assert !std.sys.Fs.exists(dest)?
+                assert read("$stage/reader/uikit.blood")? == "fixture"
+                assert read("$base/ui/mac/metal_mac.m")? == "fixture"
+            }
+        }
+        provide { Fixture(base, .None) } {
+            for bad in ["", "/", "relative", "$base/../other", "$base//new", "$base/./new", "$base/out/", "$base/a\nb"] {
+                assert !absolute(bad)
+                assert (try build(framework, stage, bad)) is .Err(_)
+            }
+            for tree in [framework.clone(), stage.clone(), "$base/ui"] {
+                assert (try output_path("$tree/out", [tree.clone()])) is .Err(_)
+            }
+            std.sys.Fs.remove("$stage/reader/uikit.blood")?
+            assert (try build(framework, stage, dest)) is .Err(_)
+            assert !std.sys.Fs.exists(dest)?
+        }
+    }
+}

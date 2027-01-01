@@ -1,0 +1,263 @@
+namespace stage_reader
+
+// Native inputs must live inside the package. Blood 0.0.24's common
+// link settings would also compile them into the Linux probe, so apply
+// them only to a private copy of the reader and its shared rules.
+priv const SOURCES: [str; 6] = [
+    "native_activity.c", "bootstrap_android.c", "vulkan_android.c",
+    "vulkan_text_android.c", "text_android.c", "text_atlas_android.c",
+]
+
+priv struct Problem { message: str }
+
+priv fn manifest(source: str, live: bool = false, host_test: bool = false, lifecycle: bool = false) -> str fails { Problem } {
+    if lifecycle && (!live || host_test) {
+        fail Problem { message: "Lifecycle callbacks require a live Android build." }
+    }
+    let marker = "ffi: Ffi { symbols:"
+    if source.split(marker).len() != 2 || source.contains("common: Link") {
+        fail Problem { message: "Expected the reader's single unlinked Ffi declaration." }
+    }
+    let paths: Vec<str> = []
+    for file in SOURCES {
+        if lifecycle && file == "native_activity.c" { continue }
+        paths.push("\"android/host/$file\"")
+    }
+    let libraries = if lifecycle {
+        "lib_dirs: [\"android\"]\n            libs: [\"readerhost\", \"android\", \"log\", \"m\", \"dl\"]"
+    } else { "libs: [\"android\", \"log\", \"m\", \"dl\"]" }
+    let symbols = if lifecycle {
+        """
+        symbols: [
+                "ANativeActivity_onCreate", "reader_ndk_create", "__android_log_write",
+                "reader_on_resume", "reader_on_pause", "reader_on_attach", "reader_on_detach",
+                "blood_android_on_resume", "blood_android_on_pause",
+                "blood_android_on_native_window_created", "blood_android_on_native_window_destroyed",
+                "blood_android_on_native_window_redraw_needed",
+        """
+    } else { "symbols: [" }
+    let link = """
+        ffi: Ffi {
+                common: Link {
+                    c_sources: [${std.text.join(paths, ", ")}]
+                    include_dirs: ["android"]
+                    c_flags: ["-std=c23"]
+                    $libraries
+                }
+                $symbols
+        """
+    if !source.contains("$marker [") {
+        fail Problem { message: "Expected an explicit list of exported reader symbols." }
+    }
+    let linked = if host_test { source.clone() } else { source.replace("$marker [", link) }
+    if !live { return linked }
+    let caps = "[.Clock, .Fs, .Net, .Process, .Random, .Scheduler]"
+    let grant = "\n    caps: []"
+    let deps = "\n    deps: ["
+    if source.split(grant).len() != 2 || source.split(deps).len() != 2 || source.contains("story_transport") {
+        fail Problem { message: "Expected an unmodified reader with no capabilities." }
+    }
+    // Keep html and tls as direct roots as in the framework. Their
+    // locked entries include the explicit Blood release ref.
+    linked.replace(grant, "\n    caps: $caps").replace(deps,
+        "$deps\n        Dep { name: \"story_transport\", caps: $caps },\n        Dep { name: \"html\", source: .Blood },\n        Dep { name: \"tls\", source: .Blood, caps: [.Fs] },")
+}
+
+priv fn blood(cwd: str, move args: Vec<str>) -> str needs { std.sys.Process } fails { Problem } {
+    let cmd = std.sys.command("blood")
+    cmd.cwd = cwd.clone()
+    cmd.args = args
+    cmd.timeout_ns = 120_000_000_000
+    let result = std.sys.Process.run_status(cmd) ?? fail Problem { message: "Cannot run Blood 0.0.24 in $cwd." }
+    if result.timed_out || result.status != .Code(0) { fail Problem { message: "Blood failed in $cwd. ${result.stderr}" } }
+    result.stdout
+}
+
+priv fn cache(framework: str, name: str) -> str needs { std.sys.Process } fails { Problem } {
+    let json = blood(framework, ["pkg", "info", name.clone(), "--json", "--frozen"])?
+    let missing = Problem { message: "Fetch the locked $name dependency in $framework with Blood 0.0.24." }
+    let info = std.json.decode<std.json.Value>(json) ?? fail missing
+    if (info.get("cached") ?? fail missing).as_bool() != .Some(true) { fail missing }
+    (info.get("cache_path") ?? fail missing).as_str() ?? fail missing
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } fails { Problem } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 4_194_304) ?? fail Problem { message: "Cannot read $path." }
+    bytes.into_str() ?? fail Problem { message: "Expected UTF-8 in $path." }
+}
+
+priv fn write(path: str, text: str) needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.write_atomic(path, text) ?? fail Problem { message: "Cannot write $path." }
+}
+
+priv fn copy_package(source: str, dest: str) needs { std.sys.Fs } fails { Problem } {
+    let entries = std.sys.Fs.list(source) ?? fail Problem { message: "Cannot list $source." }
+    for entry in entries {
+        let file = entry.name
+        if !file.ends_with(".blood") || file.ends_with("_tests.blood") { continue }
+        write("$dest/$file", read("$source/$file")?)?
+    }
+}
+
+// Compare entire generated entries, including dependency grants and refs.
+// The smaller workspace must not inherit server grants from the full lock.
+priv fn locked_subset(original: str, resolved: str) -> bool {
+    let entries = resolved.split("LockedDep {")
+    if entries.len() < 3 { return false }
+    for i in 1..entries.len() {
+        let entry = entries[i].split_once("\n    }") ?? return false
+        if !original.contains("LockedDep {${entry.before}\n    }") { return false }
+    }
+    true
+}
+
+priv fn native_sources(framework: str, dest: str) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let ui = cache(framework, "ui")?
+    let android = cache(framework, "ui.android")?
+    for dir in ["reader/mac", "reader/android", "reader/android/host"] {
+        std.sys.Fs.create_dir("$dest/$dir") ?? fail Problem { message: "Cannot create $dest/$dir." }
+    }
+    for file in ["ui_host_abi.h", "ui_host_abi_gen.h", "ui_clips.h", "ui_icons.h", "mac/ui_types.h"] {
+        write("$dest/reader/$file", read("$ui/$file")?)?
+    }
+    write("$dest/reader/android/AndroidApp.h", read("$android/AndroidApp.h")?)?
+    for file in ["android_renderer.h", "font_assets.h", "image_store.h", "shaders_card_spv.h",
+                 "shaders_spv.h", "shaders_text_spv.h", "text_android.h", "text_atlas_android.h",
+                 "vulkan_android.h", "vulkan_text_android.h"] {
+        write("$dest/reader/android/host/$file", read("$android/host/$file")?)?
+    }
+    for file in SOURCES {
+        write("$dest/reader/android/host/$file", read("$android/host/$file")?)?
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Target { Android, Linux, Ios, Simulator }
+
+priv fn simulator_manifest(source: str) -> str fails { Problem } {
+    let marker = "symbols: ["
+    if source.split(marker).len() != 2 || !source.contains("story_ios") {
+        fail Problem { message: "Expected a single iOS callback list." }
+    }
+    source.replace(marker, """
+        symbols: [
+                "reader_ios_main", "reader_ios_window", "reader_ios_connect", "reader_ios_activate",
+                "reader_ios_suspend", "reader_ios_disconnect", "UIApplicationMain", "NSStringFromClass",
+                "sel_registerName", "objc_getProtocol", "objc_allocateClassPair", "class_addProtocol",
+                "class_addMethod", "objc_registerClassPair", "objc_getAssociatedObject", "objc_setAssociatedObject",
+                "objc_release", "objc_autoreleasePoolPush", "objc_autoreleasePoolPop",
+                "UIResponder", "UIWindow", "UIWindowScene", "BloodViewController", "BloodSurface",
+                "NSNumber", "NSString", "NSURL", "isKindOfClass:", "alloc", "initWithWindowScene:",
+                "initWithSnapshotURL:", "stringWithUTF8String:", "fileURLWithPath:", "numberWithUnsignedLongLong:",
+                "unsignedLongLongValue", "windowScene", "delegate", "setRootViewController:", "rootViewController",
+                "viewIfLoaded", "subviews", "firstObject", "makeKeyAndVisible", "setHidden:", "suspend:", "resume:",
+        """)
+}
+
+priv fn wire_scene(entry: str, simulator: bool) -> str {
+    let open = if simulator {
+        """
+        let handle = start_reader(SYNC_PORT)
+                if handle == 0 { return 0 }
+                provide { Kit } {
+                    if !remember_open(handle) { let _ = close_entry(handle); return 0 }
+                }
+                handle
+        """
+    } else { "start_reader(SYNC_PORT)" }
+    let close = if simulator {
+        "provide { Kit } { forget_close(handle) }\n    "
+    } else { "" }
+    entry.replace("__OPEN_READER__", open).replace("__BEFORE_CLOSE__", close)
+}
+
+priv fn stage(framework: str, dest: str, port: u16 = 0, target: Target = .Android, ndk: str = "")
+    needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    if target != .Android && (port == 0 || ndk != "") {
+        fail Problem { message: "The Linux and iOS fixture builds need a loopback port and no NDK." }
+    }
+    std.sys.Fs.create_dir_mode(dest, 448) ?? fail Problem { message: "Use a new directory in a writable parent for $dest." }
+    errdefer { let _ = try std.sys.Fs.remove_tree(dest) }
+    for dir in ["shared", "reader"] {
+        std.sys.Fs.create_dir("$dest/$dir") ?? fail Problem { message: "Cannot create $dest/$dir." }
+    }
+    let connected = "$framework/probes/connected"
+    copy_package("$connected/shared", "$dest/shared")?
+    let ios = target == .Ios || target == .Simulator
+    let platform = if ios { "ios" } else { "android" }
+    copy_package("$connected/clients/$platform", "$dest/reader")?
+    let source = read("$connected/clients/$platform/package.blood")?
+    let pkg = manifest(source, port != 0, target != .Android, ndk != "")?
+    if target == .Simulator {
+        write("$dest/reader/package.blood", simulator_manifest(pkg)?)?
+        write("$dest/reader/uikit.blood", read("$framework/../tools/story_android/uikit.blood.in")?)?
+    } else { write("$dest/reader/package.blood", pkg)? }
+    if ios { write("$dest/reader/scene.blood", read("$framework/../tools/story_android/scene.blood.in")?)? }
+    if target == .Android { native_sources(framework, dest)? }
+    if ndk != "" {
+        build_host("$dest/reader", ndk)?
+        write("$dest/reader/platform.blood", read("$framework/../tools/story_android/platform.blood.in")?)?
+    }
+    if port == 0 {
+        write("$dest/workspace.blood", "Workspace { members: [\"shared\", \"reader\"], toolchain: \"0.0.24\" }\n")?
+    } else {
+        std.sys.Fs.create_dir("$dest/transport") ?? fail Problem { message: "Cannot create $dest/transport." }
+        copy_package("$connected/clients/transport", "$dest/transport")?
+        let entry = read("$framework/../tools/story_android/live.blood.in")?
+        let wait = if ndk == "" && !ios { "false" } else { "true" }
+        let provider = if ios { "Scene" } else { "Activity" }
+        let bound = wire_scene(entry, target == .Simulator)
+        let live = bound.replace("__LOOPBACK_PORT__", "$port").replace("__WAIT_FOR_SURFACE__", wait)
+        write("$dest/reader/entry.blood", live.replace("__PLATFORM__", platform).replace("__PROVIDER__", provider))?
+        write("$dest/workspace.blood", """
+            Workspace {
+                members: ["shared", "reader", "transport"]
+                toolchain: "0.0.24"
+                grants: [
+                    Grant { via: ["http", "schedule"], caps: [.Clock] },
+                    Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+                ]
+            }
+            """)?
+    }
+    let _ = blood(dest, ["pkg", "lock", "--offline"])?
+    if !locked_subset(read("$framework/package.lock")?, read("$dest/package.lock")?) {
+        fail Problem { message: "Reader build resolved a dependency outside $framework/package.lock." }
+    }
+}
+
+priv fn live_port(args: [str]) -> Option<u16> {
+    if args.len() == 2 { return .Some(0) }
+    if args.len() != 4 { return .None }
+    if args[2] != "--live-port" && args[2] != "--host-test-port" && args[2] != "--lifecycle-port" &&
+        args[2] != "--ios-port" && args[2] != "--ios-simulator-port" { return .None }
+    let port = std.num.parse_u16(args[3]) ?? return .None
+    if port == 0 || args[3] != "$port" { return .None }
+    .Some(port)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let port = live_port(args) ?? {
+        std.sys.Stdio.write_err_bytes_no_sigpipe("Usage: stage_reader FRAMEWORK NEW_DIRECTORY [--live-port PORT | --host-test-port PORT | --lifecycle-port PORT | --ios-port PORT | --ios-simulator-port PORT]\n")?
+        return 2
+    }
+    let lifecycle = port != 0 && args[2] == "--lifecycle-port"
+    let ndk = if lifecycle { std.sys.Env.var("ANDROID_NDK_HOME") ?? "" } else { "" }
+    if lifecycle && !ndk.starts_with("/") {
+        std.sys.Stdio.write_err_bytes_no_sigpipe("Set ANDROID_NDK_HOME to an absolute path to the Linux NDK.\n")?
+        return 2
+    }
+    let target: Target = if port != 0 && args[2] == "--host-test-port" { .Linux }
+                         else if port != 0 && args[2] == "--ios-port" { .Ios }
+                         else if port != 0 && args[2] == "--ios-simulator-port" { .Simulator }
+                         else { .Android }
+    try { stage(args[0], args[1], port, target, ndk)? } catch {
+        error => {
+            std.sys.Stdio.write_err_bytes_no_sigpipe("${error.message}\n")?
+            return 1
+        },
+    }
+    std.sys.Stdio.write_out_no_sigpipe("Staged reader in ${args[1]}. No application built or installed.\n")?
+    0
+}

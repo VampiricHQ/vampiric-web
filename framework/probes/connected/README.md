@@ -92,8 +92,50 @@ With the browser prerequisites above, Chromium joins the same run.
 The writer can drop polls before headers with `POST /control/offline`
 and restore them with `POST /control/online`. Only this disposable fixture
 provides these controls. The [callback trials](clients/ABI.md) exercise the
-two libraries from separate Linux processes. Installed platform behavior
-still needs independent verification.
+two libraries from separate Linux processes. The [Android staging
+tool](../../../tools/story_android/README.md) builds an unsigned APK from
+the same reader and the locked NativeActivity and Vulkan sources.
+The [installed Android checks](MOBILE.md#installed-checks) passed on API 34.
+The iOS Simulator run still requires macOS with Xcode.
+
+### Use a fixed loopback port for a device
+
+Run the disposable fixture from `framework/`. Choose the same port for
+the reader and the device's loopback bridge.
+
+```sh
+blood build connected.main --dev --frozen -o tmp/bin/connected-mobile
+tmp/bin/connected-mobile --mobile 43127
+```
+
+This binds only `127.0.0.1:43127` and enables polling and logout. To
+compare Chromium with the device, use this invocation instead with the
+pinned host checkout above.
+
+```sh
+blood build story_browser.bw_open_entry --frozen --target wasm32-unknown-unknown \
+  --emit cdylib --opt z --lto full -o tmp/bin/connected-mobile.wasm
+tmp/bin/connected-mobile --mobile 43127 \
+  "$VAMP_BLOOD_WEB/js/blood-dom.min.js" tmp/bin/connected-mobile.wasm
+```
+
+Open `/fixture/login/b` in Chromium. Both clients then share the same
+fictional session, including sign-out. Omitting `--mobile PORT` keeps
+the original ephemeral port.
+
+In a second terminal, publish a story as the fixture writer, then read
+the authorized projection as the device account.
+
+```sh
+curl -i -X POST -H 'Origin: http://127.0.0.1:43127' \
+  -b vamp_session=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa http://127.0.0.1:43127/control/publish
+curl -H 'Origin: http://127.0.0.1:43127' \
+  -b vamp_session=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb http://127.0.0.1:43127/read/stories/field
+```
+
+Expect HTTP 204 followed by `Snow` and `Lake` at cursor 1. Use `edit`,
+`withdraw`, `offline` or `online` in place of `publish` to change the same
+fixture. Stop and restart it for a fresh database and sessions.
 
 ## Visits, validation and read-only refresh
 

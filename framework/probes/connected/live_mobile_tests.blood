@@ -139,6 +139,8 @@ priv fn live_journey(port: u16, session: str)
     needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
     fails { http.ClientError, vamp_browser.BrowserError } {
     cancel_mobile_polls(port)?
+    exercise_poller(port, false, false)?
+    exercise_poller(port, true, false)?
     let ios = story_ios.Screen.new()
     let android = story_android.Screen.new()
     ios.viewport(1)
@@ -200,6 +202,8 @@ priv fn live_journey(port: u16, session: str)
         fail vamp_browser.BrowserError.Unexpected("sign-out did not stop all readers")
     }
     visible_in_browser(session, "Signed out", "")?
+    exercise_poller(port, false, true)?
+    exercise_poller(port, true, true)?
 }
 
 priv fn run_mobile_service(session: str, files: BrowserFiles) -> str
@@ -253,7 +257,7 @@ test "two mobile readers and optional Chromium recover together over the same li
         let error = if source.is_empty() {
             run_mobile_service("", .{})?
         } else {
-            let temp = std.r#test.TempDir.new_in("/tmp", "mobile-live")?
+            let temp = std.r#test.TempDir.new()?
             defer temp.close_quiet()
             let module = temp.join("stories.wasm")?
             let compile = std.sys.command("blood")

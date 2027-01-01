@@ -1,0 +1,70 @@
+namespace stage_reader
+
+// The opt-in bridge only supports the pinned ARM64 layout. Compare the
+// compiler's description of the *actual* translation unit before linking.
+// Ignore nested records and refuse missing, repeated or moved fields.
+priv fn record_matches(dump: str, name: str, size: u32, fields: [str]) -> bool {
+    let sections = dump.split("| struct $name\n")
+    if sections.len() != 2 { return false }
+    let record = sections[1].split_once("| [sizeof=") ?? return false
+    if !record.after.starts_with("$size, align=8]\n") { return false }
+    for field in fields {
+        let expected = field.split_once(" |   ") ?? return false
+        let matches: u32 = 0
+        for row in record.before.split("\n") {
+            let parts = row.split_once("|   ") ?? continue
+            if parts.after != expected.after { continue }
+            if parts.before.trim() != expected.before { return false }
+            matches += 1
+        }
+        if matches != 1 { return false }
+    }
+    true
+}
+
+priv fn host_layout(dump: str) -> bool {
+    record_matches(dump, "ANativeActivity", 80, [
+        "0 |   struct ANativeActivityCallbacks * callbacks", "56 |   void * instance",
+    ]) && record_matches(dump, "ANativeActivityCallbacks", 128, [
+        "8 |   void (*)(ANativeActivity *) onResume", "24 |   void (*)(ANativeActivity *) onPause",
+        "56 |   void (*)(ANativeActivity *, ANativeWindow *) onNativeWindowCreated",
+        "80 |   void (*)(ANativeActivity *, ANativeWindow *) onNativeWindowDestroyed",
+    ]) && record_matches(dump, "BloodAndroidHost", 18800, [
+        "0 |   ANativeActivity * activity", "8 |   ANativeWindow * window", "64 |   uint64_t handle",
+        "18728 |   _Bool has_renderer", "18732 |   _Bool configured",
+        "18738 |   _Bool paused", "18739 |   _Bool stopped",
+        "18740 |   _Bool destroyed", "18742 |   _Bool trapped",
+    ])
+}
+
+priv fn run_ndk(cwd: str, tool: str, move args: Vec<str>) -> str needs { std.sys.Process } fails { Problem } {
+    let cmd = std.sys.command(tool)
+    cmd.cwd = cwd.clone()
+    cmd.args = args
+    cmd.timeout_ns = 120_000_000_000
+    let output = std.sys.Process.run_status(cmd) ?? fail Problem { message: "Cannot run $tool." }
+    if output.timed_out || output.status != .Code(0) {
+        fail Problem { message: "$tool failed. ${output.stderr}" }
+    }
+    output.stdout
+}
+
+priv fn build_host(cwd: str, ndk: str) needs { std.sys.Process } fails { Problem } {
+    let bin = "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+    // Keep the stock source intact. Rename the entry in the private
+    // object and expose the four original callbacks and the redraw hook.
+    let dump = run_ndk(cwd, "$bin/aarch64-linux-android28-clang", [
+        "-std=c23", "-fPIC", "-O1", "-fvisibility=hidden", "-DANativeActivity_onCreate=reader_ndk_create",
+        "-Iandroid", "-Xclang", "-fdump-record-layouts", "-c", "android/host/native_activity.c", "-o", "native.o",
+    ])?
+    if !host_layout(dump) {
+        fail Problem { message: "Unexpected ARM64 NativeActivity layout. Review platform.blood.in before linking." }
+    }
+    let _ = run_ndk(cwd, "$bin/llvm-objcopy", [
+        "--globalize-symbol=blood_android_on_pause", "--globalize-symbol=blood_android_on_resume",
+        "--globalize-symbol=blood_android_on_native_window_created",
+        "--globalize-symbol=blood_android_on_native_window_destroyed",
+        "--globalize-symbol=blood_android_on_native_window_redraw_needed", "native.o", "bridge.o",
+    ])?
+    let _ = run_ndk(cwd, "$bin/llvm-ar", ["rcsD", "android/libreaderhost.a", "bridge.o"])?
+}

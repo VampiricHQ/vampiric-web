@@ -68,10 +68,10 @@ priv fn verify_badging(text: str) -> bool {
     id && activity && permission && abi && api && target
 }
 
-priv fn package_reader(platform: str, input: str, output: str) -> Report
+priv fn package_reader(platform: str, input: str, output: str, connected: bool = false) -> Report
     needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Problem } {
     let library = std.sys.Fs.read_regular_bounded_nofollow(input, 67_108_864) ?? fail .Library
-    let libraries = inspect_library(library.view_of()) ?? fail .Library
+    let libraries = inspect_library(library.view_of(), connected) ?? fail .Library
     let temp = std.r#test.TempDir.new() ?? fail .Output
     defer temp.close_quiet()
     let xml = temp.join(XML) ?? fail .Output
@@ -101,14 +101,18 @@ priv fn package_reader(platform: str, input: str, output: str) -> Report
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
-    if args.len() != 3 || !args[2].ends_with(".apk") {
-        std.sys.Stdio.write_err_bytes_no_sigpipe("Usage: android_package ANDROID_JAR LIBREADER_SO NEW_APK\n")?
+    let connected = !args.is_empty() && args[0] == "--connected"
+    let first = if connected { 1u64 } else { 0u64 }
+    if args.len() != first + 3 || !args[first + 2].ends_with(".apk") {
+        std.sys.Stdio.write_err_bytes_no_sigpipe("Usage: android_package [--connected] ANDROID_JAR LIBREADER_SO NEW_APK\n")?
         return 2
     }
-    let report = try { package_reader(args[0], args[1], args[2])? } catch {
+    let report = try { package_reader(args[first], args[first + 1], args[first + 2], connected)? } catch {
         err => {
             let message = match err {
-                .Library => "Expected ARM64 libreader.so with NativeActivity, Blood callbacks and Android system imports.",
+                .Library => if connected {
+                    "Expected ARM64 libreader.so with NativeActivity, all seven connected reader callbacks and Android system imports."
+                } else { "Expected ARM64 libreader.so with NativeActivity, Blood callbacks and Android system imports." },
                 .Tool => "Check aapt2 on PATH and the Android platform resources (API 33 or newer).",
                 .Metadata => "Could not confirm the unsigned package metadata.",
                 .Output => "Use a writable directory and a new output filename.",

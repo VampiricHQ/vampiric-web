@@ -55,3 +55,19 @@ test "a first poll needs a real snapshot and cannot queue a phantom row ahead of
     assert screen.sign_out() == .Some(pending) && !screen.accept(pending, 200, std.json.encode(empty))
     assert !screen.has("offline") && !screen.has("refresh")
 }
+
+test "denial presents an empty scene on the next host frame" {
+    let screen = Screen.new()
+    screen.became_active()
+    screen.viewport(1)
+    let first = screen.feed.poll() ?? fail std.NotFound {}
+    let batch = story_wire.Batch { snapshot: .Some(.{ cursor: 1, rows: [.{ id: 1, revision: 1, title: "Ridge" }] }) }
+    assert screen.accept(first, 200, std.json.encode(batch)) && screen.has("titles")
+    let pending = screen.feed.poll() ?? fail std.NotFound {}
+    assert screen.accept(pending, 403, "") && !screen.has("titles")
+    provide { ui.WindowHost } {
+        assert screen.frame(1) == 0
+        assert screen.surface.window.pending is .Idle
+        assert screen.surface.shell.a11y_nodes.is_empty() && screen.surface.shell.core.fb.runs.is_empty()
+    }
+}
