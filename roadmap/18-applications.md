@@ -135,6 +135,8 @@ Checked trials link to their implementation and results. Other files and checks 
 
 ## E10 Resolve a help desk ticket by mail and web
 
+- [x] The [help desk](../examples/help_desk/README.md) passed a [packaged mail, HTTP and worker trial](../framework/test/help_desk_tests.blood) with a reviewed image, private staff notes and deduplicated replies.
+
 **Requires** X13 X14 X15
 
 **Files** New `examples/help_desk/` and `framework/test/help_desk_tests.blood`.

@@ -1,8 +1,10 @@
 # Progress and completion notes
 
-The [verified checklist](../ROADMAP.md#verified-work) covers **158 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
+The [verified checklist](../ROADMAP.md#verified-work) covers **159 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
 
 ## January 1, 2027 · Local application trials
+
+- **E10** — The generated app passed doctor, frozen check, lint and its native test. The [Web trial](../framework/test/help_desk_tests.blood) passed focused check, lint and one native case. With no developer tools on its path the release processed jobs, recorded one reply, accepted one follow-up and closed one ticket. It denied another team and customer, kept staff notes private and withdrew image access on revocation. Signed fixtures used a separately reviewed PNG, a raw MIME follow-up and recorded email.
 
 - **E03** — The preparation tool passed frozen check, lint and its test. The generated app and [native integration](../framework/test/newsroom_tests.blood) passed check and lint. A fresh project ran from a source-free bundle on loopback. A private preview required a grant for the exact revision. Approval updated a stable feed ID. A paginated withdrawal resumed after interruption and a request with the old validator returned 404. This covers one origin and a fictional CMS.
 

@@ -1,0 +1,26 @@
+namespace help_desk
+
+priv fn desk_001() -> sql.Migration {
+    .{ version: 1, name: "desk", up: "CREATE TABLE people (
+            id INTEGER PRIMARY KEY, principal TEXT NOT NULL UNIQUE, email TEXT NOT NULL UNIQUE,
+            team INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1);
+        CREATE TABLE sessions (pass TEXT PRIMARY KEY, person INTEGER NOT NULL REFERENCES people(id));
+        CREATE TABLE mailbox (address TEXT PRIMARY KEY, team INTEGER NOT NULL, secret TEXT NOT NULL);
+        CREATE TABLE reviews (customer INTEGER NOT NULL REFERENCES people(id), message TEXT NOT NULL,
+            digest TEXT NOT NULL, PRIMARY KEY (customer, message));
+        CREATE TABLE tickets (id INTEGER PRIMARY KEY, customer INTEGER NOT NULL REFERENCES people(id),
+            team INTEGER NOT NULL, message TEXT NOT NULL, image TEXT NOT NULL, digest TEXT NOT NULL,
+            state TEXT NOT NULL DEFAULT 'Open', revision INTEGER NOT NULL DEFAULT 1, UNIQUE(customer, message));
+        CREATE TABLE entries (id INTEGER PRIMARY KEY, ticket INTEGER NOT NULL REFERENCES tickets(id),
+            author INTEGER NOT NULL REFERENCES people(id), kind TEXT NOT NULL, body TEXT NOT NULL,
+            message TEXT, UNIQUE(author, message), CHECK (kind IN ('request','note','reply','follow-up')));
+        CREATE TABLE recordings (delivery TEXT PRIMARY KEY, message TEXT UNIQUE NOT NULL,
+            ticket INTEGER NOT NULL REFERENCES tickets(id), recipient TEXT NOT NULL, body TEXT NOT NULL);
+        CREATE TABLE held (receipt INTEGER PRIMARY KEY)" }
+}
+
+priv fn desk_seed() -> Vec<sql.Query> {
+    [sql"INSERT OR IGNORE INTO people(id,principal,email,team) VALUES
+        (1,'customer-ash','ash@example.invalid',0),(2,'customer-bee','bee@example.invalid',0),
+        (3,'agent-elm','elm@example.invalid',7),(4,'agent-oak','oak@example.invalid',8)"]
+}

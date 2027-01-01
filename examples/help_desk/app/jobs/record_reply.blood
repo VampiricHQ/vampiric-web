@@ -1,0 +1,37 @@
+namespace help_desk
+
+priv fn desk_member(person: i64) -> vamp_notifications.Member { .{ tenant: 1, recipient: person } }
+
+priv layer Customers: vamp_notifications.Directory needs { sql.Db } {
+    fn active(tx: sql.Tx, member: vamp_notifications.Member) -> bool fails { sql.Error } {
+        member.tenant == 1 && tx.scalar_opt<i64>(sql"SELECT active FROM people
+            WHERE id = ${member.recipient} AND team = 0")? == .Some(1)
+    }
+    fn content(tx: sql.Tx, member: vamp_notifications.Member, event: vamp_notifications.Event)
+        -> Option<vamp_notifications.Content> fails { sql.Error } {
+        if event.tenant != member.tenant || event.topic != "desk" { return .None }
+        let body = tx.scalar_opt<str>(sql"SELECT e.body FROM entries e JOIN tickets t ON t.id = e.ticket
+            WHERE e.id = ${event.id} AND e.kind = 'reply' AND t.customer = ${member.recipient}")?
+            ?? return .None
+        .Some(.{ language: "en", title: body })
+    }
+    fn destination(tx: sql.Tx, member: vamp_notifications.Member)
+        -> Option<vamp_notifications.Destination> fails { sql.Error } {
+        let email = tx.scalar_opt<str>(sql"SELECT email FROM people WHERE team = 0 AND active = 1
+            AND id = ${member.recipient}")? ?? return .None
+        .Some(.{ address: email, consent: true })
+    }
+}
+
+// The local recording and outcome commit together under the generated job lease.
+priv fn record_reply(tx: sql.Tx, id: i64) -> vamp_web.JobResult needs { sql.Db } fails { sql.Error } {
+    provide { Customers } {
+        let mail = vamp_notifications.resolve(tx, id)? ?? return .Complete
+        let ticket = tx.scalar<i64>(sql"SELECT e.ticket FROM vamp_notifications n JOIN entries e ON e.id = n.event_id
+            WHERE n.id = $id AND e.kind = 'reply'")?
+        let message = "<reply-$id@desk.invalid>"
+        let _ = tx.exec(sql"INSERT INTO recordings VALUES (${mail.key},$message,$ticket,${mail.address},${mail.content.title})")?
+        vamp_notifications.finish(tx, id, .Accepted)?
+        .Complete
+    }
+}

@@ -1,0 +1,52 @@
+namespace help_desk
+
+priv fn ticket_page(ticket: Ticket, entries: [Entry], available: bool, email: bool) -> http.Response fails { html.Error } {
+    let page = html.Url.parse_local("/tickets/${ticket.id}")?
+    let parts = Vec.new<html.Html>()
+    for item in entries {
+        let label = match item.kind {
+            "note" => "Staff only", "reply" => "Support", "follow-up" => "Follow-up", _ => "Customer",
+        }
+        parts.push(html"<li><strong>$label</strong><p>${item.body}</p></li>")
+    }
+    let history = html.Html.concat(parts)
+    let photo = html.Html.concat([])
+    if available {
+        let src = html.Url.parse_local("/tickets/${ticket.id}/image")?
+        photo = html"""
+            <img src="$src" alt="Customer attachment">
+            """
+    }
+    let actions = html.Html.concat([])
+    if ticket.staff > 0 && ticket.state == "Open" {
+        actions = html"""
+            <form action="$page" method="post">
+              <input type="hidden" name="version" value="${ticket.revision}">
+              <label>Private staff note <textarea name="note" required maxlength="2048"></textarea></label>
+              <button>Add note</button>
+            </form>
+            <form action="$page" method="post">
+              <input type="hidden" name="version" value="${ticket.revision}">
+              <label>Public reply <textarea name="reply" required maxlength="2048"></textarea></label>
+              <button>Send reply</button>
+            </form>
+            <form action="$page" method="post">
+              <input type="hidden" name="version" value="${ticket.revision}">
+              <button name="close" value="yes">Close case</button>
+            </form>
+            """
+    } else if ticket.staff == 0 {
+        let channel = if email { "Email" } else { "Inbox" }
+        actions = html"""
+            <form action="$page" method="post">
+              <p>Send replies to my $channel</p>
+              <button name="channel" value="email">Use email</button>
+              <button name="channel" value="inbox">Use inbox</button>
+            </form>
+            """
+    }
+    http.Response.html(200, html"""
+        <!doctype html><html lang="en"><head><meta charset="utf-8"><title>Help desk · Ticket ${ticket.id}</title></head>
+        <body><main><h1>Ticket ${ticket.id} · ${ticket.state}</h1>$photo<ol>$history</ol>$actions</main></body></html>
+        """)
+}

@@ -1,0 +1,23 @@
+namespace help_desk
+
+priv fn tickets_handle(req: http.Request, action: str, _config: AppConfig) -> http.Response
+    needs { sql.Db, std.sys.Clock, vamp_web.Events } {
+    tickets(req, action)
+}
+
+priv fn tickets_routes() -> ResourceRoutes {
+    ResourceRoutes {
+        origin: "config/routes/tickets.blood",
+        resource: .{
+            name: "Ticket", model: "app/data/ticket.blood", reader: "visible_ticket",
+            controller: "app/actions/tickets.blood", view: "app/pages/tickets.blood",
+            migrations: ["database/changes/001_desk.blood"], request_test: "test/tickets_tests.blood",
+        },
+        endpoints: [
+            .{ method: .Post, pattern: "/mail/receive", name: "receive", handler: "tickets" },
+            .{ method: .Get, pattern: "/tickets/{id}", name: "show", handler: "tickets" },
+            .{ method: .Get, pattern: "/tickets/{id}/image", name: "image", handler: "tickets" },
+            .{ method: .Post, pattern: "/tickets/{id}", name: "update", handler: "tickets" },
+        ],
+    }
+}

@@ -1,0 +1,116 @@
+namespace help_desk
+
+// The fictional provider attests the account principal separately from From.
+// It supplies normalized opening text and PNG, or the unmodified reply MIME.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Delivery { principal: str, from: str, recipient: str, message: str, text: str, png: str, reply: str }
+
+priv layer MailQueue: vamp_webhooks.Queue needs { sql.Db } {
+    fn enqueue(tx: sql.Tx, receipt: i64) fails { sql.Error } {
+        let pending = vamp_web.PendingChanges {}
+        let job = vamp_web.record_job("ReceiveMail", receipt, key: .Some("receive-$receipt"))
+        let _ = vamp_server.enqueue_in(tx, app_jobs(), job, mut pending) ?? fail sql.Error.Transaction
+    }
+}
+
+// A small PNG fits in one part. This worker uses private, per-job memory.
+// The original signed receipt is durable and can be processed again.
+priv layer PhotoParts: vamp_media.Parts needs { vamp_server.BlobStorage } {
+    fn create(key: str, data: [u8]) -> bool fails { vamp_media.Issue } {
+        vamp_server.BlobStorage.put(key, data) ?? fail vamp_media.Issue.Provider
+        true
+    }
+    fn read(key: str) -> Option<Vec<u8>> fails { vamp_media.Issue } {
+        .Some(vamp_server.BlobStorage.read(key) ?? fail vamp_media.Issue.Provider)
+    }
+    fn remove(key: str) fails { vamp_media.Issue } {
+        vamp_server.BlobStorage.remove(key) ?? fail vamp_media.Issue.Provider
+    }
+}
+
+priv layer Reviewed(customer: i64, identity: str, approved_digest: str): vamp_media.Review {
+    fn approved(scope: vamp_media.Scope, token: str, digest: str) -> bool {
+        scope.tenant == 1 && scope.actor == customer && token == identity && digest == approved_digest
+    }
+}
+
+priv fn photo(mail: Delivery, customer: i64, approved: str, now: i64) -> str fails { vamp_media.Issue } {
+    let bytes = std.enc.base64_decode_vec(mail.png, .Standard) ?? fail vamp_media.Issue.Corrupt
+    let info = vamp_web.image_header(bytes) ?? fail vamp_media.Issue.Corrupt
+    if info.content_type != "image/png" || bytes.len() > 16384 || info.width == 0 || info.height == 0 ||
+        info.width > 256 || info.height > 256 { fail .Limit }
+    let scope = vamp_media.Scope { tenant: 1, actor: customer }
+    let identity = std.enc.hex_32(std.crypto.sha256("desk-$customer-${mail.message}"))[0..48].clone()
+    let plan = vamp_media.Plan.new(identity, scope, bytes.len(), std.enc.hex_32(std.crypto.sha256(bytes)), now + 60)?
+    provide { vamp_server.BlobStorage.Memory, PhotoParts, Reviewed(customer, identity, approved) } {
+        plan.send(scope, 0, bytes, now)?
+        let held = plan.complete(scope, now)?
+        let released = held.release(scope, now)?
+        plan.clear()?
+        std.enc.base64_str(released, .Standard)
+    }
+}
+
+@derive(sql.Row, Copy)
+priv struct DeskId { id: i64 }
+
+priv fn open_ticket(tx: sql.Tx, mail: Delivery, customer: i64, team: i64, now: i64) -> bool
+    needs { sql.Db } fails { sql.Error } {
+    if mail.message.is_empty() || mail.message.len() > 128 || mail.text.trim().is_empty() ||
+        mail.text.len() > 2048 { return false }
+    let digest = tx.scalar_opt<str>(sql"SELECT digest FROM reviews WHERE customer = $customer
+        AND message = ${mail.message}")? ?? return false
+    let image = photo(mail, customer, digest, now) ?? return false
+    let ticket = tx.returning_opt<DeskId>(sql"INSERT INTO tickets(customer,team,message,image,digest)
+        VALUES ($customer,$team,${mail.message},$image,$digest)
+        ON CONFLICT(customer,message) DO NOTHING RETURNING id")? ?? return true
+    let _ = tx.exec(sql"INSERT INTO entries(ticket,author,kind,body,message)
+        VALUES (${ticket.id},$customer,'request',${mail.text},${mail.message})")?
+    true
+}
+
+@derive(sql.Row)
+priv struct Conversation { ticket: i64, message: str }
+
+priv fn follow_up(tx: sql.Tx, mail: Delivery, customer: i64, team: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    if !mail.png.is_empty() || !mail.text.is_empty() || !mail.message.is_empty() { return false }
+    let rows = tx.query_as<Conversation>(sql"SELECT r.ticket, r.message FROM recordings r
+        JOIN tickets t ON t.id = r.ticket WHERE t.customer = $customer AND t.team = $team
+        AND r.recipient = ${mail.from} AND t.state = 'Open' LIMIT 65")?
+    if rows.len() > 64 { return false }
+    let grants = Vec.new<vamp_mail_ingress.Grant>()
+    for row in rows {
+        grants.push(.{ conversation: row.ticket, owner: customer, sender: mail.from.clone(),
+            recipient: mail.recipient.clone(), parent: row.message.clone() })
+    }
+    let routed = vamp_mail_ingress.route(.{ kind: "email.received", from: mail.from.clone(),
+        recipients: [mail.recipient.clone()], raw: mail.reply.clone() }, grants) ?? return false
+    if !routed.reply.files.is_empty() || routed.reply.text.len() > 2048 { return false }
+    let added = tx.exec(sql"INSERT INTO entries(ticket,author,kind,body,message)
+        VALUES (${routed.conversation},$customer,'follow-up',${routed.reply.text},${routed.reply.message})
+        ON CONFLICT(author,message) DO NOTHING")?
+    if added == 1 {
+        let _ = tx.exec(sql"UPDATE tickets SET revision = revision + 1 WHERE id = ${routed.conversation}")?
+    }
+    true
+}
+
+priv fn intake(tx: sql.Tx, body: str, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let mail = std.json.decode<Delivery>(body) ?? return false
+    let team = tx.scalar_opt<i64>(sql"SELECT team FROM mailbox WHERE address = ${mail.recipient}")? ?? return false
+    let customer = tx.scalar_opt<i64>(sql"SELECT id FROM people WHERE principal = ${mail.principal}
+        AND email = ${mail.from} AND active = 1 AND team = 0")? ?? return false
+    if mail.reply.is_empty() { return open_ticket(tx, mail, customer, team, now)? }
+    follow_up(tx, mail, customer, team)?
+}
+
+priv fn receive_mail(tx: sql.Tx, receipt: i64) -> vamp_web.JobResult needs { sql.Db } fails { sql.Error } {
+    let body = tx.scalar<str>(sql"SELECT payload FROM webhook_inbox WHERE id = $receipt
+        AND provider = 'resend' AND account = 'desk'")?
+    let now = tx.scalar<i64>(sql"SELECT CAST(strftime('%s','now') AS INTEGER)")?
+    if !intake(tx, body, now)? {
+        let _ = tx.exec(sql"INSERT OR IGNORE INTO held VALUES ($receipt)")?
+    }
+    .Complete
+}

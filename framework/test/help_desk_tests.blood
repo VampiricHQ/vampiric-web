@@ -1,0 +1,142 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct DeskLetter {
+    principal: str = "customer-ash"
+    from: str = "ash@example.invalid"
+    recipient: str = "support@desk.invalid"
+    message: str = ""
+    text: str = ""
+    png: str = ""
+    reply: str = ""
+}
+
+priv fn desk_post(port: u16, key: str, id: str, mail: DeskLetter) -> u16
+    needs { std.sys.Clock, http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let timestamp = std.sys.Clock.wall().ns / 1000000000
+    let body = std.json.encode(mail)
+    let mac = std.crypto.HmacSha256.new(key)
+    mac.update("$id.$timestamp.$body")
+    let signature = "v1,${std.enc.base64_str(mac.finish(), .Standard)}"
+    let request = http.ClientRequest.post("http://127.0.0.1:$port/mail/receive")
+        .with_header("Content-Type", "application/json")?.with_header("svix-id", id)?
+        .with_header("svix-timestamp", "$timestamp")?.with_header("svix-signature", signature)?
+        .with_text_body(body).with_timeout(.{ total_ms: 5000 })
+    http.Client.execute(request)?.status
+}
+
+priv fn desk_job(app: AppTrial) needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    run_trial(app, ["jobs", "once", app.db.clone(), "default", "0"])?
+}
+
+priv fn desk_journey(app: AppTrial, port: u16)
+    needs { sql.Db, http.Client, std.sys.Clock, std.sys.Process, std.sys.Random, std.r#test.Asserts }
+    fails { sql.Error, http.ClientError, http.InvalidHeader, std.sys.IoError, std.os.Errno, std.NotFound } {
+    let key = std.enc.hex_str(std.sys.Random.bytes(32)?)
+    let secret = "whsec_${std.enc.base64_str(key, .Standard)}"
+    let _ = sql"INSERT INTO mailbox VALUES ('support@desk.invalid',7,$secret)".exec()?
+    let sessions = Vec.new<str>()
+    for person in 1i64..5i64 {
+        let pass = std.enc.hex_str(std.sys.Random.bytes(32)?)
+        let _ = sql"INSERT INTO sessions VALUES ($pass,$person)".exec()?
+        sessions.push("desk=$pass")
+    }
+    let customer = sessions[0]
+    let staff = sessions[2]
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    let bytes = std.enc.base64_decode_vec(png, .Standard) ?? fail std.NotFound {}
+    let digest = std.enc.hex_32(std.crypto.sha256(bytes))
+    let opening = DeskLetter { message: "<first@ash.invalid>", text: "My lamp does not light.", png }
+    assert desk_post(port, "wrong", "msg_1", opening)? == 403
+    assert desk_post(port, key, "msg_held", opening)? == 202
+    desk_job(app)?
+    assert sql"SELECT COUNT(*) FROM held".scalar<i64>()? == 1
+    assert sql"SELECT COUNT(*) FROM tickets".scalar<i64>()? == 0
+    let _ = sql"INSERT INTO reviews VALUES (1,${opening.message},$digest)".exec()?
+    assert desk_post(port, key, "msg_1", opening)? == 202
+    assert desk_post(port, key, "msg_1", opening)? == 204
+    desk_job(app)?
+    let ticket = "/tickets/1"
+    let url = "$ticket/image"
+    let first = trial_request(port, ticket, staff)?
+    assert first.status == 200 && first.private && first.body.contains("My lamp does not light.")
+    assert first.body.contains("src=\"$url\"") && first.body.contains("Private staff note")
+    let photo = http.ClientRequest.get("http://127.0.0.1:$port$url").with_header("Cookie", staff)?
+    let image = http.Client.execute(photo.with_timeout(.{ total_ms: 5000 }))?
+    assert image.status == 200 && image.body == bytes && image.headers.get("Content-Type") == .Some("image/png")
+    assert image.headers.get("Cache-Control") == .Some("private, no-store")
+    for outsider in ["", "desk=ash@example.invalid", sessions[1].clone(), sessions[3].clone()] {
+        assert trial_request(port, ticket, outsider)?.status == 404
+        assert trial_request(port, url, outsider)?.status == 404
+    }
+    assert trial_request(port, ticket, customer, "channel=email")?.status == 303
+    assert trial_request(port, ticket, customer, "version=1&note=Injected")?.status == 404
+    assert trial_request(port, ticket, staff, "version=1&note=Check+serial+number")?.status == 303
+    let private = trial_request(port, ticket, staff)?
+    assert private.body.contains("Check serial number") && private.body.contains("value=\"2\"")
+    assert sql"SELECT COUNT(*) FROM vamp_notifications".scalar<i64>()? == 0
+    assert trial_request(port, ticket, staff, "version=2&reply=Try+the+new+switch")?.status == 303
+    assert trial_request(port, ticket, staff, "version=2&reply=Try+the+new+switch")?.status == 409
+    assert sql"SELECT COUNT(*) FROM recordings".scalar<i64>()? == 0
+    desk_job(app)?
+    let parent = sql"SELECT message FROM recordings WHERE recipient = 'ash@example.invalid'
+        AND body = 'Try the new switch' AND ticket = 1".scalar<str>()?
+    let headers = "From: ash@example.invalid\r\nTo: support@desk.invalid\r\nMessage-ID: <thanks@ash.invalid>\r\n"
+    let reply = "${headers}References: $parent\r\nIn-Reply-To: $parent\r\nContent-Type: text/plain\r\n\r\nThat fixed it."
+    assert desk_post(port, key, "msg_spoofed", .{ principal: "customer-bee", reply: reply.clone() })? == 202
+    desk_job(app)?
+    assert sql"SELECT COUNT(*) FROM held".scalar<i64>()? == 2
+    let incoming = DeskLetter { reply }
+    assert desk_post(port, key, "msg_2", incoming)? == 202
+    desk_job(app)?
+    assert desk_post(port, key, "msg_2", incoming)? == 204
+    assert desk_post(port, key, "msg_rewrapped", incoming)? == 202
+    desk_job(app)?
+    let closing = trial_request(port, ticket, staff)?
+    assert closing.body.contains("That fixed it.") && closing.body.contains("Close case")
+    assert trial_request(port, ticket, staff, "version=4&close=yes")?.status == 303
+    let page = trial_request(port, ticket, customer)?
+    assert page.private && page.body.contains("Closed") && page.body.contains("Try the new switch")
+    assert page.body.count("That fixed it.") == 1 && !page.body.contains("Check serial number")
+    assert !page.body.contains("Staff only") && !page.body.contains("Close case")
+    assert sql"SELECT COUNT(*) FROM tickets".scalar<i64>()? == 1
+    assert sql"SELECT COUNT(*) FROM entries WHERE kind = 'follow-up' AND ticket = 1".scalar<i64>()? == 1
+    assert sql"SELECT COUNT(*) FROM recordings".scalar<i64>()? == 1
+    assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE state != 'done'".scalar<i64>()? == 0
+    let _ = sql"DELETE FROM reviews".exec()?
+    assert trial_request(port, url, staff)?.status == 404
+    assert !trial_request(port, ticket, customer)?.body.contains(url)
+}
+
+@timeout(ms: 2_400_000)
+test "a fresh help desk keeps the photo and notes private and threads replayed mail into one closed ticket" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+              std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let app = fresh_trial(temp.path(), "help_desk",
+            ["vamp_mail_ingress", "vamp_notifications", "vamp_media", "vamp_webhooks"],
+            r#"        Dep { name: "vamp_mail_ingress", caps: [] },
+        Dep { name: "vamp_notifications", caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "vamp_media", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "vamp_webhooks", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] },"#)?
+        register_trial(app, "Ticket", "tickets", r#"desk_001(),
+        .{ version: 2, name: "jobs", up: vamp_web.job_schema(false) },
+        .{ version: 3, name: "webhooks", up: vamp_webhooks.schema(false) },
+        .{ version: 4, name: "messages", up: vamp_notifications.schema() }"#, "desk_seed()")?
+        let jobs = "${app.root}/config/jobs.blood"
+        replace_fixture(jobs, "// vamp:begin jobs", r#"// vamp:begin jobs
+        .{ name: "ReceiveMail" }, .{ name: "RecordReply" },"#)?
+        replace_fixture(jobs, "// vamp:begin job_handlers", r#"// vamp:begin job_handlers
+    if kind == "ReceiveMail" { return receive_mail(tx, data.record_id)? }
+    if kind == "RecordReply" { return record_reply(tx, data.record_id)? }"#)?
+        ship_trial(app, "tickets")?
+        let server = start_trial(app)?
+        defer server.abort()
+        let port = ready_port(mut server)?
+        provide { sql.sqlite.Open(app.db, .{}) } { desk_journey(app, port)? }
+        stop(mut server)?
+    }
+}

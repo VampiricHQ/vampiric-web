@@ -1,0 +1,50 @@
+namespace help_desk
+
+priv fn receive_delivery(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let secret = sql"SELECT secret FROM mailbox WHERE address = 'support@desk.invalid'".scalar_opt<str>()?
+        ?? return http.Response.status(503)
+    let body = std.bytes.to_str(req.body_bytes()) ?? return http.Response.status(400)
+    let now = (std.sys.Clock.wall().ns / 1000000000).to_u64()
+    provide { MailQueue } {
+        let receipt = try {
+            vamp_webhooks.resend("desk", secret, .{ id: req.header("svix-id") ?? "",
+                timestamp: req.header("svix-timestamp") ?? "", signature: req.header("svix-signature") ?? "" }, body, now)?
+        } catch {
+            vamp_webhooks.Issue.Conflict => return http.Response.status(409),
+            vamp_webhooks.Issue.Unverified => return http.Response.status(403),
+            vamp_webhooks.Issue.Invalid => return http.Response.status(400),
+            _ => return http.Response.status(503),
+        }
+        http.Response.status(if receipt.created { 202 } else { 204 })
+    }
+}
+
+priv fn desk_action(req: http.Request, action: str) -> http.Response
+    needs { sql.Db, std.sys.Clock, vamp_web.Events } fails { sql.Error, html.Error } {
+    if action == "receive" { return receive_delivery(req)? }
+    let id = vamp_web.positive_id(req.param(0) ?? "") ?? return http.Response.status(404)
+    let cookie = req.header("Cookie") ?? ""
+    let pass = cookie.strip_prefix("desk=") ?? return http.Response.status(404)
+    if action == "show" || action == "image" { return read_ticket(id, pass, action == "image")? }
+    if action != "update" { return http.Response.status(404) }
+    let host = req.header("Host") ?? ""
+    if !host.starts_with("127.0.0.1:") || req.header("Origin") != .Some("http://$host") {
+        return http.Response.status(403)
+    }
+    let body = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? return http.Response.status(400)
+    let pairs = http.parse_query_pairs(body) ?? return http.Response.status(400)
+    let code = 400u16
+    if pairs.len() == 1 && pairs[0].0 == "channel" {
+        code = update_ticket(id, pass, 0, "channel", pairs[0].1)?
+    } else if pairs.len() == 2 && pairs[0].0 == "version" && pairs[1].0 != "channel" {
+        let revision = vamp_web.positive_id(pairs[0].1) ?? return http.Response.status(400)
+        code = update_ticket(id, pass, revision, pairs[1].0, pairs[1].1)?
+    }
+    if code == 201 || code == 204 { return http.Response.status(303).with_header("Location", "/tickets/$id") }
+    http.Response.status(code)
+}
+
+priv fn tickets(req: http.Request, action: str) -> http.Response needs { sql.Db, std.sys.Clock, vamp_web.Events } {
+    let result = desk_action(req, action) ?? http.Response.status(503)
+    result.with_header("Cache-Control", "private, no-store")
+}

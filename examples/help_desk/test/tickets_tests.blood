@@ -1,0 +1,27 @@
+namespace help_desk
+
+test "inbox delivery excludes notes and a revoked agent loses the case" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)), vamp_web.Events.Disabled } {
+        let _ = sql.migrate(migrations())?
+        for query in seed_app() { let _ = query.exec()? }
+        let _ = sql"INSERT INTO sessions VALUES ('viewer',1),('staff',3),('other',4)".exec()?
+        let _ = sql"INSERT INTO tickets(customer,team,message,image,digest) VALUES(1,7,'opening','','')".exec()?
+        assert http.call(.Get, "/tickets/1").status == 404
+        assert http.call(.Get, "/tickets/1", "Cookie: desk=other\r\n").status == 404
+        assert http.call(.Post, "/tickets/1", "Cookie: desk=staff\r\n", "version=1&close=yes").status == 403
+        assert update_ticket(1, "viewer", 1, "note", "No")? == 404
+        assert update_ticket(1, "staff", 1, "note", "Check the hinge")? == 201
+        assert update_ticket(1, "staff", 1, "reply", "Stale reply")? == 409
+        assert update_ticket(1, "staff", 2, "reply", "Try again")? == 201
+        assert sql"SELECT COUNT(*) FROM vamp_jobs".scalar<i64>()? == 0
+        provide { Customers } {
+            let inbox = sql.tx(|mut tx: sql.Tx| -> vamp_notifications.Inbox {
+                vamp_notifications.inbox(tx, desk_member(1))?
+            })?
+            assert inbox.unread == 1 && inbox.items[0].content.title == "Try again"
+        }
+        let _ = sql"UPDATE people SET active = 0 WHERE id = 3".exec()?
+        assert update_ticket(1, "staff", 3, "close", "yes")? == 404
+        assert http.call(.Get, "/tickets/1", "Cookie: desk=staff\r\n").status == 404
+    }
+}

@@ -1,0 +1,76 @@
+namespace help_desk
+
+@derive(sql.Row)
+priv struct Ticket { id: i64, customer: i64, state: str, revision: i64, viewer: i64, staff: i64 }
+
+@derive(sql.Row)
+priv struct Entry { kind: str, body: str }
+
+priv fn visible_ticket(tx: sql.Tx, id: i64, pass: str) -> Option<Ticket> needs { sql.Db } fails { sql.Error } {
+    tx.query_opt<Ticket>(sql"SELECT t.id, t.customer, t.state, t.revision, p.id AS viewer, p.team AS staff
+        FROM tickets t JOIN sessions s ON s.pass = $pass JOIN people p ON p.id = s.person
+        WHERE t.id = $id AND p.active = 1 AND ((p.team = 0 AND p.id = t.customer)
+            OR (p.team > 0 AND p.team = t.team))")?
+}
+
+priv fn read_ticket(id: i64, pass: str, image: bool) -> http.Response
+    needs { sql.Db } fails { sql.Error, html.Error } {
+    sql.tx(|mut tx: sql.Tx| -> http.Response {
+        let ticket = visible_ticket(tx, id, pass)? ?? return http.Response.status(404)
+        let approved = sql"FROM tickets t JOIN reviews r ON r.customer = t.customer
+            AND r.message = t.message AND r.digest = t.digest WHERE t.id = $id"
+        if image {
+            let data = tx.scalar_opt<str>(sql"SELECT t.image $approved")? ?? return http.Response.status(404)
+            let bytes = std.enc.base64_decode_vec(data, .Standard) ?? fail sql.Error.Transaction
+            return http.Response.bytes(200, bytes).with_content_type("image/png").with_header("X-Content-Type-Options", "nosniff")
+        }
+        let rows = tx.query_as<Entry>(sql"SELECT kind, body FROM entries WHERE ticket = $id
+            AND (${ticket.staff} > 0 OR kind != 'note') ORDER BY id")?
+        let available = tx.scalar<i64>(sql"SELECT COUNT(*) $approved")? == 1
+        let email = false
+        if ticket.staff == 0 {
+            provide { Customers } {
+                email = vamp_notifications.preference(tx, desk_member(ticket.viewer), "desk")?.email
+            }
+        }
+        ticket_page(ticket, rows, available, email)?
+    })?
+}
+
+priv fn update_ticket(id: i64, pass: str, revision: i64, field: str, value: str) -> u16
+    needs { sql.Db, vamp_web.Events } fails { sql.Error } {
+    let pending = vamp_web.PendingChanges {}
+    let status = sql.tx_write(|mut tx: sql.Tx| -> u16 {
+        let ticket = visible_ticket(tx, id, pass)? ?? return 404
+        if field == "channel" {
+            if ticket.staff != 0 { return 404 }
+            if value != "email" && value != "inbox" { return 400 }
+            provide { Customers } {
+                vamp_notifications.subscribe(tx, desk_member(ticket.customer), "desk",
+                    .{ email: value == "email", inbox: value == "inbox" })?
+            }
+            return 204
+        }
+        if ticket.staff == 0 { return 404 }
+        if ticket.state != "Open" || ticket.revision != revision { return 409 }
+        if field == "close" && value == "yes" {
+            let _ = tx.exec(sql"UPDATE tickets SET state = 'Closed', revision = revision + 1 WHERE id = $id")?
+            return 204
+        }
+        if (field != "note" && field != "reply") || value.trim().is_empty() || value.len() > 2048 { return 400 }
+        let entry = tx.returning_opt<DeskId>(sql"INSERT INTO entries(ticket,author,kind,body)
+            VALUES ($id,${ticket.viewer},$field,$value) RETURNING id")? ?? fail sql.Error.Transaction
+        let _ = tx.exec(sql"UPDATE tickets SET revision = revision + 1 WHERE id = $id")?
+        if field == "reply" {
+            let event = vamp_notifications.Event { tenant: 1, id: entry.id, topic: "desk" }
+            let refs = provide { Customers } { vamp_notifications.publish(tx, event, [ticket.customer])? }
+            for item in refs {
+                let job = vamp_web.record_job("RecordReply", item.id, key: .Some(item.key.clone()))
+                let _ = vamp_server.enqueue_in(tx, app_jobs(), job, mut pending) ?? fail sql.Error.Transaction
+            }
+        }
+        201
+    })?
+    pending.dispatch()
+    status
+}
