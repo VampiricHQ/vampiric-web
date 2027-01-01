@@ -11,6 +11,8 @@
 - [x] Default new static and full-stack apps to [per-page enhancement](framework/web/ISLANDS.md). Keep explicit HTML, Preact and first-generation Wasm starters available.
 - [x] Render typed toggle and copy buttons with one shared Blood Web script. Discover conventional Blood islands and deliver the Wasm host only on pages that use it.
 - [x] Support both the Hemocortex blog and Hemocortex server with the islands starter. Bundle the pinned upstream hosts and license in the CLI.
+- [x] Review [ownership and checks](roadmap/ARCHITECTURE.md) across all 112 tasks. Align API mounts with router precedence, reject restricted static routes and preserve connected reader state after invalid input.
+- [x] Pin compiler subprocesses in the framework tests, native suite, WebKit builder and HTTP benchmark to Blood 0.0.24.
 - [ ] Publish matching 0.0.19 packages and installer after release verification. Existing projects keep their chosen frontend. Installed mobile support remains deferred.
 
 ## Work remaining
@@ -51,7 +53,7 @@ Each brief supplies prerequisites, target files, ordered changes, checks, expect
 | Bring real-time updates to a generated app | `blood run tools/roadmap/main.blood -- --path S12` |
 | Find the next tasks after accepting F01 | `blood run tools/roadmap/main.blood -- --ready F01` |
 | Hand off the worker experiment | `blood run tools/roadmap/main.blood -- S01` |
-| Check the plan after editing it | `blood run tools/roadmap/main.blood -- --check` |
+| Check dependencies and [feature ownership](roadmap/ARCHITECTURE.md) | `blood run tools/roadmap/main.blood -- --check` |
 
 The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated by spaces. With no IDs it prints F01. It never marks work complete or executes proposed commands. A goal path is ordered by dependencies. Independent branches can progress together. Coordinate edits to shared files such as the workspace manifest, lock and command registry.
 

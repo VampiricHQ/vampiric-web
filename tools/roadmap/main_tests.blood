@@ -100,3 +100,14 @@ test "a fully verified checklist reports completion with no ready tasks" {
     let queue = next_queue(tasks, partial)?
     assert queue == "1/4 verified\nS01 Sample  [F01]\nJ01 Sample  [F01]"
 }
+
+test "every task has one owner and a check, including unfinished work" {
+    let tasks = fixture()?
+    let guide = "| Tasks | Owner | Check |\n| --- | --- | --- |\n| F01 J01 | App | journal |\n| S01 S02 | Server | loopback |\n"
+    check_ownership(tasks, guide)?
+    check_ownership(tasks, "| Other | Table |\n\n$guide\n| Release | Version |")?
+    for invalid in [guide.replace(" J01", ""), guide.replace("S02", "S02 J01"),
+                    guide.replace("S02", "X02"), guide.replace("App", ""), guide.replace("loopback", "")] {
+        assert (try check_ownership(tasks, invalid)) is .Err
+    }
+}
