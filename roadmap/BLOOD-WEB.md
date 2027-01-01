@@ -1,5 +1,9 @@
 # Choosing Vampiric for a static site or a server
 
+## Web 0.0.19 in development
+
+Blood Web and the Blood team inspired the [automatic enhancement](../framework/web/ISLANDS.md) in the next Vampiric starter. Vampiric uses their pinned tap and DOM hosts directly. One page can use a toggle, a Blood component or both. The CLI discovers components by the app's file conventions and keeps the focused test beside the existing test suite. The default Hemocortex blog uses only tap on its archive. The comparisons below still describe the measured 0.0.18 builds.
+
 ## Web 0.0.18
 
 Vamp CLI 0.0.18 can package [one static and server release](../framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview) and generate [optional islands](../framework/web/ISLANDS.md) for both build modes. Generated island apps use Blood Web's unmodified, pinned DOM host. Plain pages have no such dependency. The [paired experiments](../BENCHMARKS.md#blood-web-comparison) found lower median full-export times for Vampiric. With prepared SQLite reads on both sides, Blood Web served 10,054 requests/s to Vampiric's 9,719. Using the Blood Web adapter's default SQL policy reversed the ranking. Both readers picked up a withdrawal without restarting. See [what remains](../ROADMAP.md#work-remaining) and the [checks behind each completed task](../ROADMAP.md#verified-work).

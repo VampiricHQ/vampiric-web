@@ -6,6 +6,13 @@
 
 **Start here** — Try the [mixed publication guide](framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview) or the [opt-in island starter](framework/web/ISLANDS.md). See the [feature comparison](roadmap/BLOOD-WEB.md) and [paired benchmarks](BENCHMARKS.md#blood-web-comparison) for tradeoffs.
 
+## Web and CLI 0.0.19 in development
+
+- [x] Default new static and full-stack apps to [per-page enhancement](framework/web/ISLANDS.md). Keep explicit HTML, Preact and first-generation Wasm starters available.
+- [x] Render typed toggle and copy buttons with one shared Blood Web script. Discover conventional Blood islands and deliver the Wasm host only on pages that use it.
+- [x] Support both the Hemocortex blog and Hemocortex server with the islands starter. Bundle the pinned upstream hosts and license in the CLI.
+- [ ] Publish matching 0.0.19 packages and installer after release verification. Existing projects keep their chosen frontend. Installed mobile support remains deferred.
+
 ## Work remaining
 
 | Task | Implemented | Next check or blocker |

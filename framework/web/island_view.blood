@@ -15,6 +15,8 @@ pub struct IslandPage {
     priv keys: Vec<str> = []
     priv urls: Vec<str> = []
     priv uses: Vec<AssetUse> = []
+    priv tap: bool = false
+    priv toggles: Vec<str> = []
     priv manual: Vec<str> = []
     priv triggers: Vec<str> = []
     priv prefix: str = ""
@@ -24,15 +26,55 @@ pub fn IslandPage.new() -> IslandPage { IslandPage {} }
 pub fn IslandPage.at(site: SiteMount) -> IslandPage { IslandPage { prefix: site.prefix.clone() } }
 pub fn IslandPage.modules(page: IslandPage) -> [str] { page.urls }
 pub fn IslandPage.needs_host(page: IslandPage) -> bool { !page.urls.is_empty() }
+pub fn IslandPage.needs_tap(page: IslandPage) -> bool { page.tap }
 pub fn IslandPage.references(page: IslandPage) -> Vec<AssetUse> { page.uses.clone() }
 
+priv fn use_tap(mut page: IslandPage) {
+    if page.tap { return }
+    page.uses.push(AssetUse { file: "assets/${tap_file()}", reason: "Blood tap controls" })
+    page.tap = true
+}
+
+/// Copy a public value the reader can also select manually. HTML parsing
+/// would silently change NUL and carriage return characters.
+pub fn IslandPage.copy_text(mut page: IslandPage, text: str, label: str) -> html.Html fails { html.Error } {
+    if text.is_empty() || text.contains("\0") || text.contains("\r") || label.trim().is_empty() {
+        fail html.Error.InvalidAttr { name: "copy control" }
+    }
+    let button = html.strict"""
+        <button type="button" data-bw-tap="copy" data-bw-copy="$text">$label</button>
+        """?
+    use_tap(mut page)
+    button
+}
+
+/// Keep the target visible in the initial HTML so its contents stay accessible
+/// without scripting. Only one button may own a target's expanded state.
+pub fn IslandPage.toggle(mut page: IslandPage, target: str, label: str) -> html.Html fails { html.Error } {
+    check_control_id(target)?
+    if page.toggles.contains(target) { fail html.Error.InvalidAttr { name: "duplicate toggle target" } }
+    if label.trim().is_empty() { fail html.Error.InvalidAttr { name: "toggle label" } }
+    let button = html.strict"""
+        <button type="button" data-bw-tap="toggle" data-bw-target="$target"
+            aria-controls="$target" aria-expanded="true">$label</button>
+        """?
+    use_tap(mut page)
+    page.toggles.push(target.clone())
+    button
+}
+
+/// Call once after rendering the controls. Tap and Wasm are independent.
 pub fn IslandPage.host(page: IslandPage) -> html.Html fails { html.Error } {
-    if !page.needs_host() { return html.Html.empty() }
+    let tap = if page.needs_tap() {
+        let src = html.Url.parse_local("${page.prefix}/assets/${tap_file()}")?
+        html.strict"<script type=\"module\" src=\"$src\"></script>"?
+    } else { html.Html.empty() }
+    if !page.needs_host() { return tap }
     for target in page.manual {
         if !page.triggers.contains(target) { fail html.Error.InvalidAttr { name: "missing trigger for $target" } }
     }
     let src = html.Url.parse_local("${page.prefix}/assets/${island_host_file()}")?
-    html.strict"<script type=\"module\" src=\"$src\"></script>"?
+    html.strict"$tap<script type=\"module\" src=\"$src\"></script>"?
 }
 
 /// The closed view shape creates both targets in the same form. There is no

@@ -67,6 +67,76 @@ priv fn archive_plan() -> IslandManifest fails { IslandIssue } {
         [fixture_module("archive"), fixture_module("layout", 2)], fixture_abi)?
 }
 
+test "plain pages stay empty and several light controls share one mounted tap script without Wasm" {
+    let site = SiteMount.new("https://journal.example", "/notes/")?
+    let page = IslandPage.at(site)
+    assert !page.needs_tap() && page.host()?.as_str().is_empty() && page.references().is_empty()
+    let toggle = IslandPage.toggle(mut page, "more-stories", "Stories <&> photos")?
+    assert toggle.as_str().contains("type=\"button\"") && toggle.as_str().contains("data-bw-tap=\"toggle\"")
+    assert toggle.as_str().contains("data-bw-target=\"more-stories\"")
+    assert toggle.as_str().contains("aria-expanded=\"true\"") && toggle.as_str().contains("aria-controls=\"more-stories\"")
+    assert toggle.as_str().contains("Stories &lt;&amp;&gt; photos")
+    let _ = IslandPage.toggle(mut page, "sources", "Show or hide sources")?
+    assert page.needs_tap() && !page.needs_host() && page.modules().is_empty()
+    let scripts = page.host()?
+    assert scripts.as_str().count("<script") == 1 && scripts.as_str().contains("src=\"/notes/assets/${tap_file()}\"")
+    assert !scripts.as_str().contains(island_host_file())
+    let use = PageUse { path: "/archive", view: "app/pages/posts.blood", html_bytes: 100,
+        references: page.references(), budget: .Some(100 + TAP_BYTES) }
+    let file = "assets/${tap_file()}"
+    assert use.references.len() == 1 && use.references[0].file == file
+    let assets = [PublicationAsset { file, bytes: TAP_BYTES, digest: TAP_DIGEST }]
+    let report = publication_report(site, [use.clone()], assets)?
+    assert report[0].eager.host == TAP_BYTES && report[0].eager.wasm == 0
+    use.budget = .Some(99 + TAP_BYTES)
+    assert (try publication_report(site, [use], assets)) is .Err(_)
+}
+
+test "copy controls escape public text and share the tap script with toggles" {
+    let page = IslandPage.new()
+    for invalid in ["", "a\0b", "a\rb"] {
+        assert (try IslandPage.copy_text(mut page, invalid, "Copy")) is .Err(_)
+    }
+    assert (try IslandPage.copy_text(mut page, "value", " ")) is .Err(_)
+    assert page.references().is_empty() && page.host()?.as_str().is_empty()
+    let copy = IslandPage.copy_text(mut page, "a\" hidden><b>&", "Copy <value>")?
+    assert copy.as_str().contains("data-bw-tap=\"copy\"") && copy.as_str().contains("data-bw-copy=")
+    assert !copy.as_str().contains("\" hidden") && !copy.as_str().contains("<b>")
+    assert copy.as_str().contains("Copy &lt;value&gt;")
+    assert page.needs_tap() && !page.needs_host() && page.host()?.as_str().contains(tap_file())
+    let _ = IslandPage.toggle(mut page, "details", "Details")?
+    assert page.references().len() == 1 && page.host()?.as_str().count("<script") == 1
+}
+
+test "toggle validation leaves no partial registration and fallback islands keep the tap runtime" {
+    let page = IslandPage.new()
+    for target in ["", "two IDs", "#story", "a\" hidden"] {
+        assert (try IslandPage.toggle(mut page, target, "Toggle")) is .Err(_)
+    }
+    assert (try IslandPage.toggle(mut page, "story", " ")) is .Err(_)
+    assert page.references().is_empty() && page.host()?.as_str().is_empty()
+    let _ = IslandPage.toggle(mut page, "story", "Toggle story")?
+    assert (try IslandPage.toggle(mut page, "story", "Toggle again")) is .Err(_)
+    let form = IslandPage.render(mut page, IslandManifest.empty(), archive_filter(), "filter", .Text("moon"))?
+    assert form.as_str().contains("method=\"get\"") && !form.as_str().contains("data-bw-src")
+    assert page.references().len() == 1 && page.host()?.as_str().contains(tap_file())
+    assert !page.host()?.as_str().contains(island_host_file())
+    assert (try asset_source(tap_file())) is .Err(_)
+}
+
+test "mixed controls include both hosts once in either render order" {
+    for tap_first in [false, true] {
+        let page = IslandPage.new()
+        if tap_first { let _ = IslandPage.toggle(mut page, "notes", "Notes")? }
+        let _ = IslandPage.render(mut page, archive_plan()?, archive_filter(), "filter", .Text("moon"))?
+        if !tap_first { let _ = IslandPage.toggle(mut page, "notes", "Notes")? }
+        let scripts = page.host()?
+        assert scripts.as_str().count("<script") == 2
+        assert scripts.as_str().count(tap_file()) == 1 && scripts.as_str().count(island_host_file()) == 1
+        assert page.references().len() == 3 && page.modules().len() == 1
+    }
+}
+
 test "one public input drives a native form and an independent instance of each event handler" {
     let plan = archive_plan()?
     let page = IslandPage.new()
