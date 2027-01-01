@@ -2,11 +2,11 @@
 
 **Goal** — Make Vampiric the first choice for a full-stack Blood app, whether it publishes static files, serves requests or does both. Keep the familiar [Rails workflows](https://guides.rubyonrails.org/) and one predictable place to edit a rule. A maintainer or coding agent should be able to find it, change it and prove the result without reading the entire app.
 
-**Today** — **111 of 112 tasks are verified.** This includes checks for [Web 0.0.18](https://github.com/VampiricHQ/web/releases/tag/v0.0.18) and [Vamp CLI 0.0.18](https://github.com/VampiricHQ/cli/releases/tag/v0.0.18). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
+**Today** — **111 of 112 tasks are verified.** This includes checks for [Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) and [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
 
 **Start here** — Try the [mixed publication guide](framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview) or the [opt-in island starter](framework/web/ISLANDS.md). See the [feature comparison](roadmap/BLOOD-WEB.md) and [paired benchmarks](BENCHMARKS.md#blood-web-comparison) for tradeoffs.
 
-## Web and CLI 0.0.19 in development
+## Web and CLI 0.0.19 release
 
 - [x] Default new static and full-stack apps to [per-page enhancement](framework/web/ISLANDS.md). Keep explicit HTML, Preact and first-generation Wasm starters available.
 - [x] Render typed toggle and copy buttons with one shared Blood Web script. Discover conventional Blood islands and deliver the Wasm host only on pages that use it.
@@ -19,8 +19,11 @@
 - [x] Repeat the [252-page Blood Web comparison](bench/blood_web/README.md#web-0019-development-check). Keep the 12-pair check, 48-pair run and observed outliers.
 - [x] Build and test the updated Web and CLI guides and company overview locally using each site's deployment pins.
 - [x] Verify the standalone static runtime after moving its HTML route check into the fixed-page package. Keep the five-file [regression test](framework/test/static_subset_tests.blood) in the integration suite.
-- [ ] Publish matching 0.0.19 packages and installer after release verification. Existing projects keep their chosen frontend.
-- [ ] Publish the updated guides and verify the public instructions against the released binaries.
+- [x] Rehearse local Cloud deployment, restart and rollback using the updated runtime. Keep the hosted comparison separate.
+- [x] Verify the Linux x64 archive, upgrade a local 0.0.18 installation and build the default blog using the packaged CLI.
+- [x] Verify the opt-in Web artifact format on the local Cloud platform. Exercise the blog, islands, altered outputs and rollback.
+- [x] Publish matching 0.0.19 packages and verify the public installer on a clean home and over 0.0.18. Existing projects keep their chosen frontend.
+- [x] Publish the [updated guides](https://vampiric.dev/docs/) and [Blood Web comparison](https://vampiric.dev/blog/web-0-0-19/). Verify the public installer, CLI update and all 66 site pages.
 - [ ] Compare a generated persistent server and a static export on the target Cloud host. Verify storage, public responses and denied requests before claiming hosted parity.
 
 See the [dated checkpoint log](roadmap/PROGRESS.md#web-and-cli-0019-checkpoints) for evidence and scope. The original task count below tracks the numbered briefs. R04 remains deferred.
