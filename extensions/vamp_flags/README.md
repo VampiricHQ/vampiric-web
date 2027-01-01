@@ -1,10 +1,12 @@
 # Request-scoped flags
 
-This local Blood 0.0.24 package has no setup actions or runtime grants.
+[Install `vamp_flags` v0.0.1](https://vampiric.dev/ecosystem/flags/) with `vamp add flags` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
+
+This Blood 0.0.24 package has no setup actions or runtime grants.
 For an app, copy `flags.blood` and `package.blood` into `vendor/vamp_flags/`,
 include that path in the workspace members and declare
 `Dep { name: "vamp_flags", caps: [] }` in the app. Refresh the app lock
-with `blood pkg lock`. This candidate has no published CLI installer.
+with `blood pkg lock`.
 
 ## Run one rollout
 

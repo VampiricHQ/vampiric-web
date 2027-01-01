@@ -1,6 +1,8 @@
 # Quotes and inventory holds
 
-This local package manages inventory for sandbox checkout. Prices and amounts use integer minor units. A shop chooses one three-letter currency per quote. The [stationery app](../../framework/test/fixtures/cart/consumer_tests.blood.in) provides a fictional catalog, a volume discount and a fixed delivery charge.
+[Install `vamp_cart` v0.0.1](https://vampiric.dev/ecosystem/cart/) with `vamp add cart` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
+
+This package manages inventory for sandbox checkout. Prices and amounts use integer minor units. A shop chooses one three-letter currency per quote. The [stationery app](../../framework/test/fixtures/cart/consumer_tests.blood.in) provides a fictional catalog, a volume discount and a fixed delivery charge.
 
 ## Checkout
 

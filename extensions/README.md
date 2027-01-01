@@ -17,7 +17,7 @@ For a manual install without a starter, `vamp docs stripe` shows the exact comma
 
 [Vampiric Docs](https://vampiric.dev/ecosystem/docs/) adds grouped navigation, an outline, Markdown, callouts, steps, code tabs, cards and previous and next links. Use [Markdown alone](https://github.com/VampiricHQ/vamp_markdown/tree/v0.0.1) for a fragment inside your existing layout. Docs supplies the whole reading experience, including an optional search form for a server route.
 
-Install the [tagged package](https://github.com/VampiricHQ/vamp_docs/tree/v0.0.1) with Blood 0.0.24. It needs no host grants, FFI, setup script execution or browser JavaScript. The install below uses Blood directly. Vamp CLI 0.0.21 has no Docs starter.
+Install the [tagged package](https://github.com/VampiricHQ/vamp_docs/tree/v0.0.1) with Blood 0.0.24. It needs no host grants, FFI, setup script execution or browser JavaScript. The install below uses Blood directly. Vamp CLI 0.0.22 has no Docs starter.
 
 ```sh
 vamp new guide --static --no-seo --no-wasm
@@ -75,11 +75,13 @@ The removal preview builds a private copy with the changed package graph. Inspec
 
 ## Local source packages
 
+The following 25 packages have [tagged releases](#extension-catalog) for Vamp CLI 0.0.22. This checkout keeps the sources and tests used by Web’s integration fixtures. Use one copy per app. A generated app with a tagged dependency can skip the steps for copying that package into its workspace.
+
 The [organization sign-in adapter](vamp_signin/README.md) links a verified issuer and subject to an explicitly confirmed local account. The optional browser probe covers authenticator availability and removal only.
 
 The [OpenAPI exporter](vamp_openapi/README.md) reads the compiled version 1 API contract and an explicit publication list. It builds an offline reference and checks for changes to client-visible fields.
 
-The [Markdown importer](vamp_content/README.md), [CMS adapter](vamp_cms/README.md), [feeds](vamp_feeds/README.md) and [search](vamp_search/README.md) live in this checkout. Each has its own manifest, lock and tests. They are awaiting separate releases and CLI review.
+The [Markdown importer](vamp_content/README.md), [CMS adapter](vamp_cms/README.md), [feeds](vamp_feeds/README.md) and [search](vamp_search/README.md) each have their own manifest, lock and tests.
 
 Other local packages cover [feature flags](vamp_flags/README.md), [consent-based analytics](vamp_analytics/README.md), [document retrieval](vamp_retrieval/README.md) and [map directories](vamp_maps/README.md). The examples use in-process state, recorded responses or fictional data. See each package for its limits.
 
@@ -107,7 +109,39 @@ Run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen` and `bl
 
 ## Extension catalog
 
-Looking for a package to build? The [extension roadmap](../roadmap/17-extensions.md) lists proposed integrations, changes to existing packages and the app trials that need them.
+[Vamp CLI 0.0.22](https://github.com/VampiricHQ/cli/releases/tag/v0.0.22) adds these 25 packages to the 23 existing CLI starters. Update the installed CLI with `vamp update --cli-only`. In an older app, review `vamp web update --dry-run` before running `vamp web update`. In a matching app, preview an install with `vamp add cart --dry-run --json`, then run `vamp add cart` and `vamp check`. The [extension roadmap](../roadmap/17-extensions.md) describes the application trials.
+
+Use an HTML app for Theme and Job Dashboard. Sign-in needs Botan 3 and Recurrence uses system time zone data. Preview changes to `workspace.blood` for Content, Media, Redis, Retrieval, Sign-in and Webhooks. Commit the workspace grants with the manifest, lock and starter. Installing the package leaves route registration, migration numbers and live services to the app.
+
+| Release | Web trial guide | Install |
+| --- | --- | --- |
+| [vamp_theme](https://github.com/VampiricHQ/vamp_theme/tree/v0.0.1) | [Site themes](vamp_theme/README.md) | `vamp add theme` |
+| [vamp_content](https://github.com/VampiricHQ/vamp_content/tree/v0.0.1) | [Markdown collections](vamp_content/README.md) | `vamp add content` |
+| [vamp_cms](https://github.com/VampiricHQ/vamp_cms/tree/v0.0.1) | [Headless CMS sync](vamp_cms/README.md) | `vamp add cms` |
+| [vamp_feeds](https://github.com/VampiricHQ/vamp_feeds/tree/v0.0.1) | [Feeds and sitemaps](vamp_feeds/README.md) | `vamp add feeds` |
+| [vamp_search](https://github.com/VampiricHQ/vamp_search/tree/v0.0.1) | [Site search](vamp_search/README.md) | `vamp add search` |
+| [vamp_signin](https://github.com/VampiricHQ/vamp_signin/tree/v0.0.1) | [Linked sign-in](vamp_signin/README.md) | `vamp add signin` |
+| [vamp_audit](https://github.com/VampiricHQ/vamp_audit/tree/v0.0.1) | [Admin audit history](vamp_audit/README.md) | `vamp add audit` |
+| [vamp_presence](https://github.com/VampiricHQ/vamp_presence/tree/v0.0.1) | [Live presence](vamp_presence/README.md) | `vamp add presence` |
+| [vamp_notifications](https://github.com/VampiricHQ/vamp_notifications/tree/v0.0.1) | [Notifications](vamp_notifications/README.md) | `vamp add notifications` |
+| [vamp_mail_ingress](https://github.com/VampiricHQ/vamp_mail_ingress/tree/v0.0.1) | [Incoming mail](vamp_mail_ingress/README.md) | `vamp add mail_ingress` |
+| [vamp_billing](https://github.com/VampiricHQ/vamp_billing/tree/v0.0.1) | [Subscription billing](vamp_billing/README.md) | `vamp add billing` |
+| [vamp_cart](https://github.com/VampiricHQ/vamp_cart/tree/v0.0.1) | [Shopping cart](vamp_cart/README.md) | `vamp add cart` |
+| [vamp_recurrence](https://github.com/VampiricHQ/vamp_recurrence/tree/v0.0.1) | [Recurring events](vamp_recurrence/README.md) | `vamp add recurrence` |
+| [vamp_maps](https://github.com/VampiricHQ/vamp_maps/tree/v0.0.1) | [Map directories](vamp_maps/README.md) | `vamp add maps` |
+| [vamp_reports](https://github.com/VampiricHQ/vamp_reports/tree/v0.0.1) | [Imports and reports](vamp_reports/README.md) | `vamp add reports` |
+| [vamp_openapi](https://github.com/VampiricHQ/vamp_openapi/tree/v0.0.1) | [OpenAPI contracts](vamp_openapi/README.md) | `vamp add openapi` |
+| [vamp_graphql](https://github.com/VampiricHQ/vamp_graphql/tree/v0.0.1) | [GraphQL reads](vamp_graphql/README.md) | `vamp add graphql` |
+| [vamp_webhooks](https://github.com/VampiricHQ/vamp_webhooks/tree/v0.0.1) | [Webhooks](vamp_webhooks/README.md) | `vamp add webhooks` |
+| [vamp_media](https://github.com/VampiricHQ/vamp_media/tree/v0.0.1) | [Private media](vamp_media/README.md) | `vamp add media` |
+| [vamp_retrieval](https://github.com/VampiricHQ/vamp_retrieval/tree/v0.0.1) | [Answers with citations](vamp_retrieval/README.md) | `vamp add retrieval` |
+| [vamp_flags](https://github.com/VampiricHQ/vamp_flags/tree/v0.0.1) | [Feature flags](vamp_flags/README.md) | `vamp add flags` |
+| [vamp_analytics](https://github.com/VampiricHQ/vamp_analytics/tree/v0.0.1) | [Usage analytics](vamp_analytics/README.md) | `vamp add analytics` |
+| [vamp_redis](https://github.com/VampiricHQ/vamp_redis/tree/v0.0.1) | [Shared Redis state](vamp_redis/README.md) | `vamp add redis` |
+| [vamp_otel](https://github.com/VampiricHQ/vamp_otel/tree/v0.0.1) | [OpenTelemetry export](vamp_otel/README.md) | `vamp add otel` |
+| [vamp_job_dashboard](https://github.com/VampiricHQ/vamp_job_dashboard/tree/v0.0.1) | [Job dashboard](vamp_job_dashboard/README.md) | `vamp add job_dashboard` |
+
+### Existing packages
 
 Use `vamp docs NAME` to check the exact package version your CLI installs. The same local setup applies across the versions below.
 

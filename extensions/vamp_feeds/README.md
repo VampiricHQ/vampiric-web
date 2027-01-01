@@ -1,6 +1,8 @@
 # Public feeds and localized discovery
 
-This local Blood 0.0.24 package renders [RSS 2.0](https://www.rssboard.org/rss-specification), [Atom](https://www.rfc-editor.org/rfc/rfc4287) and [JSON Feed 1.1](https://www.jsonfeed.org/version/1.1/) from the same dated collection. It uses [vamp_seo 0.0.1](https://github.com/VampiricHQ/vamp_seo/tree/v0.0.1) for canonical URLs and the sitemap. It has no runtime capability grants, setup actions or released CLI starter.
+[Install `vamp_feeds` v0.0.1](https://vampiric.dev/ecosystem/feeds/) with `vamp add feeds` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
+
+This Blood 0.0.24 package renders [RSS 2.0](https://www.rssboard.org/rss-specification), [Atom](https://www.rfc-editor.org/rfc/rfc4287) and [JSON Feed 1.1](https://www.jsonfeed.org/version/1.1/) from the same dated collection. It uses [vamp_seo 0.0.1](https://github.com/VampiricHQ/vamp_seo/tree/v0.0.1) for canonical URLs and the sitemap. It has no runtime capability grants or setup actions.
 
 ## Build one edition
 

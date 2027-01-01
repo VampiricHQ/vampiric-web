@@ -1,8 +1,10 @@
 # Local content for Vampiric Web
 
-This development package reads public Markdown pages and a JSON author
+[Install `vamp_content` v0.0.1](https://vampiric.dev/ecosystem/content/) with `vamp add content` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
+
+This package reads public Markdown pages and a JSON author
 collection. It uses Blood 0.0.24 and the locked Markdown 0.0.1 and Image
-0.0.7 releases. The CLI catalog does not install this candidate yet.
+0.0.7 releases.
 There are no setup actions.
 
 From this directory, run the package checks.

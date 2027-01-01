@@ -1,5 +1,7 @@
 # Route an inbound reply
 
+[Install `vamp_mail_ingress` v0.0.1](https://vampiric.dev/ecosystem/mail_ingress/) with `vamp add mail_ingress` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
+
 This Blood 0.0.24 package accepts a small subset of MIME. It works with a verified provider delivery, an application-owned list of conversation grants and the [Web mailbox](../../framework/web/MAILBOX.md). It has no HTTP handler, credential store or outbound mail transport.
 
 ## Trust and delivery

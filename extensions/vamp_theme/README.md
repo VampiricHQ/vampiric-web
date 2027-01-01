@@ -1,6 +1,8 @@
 # Shared layouts for Vampiric Web
 
-`vamp_theme` is a local Blood 0.0.24 package for sites that share HTML and
+[Install `vamp_theme` v0.0.1](https://vampiric.dev/ecosystem/theme/) with `vamp add theme` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
+
+`vamp_theme` is a Blood 0.0.24 package for sites that share HTML and
 ordinary CSS. It follows the [layered project workflow in Nuxt](https://nuxt.com/docs/4.x/getting-started/layers)
 with explicit parents and replacements. Theme code has no capability grants
 or setup actions. The application owns routes, authorization, navigation
@@ -13,8 +15,7 @@ Copy `package.blood`, `theme.blood` and `layout.blood` under
 `Dep { name: "vamp_theme", caps: [] }` to the app, then run `blood pkg lock`
 and review the changes. The generated Web project already depends on
 `vamp_web` and `html`. No renderer, CSS framework, script or icon library
-is required at runtime. The public CLI catalog does not install this
-development candidate.
+is required at runtime.
 
 ## Make an app-owned change
 

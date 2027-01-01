@@ -1,5 +1,7 @@
 # Answers from a scoped directory
 
+[Install `vamp_retrieval` v0.0.1](https://vampiric.dev/ecosystem/retrieval/) with `vamp add retrieval` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
+
 This Blood 0.0.24 source package turns ranked references into a bounded prompt and a sequence of text and citation frames for one viewer. It uses the pinned Vampiric LLM message types and MCP dispatcher. Local setup is empty. The dependency grants include HTTP capabilities from those packages. The retrieval code itself has no transport, background job or model endpoint. All provider tests use a local HTTP stub.
 
 ## Run the examples

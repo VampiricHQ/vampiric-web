@@ -8,6 +8,8 @@
 
 **Plan a new app** — [Choose an application](#choose-an-application) · [Full-stack features](roadmap/15-full-stack.md) · [Rendering and navigation](roadmap/16-modern-web.md) · [Extension roadmap](roadmap/17-extensions.md)
 
+**Extension release** — [Vamp CLI 0.0.22](https://github.com/VampiricHQ/cli/releases/tag/v0.0.22) installs [25 new packages](extensions/README.md#extension-catalog) at v0.0.1. Run `vamp docs extensions` for all 48 names. Preview a package with `vamp add search --dry-run --json` before installing it with `vamp add search`.
+
 **Documentation sites** — The [Vampiric Docs extension](extensions/README.md#build-a-documentation-site) uses the page list from a generated static app for a linked guide and reference. See the [desktop and mobile trial](framework/test/browser/docs_tests.blood) and [release notes](roadmap/PROGRESS.md#january-1-2027--vampiric-docs).
 
 ## Web and CLI 0.0.19 release
@@ -34,7 +36,7 @@ See the [dated checkpoint log](roadmap/PROGRESS.md#web-and-cli-0019-checkpoints)
 
 ## Work remaining
 
-All **24 framework features**, **24 extension projects** and **12 example applications** in the expansion have passed their stated local trials. The [installed iOS Simulator run](#earlier-work-still-open) remains open under R04. The [Cloud comparison](tools/host_check/README.md#hosted-check-still-required) is a separate release check that needs a persistent volume for SQLite. See [verified work](#verified-work) for the tested scope and the [installation catalog](extensions/README.md#extension-catalog) for reviewed packages.
+All **24 framework features**, **24 extension projects** and **12 example applications** in the expansion have passed their stated local trials. The [installed iOS Simulator run](#earlier-work-still-open) remains open under R04. The [Cloud comparison](tools/host_check/README.md#hosted-check-still-required) is a separate release check that needs a persistent volume for SQLite. See [verified work](#verified-work) for the tested scope.
 
 | If you use… | Build on verified work | Related trials |
 | --- | --- | --- |

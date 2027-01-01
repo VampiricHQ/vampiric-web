@@ -1,6 +1,8 @@
 # Extension roadmap
 
-Start with the [reviewed catalog](../extensions/README.md#extension-catalog) for `vamp add` or the [local source packages](../extensions/README.md#local-source-packages) to try an adapter in a disposable app. A checked brief records the tested scope. Only reviewed releases appear in the installation catalog. See the [ecosystem comparison](../extensions/ECOSYSTEM.md) for familiar equivalents.
+Start with the [reviewed catalog](../extensions/README.md#extension-catalog) for `vamp add` or the [local source packages](../extensions/README.md#local-source-packages) to try an adapter in a disposable app. A checked brief records the tested scope. See the [ecosystem comparison](../extensions/ECOSYSTEM.md) for familiar equivalents.
+
+- [x] Publish 25 independent Blood packages at v0.0.1 and add editable starters, offline previews and package guides to [Vamp CLI 0.0.22](https://github.com/VampiricHQ/cli/releases/tag/v0.0.22). X01 covers a separate development workflow for the existing Image package. X20 and X21 each supply two new packages.
 
 Use the [Rails engine](https://guides.rubyonrails.org/engines.html), [Gatsby plugin](https://www.gatsbyjs.com/docs/plugins/) and [Nuxt module](https://nuxt.com/modules) ecosystems to find useful workflows. Keep optional capabilities independently pinned. Web owns shared contracts and the integration tests below. Each runtime package owns its Blood API, adapters, fixtures and [setup declaration](../CONTRIBUTING.md#extension-setup). [Vamp CLI](https://github.com/VampiricHQ/cli) owns reviewed setup, grants and starters. Vampiric.dev lists verified revisions. Apps own business rules and database changes.
 

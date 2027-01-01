@@ -1,5 +1,7 @@
 # Public API reference
 
+[Install `vamp_openapi` v0.0.1](https://vampiric.dev/ecosystem/openapi/) with `vamp add openapi` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
+
 This optional Blood 0.0.24 source package produces an [OpenAPI 3.1.1](https://spec.openapis.org/oas/v3.1.1.html) JSON document and a standalone HTML reference. It takes the raw output of `vamp api schema` or the serialized version 1 `vamp_web.ApiSchema` for the running app. Keep that input private. It can describe internal controllers.
 
 Copy this package into a local workspace, register it as a member and depend on `vamp_openapi` with no grants. Give a separate build tool the filesystem grant if it saves the output. From an app using the mounted route in the [Web test](../../framework/test/openapi_tests.blood), the build step can select just the list operation.

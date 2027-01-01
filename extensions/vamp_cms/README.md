@@ -1,6 +1,8 @@
 # Import a collection from a CMS
 
-This local Blood 0.0.24 package reads a bounded JSON change feed or a complete snapshot from a generated Hemocortex publication. It needs filesystem access. It ships no network client, credentials, setup steps or hosted service.
+[Install `vamp_cms` v0.0.1](https://vampiric.dev/ecosystem/cms/) with `vamp add cms` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
+
+This Blood 0.0.24 package reads a bounded JSON change feed or a complete snapshot from a generated Hemocortex publication. It needs filesystem access. It ships no network client, credentials, setup steps or hosted service.
 
 ## Read a public edition
 
