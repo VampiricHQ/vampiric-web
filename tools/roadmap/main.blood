@@ -105,8 +105,18 @@ fn build_order(tasks: Vec<Task>) -> Vec<str> fails { Problem } {
     order
 }
 
+// Only the first paragraph under a task heading records its status.
+// Some earlier browser trials use a platform-specific verification statement.
+fn checked_brief(task: Task) -> bool fails { Problem } {
+    let heading = task.body.split_once("\n") ?? fail Problem { message: "Missing brief for ${task.id}" }
+    let status = heading.after.trim().lines().get(0) ?? ""
+    status.starts_with("- [x] ") || status.starts_with("**Verified ")
+}
+
 fn brief(tasks: Vec<Task>, task: Task) -> str fails { Problem } {
-    let out = "Implement only ${task.id} in Vampiric Web. Use Blood for all code, tooling and tests.\n"
+    let verified = checked_brief(task)?
+    let action = if verified { "Recheck" } else { "Implement only" }
+    let out = "$action ${task.id} in Vampiric Web. Use Blood for all code, tooling and tests.\n"
     out.push("Read the listed files and relevant tests first. Paths start at the repo root unless marked app-relative.\n")
     for dep in task.deps {
         let previous = lookup(tasks, dep)?
@@ -114,7 +124,13 @@ fn brief(tasks: Vec<Task>, task: Task) -> str fails { Problem } {
     }
     out.push("Use Blood 0.0.24. Confirm uncertain APIs with blood show. Run workspace checks from framework/.\n")
     out.push("Run vamp in a disposable app when requested. Use fictional data, loopback and temporary databases.\n")
-    out.push("Start with a failing test. Run the listed checks, blood check, blood lint and blood test.\n")
+    if verified {
+        out.push("Reproduce the recorded result. Document regressions or changes in verified scope in roadmap/PROGRESS.md.\n")
+    } else {
+        out.push("Start with a failing test. When the trial passes, check the brief and the Verified work list in ROADMAP.md.\n")
+        out.push("Record checks and limits in roadmap/PROGRESS.md and update both totals. Keep skipped targets open.\n")
+    }
+    out.push("Run the listed checks, blood check, blood lint and blood test. From the root run blood run tools/roadmap/main.blood -- --check.\n")
     out.push("Report the ID, changed paths, check results and blockers. Preserve unrelated edits and stop after this task.\n\n")
     // Resolve local Markdown links relative to the checkout for a pasted brief.
     out.push(task.body.replace("](../", "](").replace("](CONVENTIONS.md", "](roadmap/CONVENTIONS.md"))
@@ -212,11 +228,7 @@ fn check_completion(tasks: Vec<Task>, log: str, progress: str) fails { Problem }
     check_total("ROADMAP.md", log, done.len(), tasks.len())?
     check_total("roadmap/PROGRESS.md", progress, done.len(), tasks.len())?
     for task in tasks {
-        let heading = task.body.split_once("\n") ?? fail Problem { message: "Missing brief for ${task.id}" }
-        let status = heading.after.trim().lines().get(0) ?? ""
-        // Earlier browser trials use a bold platform-specific verification statement.
-        let verified = status.starts_with("- [x] ") || status.starts_with("**Verified ")
-        if verified != done.contains(task.id) {
+        if checked_brief(task)? != done.contains(task.id) {
             fail Problem { message: "${task.id} completion differs between its brief and ROADMAP.md" }
         }
     }

@@ -76,11 +76,9 @@ Run `blood run tools/roadmap/main.blood -- --path E06` for the storefront, or re
 
 ## Give one task to a coding agent
 
-Run `blood run tools/roadmap/main.blood -- --next` from the repository root. It lists eligible work in dependency order. Pick one task and use its ID in the brief. For example, to work on shared themes use the following instruction.
+Run `blood run tools/roadmap/main.blood -- --next` from the repository root. It lists eligible work in dependency order. Pass one ID to the helper for a self-contained prompt. Open briefs include instructions for recording completion. Checked briefs ask the agent to reproduce the recorded result.
 
-> Read X02 in `roadmap/17-extensions.md` and verify its prerequisites. Use Blood 0.0.24 for all code, tools and tests. Reproduce the missing behavior first. Implement one tested increment at a time. Report changed paths, checks, results and per-target blockers. Keep unsupported targets open.
-
-The Markdown files are the source of truth. For a self-contained prompt, the optional Blood helper runs from the checkout root.
+For example, recheck the shared theme trial with the following command.
 
 ```sh
 blood run tools/roadmap/main.blood -- X02

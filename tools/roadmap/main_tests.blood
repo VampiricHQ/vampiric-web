@@ -32,6 +32,20 @@ test "one brief includes prerequisite titles but no other tasks" {
     assert output.contains("J01 Sample")
     assert !output.contains("F01 Sample")
     assert output.contains("**Verify** blood test")
+    assert output.starts_with("Implement only S02")
+    assert output.contains("ROADMAP.md") && output.contains("roadmap/PROGRESS.md")
+    assert output.contains("--check")
+}
+
+test "a checked brief asks for verification and does not count the task again" {
+    for status in ["- [x] Original result", "**Verified on Linux**"] {
+        let tasks = []
+        add_chapter(mut tasks, sample("F01", "none").replace("**Requires", "$status\n\n**Requires"))?
+        let output = render(tasks, ["F01"])?
+        assert output.starts_with("Recheck F01")
+        assert output.contains(status) && output.contains("roadmap/PROGRESS.md")
+        assert !output.contains("Implement only") && !output.contains("update both totals")
+    }
 }
 
 test "the goal path omits unrelated branches" {
