@@ -1,0 +1,66 @@
+namespace prepare
+
+// Run from the example directory, against a fresh generated project only.
+priv fn prepare(args: [str])
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let root = args[0]
+    let extensions = args[1]
+    let framework = args[2]
+    let upstream = args[3]
+    let stamp = std.sys.Fs.read_text("$root/.vamp/generators/new.json")?
+    if !stamp.contains("\"app\":\"handbook\"") || !std.sys.Fs.exists("$root/config/static.blood")? {
+        fail std.sys.io(.Invalid, "expected a new static handbook")
+    }
+    let host = std.sys.Fs.read_regular_bounded_nofollow("$upstream/js/blood-dom.min.js", 65_536)?
+    if std.enc.hex_str(std.crypto.sha256(host.view_of())) != "2850379acfa1680484da9504560597295fb59ccc5eba82e822b81c76b53ad0de" {
+        fail std.sys.io(.Invalid, "unexpected Blood DOM host")
+    }
+    for dir in ["vendor", "assets", "content"] { std.sys.Fs.create_dir("$root/$dir")? }
+    for item in std.sys.Fs.list("content")? {
+        if item.kind == .File && (item.name.ends_with(".md") || item.name == "authors.json") {
+            let _ = std.sys.Fs.copy_file("content/${item.name}", "$root/content/${item.name}")?
+        }
+    }
+    for name in ["vamp_content", "vamp_feeds", "vamp_search"] {
+        let files: Vec<str> = if name == "vamp_content" { ["package", "content", "markup"] }
+            else if name == "vamp_feeds" { ["package", "feeds", "render"] }
+            else { ["package", "search", "views"] }
+        std.sys.Fs.create_dir("$root/vendor/$name")?
+        for file in files {
+            let _ = std.sys.Fs.copy_file("$extensions/$name/$file.blood", "$root/vendor/$name/$file.blood")?
+        }
+    }
+    std.sys.Fs.create_dir("$root/vendor/dom")?
+    std.sys.Fs.create_dir("$root/vendor/search_island")?
+    for file in ["package", "frame"] {
+        let _ = std.sys.Fs.copy_file("$framework/probes/wasm/dom/$file.blood", "$root/vendor/dom/$file.blood")?
+    }
+    for file in ["package", "main"] {
+        let _ = std.sys.Fs.copy_file("$extensions/vamp_search/browser/$file.blood.in", "$root/vendor/search_island/$file.blood")?
+    }
+    std.sys.Fs.write("$root/assets/host.js", host.into_vec())?
+    let _ = std.sys.Fs.copy_file("$upstream/LICENSE", "$root/assets/LICENSE")?
+    for file in ["package", "workspace"] {
+        std.sys.write_text("$root/$file.blood", std.sys.Fs.read_text("$file.blood.in")?)?
+    }
+    std.sys.write_text("$root/package.lock", std.sys.Fs.read_text("package.lock")?)?
+    std.sys.write_text("$root/config/static.blood", std.sys.Fs.read_text("static.blood.in")?)?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 4 {
+        std.sys.Stdio.eprintln("usage: prepare.blood -- APP EXTENSIONS FRAMEWORK BLOOD_WEB")
+        return 2
+    }
+    try {
+        prepare(args)?
+        0
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("Check the fresh handbook project, extension directories and pinned host.")
+            1
+        },
+        std.Malformed { .. } => 1,
+    }
+}

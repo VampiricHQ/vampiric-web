@@ -2,7 +2,7 @@
 
 **Goal** — Make Vampiric the first choice for a full-stack Blood app, whether it publishes static files, serves requests or does both. Keep the familiar [Rails workflows](https://guides.rubyonrails.org/) and one predictable place to edit a rule. A maintainer or coding agent should be able to find it, change it and prove the result without reading the entire app.
 
-**Today** — **140 of 172 tasks are verified.** See the [remaining work](#work-remaining) and [local checks](roadmap/PROGRESS.md). The verified work includes checks for [Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) and [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
+**Today** — **141 of 172 tasks are verified.** See the [remaining work](#work-remaining) and [local checks](roadmap/PROGRESS.md). The verified work includes checks for [Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) and [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
 
 **Start here** — Try the [mixed publication guide](framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview) or the [opt-in island starter](framework/web/ISLANDS.md). See the [feature comparison](roadmap/BLOOD-WEB.md) and [paired benchmarks](BENCHMARKS.md#blood-web-comparison) for tradeoffs.
 
@@ -57,7 +57,7 @@ Completed briefs preserve the original build steps and file paths. For a path li
 
 ## Choose an application
 
-Run `blood run tools/roadmap/main.blood -- --path E06` for the storefront, or replace E06 with another row's ID. The path includes verified prerequisites. Use `--next` to find open work you can start now. These are planned acceptance tests for fresh Blood apps. A passing example can become a reusable CLI recipe.
+Run `blood run tools/roadmap/main.blood -- --path E06` for the storefront, or replace E06 with another row's ID. The path includes verified prerequisites. Use `--next` to find open work you can start now. The [bilingual handbook](examples/handbook/README.md) and [knowledge desk](examples/knowledge_desk/README.md) already run from fresh projects. A passing example can become a reusable CLI recipe.
 
 | App trial | Delivery | What must work end to end |
 | --- | --- | --- |
@@ -108,6 +108,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 
 ## Verified work
 
+- [x] [E02 · Bilingual handbook and blog with static search and incremental exports](examples/handbook/README.md)
 - [x] [E12 · Knowledge desk with scoped citations and revocation during a reply](examples/knowledge_desk/README.md)
 - [x] [X13 · Inbox notifications and queued email with send-time consent checks](extensions/vamp_notifications/README.md)
 - [x] [X11 · Reconcile sandbox subscriptions and reconstruct dated membership grants](extensions/vamp_billing/README.md)

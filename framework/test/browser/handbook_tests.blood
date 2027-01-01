@@ -1,0 +1,196 @@
+namespace vamp_test
+
+priv fn build_handbook(root: str, upstream: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let bin = "$root/vamp"
+    stage_cli(bin)?
+    let web = std.sys.Fs.resolve("web")?
+    let _ = scaffold_ok(bin, root, ["new", "handbook", "--static", "--no-wasm", "--no-seo", "--local", web, "--json"])?
+    let example = std.sys.Fs.resolve(std.sys.Env.var("VAMP_EXAMPLE_SOURCES") ?? "../examples")?
+    let extensions = std.sys.Fs.resolve(std.sys.Env.var("VAMP_EXTENSION_SOURCES") ?? "../extensions")?
+    let app = "$root/handbook"
+    let _ = compiler_ok("$example/handbook", ["run", "tools/prepare.blood", "--", app.clone(),
+        extensions, std.sys.Fs.resolve(".")?, std.sys.Fs.resolve(upstream)?])?
+    let _ = compiler_ok(app, ["build", "search_island.bw_open_entry", "--frozen", "--target",
+        "wasm32-unknown-unknown", "--emit", "cdylib", "--opt", "z", "--lto", "full",
+        "-o", "$app/assets/search.wasm"])?
+    let _ = compiler_ok(app, ["build", "handbook.site.main", "--frozen", "--dev", "--opt", "0", "-o", "$app/exporter"])?
+}
+
+// Check the site from a static host's perspective, including absolute
+// canonical URLs, language alternates, feed links and fragment targets.
+priv fn handbook_links(root: str, files: Vec<str>)
+    needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    for file in files {
+        if !file.ends_with(".html") { continue }
+        let markup = std.sys.Fs.read_text("$root/$file")?
+        let parts = markup.split("href=\"")
+        assert parts.len() > 1
+        for i in 1..parts.len() {
+            let href = parts[i].split("\"")[0]
+            let path = href.strip_prefix("https://garden.example") ?? href
+            assert path.starts_with("/manual/")
+            let link = (path.strip_prefix("/manual/") ?? "").split("#")
+            let route = link[0]
+            let target = if route.is_empty() || route.ends_with("/") { "${route}index.html" } else { route.clone() }
+            std.r#test.assert_eq("$file -> $href", files.contains(target), true)
+            if link.len() > 1 {
+                let page = std.sys.Fs.read_text("$root/$target")?
+                assert page.contains("id=\"${link[1]}\"")
+            }
+        }
+    }
+}
+
+priv fn publish_handbook(app: str) needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let exe = "$app/exporter"
+    let _ = scaffold_ok(exe, app, ["first"])?
+    let before = Vec.new<str>()
+    orchard_files("$app/first/site", "", mut before)?
+    handbook_links("$app/first/site", before)?
+    assert before.contains("fr/hiver/index.html")
+    let guide = "$app/content/fern-en.md"
+    let source = std.sys.Fs.read_text(guide)?
+    std.sys.write_text(guide, source.replace("slug: fern", "slug: alpine"))?
+    std.sys.Fs.remove("$app/content/release-fr.md")?
+    let _ = scaffold_ok(exe, app, ["next", "first"])?
+    let _ = scaffold_ok(exe, app, ["clean"])?
+    let files = Vec.new<str>()
+    let reference = Vec.new<str>()
+    let out = "$app/next/site"
+    orchard_files(out, "", mut files)?
+    orchard_files("$app/clean/site", "", mut reference)?
+    files.sort()
+    reference.sort()
+    assert files == reference
+    handbook_links(out, files)?
+    assert files.contains("en/fern/index.html") && files.contains("en/alpine/index.html")
+    assert !files.contains("fr/hiver/index.html")
+    for file in files {
+        assert std.sys.Fs.read("$out/$file")? == std.sys.Fs.read("$app/clean/site/$file")?
+        if !file.starts_with("assets/") {
+            let text = std.sys.Fs.read_text("$out/$file")?
+            assert !text.contains("/fr/hiver/") && !text.contains("Version hivernale")
+            assert !text.contains("/en/fern/")
+        }
+    }
+    for file in ["feed.json", "rss.xml", "atom.xml", "sitemap.xml"] {
+        let text = std.sys.Fs.read_text("$out/$file")?
+        assert text.contains("https://garden.example/manual/en/alpine/")
+        assert text.contains("https://garden.example/manual/fr/fougere/")
+    }
+    let release = std.sys.Fs.read_text("$out/en/winter/index.html")?
+    assert !release.contains("hreflang=")
+    let report = std.json.decode<vamp_web.RebuildReport>(std.sys.Fs.read_text("$app/next/rebuild.json")?)?
+    assert report.valid()
+    let reused = false
+    for page in report.pages {
+        if page.file == "index.html" { reused = page.reused }
+        if page.file == "en/fern/index.html" || page.file == "fr/index.html" { assert !page.reused }
+    }
+    assert reused
+}
+
+// No application server, API or search process. Map the one public
+// directory to its mount, as a file host would.
+priv layer HandbookSite(public: str): http.Exchange needs { std.sys.Fs } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add_with_plan(.Get, "/manual/*file", 1, .Discard)?
+    }
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let url = std.text.from_utf8_slice(req.path()) ?? return .Reply(http.Response.status(400))
+        let path = url.strip_prefix("/manual") ?? return .Reply(http.Response.status(404))
+        let file = if path.ends_with("/") { "${path}index.html" } else { path.clone() }
+        .Reply(http.serve_file(std.path.OsPath.from_str(public), file, req, .{ cache_control: .Some("no-store") }))
+    }
+}
+
+priv fn handbook_visit(endpoint: str, browser: str, root: str, port: u16)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let base = "http://127.0.0.1:$port"
+    for mode in [vamp_browser.SessionMode.Html, vamp_browser.SessionMode.Scripts] {
+        let name = if mode == .Html { "plain" } else { "enhanced" }
+        let session = vamp_browser.open_session(endpoint, browser, "$root/$name", mode)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", session) }
+        story_visit(session, base, "/manual/")?
+        story_click(session, "a[lang=en]")?
+        story_text(session, "section ul li:first-child a", "Alpine ferns")?
+        story_text(session, "section ul li:last-child a", "Winter release")?
+        if mode == .Html {
+            let _ = vamp_browser.element(session, "[role=search][hidden]")?
+            story_click(session, "section ul li:first-child a")?
+            story_text(session, "h2#watering:target", "Watering")?
+            story_click(session, "a[rel=next]")?
+            story_text(session, "h1", "Indoor moss")?
+            story_click(session, "a[rel=prev]")?
+            story_text(session, "h1", "Alpine ferns")?
+            story_visit(session, base, "/manual/en/fern/")?
+            story_click(session, "a[rel=bookmark]")?
+            story_text(session, "h1", "Alpine ferns")?
+        } else {
+            let _ = vamp_browser.element(session, "[data-bw-hydrated]")?
+            behavior_input_key(session, "input", "watering")?
+            story_text(session, "output", "Showing 1 of 1")?
+            story_text(session, "ol li:first-child a", "Alpine ferns · Watering")?
+            story_click(session, "ol li:first-child a")?
+            story_text(session, "h2#watering:target", "Watering")?
+            story_click(session, "a[hreflang=fr]")?
+            story_text(session, "h1", "Fougères alpines")?
+            story_click(session, "nav a[href='/manual/fr/']")?
+            let _ = vamp_browser.element(session, "[data-bw-hydrated]")?
+            behavior_input_key(session, "input", "hivernale")?
+            story_text(session, "output", "Résultats : 0 / 0")?
+        }
+    }
+}
+
+@timeout(ms: 1_800_000)
+test "E02 static handbook preserves translated anchors and retires withdrawn links across exports" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+              std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup, std.tasks.PoolTasks,
+              http.WorkerLane.None, http.Ticker.None, http.PipeLane.None, http.SseHub.None,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        if std.sys.Env.var("VAMP_TEST_BROWSER") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_BROWSER=1 with Chromium and ChromeDriver on PATH")
+        }
+        let upstream = std.sys.Env.var("VAMP_BLOOD_WEB") ?? fail std.NotFound {}
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? fail std.NotFound {}
+        let chrome = std.sys.which("chromedriver", .BinaryOnly) ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new_in("/tmp", "handbook")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        build_handbook(root, upstream)?
+        publish_handbook("$root/handbook")?
+        let (driver, endpoint) = vamp_browser.start_driver(chrome, root)?
+        defer driver.abort()
+        let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
+        defer handle.release()
+        let port = handle.port()
+        let result = provide { HandbookSite("$root/handbook/next/site") } {
+            scope {
+                let client = fork {
+                    defer handle.shutdown()
+                    try {
+                        handbook_visit(endpoint, browser, root, port)?
+                        HostResult.Observed
+                    } catch {
+                        vamp_browser.BrowserError.Unexpected(reason) => HostResult.Failed(reason),
+                        vamp_browser.BrowserError.Request(reason) => HostResult.Failed(reason),
+                        vamp_browser.BrowserError.Startup => HostResult.Failed("Chromium startup failed"),
+                        err => HostResult.Failed("handbook browser journey failed: $err"),
+                    }
+                }
+                try { server.run()? } catch {
+                    err => {
+                        let _ = std.tasks.Task.join_ok(move client)
+                        fail err
+                    },
+                }
+                std.tasks.Task.join_ok(move client)
+            }
+        }
+        if result is .Failed(reason) { std.r#test.fail_msg(reason) }
+    }
+}

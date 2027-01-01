@@ -1,0 +1,215 @@
+namespace handbook.site
+
+priv const ORIGIN: str = "https://garden.example"
+priv const UPDATED: str = "2026-12-01T12:00:00Z"
+
+priv struct View {
+    path: str
+    locale: str
+    title: str
+    body: html.Html
+    head: html.Html = html.Html.empty()
+    indexed: bool = true
+    search: bool = false
+}
+
+priv fn layout(page: View) -> html.Html {
+    let script = if page.search {
+        html"<script type=\"module\" src=\"/manual/assets/host.js\"></script>"
+    } else { html.Html.empty() }
+    html"""
+        <!doctype html>
+        <html lang="${page.locale}">
+        <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>${page.title}</title>
+        <link rel="alternate" type="application/atom+xml" href="/manual/atom.xml">
+        <link rel="alternate" type="application/rss+xml" href="/manual/rss.xml">
+        <link rel="alternate" type="application/feed+json" href="/manual/feed.json">
+        ${page.head}$script</head>
+        <body><header><a href="/manual/">Field notes · Carnet de terrain</a></header>
+        <main><h1>${page.title}</h1>${page.body}</main><footer><a href="/manual/atom.xml">Atom</a></footer></body>
+        </html>
+        """
+}
+
+priv fn group(page: vamp_content.Page) -> str {
+    page.id.strip_suffix("-${page.locale}") ?? page.id.clone()
+}
+
+// Generate only existing translations. Expanding both languages against
+// the union of keys would advertise the missing half of a translated pair.
+priv fn discovery(site: vamp_content.Site) -> vamp_feeds.Edition
+    fails { vamp_web.RouteIssue, vamp_feeds.Issue, std.Malformed } {
+    let article = vamp_web.named_route(1, .{ method: "GET", pattern: "/{slug}/", name: "page",
+        handler: "show", origin: "config/static.blood" })
+    article.export = true
+    article.access = .Public
+    let routes: Vec<vamp_feeds.Route> = [.{ path: "/", indexed: true }]
+    let articles = Vec.new<vamp_feeds.Article>()
+    for locale in [vamp_web.Locale.En, vamp_web.Locale.Fr] {
+        let keys = Vec.new<vamp_web.ExportKey>()
+        for page in site.pages {
+            if page.locale == locale.tag() {
+                keys.push(.{ route_id: 1, keys: [.Slug(page.slug.clone())], origin: page.origin.clone() })
+            }
+        }
+        let plan = vamp_web.route_plan([article.clone()], [locale], keys)?
+        routes.push(.{ path: locale.mount("/"), indexed: true })
+        for item in plan.pages() { routes.push(.{ path: item.output.page.url.clone(), indexed: true }) }
+    }
+    for page in site.pages {
+        if page.headings.is_empty() || !page.id.ends_with("-${page.locale}") { fail std.Malformed { at: 0 } }
+        articles.push(.{ key: page.id.clone(), group: group(page), path: page.path.clone(),
+            language: page.locale.clone(), title: page.title.clone(), summary: page.headings[0].title.clone(),
+            created: UPDATED, updated: UPDATED, published: true })
+    }
+    let feeds = vamp_feeds.publish(.{ origin: ORIGIN, mount: "/manual/", title: "Field notes",
+        author: "Alex Martin", updated: UPDATED }, routes, articles)?
+    if feeds.heads.len() != site.pages.len() { fail std.Malformed { at: 0 } }
+    feeds
+}
+
+priv fn navigation(site: vamp_content.Site, lang: str) -> html.Html {
+    let guides = Vec.new<html.Html>()
+    let posts = Vec.new<html.Html>()
+    for page in site.pages {
+        if page.locale != lang { continue }
+        let url = "/manual${page.path}"
+        let link = html"<li><a href=\"$url\">${page.title}</a></li>"
+        if page.id.starts_with("release-") { posts.push(link) } else { guides.push(link) }
+    }
+    let title = if lang == "fr" { "Versions" } else { "Releases" }
+    let releases = if posts.is_empty() { html.Html.empty() }
+        else { html"<h2>$title</h2><ul>${html.Html.concat(posts)}</ul>" }
+    let index = "/manual/$lang/"
+    html"""
+        <nav aria-label="Sections"><a href="$index">Index</a>
+        <h2>Guides</h2><ul>${html.Html.concat(guides)}</ul>
+        $releases</nav>
+        """
+}
+
+priv fn reading(site: vamp_content.Site, page: vamp_content.Page) -> html.Html {
+    let before = html.Html.empty()
+    let after = html.Html.empty()
+    let other = html.Html.empty()
+    let found = false
+    let following = false
+    for candidate in site.pages {
+        let path = "/manual${candidate.path}"
+        if candidate.locale != page.locale {
+            if group(candidate) == group(page) {
+                let name = if candidate.locale == "fr" { "Français" } else { "English" }
+                other = html"<a href=\"$path\" hreflang=\"${candidate.locale}\">$name</a>"
+            }
+        } else if candidate.id == page.id { found = true }
+        else if !found { before = html"<a rel=\"prev\" href=\"$path\">${candidate.title}</a>" }
+        else if !following {
+            after = html"<a rel=\"next\" href=\"$path\">${candidate.title}</a>"
+            following = true
+        }
+    }
+    html"<article>${page.body}</article><nav>$before $after $other</nav>"
+}
+
+priv fn views(site: vamp_content.Site, feeds: vamp_feeds.Edition) -> Vec<View>
+    fails { vamp_search.Issue, html.Error } {
+    let pages: Vec<View> = [.{ path: "/", locale: "en", title: "Field notes · Carnet de terrain",
+        body: html"<a href=\"/manual/en/\" lang=\"en\">English</a> <a href=\"/manual/fr/\" lang=\"fr\">Français</a>" }]
+    for locale in [vamp_web.Locale.En, vamp_web.Locale.Fr] {
+        let lang = locale.tag()
+        let nav = navigation(site, lang)
+        let rows = Vec.new<vamp_search.Page>()
+        for page in site.pages {
+            if page.locale != lang { continue }
+            for heading in page.headings {
+                rows.push(.{ key: "${page.id}#${heading.id}", locale: lang.clone(), listed: true,
+                    document: .{ title: page.title.clone(), heading: heading.title.clone(),
+                        url: "/manual${page.path}#${heading.id}", excerpt: "" } })
+            }
+            let metadata = html.Html.empty()
+            for head in feeds.heads {
+                if head.path == page.path { metadata = head.markup.clone() }
+            }
+            pages.push(.{ path: page.path.clone(), locale: lang.clone(), title: page.title.clone(),
+                head: metadata, body: html"$nav${reading(site, page)}" })
+            // A permanent address belongs to the stable record, even on a clean build.
+            if page.id == "fern-en" && page.path != "/en/fern/" {
+                let href = "/manual${page.path}"
+                pages.push(.{ path: "/en/fern/", locale: "en", title: "Guide moved", indexed: false,
+                    body: html"<a rel=\"bookmark\" href=\"$href\">${page.title}</a>" })
+            }
+        }
+        let index = vamp_search.publication(lang, rows, true)?
+        let finder = index.finder("/manual/assets/search.wasm")?
+        let other = if lang == "fr" { html"<a href=\"/manual/en/\" hreflang=\"en\">English</a>" }
+            else { html"<a href=\"/manual/fr/\" hreflang=\"fr\">Français</a>" }
+        pages.push(.{ path: locale.mount("/"), title: "Index", locale: lang.clone(), search: true,
+            body: html"$other$finder$nav" })
+    }
+    pages
+}
+
+// Never publish in place. Rebuild metadata lives beside the portable site.
+priv fn export(stage: str, prior: str) needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, vamp_content.Issues, vamp_web.RouteIssue,
+            vamp_web.PublicationError, vamp_feeds.Issue, vamp_search.Issue, html.Error } {
+    let docs = Vec.new<vamp_content.Source>()
+    for file in std.sys.Fs.list("content")? {
+        if file.name.ends_with(".md") { docs.push(vamp_content.Source.read("content/${file.name}")?) }
+    }
+    let people = vamp_content.Source.read("content/authors.json")?
+    let site = vamp_content.compile(docs, people, [], vamp_content.component)?
+    let feeds = discovery(site)?
+    let pages = views(site, feeds)?
+    let out = "$stage/site"
+    std.sys.Fs.create_dir(stage)?
+    let context = vamp_web.RebuildContext { renderer: "handbook-1", toolchain: "0.0.24" }
+    if !prior.is_empty() {
+        context.root = "$prior/site"
+        context.previous = try std.json.decode<vamp_web.RebuildReport>(std.sys.Fs.read_text("$prior/rebuild.json")?)
+    }
+    std.sys.write_text("$stage/rebuild-context.json", std.json.encode(context))?
+    let plan = vamp_web.PublicationPlan { origin: ORIGIN, mount: "/manual/", pages: [] }
+    let inputs = Vec.new<Option<vamp_web.PageInputs>>()
+    for page in pages {
+        plan.pages.push(.{ path: page.path.clone(), view: "config/static.blood", indexed: page.indexed, html_bytes: 0 })
+        inputs.push(.Some(.{ record: "${page.title}\n${page.body.as_str()}", listing: "head:${page.head.as_str()}",
+            boundary: "public", layout: "handbook-1", locale: page.locale.clone(), media: "none",
+            assets: if page.search { "search" } else { "none" } }))
+    }
+    let _ = vamp_web.rebuild_publication(out, mut plan, inputs, |i| layout(pages[i]))?
+    std.sys.write_text("$out/feed.json", feeds.json)?
+    std.sys.write_text("$out/rss.xml", feeds.rss)?
+    std.sys.write_text("$out/atom.xml", feeds.atom)?
+    std.sys.write_text("$out/sitemap.xml", feeds.sitemap)?
+    std.sys.Fs.make_dir_all("$out/assets")?
+    for name in ["search.wasm", "host.js", "LICENSE"] {
+        let _ = std.sys.Fs.copy_file("assets/$name", "$out/assets/$name")?
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.is_empty() || args.len() > 2 { return 2 }
+    let prior = if args.len() == 2 { args[1].clone() } else { "" }
+    try { export(args[0], prior)? } catch {
+        vamp_content.Issues { messages } => {
+            std.sys.Stdio.write_err_bytes_no_sigpipe(std.text.join(messages, "\n"))?
+            return 1
+        },
+        vamp_web.RouteIssue { reason, .. } => {
+            std.sys.Stdio.write_err_bytes_no_sigpipe("handbook routes: $reason\n")?
+            return 1
+        },
+        vamp_web.PublicationError { reason, .. } => {
+            std.sys.Stdio.write_err_bytes_no_sigpipe("handbook export: $reason\n")?
+            return 1
+        },
+        err => {
+            std.sys.Stdio.write_err_bytes_no_sigpipe("invalid handbook contents, metadata, or output directory\n")?
+            return 1
+        },
+    }
+    0
+}

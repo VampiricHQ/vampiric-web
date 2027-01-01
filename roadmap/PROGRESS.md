@@ -1,8 +1,10 @@
 # Progress and completion notes
 
-The [verified checklist](../ROADMAP.md#verified-work) covers **140 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
+The [verified checklist](../ROADMAP.md#verified-work) covers **141 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
 
 ## January 1, 2027 · Local application trials
+
+- **E02** — The [handbook](../examples/handbook/README.md) preparation test and [browser trial](../framework/test/browser/handbook_tests.blood) passed. A guide rename and French withdrawal produced matching clean and incremental exports. Crawled links, feeds, heading search, the language switch, the old address and the alphabetical index worked from files alone. The recipe uses local packages and the pinned Blood Web host.
 
 - **E12** — All 11 generated tests passed on each engine. The [loopback trial](../framework/test/knowledge_desk_tests.blood) generated a new CLI 0.0.19 server, moved its release and checked the two teams’ prompts, answers and citations. Revocation from another database connection suppressed a pending answer and blocked history and citation reads. The deterministic model ran locally.
 

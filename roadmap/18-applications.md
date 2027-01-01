@@ -21,6 +21,8 @@ Checked trials link to their implementation and results. Other files and checks 
 
 ## E02 Publish a multilingual documentation site and blog
 
+- [x] [Handbook](../examples/handbook/README.md) and [Chromium trial](../framework/test/browser/handbook_tests.blood) passed from a fresh static app with and without scripts.
+
 **Requires** X03 X05 X06 V09
 
 **Files** New `examples/handbook/` and `framework/test/browser/handbook_tests.blood`.
