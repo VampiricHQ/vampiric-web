@@ -101,18 +101,18 @@ priv fn answer(request: vamp_web.MutationRequest, drop: bool = false, rollback: 
 priv enum SeatStore { Sqlite(str), Postgres(sql.pg.PoolConfig) }
 
 priv fn race_seat(store: SeatStore, gate: std.sync.Barrier, request: vamp_web.MutationRequest, drop: bool) -> Reply
-    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns,
-            std.sys.Random, std.sys.TlsRoots, vamp_web.Events } {
+    needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns,
+            std.sys.TlsRoots, vamp_web.Events } {
     let reply: Option<Reply> = try {
         match store {
             .Sqlite(path) => {
-                provide { sql.sqlite.Open(path, busy_ms: 5000) } {
+                provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 5000) } {
                     let _ = gate.wait()
                     answer(request, drop)?
                 }
             },
             .Postgres(pool) => {
-                provide { sql.pg.Open(pool) } {
+                provide { crypto.Unaudited, tls.Unaudited, sql.pg.Open(pool) } {
                     let _ = gate.wait()
                     answer(request, drop)?
                 }
@@ -123,18 +123,28 @@ priv fn race_seat(store: SeatStore, gate: std.sync.Barrier, request: vamp_web.Mu
 }
 
 priv fn race_seats(store: SeatStore, left: vamp_web.MutationRequest, right: vamp_web.MutationRequest, drop: bool) -> (Reply, Reply)
-    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots,
+    needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots,
             vamp_web.Events, std.tasks.Tasks } {
     let gate = std.sync.Barrier.new(2)
     scope {
-        let a = fork { race_seat(store, gate, left, drop) }
-        let b = fork { race_seat(store, gate, right, drop) }
+        let a = fork {
+            let held: Option<Reply> = try {
+                provide { std.sys.Random.Live, sql.sqlite.Memory } { race_seat(store, gate, left, drop) }
+            }
+            held ?? .Failed
+        }
+        let b = fork {
+            let held: Option<Reply> = try {
+                provide { std.sys.Random.Live, sql.sqlite.Memory } { race_seat(store, gate, right, drop) }
+            }
+            held ?? .Failed
+        }
         (std.tasks.Task.join_ok(move a), std.tasks.Task.join_ok(move b))
     }
 }
 
 priv fn last_seat(store: SeatStore, postgres: bool)
-    needs { sql.Db, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots,
+    needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots,
             std.tasks.Tasks, vamp_web.Events, WakeCount, std.r#test.Asserts }
     fails { sql.Error, vamp_web.MutationIssue, vamp_web.JobIssue } {
     seat_schema(postgres)?
@@ -190,7 +200,7 @@ test "SQLite commits the last seat, scoped receipt and confirmation once across 
         let root = std.r#test.TempDir.new()?
         defer root.close_quiet()
         let path = root.join("seat.sqlite3")?
-        provide { sql.sqlite.Open(path, busy_ms: 5000) } { last_seat(.Sqlite(path.clone()), false)? }
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 5000) } { last_seat(.Sqlite(path.clone()), false)? }
     }
 }
 
@@ -212,7 +222,7 @@ test "PostgreSQL commits the last seat, scoped receipt and confirmation once acr
                    database: config.database.clone(), sslmode: .Disable, connect_timeout_ms: 3000 },
             max_size: 1, acquire_timeout_ms: 5000,
         }
-        provide { sql.pg.Open(pool) } { last_seat(.Postgres(pool.clone()), true)? }
+        provide { std.sys.Random.Live, crypto.Unaudited, tls.Unaudited, sql.sqlite.Sqlite = sql.sqlite.Memory, sql.pg.Open(pool) } { last_seat(.Postgres(pool.clone()), true)? }
         pg.stop()?
         assert !pg.running()
     }

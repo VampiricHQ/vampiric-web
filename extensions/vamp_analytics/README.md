@@ -2,7 +2,7 @@
 
 [Install `vamp_analytics` v0.0.1](https://vampiric.dev/ecosystem/analytics/) with `vamp add analytics` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
 
-A bounded, Blood 0.0.24 counter for fictional app trials. The
+A bounded, Blood 0.0.30 counter for fictional app trials. The
 package takes no runtime grants and has no setup actions. To use a local
 copy, put `analytics.blood` and `package.blood` in `vendor/vamp_analytics/`.
 Add that path to the workspace members and declare
@@ -48,5 +48,5 @@ Run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen`
 and `blood test --frozen --engine native` in this directory. The
 [Web integration trial](../../framework/test/rollout_tests.blood) supplies
 identities from the active Web tenant policy. Run it from `framework/`
-with the Blood 0.0.24 binary first on PATH using
+with the Blood 0.0.30 binary first on PATH using
 `blood test --frozen --engine native test/rollout_tests.blood`.

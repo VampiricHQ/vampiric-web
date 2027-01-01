@@ -1,6 +1,6 @@
 # Working in the framework
 
-Use Blood 0.0.24 for code and tooling. Run commands here at the workspace root.
+Use Blood 0.0.30 for code and tooling. Run commands here at the workspace root.
 - `web/` owns reusable web code. Test a helper with `blood test web/<name>_tests.blood`.
 - [Vamp CLI](https://github.com/VampiricHQ/cli) is a separate toolkit. Integration tests use `vamp` on PATH or the executable named by `VAMP_CLI`.
 - `journal/` owns the example. Keep its reader rule in one model query.

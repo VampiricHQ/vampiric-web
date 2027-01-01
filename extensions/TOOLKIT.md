@@ -33,7 +33,7 @@ An extension can supply fixtures or adapters without registering another runner.
   Use the existing route or changed-file selectors to narrow it. This does
   not implement Vitest's JavaScript import graph, snapshots or coverage UI.
 * [Vite+ checks](https://viteplus.dev/guide/check) include formatting, lint
-  and type checks. Blood 0.0.24 reports that formatting is unimplemented.
+  and type checks. Blood 0.0.30 reports that formatting is unimplemented.
   Keep formatting out of the check until the pinned toolchain provides it.
 * Keep assets on the existing Blood manifest. The development server can
   restart after edits. It cannot hot-swap a browser component while retaining

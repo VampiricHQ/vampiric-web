@@ -2,7 +2,7 @@
 
 [Install `vamp_reports` v0.0.1](https://vampiric.dev/ecosystem/reports/) with `vamp add reports` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
 
-This Blood 0.0.24 package maps a bounded UTF-8 CSV to declared
+This Blood 0.0.30 package maps a bounded UTF-8 CSV to declared
 fields. It also writes quoted CSV and packages small exports with the
 pinned `vamp_archive` adapter. It has no runtime capabilities or setup actions.
 
@@ -69,7 +69,7 @@ included. This adapter handles small in-memory reports.
 ## Verify
 
 Run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen`
-and `blood test --frozen --engine native` here. With Blood 0.0.24 first
+and `blood test --frozen --engine native` here. With Blood 0.0.30 first
 on PATH and the pinned dependencies cached, run
 `blood test --frozen --engine native test/report_tests.blood` from
 `framework/`. The [integration test](../../framework/test/report_tests.blood)

@@ -129,14 +129,16 @@ test "two readers share the SQLite owner before and after an unpublish" {
             defer std.tasks.Task.join_ok(move owner)
             defer queue.close()
             provide { QueuedStore(queue, .None) } {
-                for visible in [true, true, false] {
-                    if !visible { let _ = Store.query(.Withdraw(42))? }
-                    let index = fork { posts_index(.None, 0) }
-                    let detail = fork { posts_show("42", .None, false) }
-                    let list = std.tasks.Task.join_ok(move index)
-                    let post = std.tasks.Task.join_ok(move detail)
-                    assert list.status == 200 && list.body is .Text(html) && html.contains("First snow") == visible
-                    assert post.status == (if visible { 200 } else { 404 })
+                scope {
+                    for visible in [true, true, false] {
+                        if !visible { let _ = Store.query(.Withdraw(42))? }
+                        let index = fork { posts_index(.None, 0) }
+                        let detail = fork { posts_show("42", .None, false) }
+                        let list = std.tasks.Task.join_ok(move index)
+                        let post = std.tasks.Task.join_ok(move detail)
+                        assert list.status == 200 && list.body is .Text(html) && html.contains("First snow") == visible
+                        assert post.status == (if visible { 200 } else { 404 })
+                    }
                 }
             }
         }

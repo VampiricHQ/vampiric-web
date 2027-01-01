@@ -4,7 +4,7 @@ For form feedback, reader convergence and CPU during a generated app
 journey, use the [three-mode browser exercise](interactive-journal.md).
 
 From this directory, run `blood check && blood lint && blood test`, then
-`blood run`. The package uses Blood 0.0.24. It builds a release binary of
+`blood run`. The package uses Blood 0.0.30. It builds a release binary of
 `../../framework/journal`, creates a private SQLite database per worker
 configuration, binds only to loopback on ephemeral ports, and reaps the
 servers and deletes temporary files on exit. The run accepts no network
@@ -89,7 +89,7 @@ The [raw samples](worker-samples.txt) were captured at 05:46:16 UTC on a
 shared Linux host with an AMD Ryzen AI 9 HX 370 and logical CPUs 0–23
 available. The current cgroup reported no CPU quota or memory cap. Load
 averages were 18.43, 21.23 and 29.22 as other builds ran. Night Journal
-revision `2f8de26e5b1b` used Blood 0.0.24 with `--release` and a local
+revision `2f8de26e5b1b` used Blood 0.0.30 with `--release` and a local
 SQLite database. Both configurations passed acceptance. All 576 measured
 requests passed. Each cell below is the median of three batch statistics,
 rounded to the displayed unit.
@@ -131,7 +131,7 @@ unchanged with the corresponding version of `../../framework`. To reconstruct
 the candidate, apply the [Journal changes in 0b60f5f](https://github.com/VampiricHQ/web/commit/0b60f5f)
 under `framework/journal/` to the baseline. The trial used only those changed
 files on top of the baseline. Both used
-Blood 0.0.24 on the shared Linux host above. At 06:09:22 UTC the load
+Blood 0.0.30 on the shared Linux host above. At 06:09:22 UTC the load
 averages were 41.94, 38.18 and 33.87. At 06:13:23 UTC they were 40.40,
 40.03 and 35.66. Both runs had CPUs 0–23 available and no reported cgroup
 CPU or memory limit.

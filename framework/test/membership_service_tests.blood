@@ -39,16 +39,16 @@ priv fn join_workspace(port: u16, user: WorkspaceVisitor, gate: std.sync.Barrier
 
 @timeout(ms: 4200000)
 test "membership seats race in one workspace while the other trial expires independently across restart" {
-    provide { PublicationTest, std.tasks.PoolTasks, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+    provide { tls.Unaudited, PublicationTest, std.tasks.PoolTasks, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let app = fresh_trial(temp.path(), "memberships", ["vamp_audit", "vamp_billing"],
-            r#"        Dep { name: "vamp_audit", caps: [.Clock, .Fs, .Stdio] },
-        Dep { name: "vamp_billing", caps: [.Clock, .Fs, .Stdio] },
+            r#"        Dep { name: "vamp_audit", caps: [.Clock, .Fs, .Random, .Stdio] },
+        Dep { name: "vamp_billing", caps: [.Clock, .Fs, .Random, .Stdio] },
         Dep { name: "vamp_permissions", source: .Git { url: "https://github.com/VampiricHQ/vamp_permissions.git", tag: "v0.0.1" } },"#, "memberships/workspaces")?
         register_trial(app, "Workspace", "workspace", "create_workspaces_001()", "workspace_seed()")?
         ship_trial(app, "workspaces")?
-        let (owner, left, right) = provide { sql.sqlite.Open(app.db, .{}), SandboxMembers } {
+        let (owner, left, right) = provide { std.sys.Random.Live, sql.sqlite.Open(app.db, .{}), SandboxMembers } {
             (enrolled("7", 0)?, enrolled("8", 3)?, enrolled("9", 4)?)
         }
         let server = start_trial(app)?
@@ -85,7 +85,7 @@ test "membership seats race in one workspace while the other trial expires indep
         assert trial_request(port, trial, winner.cookie)?.status == 404
         let denied = trial_request(port, paid, loser.cookie)?
         assert denied.status == 404 && denied.private && !denied.body.contains("Orchard")
-        provide { sql.sqlite.Open(app.db, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(app.db, .{}) } {
             assert sql"SELECT COUNT(*) FROM vamp_mutation_receipts".scalar<i64>()? == 1
             assert sql"SELECT COUNT(*) FROM vamp_mutation_receipts WHERE tenant_id=10 AND actor_id=$accepted_actor
                 AND operation='join' AND result_id=$id".scalar<i64>()? == 1
@@ -118,7 +118,7 @@ test "membership seats race in one workspace while the other trial expires indep
         let restored = trial_request(next, paid, owner.cookie)?
         assert restored.status == 200 && restored.body.contains("Paid · 1 of 2 seats")
         assert !restored.body.contains("Meadow") && !restored.body.contains("/workspaces/20")
-        provide { sql.sqlite.Open(app.db, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(app.db, .{}) } {
             assert sql"SELECT COUNT(*) FROM vamp_devices".scalar<i64>()? == 3
             assert sql"SELECT COUNT(*) FROM vamp_audit_targets WHERE outcome='applied' AND record_id=$id".scalar<i64>()? == 1
             assert sql"SELECT COUNT(*) FROM invitations WHERE state='removed'".scalar<i64>()? == 1

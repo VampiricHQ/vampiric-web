@@ -26,4 +26,4 @@ Delivery is at least once. The example receiver records deduplication and applie
 
 ## Verify locally
 
-Use Blood 0.0.24. From this directory run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen` and `blood test --frozen --engine native`. From `framework/` run `blood test --frozen --engine native test/webhook_tests.blood`. The disposable app resolves its dependencies offline using the package lock and the local cache. The tests use fictional data, recorded signatures, SQLite and an in-process receiver.
+Use Blood 0.0.30. From this directory run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen` and `blood test --frozen --engine native`. From `framework/` run `blood test --frozen --engine native test/webhook_tests.blood`. The disposable app resolves its dependencies offline using the package lock and the local cache. The tests use fictional data, recorded signatures, SQLite and an in-process receiver.

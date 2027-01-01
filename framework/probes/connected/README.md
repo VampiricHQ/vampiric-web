@@ -1,6 +1,6 @@
 # Private story subscriptions
 
-This loopback experiment publishes a single collection using Blood 0.0.24.
+This loopback experiment publishes a single collection using Blood 0.0.30.
 Run it from `framework/` with
 
 ```sh

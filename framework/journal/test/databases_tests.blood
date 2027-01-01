@@ -13,7 +13,7 @@ test "archive migration registration is separate and bad selections fail before 
 }
 
 test "a failed archive migration preserves primary records and each writer's history and lock" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         let root = std.r#test.TempDir.new()?
         defer root.close_quiet()
         let primary = root.join("db")?
@@ -21,7 +21,7 @@ test "a failed archive migration preserves primary records and each writer's his
         let pending = database_action(.Status, archive, "archive")?
         assert !pending.exists && pending.migrations.len() == 1 && !std.sys.Fs.exists(archive)?
         assert database_action(.Prepare, primary)?.applied == 3
-        provide { sql.sqlite.Open(primary, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(primary, .{}) } {
             let _ = sql"INSERT INTO posts(id, title, body, published) VALUES (1, 'writer', '', 0)".exec()?
         }
         let lock = std.sys.Fs.try_lock_path(primary)?
@@ -29,7 +29,7 @@ test "a failed archive migration preserves primary records and each writer's his
         defer guard.release()
         assert (try database_action(.Prepare, primary)) is .Err(.Busy)
         assert database_action(.Prepare, archive, "archive")?.applied == 1
-        provide { sql.sqlite.Open(archive, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(archive, .{}) } {
             let _ = sql"INSERT INTO archive_entries(id, title) VALUES (1, 'archive')".exec()?
             assert sql"SELECT title FROM archive_entries WHERE id = 1".scalar<str>()? == "archive"
             let entries = archive_migrations()
@@ -37,7 +37,7 @@ test "a failed archive migration preserves primary records and each writer's his
             assert (try database_commands(.Migrate, entries)) is .Err(_)
             assert sql"SELECT count(*) FROM schema_migrations".scalar<i64>()? == 1
         }
-        provide { sql.sqlite.Open(primary, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(primary, .{}) } {
             assert schema_ready()?
             assert sql"SELECT title FROM posts WHERE id = 1".scalar<str>()? == "writer"
         }

@@ -7,13 +7,13 @@ release library. It requires no UI or database dependency of its own.
 
 ## Reproduce on Linux
 
-From `framework/` with Blood 0.0.24, system Clang and the locked packages
+From `framework/` with Blood 0.0.30, system Clang and the locked packages
 available, run the following in a shell.
 
 ```sh
 (
 set -e
-export PATH="$HOME/.blood/toolchains/v0.0.24:/usr/bin:$PATH"
+export PATH="$HOME/.blood/toolchains/v0.0.30:/usr/bin:$PATH"
 export BLOOD_CC=/usr/bin/clang BLOOD_JOBS=2
 src=probes/connected/clients/abi
 out=$(mktemp -d)
@@ -44,7 +44,7 @@ fresh workspace copy. Each called all seven symbols, delivered a snapshot
 at cursor 7, exercised resize and tick, suspended a pending read, rejected a
 late reply, resumed at cursor −1 and signed out. A nonzero exit identifies
 the failed check in the driver. The generated Android declarations also
-passed a syntax check alongside [AndroidApp.h](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/ui/android/AndroidApp.h).
+passed a syntax check alongside [AndroidApp.h](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/ui/android/AndroidApp.h).
 These checks use Linux host libraries with no native window. They verify
 the callback boundary and request flags. They cannot verify pixels or
 platform launch.
@@ -112,7 +112,7 @@ requires no networking capabilities.
 
 Start a [fresh disposable service](../README.md#use-a-fixed-loopback-port-for-a-device)
 on port 48327. From the Web checkout on Linux, exercise the callbacks
-and worker with Blood 0.0.24. The test uses the fixture's writer, signs
+and worker with Blood 0.0.30. The test uses the fixture's writer, signs
 out the fictional reader and needs a new service for each run.
 
 ```sh
@@ -153,14 +153,14 @@ The stock hosts do not drive `poll`, `reply` or `lifecycle`. The Linux
 driver uses simulated OS notifications. Resize and pointer cancellation
 cannot reliably identify backgrounding.
 
-* [BloodViewController](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/ui/ios/BloodViewController.m)
+* [BloodViewController](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/ui/ios/BloodViewController.m)
   pauses the display link on suspension. The Simulator builder supplies
   the entry point and links the generated library with the pinned host
   and Metal renderer. The Apple link, signature and installed scene
   still require verification on a Mac with Xcode.
-* [NativeActivity](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/ui/android/host/native_activity.c)
+* [NativeActivity](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/ui/android/host/native_activity.c)
   handles pause and window loss internally. Its blur event can also cancel
-  a touch. The [C23 host and Vulkan bootstrap](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/ui/android/README.md#native-host-c23)
+  a touch. The [C23 host and Vulkan bootstrap](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/ui/android/README.md#native-host-c23)
   supply `ANativeActivity_onCreate` and the renderer in the
   [staged Android build](../../../../tools/story_android/README.md).
   The [live adapter](../../../../tools/story_android/live.blood.in) starts

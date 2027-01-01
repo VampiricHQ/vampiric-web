@@ -3,7 +3,7 @@
 A separate coding agent received a temporary application and a short issue.
 A saved draft was hidden from the list and readable through its direct URL.
 The agent had no prior chat, implementation roadmap or reference patch.
-It could use the app files, Blood 0.0.24, bgrep and the installed CLI.
+It could use the app files, Blood 0.0.30, bgrep and the installed CLI.
 This is one usability trial. It supplies no comparative model or token score.
 
 ## Reproduce the fault

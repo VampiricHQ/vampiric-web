@@ -2,7 +2,7 @@
 
 [Install `vamp_theme` v0.0.1](https://vampiric.dev/ecosystem/theme/) with `vamp add theme` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
 
-`vamp_theme` is a Blood 0.0.24 package for sites that share HTML and
+`vamp_theme` is a Blood 0.0.30 package for sites that share HTML and
 ordinary CSS. It follows the [layered project workflow in Nuxt](https://nuxt.com/docs/4.x/getting-started/layers)
 with explicit parents and replacements. Theme code has no capability grants
 or setup actions. The application owns routes, authorization, navigation
@@ -87,7 +87,7 @@ App CSS can change the cascade, so check the rendered page too.
 Run these from the package directory with the locked HTML dependency cached.
 
 ```sh
-export BLOOD_TOOLCHAIN=0.0.24 BLOOD_TOOLCHAIN_AUTO=0
+export BLOOD_TOOLCHAIN=0.0.30 BLOOD_TOOLCHAIN_AUTO=0
 blood check --frozen
 blood lint --frozen
 blood test --frozen

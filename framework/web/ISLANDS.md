@@ -3,7 +3,7 @@
 ## New projects with Web and CLI 0.0.19
 
 Use [Vamp CLI 0.0.19](https://vampiric.dev/cli/#install)
-and Blood 0.0.24. Choose **Automatic** in the wizard, accept the defaults
+and Blood 0.0.30. Choose **Automatic** in the wizard, accept the defaults
 with `vamp new journal --yes`, or omit the frontend flag on `--static` or
 `--full-stack`. JSON APIs have no browser layer. Existing projects keep
 their previous behavior.

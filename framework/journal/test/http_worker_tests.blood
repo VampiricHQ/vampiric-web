@@ -10,16 +10,18 @@ test "bounded SQLite owner accepts typed edits and returns committed records to 
             defer std.tasks.Task.join_ok(move owner)
             defer queue.close()
             provide { QueuedStore(queue, .None) } {
-                let created = Store.query(.SavePost { id: .None, draft: Draft { title: "Snow", body: "White" } })?
-                assert created is .Post(row) && row.id == 1 && !row.published
-                let published = Store.query(.Publish(1))?
-                assert published is .Post(row) && row.published
-                let first = fork { try Store.query(.Posts(.Some(1))) }
-                let second = fork { try Store.query(.Pages(.None)) }
-                let posts = std.tasks.Task.join_ok(move first)
-                let pages = std.tasks.Task.join_ok(move second)
-                assert posts is .Ok(.Posts(rows)) && rows.len() == 1 && rows[0].body == "White"
-                assert pages is .Ok(.Pages(rows)) && rows.is_empty()
+                scope {
+                    let created = Store.query(.SavePost { id: .None, draft: Draft { title: "Snow", body: "White" } })?
+                    assert created is .Post(row) && row.id == 1 && !row.published
+                    let published = Store.query(.Publish(1))?
+                    assert published is .Post(row) && row.published
+                    let first = fork { try Store.query(.Posts(.Some(1))) }
+                    let second = fork { try Store.query(.Pages(.None)) }
+                    let posts = std.tasks.Task.join_ok(move first)
+                    let pages = std.tasks.Task.join_ok(move second)
+                    assert posts is .Ok(.Posts(rows)) && rows.len() == 1 && rows[0].body == "White"
+                    assert pages is .Ok(.Pages(rows)) && rows.is_empty()
+                }
             }
             assert queue.len() == 0
         }
@@ -144,7 +146,7 @@ test "worker routes fail closed without a lane while preloaded styles remain inl
 test "inline and worker sockets return identical reader and editor responses" {
     let traces: Vec<Vec<Reply>> = []
     for workers in [false, true] {
-        provide { Sockets, http.ClientFetch(LOCAL_CLIENT), sql.sqlite.Memory } {
+        provide { tls.Unaudited, Sockets, http.ClientFetch(LOCAL_CLIENT), sql.sqlite.Memory } {
             let _ = sql.migrate(migrations())?
             let signals = std.sys.Signals.open([.Usr1])?
             defer { let _ = try signals.close() }
@@ -224,11 +226,11 @@ priv fn race_write(handle: http.ServerHandle, entered: std.sync.WaitFlag, return
 }
 
 test "a held SQLite writer keeps the reactor and independent database reads responsive" {
-    provide { Sockets, std.sys.SystemEnv, http.ClientFetch(LOCAL_CLIENT) } {
+    provide { tls.Unaudited, Sockets, std.sys.SystemEnv, http.ClientFetch(LOCAL_CLIENT) } {
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let path = temp.join("locked.db")?
-        provide { sql.sqlite.Open(path, readers: 2, busy_ms: JOURNAL_BUSY_MS) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, readers: 2, busy_ms: JOURNAL_BUSY_MS) } {
             let _ = sql.migrate(migrations())?
             let _ = save_draft(.None, .{ title: "Snow", body: "White" })?
             let signals = std.sys.Signals.open([.Usr2])?

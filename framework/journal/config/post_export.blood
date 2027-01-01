@@ -4,14 +4,14 @@ namespace journal
 priv struct PublicDocument { url: str, file: str, markup: str }
 
 // Return the whole edition at once. The caller decides where to publish it.
-priv fn export_posts(path: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+priv fn export_posts(path: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, sql.sqlite.Sqlite, sql.Db }
     fails { std.sys.IoError } {
     if path.ends_with(".pg.json") || !std.sys.Fs.exists(path)? || std.sys.Fs.lstat(path)?.kind != .File {
         return report(1, "Choose an existing local Journal SQLite database")?
     }
     let documents: Vec<PublicDocument> = []
     try {
-        provide { sql.sqlite.Open(path, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
             if !schema_ready()? { return report(1, "Run journal db migrate before exporting")? }
             for (page, html) in public_post_pages()? {
                 documents.push(.{ url: page.url.clone(), file: page.file.clone(), markup: html.clone() })

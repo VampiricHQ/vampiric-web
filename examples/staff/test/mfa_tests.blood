@@ -16,13 +16,13 @@ priv fn staff_account() -> Option<vamp_auth.Account> needs { sql.Db } {
 }
 
 // A sql.Db connection belongs to a single worker. Share the path and open a local connection.
-priv fn load_staff(path: str) -> Option<vamp_auth.Account> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
-    provide { sql.sqlite.Open(path, .{}) } { staff_account() }
+priv fn load_staff(path: str) -> Option<vamp_auth.Account> needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db,  std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } { staff_account() }
 }
 
 priv fn claim_staff(path: str, key: i64, epoch: i64, step: i64) -> bool
-    needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
-    provide { sql.sqlite.Open(path, .{}) } {
+    needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db,  std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
         sql"UPDATE staff_auth SET last_step = $step
             WHERE id = $key AND revision = $epoch AND last_step < $step
             AND EXISTS (SELECT 1 FROM identities WHERE id = $key AND active = 1)".exec()? == 1
@@ -63,7 +63,7 @@ test "a fresh authenticator step opens only scoped admin records and a reset rev
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let path = temp.join("staff.sqlite3")?
-        provide { sql.sqlite.Open(path, .{}), StaffDirectory(path) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}), StaffDirectory(path) } {
             staff_fixtures()?
             let _ = sql"CREATE TABLE staff_auth (id INTEGER PRIMARY KEY, revision INTEGER, last_step INTEGER)".exec()?
             let _ = sql"INSERT INTO staff_auth VALUES (1, 3, 0)".exec()?

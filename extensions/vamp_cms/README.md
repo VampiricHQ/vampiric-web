@@ -2,7 +2,7 @@
 
 [Install `vamp_cms` v0.0.1](https://vampiric.dev/ecosystem/cms/) with `vamp add cms` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
 
-This Blood 0.0.24 package reads a bounded JSON change feed or a complete snapshot from a generated Hemocortex publication. It needs filesystem access. It ships no network client, credentials, setup steps or hosted service.
+This Blood 0.0.30 package reads a bounded JSON change feed or a complete snapshot from a generated Hemocortex publication. It needs filesystem access. It ships no network client, credentials, setup steps or hosted service.
 
 ## Read a public edition
 
@@ -41,7 +41,7 @@ The Web [collection test](../../framework/test/cms_source_tests.blood) compares 
 Run from this package with the pinned compiler.
 
 ```sh
-export BLOOD_TOOLCHAIN=0.0.24 BLOOD_TOOLCHAIN_AUTO=0
+export BLOOD_TOOLCHAIN=0.0.30 BLOOD_TOOLCHAIN_AUTO=0
 blood check --frozen
 blood lint --frozen
 blood test --frozen

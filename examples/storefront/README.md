@@ -4,7 +4,7 @@ Paper mill sells notebooks with two covers. Its public landing page contains lin
 
 ## Try a purchase
 
-Use Blood 0.0.24, Vamp CLI 0.0.19 and a matching Chromium and ChromeDriver pair. Set `VAMP_CLI` to the absolute CLI executable path if needed. From `framework/` run the following command with the pinned Blood dependencies cached.
+Use Blood 0.0.30, Vamp CLI 0.0.19 and a matching Chromium and ChromeDriver pair. Set `VAMP_CLI` to the absolute CLI executable path if needed. From `framework/` run the following command with the pinned Blood dependencies cached.
 
 ```text
 blood test --frozen --engine native test/storefront_tests.blood

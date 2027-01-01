@@ -4,7 +4,7 @@ The [island starter](../framework/web/ISLANDS.md) adds independent Blood interac
 
 The [static starter](../framework/web/STATIC.md#browser-code-in-static-pages) loads one title rule. The [dedicated WebKitGTK host](11-interactivity.md#h03-prove-access-to-real-html-elements-from-blood) already handles real DOM events. The [comparison](BLOOD-WEB.md) explains what remains to prove. I01 tests host feasibility. I02 can proceed independently against a deterministic Blood test adapter. I03 requires both.
 
-Use Blood 0.0.24 for all project code and tests. Run framework tests from `framework/`. Keep generator, packaging and development command changes in [Vamp CLI](https://github.com/VampiricHQ/cli). New paths and capabilities in these briefs are proposals.
+Use Blood 0.0.30 for all project code and tests. Run framework tests from `framework/`. Keep generator, packaging and development command changes in [Vamp CLI](https://github.com/VampiricHQ/cli). New paths and capabilities in these briefs are proposals.
 
 ## I01 Prove a Blood island in an ordinary browser
 

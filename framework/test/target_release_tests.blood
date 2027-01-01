@@ -20,7 +20,7 @@ priv fn guest_command(root: str, sysroot: str, args: [str]) -> std.sys.Command {
 }
 
 priv fn verify_guest(root: str, db: str, sysroot: str, css: str) -> Vec<str>
-    needs { std.sys.Process, std.r#test.Asserts, std.sys.Clock, std.sys.Fs, http.Client }
+    needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db, std.sys.Process, std.r#test.Asserts, std.sys.Clock, std.sys.Fs, http.Client }
     fails { std.sys.IoError, std.os.Errno, std.json.Bad, sql.Error, http.ClientError } {
     let disabled = guest_command(root, sysroot, ["server", "--port", "0", "--database", "$root/bin/garden/missing.sqlite3"])
     let failure = std.sys.Process.run_status(disabled)?
@@ -28,7 +28,7 @@ priv fn verify_guest(root: str, db: str, sysroot: str, css: str) -> Vec<str>
     let migrate = guest_command(root, sysroot, ["db", "migrate", "--database", db.clone()])
     let applied = std.sys.Process.run_status(migrate)?
     std.r#test.assert_eq(applied.stderr, applied.status, .Code(0))
-    provide { sql.sqlite.Open(db, .{}) } {
+    provide { std.sys.Random.Live, sql.sqlite.Open(db, .{}) } {
         let _ = sql"INSERT INTO posts(title,body,published) VALUES ('One garden','Visible to readers',1),('Hidden','Private',0)".exec()?
     }
     let responses: Vec<str> = []
@@ -49,7 +49,7 @@ priv fn verify_guest(root: str, db: str, sysroot: str, css: str) -> Vec<str>
             responses = [list.clone(), post.clone(), style.clone()]
         } else {
             assert responses == [list.clone(), post.clone(), style.clone()]
-            provide { sql.sqlite.Open(db, .{}) } {
+            provide { std.sys.Random.Live, sql.sqlite.Open(db, .{}) } {
                 let _ = sql"ALTER TABLE posts RENAME TO disabled_posts".exec()?
             }
             let _ = fetch(port, "/ready", 503)?
@@ -63,9 +63,10 @@ priv fn verify_guest(root: str, db: str, sysroot: str, css: str) -> Vec<str>
 @timeout(ms: 3_600_000)
 test "one locked app ships separate native and emulated Linux server bundles with identical reader responses" {
     provide {
+    tls.Unaudited,
         std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
         std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
-        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup, sql.sqlite.Memory,
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
     } {
         let sysroot = std.sys.Env.var("VAMP_TEST_ARM64_SYSROOT") ?? ""

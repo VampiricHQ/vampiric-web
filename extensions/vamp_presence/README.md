@@ -2,7 +2,7 @@
 
 [Install `vamp_presence` v0.0.1](https://vampiric.dev/ecosystem/presence/) with `vamp add presence` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
 
-An opt-in Blood 0.0.24 package for ephemeral rosters. One application-owned `Room` tracks one tenant and room. Its only public wire projection is a list of display labels and typing flags. It has no storage, network or clock capabilities.
+An opt-in Blood 0.0.30 package for ephemeral rosters. One application-owned `Room` tracks one tenant and room. Its only public wire projection is a list of display labels and typing flags. It has no storage, network or clock capabilities.
 
 ## Use a room
 

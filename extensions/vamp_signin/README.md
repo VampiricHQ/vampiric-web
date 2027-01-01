@@ -2,7 +2,7 @@
 
 [Install `vamp_signin` v0.0.1](https://vampiric.dev/ecosystem/signin/) with `vamp add signin` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
 
-This extension joins [vamp_auth 0.0.2](https://github.com/VampiricHQ/vamp_auth/tree/v0.0.2) and [vamp_oidc 0.0.2](https://github.com/VampiricHQ/vamp_oidc/tree/v0.0.2). It owns the links between a verified external identity and an existing account. It ships no network endpoint, session store or live provider. Use Blood 0.0.24 and Botan 3.
+This extension joins [vamp_auth 0.0.2](https://github.com/VampiricHQ/vamp_auth/tree/v0.0.2) and [vamp_oidc 0.0.2](https://github.com/VampiricHQ/vamp_oidc/tree/v0.0.2). It owns the links between a verified external identity and an existing account. It ships no network endpoint, session store or live provider. Use Blood 0.0.30 and Botan 3.
 
 ## Connect a provider
 

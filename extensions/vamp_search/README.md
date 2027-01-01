@@ -2,12 +2,12 @@
 
 [Install `vamp_search` v0.0.1](https://vampiric.dev/ecosystem/search/) with `vamp add search` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
 
-This is a source package for Blood 0.0.24. The package has no runtime capability grants or setup steps. Its pinned dependencies are Blood HTML, Vampiric Filters and Vampiric Pagination.
+This is a source package for Blood 0.0.30. The package has no runtime capability grants or setup steps. Its pinned dependencies are Blood HTML, Vampiric Filters and Vampiric Pagination.
 
 From this directory run the standalone examples and tests.
 
 ```sh
-export BLOOD_TOOLCHAIN=0.0.24 BLOOD_TOOLCHAIN_AUTO=0
+export BLOOD_TOOLCHAIN=0.0.30 BLOOD_TOOLCHAIN_AUTO=0
 blood check --frozen
 blood lint --frozen
 blood test --frozen

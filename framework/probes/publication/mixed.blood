@@ -36,7 +36,7 @@ priv layer MixedApp(root: str, pair: vamp_web.MixedBundle, at: i64): http.App ne
     }
 }
 
-pub fn mixed_entry() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock,
+pub fn mixed_entry() -> u8 needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock,
     std.sys.Signals, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
     fails { std.sys.IoError, sql.Error, vamp_web.RouteIssue, http.RouteConflict } {
     let args = std.os.args()
@@ -46,7 +46,7 @@ pub fn mixed_entry() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.s
         if args[0] == "package" {
             if args.len() != 5 || !std.sys.Fs.exists(args[1])? || (args[4] != "static" && args[4] != "live") { return 2 }
             let at = args[2].parse_i64() ?? return 2
-            provide { sql.sqlite.Open(args[1], .{}) } { package_pair(args[3], at, args[4] == "live", binary)? }
+            provide { std.sys.Random.Live, sql.sqlite.Open(args[1], .{}) } { package_pair(args[3], at, args[4] == "live", binary)? }
             return 0
         }
         let pair = vamp_web.read_mixed_bundle(args[1])?
@@ -57,7 +57,7 @@ pub fn mixed_entry() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.s
         }
         if args[0] != "serve" || args.len() != 4 || !std.sys.Fs.exists(args[2])? { return 2 }
         let at = args[3].parse_i64() ?? return 2
-        provide { sql.sqlite.Open(args[2], .{}), MixedApp(args[1], pair, at), http.Exchange.FromApp,
+        provide { std.sys.Random.Live, sql.sqlite.Open(args[2], .{}), MixedApp(args[1], pair, at), http.Exchange.FromApp,
                   http.Ticker.None, http.SseHub.None, http.PipeLane.None, http.WorkerLane.None } {
             let signals = std.sys.Signals.open([.Int, .Term])?
             defer { let _ = try signals.close() }

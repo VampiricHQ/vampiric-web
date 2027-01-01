@@ -30,7 +30,7 @@ test "fictional seeds are explicit and idempotent" {
 }
 
 test "database verbs report pending rows before creation and protect applied history" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let file = dir.join("test.db")?
@@ -50,7 +50,7 @@ test "database verbs report pending rows before creation and protect applied his
         assert database_action(.Prepare, file)?.applied > 0
         assert database_action(.Prepare, file)?.applied == 0
         assert database_action(.Status, file)?.migrations[0].state == "applied"
-        provide { sql.sqlite.Open(file, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(file, .{}) } {
             let _ = sql"UPDATE schema_migrations SET checksum = 'changed' WHERE version = 1".exec()?
         }
         assert (try database_action(.Prepare, file)) is .Err(.MigrationMismatch { version: 1 })

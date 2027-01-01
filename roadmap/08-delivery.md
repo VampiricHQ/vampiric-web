@@ -27,7 +27,7 @@ Use a disposable app built by the local `vamp`. Paths start at the repo root unl
 
 **Files** `framework/vamp/{commands,release,release_tests}.blood`, `framework/vamp/templates/{app,release}/`, `framework/test/release_smoke_tests.blood`
 
-1. Extend C02 with `vamp build --release`. Resolve the declared entry, validate compiler and dependency pins, run the W02 asset build and stage a fresh artifact under app-relative `tmp/releases/`. Wire P01 health handlers into generated app boot. Skip assets for a declared API-only app. Use the [pinned build flags](https://github.com/anomalyco/blood/blob/v0.0.24/docs/compiler-workflow.md). Blood already defaults to optimization. This flag requests packaging too.
+1. Extend C02 with `vamp build --release`. Resolve the declared entry, validate compiler and dependency pins, run the W02 asset build and stage a fresh artifact under app-relative `tmp/releases/`. Wire P01 health handlers into generated app boot. Skip assets for a declared API-only app. Use the [pinned build flags](https://github.com/anomalyco/blood/blob/v0.0.30/docs/compiler-workflow.md). Blood already defaults to optimization. This flag requests packaging too.
 2. Include only the executable, required runtime files, fingerprinted assets and a manifest with app, framework, Blood, target, schema and asset versions. Record file digests. Exclude source checkout paths, local configuration values, databases, editor access and caches. Fail if the manifest references missing assets.
 3. Model an image recipe as Blood data for one tested native target. Pin its runtime image, list required runtime libraries and run as an unprivileged user. Use the Blood executable directly as the entry point, accept a writable data directory and pass J04's server or migration arguments explicitly. Leave the listener on loopback.
 4. Validate the staged bundle before promoting it into a fresh version directory. Report the relative location and manifest through C01. Never replace the previous good build on failure.
@@ -101,7 +101,7 @@ Use a disposable app built by the local `vamp`. Paths start at the repo root unl
 
 **Verify** Run `blood test --engine native test/release_smoke_tests.blood` and `blood test --engine native test/container_smoke_tests.blood`. Require explicit per-stage results, bounded waits and cleanup of only harness-owned resources. Report unavailable container support separately from native test results.
 
-**Stop** No live rollout or production-readiness claim. Require independent runtime and cryptography review plus supported drivers, packaging and operational tooling before considering public deployment. Record [Blood's upstream warnings](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/README.md) in the guide.
+**Stop** No live rollout or production-readiness claim. Require independent runtime and cryptography review plus supported drivers, packaging and operational tooling before considering public deployment. Record [Blood's upstream warnings](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/http/README.md) in the guide.
 
 ## P07 Mount an isolated engine
 

@@ -19,13 +19,13 @@ priv fn observe_delivery(lease: vamp_server.JobLease, mut mailbox: vamp_web.Reco
     result
 }
 
-priv fn check_service_chain(capacity: u64) needs { std.sys.Clock, std.sys.Random, std.r#test.Asserts }
+priv fn check_service_chain(capacity: u64) needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db, std.sys.Clock, std.r#test.Asserts }
     fails { sql.Error, vamp_web.JobIssue, vamp_web.StorageIssue } {
     let spans = std.sync.Channel.new<vamp_web.ServiceEvent>(capacity)
     defer spans.release()
     let failures = std.sync.Channel.new<vamp_web.ServiceFailure>(1)
     defer failures.release()
-    provide { sql.sqlite.Memory, vamp_server.BlobStorage.Memory, vamp_web.Events.Disabled,
+    provide { std.sys.Random.Live, sql.sqlite.Memory, vamp_server.BlobStorage.Memory, vamp_web.Events.Disabled,
               vamp_web.ServiceEvents.Recording(spans, failures) } {
         let _ = sql.migrate([
             sql.Migration { version: 1, name: "queue", up: vamp_web.job_schema(false) },
@@ -89,11 +89,11 @@ priv fn check_service_chain(capacity: u64) needs { std.sys.Clock, std.sys.Random
 }
 
 test "a request links both job attempts and reports a delivery failure once" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live } { check_service_chain(16)? }
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } { check_service_chain(16)? }
 }
 
 test "an undrained event subscriber cannot prevent the retry committing" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live } { check_service_chain(1)? }
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } { check_service_chain(1)? }
 }
 
 test "an absent trace store and full error channel leave the queue usable" {

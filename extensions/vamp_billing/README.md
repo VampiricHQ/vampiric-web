@@ -16,7 +16,7 @@ This version records a single subscription and price per order. A price change o
 
 ## Verify
 
-Run these checks here with Blood 0.0.24.
+Run these checks here with Blood 0.0.30.
 
 ```sh
 blood check --frozen

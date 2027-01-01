@@ -1,6 +1,6 @@
 # Applications to prove in fresh projects
 
-Each trial starts outside the checkout with a [generated project](../framework/APPLICATIONS.md#choose-a-project). Build the smallest complete journey in Blood 0.0.24 using the [app conventions](CONVENTIONS.md). Keep its fictional data, setup instructions and reproducible test in Web. Run the packaged app without developer tools. For static output, serve only the exported files.
+Each trial starts outside the checkout with a [generated project](../framework/APPLICATIONS.md#choose-a-project). Build the smallest complete journey in Blood 0.0.30 using the [app conventions](CONVENTIONS.md). Keep its fictional data, setup instructions and reproducible test in Web. Run the packaged app without developer tools. For static output, serve only the exported files.
 
 After a trial passes, give [Vamp CLI](https://github.com/VampiricHQ/cli) the starting mode, pinned extensions, grants, registrations, migrations and editable files for a reusable recipe. Repeat the same test against a fresh project generated from that recipe. Keep each app's decisions in the app.
 

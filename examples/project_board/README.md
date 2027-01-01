@@ -4,7 +4,7 @@ Ari and Bea share a board for a volunteer trail crew. Both open the same task at
 
 ## Run the trial
 
-Use Blood 0.0.24, Vamp CLI 0.0.19, matching Chromium and ChromeDriver executables and the [pinned Blood Web host](../../framework/web/ISLANDS.md#build-the-island-examples). Set `VAMP_CLI` to the CLI executable and `VAMP_BLOOD_WEB` to the Blood Web checkout. Run this from `framework/`.
+Use Blood 0.0.30, Vamp CLI 0.0.19, matching Chromium and ChromeDriver executables and the [pinned Blood Web host](../../framework/web/ISLANDS.md#build-the-island-examples). Set `VAMP_CLI` to the CLI executable and `VAMP_BLOOD_WEB` to the Blood Web checkout. Run this from `framework/`.
 
 ```text
 VAMP_TEST_BROWSER=1 blood test --engine native --frozen test/browser/project_board_tests.blood

@@ -2,7 +2,7 @@
 
 [Install `vamp_graphql` v0.0.1](https://vampiric.dev/ecosystem/graphql/) with `vamp add graphql` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
 
-This Blood 0.0.24 source package handles a bounded subset of GraphQL reads. Applications opt in by declaring operation names, one collection, a single list association and two public types. The package has no network, database or file capabilities. No route is installed automatically.
+This Blood 0.0.30 source package handles a bounded subset of GraphQL reads. Applications opt in by declaring operation names, one collection, a single list association and two public types. The package has no network, database or file capabilities. No route is installed automatically.
 
 ## Bind a reader
 

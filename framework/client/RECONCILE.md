@@ -2,7 +2,7 @@
 
 [H08](../../roadmap/11-interactivity.md#h08-reconcile-live-html-updates-without-leaking-drafts)
 has a [private Blood planner](reconcile.blood) and [unit tests](reconcile_tests.blood).
-Run both commands from `framework/` with Blood 0.0.24.
+Run both commands from `framework/` with Blood 0.0.30.
 
 ```sh
 blood test --engine vm client/reconcile_tests.blood

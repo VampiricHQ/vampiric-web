@@ -9,7 +9,7 @@ The optional client remains opt-in.
 
 ## Reproduce the run
 
-Use Linux x86-64, Blood 0.0.24, the [WebKitGTK setup](../../tools/webkit/README.md)
+Use Linux x86-64, Blood 0.0.30, the [WebKitGTK setup](../../tools/webkit/README.md)
 and [Wasm tools](../../framework/probes/wasm/README.md). This sample used
 WebKitGTK 2.54.3 and WebKitWebDriver 2.54.5 with a private Xvfb display.
 To include the separate Chromium run, use matching Chromium and

@@ -9,7 +9,7 @@ rendered on the server and stored in a private SQLite database.
 
 ## Build a local release
 
-Use Blood 0.0.24 and Vamp CLI 0.0.19 with `VAMP_CLI` set to the absolute
+Use Blood 0.0.30 and Vamp CLI 0.0.19 with `VAMP_CLI` set to the absolute
 path of the development executable. Run the following from the checkout
 root. The preparation tool installs the local theme into a fresh generated
 project named `portfolio`, updates its package and workspace, and replaces
@@ -18,7 +18,7 @@ app lock. Initial generation needs the pinned Blood packages cached or
 network access to fetch them.
 
 ```sh
-export BLOOD_TOOLCHAIN=0.0.24 BLOOD_TOOLCHAIN_AUTO=0
+export BLOOD_TOOLCHAIN=0.0.30 BLOOD_TOOLCHAIN_AUTO=0
 WEB="$PWD"
 WORK="$(mktemp -d)"
 cd "$WORK"

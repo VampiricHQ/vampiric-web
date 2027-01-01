@@ -21,12 +21,12 @@ Choose a guide below for the files and setup. Each **trial** creates a disposabl
 
 ## Run one trial
 
-Use Blood 0.0.24 and set `VAMP_CLI` to the absolute path of the executable specified by the guide. Some trials use a development CLI. Prepare the packages listed in the guide before running an offline build. The [local source packages](../extensions/README.md#local-source-packages) are copied into the test project. See the [installation catalog](../extensions/README.md#extension-catalog) for packages available through `vamp add`.
+Use Blood 0.0.30 and set `VAMP_CLI` to the absolute path of the executable specified by the guide. Some trials use a development CLI. Prepare the packages listed in the guide before running an offline build. The [local source packages](../extensions/README.md#local-source-packages) are copied into the test project. See the [installation catalog](../extensions/README.md#extension-catalog) for packages available through `vamp add`.
 
 For example, to try booking the last seat from a generated project, run these commands from the Web checkout.
 
 ```sh
-export BLOOD_TOOLCHAIN=0.0.24 BLOOD_TOOLCHAIN_AUTO=0
+export BLOOD_TOOLCHAIN=0.0.30 BLOOD_TOOLCHAIN_AUTO=0
 cd framework
 blood test --frozen --engine native test/marketplace_tests.blood
 ```

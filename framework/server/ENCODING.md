@@ -49,7 +49,7 @@ preferences select identity. Rejecting all available representations returns
 
 ## Reproduce
 
-From `framework/` with Blood 0.0.24, run
+From `framework/` with Blood 0.0.30, run
 
 ```sh
 blood test --engine native web/encoding_tests.blood server/encoding_tests.blood

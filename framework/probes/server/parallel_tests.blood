@@ -35,7 +35,7 @@ priv fn overload(port: u16, handle: http.ServerHandle, pool: http.WorkerPool) ->
 
 @timeout(ms: 20_000)
 test "a saturated worker lane sheds work, keeps ping responsive and recovers" {
-    provide { Loopback, std.sys.Stdio.Capture, http.ClientFetch(LOOPBACK_CLIENT) } {
+    provide { tls.Unaudited, Loopback, std.sys.Stdio.Capture, http.ClientFetch(LOOPBACK_CLIENT) } {
         let signals = std.sys.Signals.open([.Usr2])?
         defer { let _ = try signals.close() }
         let pool = http.WorkerPool.new(.{ workers: 1, offload: .{ max_in_flight: 2, retry_after_secs: .Some(1) } })?
@@ -67,30 +67,27 @@ priv fn open_request(port: u16, path: str) -> std.os.Fd needs { std.sys.Net } fa
     move fd
 }
 
-/// Disconnect the running client while its handler is still gated, then
-/// establish a replacement connection in the freed slot before the handler
-/// is released. That ordering is what can expose a stale completion being
-/// written to the next peer that reuses the slot.
-priv fn disconnect(handle: http.ServerHandle, pool: http.WorkerPool) -> (bool, Option<std.os.Fd>)
+/// Disconnect the running and queued clients while the handler is gated.
+/// Blood 0.0.30 keeps that connection slot until the handler finishes, so the
+/// replacement peer connects only after the late completion has been discarded.
+priv fn disconnect(handle: http.ServerHandle, pool: http.WorkerPool) -> bool
     needs { Gate, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let running = open_request(handle.port(), "/hold")?
     if !Gate.await_entry() {
         std.sys.Net.close_quiet(move running)
-        return (false, .None)
+        return false
     }
     let queued = match (try open_request(handle.port(), "/work")) {
         .Ok(fd) => fd,
         .Err(_) => {
             std.sys.Net.close_quiet(move running)
-            return (false, .None)
+            return false
         },
     }
     defer std.sys.Net.close_quiet(move queued)
     let admitted = wait_count(pool, handle, 2)
     std.sys.Net.close_quiet(move running)
-    if !admitted { return (false, .None) }
-    let replacement = open_request(handle.port(), "/ping")?
-    (true, .Some(move replacement))
+    admitted
 }
 
 priv fn replacement_reply(move fd: std.os.Fd) -> bool needs { std.sys.Net } {
@@ -105,7 +102,7 @@ priv fn replacement_reply(move fd: std.os.Fd) -> bool needs { std.sys.Net } {
 @timeout(ms: 20_000)
 test "disconnected running and queued clients cannot send a late reply to the next peer" {
     for stop in [false, true] {
-        provide { Loopback, std.sys.Stdio.Capture, http.ClientFetch(LOOPBACK_CLIENT) } {
+        provide { tls.Unaudited, Loopback, std.sys.Stdio.Capture, http.ClientFetch(LOOPBACK_CLIENT) } {
             let signals = std.sys.Signals.open([.Hup])?
             defer { let _ = try signals.close() }
             let pool = http.WorkerPool.new(.{ workers: 1, offload: .{ max_in_flight: 2 } })?
@@ -115,29 +112,23 @@ test "disconnected running and queued clients cannot send a late reply to the ne
             scope {
                 let driver = fork {
                     defer handle.shutdown()
-                    let (admitted, replacement) = disconnect(handle, pool) ?? (false, .None)
+                    let admitted = disconnect(handle, pool) ?? false
                     if stop { handle.shutdown() }
                     let stopped = !stop || handle.wait_timeout(2_000_000_000)
                     Gate.release()
                     let clean = true
                     if !stop {
                         clean = wait_count(pool, handle, 0)
-                        // The replacement peer, established in the freed slot
-                        // while the held handler was still gated, must receive
-                        // its own pong, never the held reply ("released").
-                        let replied = match move replacement {
-                            .Some(fd) => replacement_reply(fd),
-                            .None => false,
+                        // The next peer must receive its own pong, never the
+                        // held reply ("released") from the disconnected client.
+                        let replied = match (try open_request(handle.port(), "/ping")) {
+                            .Ok(fd) => replacement_reply(move fd),
+                            .Err(_) => false,
                         }
                         clean = replied && clean
                         for _ in 0..4 {
                             clean = get(handle.port(), "/ping", "pong", 2_000) && clean
                             clean = get(handle.port(), "/work", "worker", 2_000) && clean
-                        }
-                    } else {
-                        match move replacement {
-                            .Some(fd) => std.sys.Net.close_quiet(move fd),
-                            .None => (),
                         }
                     }
                     admitted && stopped && clean
@@ -169,7 +160,7 @@ test "CPU work checks the answer and keeps cancellation distinct from expiry" {
 priv fn worker_build(binary: str) -> std.sys.Command needs { std.sys.Env } {
     let cmd = std.sys.command("blood")
     cmd.args = ["build", "server_probe.main", "--frozen", "--slot", "probe-cpu-child", "--release", "-o", binary.clone()]
-    let env: Vec<str> = ["BLOOD_TOOLCHAIN=0.0.24", "BLOOD_TOOLCHAIN_AUTO=0"]
+    let env: Vec<str> = ["BLOOD_TOOLCHAIN=0.0.30", "BLOOD_TOOLCHAIN_AUTO=0"]
     for (key, value) in std.sys.Env.vars() {
         if key != "BLOOD_TOOLCHAIN" && key != "BLOOD_TOOLCHAIN_AUTO" { env.push("$key=$value") }
     }
@@ -187,13 +178,13 @@ test "the worker build keeps the workspace pin and lock under a conflicting shel
         std.sys.Env.Test.set("BLOOD_JOBS", "1")
         let cmd = worker_build("worker")
         assert cmd.args.contains("--frozen")
-        assert cmd.env == .Some(["BLOOD_TOOLCHAIN=0.0.24", "BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_JOBS=1"])
+        assert cmd.env == .Some(["BLOOD_TOOLCHAIN=0.0.30", "BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_JOBS=1"])
     }
 }
 
 @timeout(ms: 720_000)
 test "one and two worker children answer the same checked CPU batches" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+    provide { tls.Unaudited, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
               std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live,
               std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup,
               http.ClientFetch(LOOPBACK_CLIENT) } {

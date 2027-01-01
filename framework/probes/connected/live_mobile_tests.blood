@@ -207,9 +207,9 @@ priv fn live_journey(port: u16, session: str)
 }
 
 priv fn run_mobile_service(session: str, files: BrowserFiles) -> str
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio, http.Client }
+    needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio, http.Client }
     fails { std.sys.IoError, sql.Error, http.RouteConflict } {
-    provide { sql.sqlite.Memory, FixtureSessions, Accounts, Membership, Readers,
+    provide { std.sys.Random.Live, sql.sqlite.Memory, FixtureSessions, Accounts, Membership, Readers,
               http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
         seed()?
         let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, tick_ms: .Some(50), drain_ms: 200 })?
@@ -248,9 +248,9 @@ priv fn run_mobile_service(session: str, files: BrowserFiles) -> str
 
 @timeout(ms: 240_000)
 test "two mobile readers and optional Chromium recover together over the same live HTTP service" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+    provide { tls.Unaudited, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
               std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks,
-              std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup, sql.sqlite.Memory,
               http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
         let source = std.sys.Env.var("VAMP_BLOOD_WEB") ?? ""
         // Report mismatches after closing the driver and its disposable profile.
@@ -263,7 +263,7 @@ test "two mobile readers and optional Chromium recover together over the same li
             let compile = std.sys.command("blood")
             compile.args = ["build", "story_browser.bw_open_entry", "--slot", "r04-wasm", "--frozen",
                 "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--opt", "z", "--lto", "full", "-o", module.clone()]
-            let env: Vec<str> = ["BLOOD_TOOLCHAIN=0.0.24", "BLOOD_TOOLCHAIN_AUTO=0"]
+            let env: Vec<str> = ["BLOOD_TOOLCHAIN=0.0.30", "BLOOD_TOOLCHAIN_AUTO=0"]
             for (key, value) in std.sys.Env.vars() {
                 if key != "BLOOD_TOOLCHAIN" && key != "BLOOD_TOOLCHAIN_AUTO" { env.push("$key=$value") }
             }

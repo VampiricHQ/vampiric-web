@@ -110,7 +110,7 @@ view from the database, HTTP stack, compiler or connection setup.
 
 ## Reproduce
 
-Start at the repository root. Use Blood 0.0.24 for the Field Notes probe
+Start at the repository root. Use Blood 0.0.30 for the Field Notes probe
 and driver. Only the isolated adapter uses 0.0.28 for
 [Blood Web 6c5bf35](https://github.com/anomalyco/blood-web/tree/6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa).
 The locks include the respective HTTP and SQLite packages. The
@@ -118,7 +118,7 @@ The locks include the respective HTTP and SQLite packages. The
 well. Concurrent development builds were active during this run.
 
 ```sh
-export PATH="$HOME/.blood/toolchains/v0.0.24:$PATH"
+export PATH="$HOME/.blood/toolchains/v0.0.30:$PATH"
 upstream_blood="$HOME/.blood/toolchains/v0.0.28/blood"
 root="$PWD"
 case_dir=$(mktemp -d)

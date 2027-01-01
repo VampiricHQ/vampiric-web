@@ -6,7 +6,7 @@ database is copied to a client. Browser readers stay in memory.
 
 ## Run
 
-From `framework/` with Blood 0.0.24, use a session-enabled `sqlite3` on PATH.
+From `framework/` with Blood 0.0.30, use a session-enabled `sqlite3` on PATH.
 
 ```sh
 VAMP_SQLITE_SESSION=1 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --frozen --show-output probes/replica
@@ -84,7 +84,7 @@ The [capacity tests](capacity_tests.blood) exercise two different limits.
 * Blood's SQLite adapter executes the normal merge on `std.sys.SimFs`. The
   filesystem budget permits one new write-ahead log frame. Writing the
   changed row and the cursor requires two. The simulated filesystem reports
-  `ENOSPC`, which Blood 0.0.24 maps from `bsqlite.Full` to `sql.Error.Internal`.
+  `ENOSPC`, which Blood 0.0.30 maps from `bsqlite.Full` to `sql.Error.Internal`.
 * SQLite 3.54.1 opens a disposable replica created by Blood. The shell
   compacts it to 512-byte pages and caps growth with `PRAGMA max_page_count`.
   Within one transaction it reads back the changed cursor and a 256-byte

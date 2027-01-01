@@ -7,14 +7,14 @@ JSON Feed. A private preview never enters the public edition.
 
 ## Run the packaged reader
 
-Use Blood 0.0.24 and set `VAMP_CLI` to an absolute path to the Vamp CLI
+Use Blood 0.0.30 and set `VAMP_CLI` to an absolute path to the Vamp CLI
 0.0.19 development executable. The first build needs the packages pinned
 in the [app lock](package.lock) cached or available from their upstream
 repositories. Start in the Web checkout and generate a fresh full-stack app
 outside it.
 
 ```sh
-export BLOOD_TOOLCHAIN=0.0.24 BLOOD_TOOLCHAIN_AUTO=0
+export BLOOD_TOOLCHAIN=0.0.30 BLOOD_TOOLCHAIN_AUTO=0
 WEB="$PWD"
 WORK="$(mktemp -d)"
 cd "$WORK"

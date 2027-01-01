@@ -58,7 +58,7 @@ neither trip line assertions nor drop or double-count requests.
 
 ## Generated app system checks
 
-With Blood 0.0.24, Chromium and its matching ChromeDriver on PATH, run this
+With Blood 0.0.30, Chromium and its matching ChromeDriver on PATH, run this
 separate profile from `framework/`.
 
 ```sh

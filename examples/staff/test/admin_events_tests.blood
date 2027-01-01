@@ -33,14 +33,14 @@ priv fn staff_body(response: http.Response) -> str {
 }
 
 test "staff endpoints require configured providers in a normal application" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
         let response = http.call(.Get, "/admin/events", SESSION_HOST)
         assert response.status == 503 && response.headers.contains("Cache-Control: no-store")
     }
 }
 
 test "session login scopes the list and every direct URL before rendering" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, FixtureClock, FixtureTokens, FixtureIdentities,
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, FixtureClock, FixtureTokens, FixtureIdentities,
               vamp_web.Sessions.Memory(.{ secure: false }), vamp_web.Attempts.Window(20, 60_000),
               ConfiguredAuthentication("127.0.0.1:3000", false), StaffRequests } {
         staff_fixtures()?
@@ -70,7 +70,7 @@ test "session login scopes the list and every direct URL before rendering" {
 }
 
 test "only a verified and currently permitted edit can change one versioned row" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, FixtureClock, FixtureTokens, FixtureIdentities,
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, FixtureClock, FixtureTokens, FixtureIdentities,
               vamp_web.Sessions.Memory(.{ secure: false }), vamp_web.Attempts.Window(20, 60_000),
               ConfiguredAuthentication("127.0.0.1:3000", false), StaffRequests } {
         staff_fixtures()?

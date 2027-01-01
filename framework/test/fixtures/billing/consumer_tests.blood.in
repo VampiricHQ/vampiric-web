@@ -61,7 +61,7 @@ test "a provider event opens review and a mismatched customer cannot consume or 
 test "periodic snapshots recover missed updates and match a fresh read after reordered events" {
     let order = OrderKey { tenant: 1, order: 6, organization: "orchard" }
     let refund = state(6, 55, .Refunded, 55)
-    let final_grant = provide { std.sys.Clock.Fixed, sql.sqlite.Memory, http.Client.Stub(.{}) } {
+    let final_grant = provide { std.sys.Random.Live, std.sys.Clock.Fixed, sql.sqlite.Memory, http.Client.Stub(.{}) } {
         seed()?
         recorded_checkout()
         for change in [state(1, 1, .Trial, 10), state(2, 10, .Paid, 30), state(3, 30, .Overdue, 30),
@@ -75,7 +75,7 @@ test "periodic snapshots recover missed updates and match a fresh read after reo
         assert sql"SELECT COUNT(*) FROM billing_history".scalar<i64>()? == 6
         entitled(1, 6, 62)?
     }
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, http.Client.Stub(.{}) } {
+    provide { std.sys.Random.Live, std.sys.Clock.Fixed, sql.sqlite.Memory, http.Client.Stub(.{}) } {
         seed()?
         recorded_checkout()
         assert review(order, refund, 62, true)?

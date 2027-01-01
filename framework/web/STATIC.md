@@ -8,7 +8,7 @@ The deployed site only needs a static file host.
 ## Start a blog with Hemocortex Studio
 
 With [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19),
-Blood 0.0.24 and access to the pinned Hemocortex Git packages, run
+Blood 0.0.30 and access to the pinned Hemocortex Git packages, run
 
 ```sh
 vamp new myblog --static --hemocortex --no-wasm
@@ -91,7 +91,7 @@ reading-size button in `public/frontend/application.js`. Choose
 
 ## A runnable directory exporter
 
-Use Blood 0.0.24, [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19)
+Use Blood 0.0.30, [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19)
 and a fresh directory. From the root of this Web checkout, create a site
 with the local library.
 

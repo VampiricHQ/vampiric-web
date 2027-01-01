@@ -26,7 +26,7 @@ and corrupts the private report. The [unit tests](static_rebuild_tests.blood)
 count calls to the rendering closure and force clean renders for missing
 inputs, inconsistent metadata and a different toolchain.
 
-Run these commands in `framework/` with Blood 0.0.24.
+Run these commands in `framework/` with Blood 0.0.30.
 
 ```sh
 blood test web/static_rebuild_tests.blood
@@ -130,7 +130,7 @@ validator to preserve its diagnostics. See the [tests](static_site_tests.blood).
 
 ## Reproduce the measurement
 
-Use Blood 0.0.24 with a release build. The host was an AMD Ryzen AI 9 HX
+Use Blood 0.0.30 with a release build. The host was an AMD Ryzen AI 9 HX
 370 running x86-64 Linux 7.3.8. Both executables used the same workspace
 based on `aeac42496efa2bf0e000918a55ffff6d72b2276d` and the same probe.
 The static planner was added locally after that revision. Its source

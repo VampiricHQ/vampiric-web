@@ -32,7 +32,7 @@ test "PostgreSQL revisions change only inside successful public projection trans
         let fixture = vamp_test.start_pg(temp.join("pg")?)?
         defer fixture.stop_quiet()
         let pool = journal_pool(fixture.config_path)?
-        let passed = provide { sql.pg.Open(pool), vamp_web.Events.Disabled } { exercise_revisions()? }
+        let passed = provide { crypto.Unaudited, tls.Unaudited, sql.pg.Open(pool), vamp_web.Events.Disabled } { exercise_revisions()? }
         fixture.stop()?
         assert passed
     }
@@ -185,7 +185,7 @@ priv fn crossed_events(bin: str, config: str, mut stage: str) -> bool
 
 @timeout(ms: 900_000)
 test "a PostgreSQL reader follows another process through rollback, outage, rapid edits and restart" {
-    provide { std.sys.SystemEnv, Sockets, http.ClientFetch(LOCAL_CLIENT), http.TlsNone } {
+    provide { tls.Unaudited, std.sys.SystemEnv, Sockets, http.ClientFetch(LOCAL_CLIENT), http.TlsNone } {
         if std.sys.Env.var("VAMP_TEST_PG") != .Some("1") {
             std.r#test.skip("set VAMP_TEST_PG=1 with initdb, pg_ctl and createdb on PATH")
         }
@@ -194,7 +194,7 @@ test "a PostgreSQL reader follows another process through rollback, outage, rapi
         let bin = temp.join("journal")?
         let cmd = std.sys.command("blood")
         cmd.args = ["build", "journal.main", "--frozen", "--slot", "journal-events", "-o", bin.clone()]
-        let env: Vec<str> = ["BLOOD_TOOLCHAIN=0.0.24", "BLOOD_TOOLCHAIN_AUTO=0"]
+        let env: Vec<str> = ["BLOOD_TOOLCHAIN=0.0.30", "BLOOD_TOOLCHAIN_AUTO=0"]
         for (key, value) in std.sys.Env.vars() {
             if key != "BLOOD_TOOLCHAIN" && key != "BLOOD_TOOLCHAIN_AUTO" { env.push("$key=$value") }
         }
@@ -207,7 +207,7 @@ test "a PostgreSQL reader follows another process through rollback, outage, rapi
         let pool = journal_pool(fixture.config_path)?
         let stage = "starting"
         let outcome: Option<bool> = try {
-            provide { sql.pg.Open(pool) } { crossed_events(bin, fixture.config_path, mut stage)? }
+            provide { crypto.Unaudited, tls.Unaudited, sql.pg.Open(pool) } { crossed_events(bin, fixture.config_path, mut stage)? }
         }
         fixture.stop()?
         std.r#test.assert_eq(stage, outcome, .Some(true))

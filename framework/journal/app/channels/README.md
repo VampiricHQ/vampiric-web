@@ -1,9 +1,9 @@
 # Experimental posts channel
 
 This prototype is restricted to a separate loopback listener. The normal Journal boot path
-leaves `/cable` unregistered. Blood 0.0.24 describes its WebSocket handshake cryptography
+leaves `/cable` unregistered. Blood 0.0.30 describes its WebSocket handshake cryptography
 as unaudited. Keep the prototype off public networks. See Blood's
-[HTTP notes](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/README.md).
+[HTTP notes](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/http/README.md).
 
 Run the fixture from `framework/`.
 

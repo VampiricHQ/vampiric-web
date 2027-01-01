@@ -5,7 +5,7 @@ priv fn fresh(actor: i64) -> story_wire.Snapshot needs { sql.Db } fails { sql.Er
 }
 
 test "two SQLite replicas recover atomically, resolve a stale edit and erase a revoked account" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, sql.sqlite.Memory } {
         seed_authority()?
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
@@ -16,7 +16,7 @@ test "two SQLite replicas recover atomically, resolve a stale edit and erase a r
         let start = std.sys.Clock.now()
         let initial = download(1)?
         assert !std.json.encode(initial).contains("private") && !std.json.encode(initial).contains("Draft")
-        let first = provide { sql.sqlite.Open(laptop, .{}) } {
+        let first = provide { std.sys.Random.Live, sql.sqlite.Open(laptop, .{}) } {
             initialize()?
             select_account(.Some(a))?
             merge(a, initial)?
@@ -25,7 +25,7 @@ test "two SQLite replicas recover atomically, resolve a stale edit and erase a r
         }
         let elapsed = std.sys.Clock.now() - start
         let boot = download(2)?
-        let offline = provide { sql.sqlite.Open(phone, .{}) } {
+        let offline = provide { std.sys.Random.Live, sql.sqlite.Open(phone, .{}) } {
             initialize()?
             select_account(.Some(b))?
             merge(b, boot)?
@@ -42,7 +42,7 @@ test "two SQLite replicas recover atomically, resolve a stale edit and erase a r
         assert submit(2, offline)? == .Conflict
         let changed = download(2, 0)?
         let current = fresh(2)?
-        let retry = provide { sql.sqlite.Open(phone, .{}) } {
+        let retry = provide { std.sys.Random.Live, sql.sqlite.Open(phone, .{}) } {
             assert pending(b)? == offline
             for fault in ["interrupt", "quota", "schema"] {
                 let batch = changed.clone()
@@ -66,7 +66,7 @@ test "two SQLite replicas recover atomically, resolve a stale edit and erase a r
         assert retry.base == 2 && submit(2, retry)? == .Accepted(2)
         assert submit(2, retry)? == .Accepted(2)
         let laptop_back = download(1, 0)?
-        let remove = provide { sql.sqlite.Open(laptop, .{}) } {
+        let remove = provide { std.sys.Random.Live, sql.sqlite.Open(laptop, .{}) } {
             acknowledge(a, first)?
             merge(a, laptop_back)?
             enqueue(a, 2, "", "laptop-2", true)?
@@ -75,7 +75,7 @@ test "two SQLite replicas recover atomically, resolve a stale edit and erase a r
         let resumed = std.sys.Clock.now()
         let tail = download(2, 1)?
         assert tail.batch.deltas[1].removed == [2]
-        let caught_up = provide { sql.sqlite.Open(phone, .{}) } {
+        let caught_up = provide { std.sys.Random.Live, sql.sqlite.Open(phone, .{}) } {
             acknowledge(b, retry)?
             merge(b, tail)?
             local_window(b)?
@@ -83,7 +83,7 @@ test "two SQLite replicas recover atomically, resolve a stale edit and erase a r
         let catchup = std.sys.Clock.now() - resumed
         let full_start = std.sys.Clock.now()
         let replacement = download(1)?
-        let restored = provide { sql.sqlite.Open(laptop, .{}) } {
+        let restored = provide { std.sys.Random.Live, sql.sqlite.Open(laptop, .{}) } {
             acknowledge(a, remove)?
             merge(a, replacement)?
             local_window(a)?
@@ -95,13 +95,13 @@ test "two SQLite replicas recover atomically, resolve a stale edit and erase a r
         let disk = std.sys.Fs.read(phone)?.len()
         std.sys.Stdio.write_out("first_ns=$elapsed file_bytes=$disk incremental_bytes=${std.json.encode(tail).len()} incremental_ns=$catchup snapshot_bytes=${std.json.encode(replacement).len()} snapshot_ns=$full_time\n")?
         let late = download(2)?
-        let orphan = provide { sql.sqlite.Open(phone, .{}) } { enqueue(b, 1, "Lost access", "phone-3")? }
+        let orphan = provide { std.sys.Random.Live, sql.sqlite.Open(phone, .{}) } { enqueue(b, 1, "Lost access", "phone-3")? }
         let _ = sql"DELETE FROM membership WHERE actor=2".exec()?
         assert submit(2, orphan)? == .Denied && submit(2, retry)? == .Denied
         assert (try download(2)) is .Err(_)
         let c = authenticated(3)?
         let new_account = download(3)?
-        provide { sql.sqlite.Open(phone, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(phone, .{}) } {
             select_account(.None)?
             assert sql"SELECT count(*) FROM local_rows".scalar<i64>()? == 0
             assert sql"SELECT count(*) FROM outbox".scalar<i64>()? == 0
@@ -124,7 +124,7 @@ priv fn through_wire(batch: Transfer) -> Transfer fails { std.json.Bad } {
 }
 
 test "offline withdrawal waits for consent and an expired replica replaces a rejected partial replay" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, sql.sqlite.Memory } {
         seed_authority()?
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
@@ -134,13 +134,13 @@ test "offline withdrawal waits for consent and an expired replica replaces a rej
         let b = authenticated(2)?
         let first = through_wire(download(1)?)?
         let second = through_wire(download(2)?)?
-        provide { sql.sqlite.Open(laptop, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(laptop, .{}) } {
             initialize()?
             select_account(.Some(a))?
             merge(a, first)?
             let _ = enqueue(a, 1, "", "withdraw-1", true)?
         }
-        let before = provide { sql.sqlite.Open(phone, .{}) } {
+        let before = provide { std.sys.Random.Live, sql.sqlite.Open(phone, .{}) } {
             initialize()?
             select_account(.Some(b))?
             merge(b, second)?
@@ -150,10 +150,10 @@ test "offline withdrawal waits for consent and an expired replica replaces a rej
 
         // A second writer changes the row while the laptop is closed.
         assert submit(2, .{ scope: b, id: 1, operation: "title-1", base: 1, title: "High <Ridge>" })? == .Accepted(1)
-        let offline = provide { sql.sqlite.Open(laptop, .{}) } { pending(a)? }
+        let offline = provide { std.sys.Random.Live, sql.sqlite.Open(laptop, .{}) } { pending(a)? }
         assert offline.remove && submit(1, offline)? == .Conflict
         let changed = through_wire(download(1, 0)?)?
-        let retry = provide { sql.sqlite.Open(laptop, .{}) } {
+        let retry = provide { std.sys.Random.Live, sql.sqlite.Open(laptop, .{}) } {
             merge(a, changed)?
             let review = review_conflict(a)?
             let view = render_review(review)
@@ -167,7 +167,7 @@ test "offline withdrawal waits for consent and an expired replica replaces a rej
         assert submit(2, .{ scope: b, id: 1, operation: "title-2", base: 2, title: "High ridge" })? == .Accepted(2)
         assert submit(1, retry)? == .Conflict
         let latest = through_wire(download(1, 1)?)?
-        let confirmed = provide { sql.sqlite.Open(laptop, .{}) } {
+        let confirmed = provide { std.sys.Random.Live, sql.sqlite.Open(laptop, .{}) } {
             merge(a, latest)?
             let review = review_conflict(a)?
             assert (try choose(a, review, "retry", "withdraw-2")) is .Err(_)
@@ -186,7 +186,7 @@ test "offline withdrawal waits for consent and an expired replica replaces a rej
         let gap = broken.clone()
         gap.batch.deltas = [broken.batch.deltas[0].clone(), broken.batch.deltas[2].clone()]
         broken.batch.deltas[2].removed = [99]
-        let waiting = provide { sql.sqlite.Open(phone, .{}) } {
+        let waiting = provide { std.sys.Random.Live, sql.sqlite.Open(phone, .{}) } {
             assert (try merge(b, gap)) is .Err(sql.Error.Usage)
             assert (try merge(b, broken)) is .Err(sql.Error.Usage)
             assert local_window(b)? == before
@@ -198,12 +198,12 @@ test "offline withdrawal waits for consent and an expired replica replaces a rej
         assert expired.batch.snapshot is .Some && expired.batch.deltas.is_empty()
         let tail = through_wire(download(1, 2)?)?
         assert tail.batch.snapshot is .None && tail.batch.deltas.len() == 2
-        let restored = provide { sql.sqlite.Open(phone, .{}) } {
+        let restored = provide { std.sys.Random.Live, sql.sqlite.Open(phone, .{}) } {
             acknowledge(b, waiting)?
             merge(b, expired)?
             local_window(b)?
         }
-        let replayed = provide { sql.sqlite.Open(laptop, .{}) } {
+        let replayed = provide { std.sys.Random.Live, sql.sqlite.Open(laptop, .{}) } {
             acknowledge(a, confirmed)?
             merge(a, tail)?
             local_window(a)?
@@ -214,7 +214,7 @@ test "offline withdrawal waits for consent and an expired replica replaces a rej
 }
 
 test "SQLite session bytes contain private fields and other tenants unless the source table is already projected" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Clock.Live, sql.sqlite.Memory } {
         if std.sys.Env.var("VAMP_SQLITE_SESSION") != .Some("1") {
             std.r#test.skip("set VAMP_SQLITE_SESSION=1 with the session-enabled SQLite CLI")
         }

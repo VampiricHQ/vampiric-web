@@ -2,14 +2,14 @@
 
 [Install `vamp_maps` v0.0.1](https://vampiric.dev/ecosystem/maps/) with `vamp add maps` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
 
-`vamp_maps` builds a server-rendered directory and optional SVG map from one authorized page of venues. It works with Blood 0.0.24, ordinary links and an application-supplied gazetteer. A search needs no device position, map service, JavaScript, runtime capability grants or setup actions.
+`vamp_maps` builds a server-rendered directory and optional SVG map from one authorized page of venues. It works with Blood 0.0.30, ordinary links and an application-supplied gazetteer. A search needs no device position, map service, JavaScript, runtime capability grants or setup actions.
 
 ## Run the checks
 
 From this package directory, with the locked HTML, Filters and Pagination packages available, run
 
 ```sh
-export BLOOD_TOOLCHAIN=0.0.24 BLOOD_TOOLCHAIN_AUTO=0
+export BLOOD_TOOLCHAIN=0.0.30 BLOOD_TOOLCHAIN_AUTO=0
 blood check --frozen
 blood lint --frozen
 blood test --frozen

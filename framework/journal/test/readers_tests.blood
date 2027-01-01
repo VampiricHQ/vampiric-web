@@ -25,7 +25,7 @@ test "reader tasks see published state only after commit and reject writes sent 
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let path = temp.join("isolated.db")?
-        provide { sql.sqlite.Open(path, readers: 2, busy_ms: JOURNAL_BUSY_MS), LocalHealth } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, readers: 2, busy_ms: JOURNAL_BUSY_MS), LocalHealth } {
             let _ = sql.migrate(migrations())?
             let _ = save_draft(.None, .{ title: "Snow", body: "White" })?
             let reads = std.sync.Channel.new<StoreJob>(2)
@@ -123,7 +123,7 @@ test "a paused read does not block another reader or a commit" {
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let path = temp.join("concurrent.db")?
-        provide { sql.sqlite.Open(path, readers: 2, busy_ms: JOURNAL_BUSY_MS), LocalHealth } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, readers: 2, busy_ms: JOURNAL_BUSY_MS), LocalHealth } {
             let _ = sql.migrate(migrations())?
             let _ = save_draft(.None, .{ title: "Snow", body: "White" })?
             let reads = std.sync.Channel.new<StoreJob>(2)
@@ -139,18 +139,20 @@ test "a paused read does not block another reader or a commit" {
                 let paused = fork { wait_to_read(reads, entered, release) }
                 defer std.tasks.Task.join_ok(move paused)
                 provide { RoutedStore(writes, reads, .None) } {
-                    let first = fork { try Store.query(.Pages(.None)) }
-                    let waiting = entered.wait_cancel(.Some(2_000_000_000))
-                    let reader = fork { serve_reads(reads) }
-                    defer std.tasks.Task.join_ok(move reader)
-                    defer reads.close()
-                    let published = try Store.query(.Publish(1))
-                    let visible = try Store.query(.Posts(.Some(1)))
-                    release.notify_all()
-                    let pages = std.tasks.Task.join_ok(move first)
-                    assert waiting && pages is .Ok(.Pages(rows)) && rows.is_empty()
-                    assert published is .Ok(.Post(row)) && row.published
-                    assert visible is .Ok(.Posts(rows)) && rows.len() == 1
+                    scope {
+                        let first = fork { try Store.query(.Pages(.None)) }
+                        let waiting = entered.wait_cancel(.Some(2_000_000_000))
+                        let reader = fork { serve_reads(reads) }
+                        defer std.tasks.Task.join_ok(move reader)
+                        defer reads.close()
+                        let published = try Store.query(.Publish(1))
+                        let visible = try Store.query(.Posts(.Some(1)))
+                        release.notify_all()
+                        let pages = std.tasks.Task.join_ok(move first)
+                        assert waiting && pages is .Ok(.Pages(rows)) && rows.is_empty()
+                        assert published is .Ok(.Post(row)) && row.published
+                        assert visible is .Ok(.Posts(rows)) && rows.len() == 1
+                    }
                 }
             }
         }

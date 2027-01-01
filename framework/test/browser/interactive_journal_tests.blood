@@ -242,7 +242,7 @@ priv fn demo_terminal(mut server: std.sys.IoChild, port: u16, mut carry: std.byt
 priv struct DemoHost { driver: str, host: str, directory: str }
 
 priv fn demo_trial(app: InteractiveApp, browser: DemoHost, mode: str)
-    needs { std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.r#test.Asserts, http.Client }
+    needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.r#test.Asserts, http.Client }
     fails { std.sys.IoError, std.json.Bad, std.os.Errno, std.NotFound, std.Malformed, http.ClientError,
             http.InvalidHeader, vamp_browser.BrowserError, sql.Error } {
     let home = std.r#test.TempDir.new_in("/tmp", "vamp-author")?
@@ -272,7 +272,7 @@ priv fn demo_trial(app: InteractiveApp, browser: DemoHost, mode: str)
     let key = token(fetch(port, "/editor/posts/new", 200)?)?
     assert submit(port, "/editor/posts", "token=$key&title=Winter&body=Morning")? == "/editor/posts/1/edit"
     assert submit(port, "/editor/posts/1/publish", "token=$key")? == "/editor/posts/1/edit"
-    provide { sql.sqlite.Open(app.database, .{ busy_ms: 500 }) } {
+    provide { std.sys.Random.Live, sql.sqlite.Open(app.database, .{ busy_ms: 500 }) } {
         let _ = sql"CREATE TABLE demo_updates (published INTEGER NOT NULL)".exec()?
         let _ = sql"CREATE TRIGGER demo_writes AFTER UPDATE ON posts
                     BEGIN INSERT INTO demo_updates VALUES (NEW.published); END".exec()?
@@ -299,7 +299,7 @@ priv fn demo_trial(app: InteractiveApp, browser: DemoHost, mode: str)
         vamp_browser.navigate(tab, "$tab/url", "{\"url\":\"about:blank\"}")?
     }
     stop(mut server)?
-    provide { sql.sqlite.Open(app.database, .{ busy_ms: 500 }) } {
+    provide { std.sys.Random.Live, sql.sqlite.Open(app.database, .{ busy_ms: 500 }) } {
         assert sql"SELECT COUNT(*) FROM demo_updates".scalar<i64>()? == 3
         assert sql"SELECT SUM(published) FROM demo_updates".scalar<i64>()? == 1
         assert sql"SELECT COUNT(*) FROM posts".scalar<i64>()? == 1
@@ -313,9 +313,10 @@ priv fn demo_trial(app: InteractiveApp, browser: DemoHost, mode: str)
 @timeout(ms: 2_400_000)
 test "a generated Journal makes identical writes with plain HTML, visits and live updates" {
     provide {
+    tls.Unaudited,
         std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
         std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
-        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+        std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup, sql.sqlite.Memory,
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
     } {
         if std.sys.Env.var("VAMP_TEST_WEBKIT") != .Some("1") || std.sys.Env.var("VAMP_TEST_WASM") != .Some("1") {

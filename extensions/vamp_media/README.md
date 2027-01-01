@@ -2,7 +2,7 @@
 
 [Install `vamp_media` v0.0.1](https://vampiric.dev/ecosystem/media/) with `vamp add media` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
 
-This Blood 0.0.24 companion uses `vamp_s3` v0.0.1 for conditional
+This Blood 0.0.30 companion uses `vamp_s3` v0.0.1 for conditional
 object writes and `vamp_image` v0.0.7 for private responsive markup. It
 has no setup actions. The [Web consumer](../../framework/test/fixtures/media/consumer_tests.blood.in)
 shows how to use the existing upload, attachment and variant APIs with
@@ -65,7 +65,7 @@ Run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen`
 and `blood test --frozen --engine native` here for the signed HTTP stub
 and package checks. No real S3 account or hosted bucket is involved.
 
-With Blood 0.0.24 first on PATH, cached package pins, Linux
+With Blood 0.0.30 first on PATH, cached package pins, Linux
 `/usr/bin/prlimit`, Chromium and ChromeDriver, run the following from
 `framework/`.
 

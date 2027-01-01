@@ -2,7 +2,7 @@
 
 A public article can be a file or a response. [Field Notes](../framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview) keeps the URL, reader policy and page when delivery changes. V05 and V06 are independent server improvements. None requires a browser runtime.
 
-Follow the [comparison](BLOOD-WEB.md) and [app conventions](CONVENTIONS.md). Extend Web and Server here. Changes to builds, generators, development commands and their JSON output belong in [Vamp CLI](https://github.com/VampiricHQ/cli). Run the framework tests from `framework/` with Blood 0.0.24 and use disposable apps for CLI checks. New test files below are proposed.
+Follow the [comparison](BLOOD-WEB.md) and [app conventions](CONVENTIONS.md). Extend Web and Server here. Changes to builds, generators, development commands and their JSON output belong in [Vamp CLI](https://github.com/VampiricHQ/cli). Run the framework tests from `framework/` with Blood 0.0.30 and use disposable apps for CLI checks. New test files below are proposed.
 
 ## V01 Render one public route at build time or on request
 

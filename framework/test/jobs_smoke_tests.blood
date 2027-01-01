@@ -32,11 +32,11 @@ test "a fresh application installs one durable queue and can test more than one 
             if args[0] == "lint" { std.r#test.assert_eq(result.stdout, result.stdout.contains("\"count\":0"), true) }
             if args[0] == "jobs" { assert result.stdout.contains("\"attempted\":0") && result.stdout.contains("\"jobs\":[]") }
         }
-        provide { std.sys.Clock.Live } { exercise_worker(bin, root)? }
+        provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } { exercise_worker(bin, root)? }
         let preview = app_invoke(bin, root, ["mail", "preview", "Digest", "weekly", "--json"])?
         std.r#test.assert_eq(preview.stdout, preview.status, .Code(0))
         assert preview.stdout.contains("alex@example.invalid") && preview.stdout.contains("&lt;east&gt;")
-        provide { std.sys.Clock.Live, sql.sqlite.Open("$root/storage/databases/development.sqlite3", .{}) } {
+        provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Open("$root/storage/databases/development.sqlite3", .{}) } {
             assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE queue = 'mail'".scalar<i64>()? == 0
             assert sql"SELECT COUNT(*) FROM vamp_job_effects".scalar<i64>()? == 0
         }
@@ -48,13 +48,13 @@ test "a fresh application installs one durable queue and can test more than one 
         let scheduled = app_invoke(bin, root, ["jobs", "list", "--queue", "scheduled", "--json"])?
         assert scheduled.status == .Code(0) && scheduled.stdout.contains("\"kind\":\"PublishPost\"")
         assert !scheduled.stdout.contains("record_id") && !scheduled.stdout.contains("schedule:PublishPost:")
-        provide { std.sys.Clock.Live, sql.sqlite.Open("$root/storage/databases/development.sqlite3", .{}) } {
+        provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Open("$root/storage/databases/development.sqlite3", .{}) } {
             let _ = sql"CREATE TABLE posts (id INTEGER PRIMARY KEY)".exec()?
             let _ = sql"INSERT INTO posts VALUES (1)".exec()?
         }
         let execute = app_invoke(bin, root, ["jobs", "work", "--queue", "scheduled", "--once", "--json"])?
         std.r#test.assert_eq(execute.stdout, execute.status, .Code(0))
-        provide { std.sys.Clock.Live, sql.sqlite.Open("$root/storage/databases/development.sqlite3", .{}) } {
+        provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Open("$root/storage/databases/development.sqlite3", .{}) } {
             assert sql"SELECT COUNT(*) FROM vamp_checkpoints WHERE complete = 1 AND cursor = 1".scalar<i64>()? == 1
             assert sql"SELECT COUNT(*) FROM vamp_job_effects WHERE record_id = 1".scalar<i64>()? == 1
             assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE state = 'done'".scalar<i64>()? == 1
@@ -68,9 +68,9 @@ test "a fresh application installs one durable queue and can test more than one 
 
 /// The CLI must forward termination and let its independent application process exit.
 priv fn exercise_worker(cli: str, root: str)
-    needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, sql.Error, std.os.Errno, std.Malformed } {
+    needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db,  std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, sql.Error, std.os.Errno, std.Malformed } {
     let path = "$root/storage/databases/development.sqlite3"
-    provide { sql.sqlite.Open(path, busy_ms: 5000) } {
+    provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 5000) } {
         let payload = "{\"record_id\":731}"
         let _ = sql"INSERT INTO vamp_jobs (kind, version, payload, queue, scheduled_at, due_at)
             VALUES ('ArchivePost', 1, $payload, 'default', 0, 0)".exec()?
@@ -82,7 +82,7 @@ priv fn exercise_worker(cli: str, root: str)
     defer child.abort()
     let start = std.perf.now_ns()
     loop {
-        let parked = provide { sql.sqlite.Open(path, busy_ms: 5000) } {
+        let parked = provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 5000) } {
             sql"SELECT COUNT(*) FROM vamp_jobs WHERE state = 'parked' AND last_error_code = 'unconfigured'".scalar<i64>()?
         }
         if parked == 1 { break }
@@ -124,7 +124,7 @@ priv fn exercise_worker(cli: str, root: str)
     let attempt = app_invoke(cli, root, ["jobs", "work", "--once", "--json"])?
     assert attempt.status == .Code(0) && attempt.stdout.contains("\"attempted\":1")
     assert app_invoke(cli, root, ["jobs", "cancel", "1", "--json"])?.status == .Code(0)
-    provide { sql.sqlite.Open(path, busy_ms: 5000) } {
+    provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 5000) } {
         assert sql"SELECT COUNT(*) FROM vamp_queue_audit WHERE operator_id=42".scalar<i64>()? == 4
         assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE cancel_requested=1 AND last_error_code='cancelled'".scalar<i64>()? == 1
     }

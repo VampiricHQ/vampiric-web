@@ -13,11 +13,11 @@ installed native client would add native views and platform packaging without
 copying controllers or database credentials onto a device. Separately, the
 server itself could ship per-target bundles from one checkout.
 
-Blood 0.0.24 can emit native executables, WebAssembly modules and static or
+Blood 0.0.30 can emit native executables, WebAssembly modules and static or
 shared libraries, each with its own output format and build tools. Two native
 client hosts were compared:
 
-- Official [Blood UI](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/ui/README.md)
+- Official [Blood UI](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/ui/README.md)
   adapters: `ui.ios` on UIKit/Metal and `ui.android` on `NativeActivity`/Vulkan.
 - [Blood Native](https://github.com/erkamyaman/blood-native#readme), an
   independent Expo/Fabric integration that defaults to Blood 0.0.23 and needs

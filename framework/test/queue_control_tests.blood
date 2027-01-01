@@ -63,7 +63,7 @@ test "all four continuously eligible priorities get a bounded turn even after th
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let db = temp.join("priority.sqlite")?
-        provide { sql.sqlite.Open(db, busy_ms: 5000) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(db, busy_ms: 5000) } {
             export_queue()?
             for tier in 0..4i64 {
                 for i in 0..12i64 { let _ = queue_export(100 * (tier + 1) + i, tier + 1, tier)? }
@@ -74,7 +74,7 @@ test "all four continuously eligible priorities get a bounded turn even after th
         for _ in 0..2 {
             for tier in turns {
                 // Reopen for each claim to exclude a worker-local turn counter.
-                provide { sql.sqlite.Open(db, busy_ms: 5000) } {
+                provide { std.sys.Random.Live, sql.sqlite.Open(db, busy_ms: 5000) } {
                     let lease = vamp_server.claim_job("exports", 105)? ?? fail sql.Error.NotFound
                     let item = lease.record([.{ name: "Export" }])?
                     assert item.record_id == next[tier.to_u64()]
@@ -239,7 +239,7 @@ test "two worker processes contend for one account and a killed holder releases 
         let db = temp.join("jobs.sqlite3")?
         let _ = compiler_ok(".", ["build", "server_probe.queue.main", "--slot", "b13-worker",
             "--dev", "--opt", "0", "--frozen", "-o", bin.clone()])?
-        provide { sql.sqlite.Open(db, busy_ms: 5000) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(db, busy_ms: 5000) } {
             export_queue()?
             let _ = queue_export(90, 8, 2)?
             let _ = queue_export(91, 8, 2)?
@@ -255,7 +255,7 @@ test "two worker processes contend for one account and a killed holder releases 
         std.sys.Process.kill(pid.to_u64(), std.sys.SIGKILL)?
         assert left.wait_within(5_000_000_000)? is .Some
         assert right.wait_within(5_000_000_000)? is .Some
-        provide { sql.sqlite.Open(db, busy_ms: 5000) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(db, busy_ms: 5000) } {
             let stats = vamp_server.queue_stats("exports", 119)?
             assert stats.running == 1 && stats.depth == 1 && stats.blocked == 1
             assert vamp_server.claim_job("exports", 119)? is .None
@@ -286,7 +286,7 @@ test "PostgreSQL queue controls fence account claims and roll an action back whe
                    database: config.database.clone(), sslmode: .Disable, connect_timeout_ms: 3000 },
             max_size: 1, acquire_timeout_ms: 5000,
         }
-        provide { sql.pg.Open(pool) } {
+        provide { crypto.Unaudited, tls.Unaudited, sql.pg.Open(pool) } {
             let _ = sql.migrate([sql.Migration { version: 1, name: "jobs", up: vamp_web.job_schema(true) }])?
             let one = queue_export(9, 33, 3)?
             let two = queue_export(10, 33, 2)?

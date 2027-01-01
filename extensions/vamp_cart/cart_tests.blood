@@ -24,7 +24,7 @@ priv fn payment() -> Payment {
 }
 
 test "quote only listed variants once in one currency and bound arithmetic" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Offers(200, 90) } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, Offers(200, 90) } {
         shop()?
         let pair = estimate([.{ variant: 1, quantity: 2 }, .{ variant: 2, quantity: 1 }])?
         assert pair.subtotal == 2475 && pair.total == 2365 && pair.currency == "cad"
@@ -46,7 +46,7 @@ test "quote only listed variants once in one currency and bound arithmetic" {
 }
 
 test "changed discounts, prices, sold out variants and expired quotes leave no partial hold" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Offers(0, 0) } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, Offers(0, 0) } {
         shop()?
         let offer = estimate([.{ variant: 1, quantity: 4 }, .{ variant: 2, quantity: 2 }])?
         let expired = try { let _ = reserve(offer, 10, 40)?; false } catch { Issue.Expired => true, _ => ? }
@@ -67,7 +67,7 @@ test "changed discounts, prices, sold out variants and expired quotes leave no p
 }
 
 test "only a matching test confirmation creates a fulfillment row once" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Offers(0, 0) } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, Offers(0, 0) } {
         shop()?
         let offer = estimate([.{ variant: 1, quantity: 1 }])?
         assert reserve(offer, 2, 30)? && !reserve(offer, 3, 30)?
@@ -98,7 +98,7 @@ test "only a matching test confirmation creates a fulfillment row once" {
 
 test "expiry and cancellation put stock back at most once, even on a late payment" {
     for action in ["cancel", "sweep", "late"] {
-        provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Offers(0, 0) } {
+        provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, Offers(0, 0) } {
             shop()?
             let offer = estimate([.{ variant: 1, quantity: 1 }])?
             assert reserve(offer, 2, 30)? && attach(cart(), "cs_test_cart", 4)?

@@ -1,6 +1,6 @@
 # S01 · Native HTTP probe
 
-Use Blood 0.0.24 from `framework/`.
+Use Blood 0.0.30 from `framework/`.
 
 ```sh
 blood test --engine native probes/server/main_tests.blood
@@ -54,7 +54,7 @@ The [raw observations](worker-samples.txt) cover 144 measured requests with zero
 | 1 | 43.034 | 0.998 | 46.234 | 52.134 |
 | 2 | 83.934 | 1.941 | 23.446 | 26.244 |
 
-Two workers consumed more than one CPU core across all three runs and nearly doubled throughput on this workload. Hardware was an AMD Ryzen AI 9 HX 370 with 12 physical cores and 24 logical CPUs available, Linux 7.3.6-17-omarchy, no CPU quota on the test process cgroup, Blood 0.0.24 with `--release`, and a reported pool limit of 286 workers. An initial validation shared the host with other builds. For the recorded repeat, those builds were paused and no other Blood process was present at either boundary.
+Two workers consumed more than one CPU core across all three runs and nearly doubled throughput on this workload. Hardware was an AMD Ryzen AI 9 HX 370 with 12 physical cores and 24 logical CPUs available, Linux 7.3.6-17-omarchy, no CPU quota on the test process cgroup, Blood 0.0.30 with `--release`, and a reported pool limit of 286 workers. An initial validation shared the host with other builds. For the recorded repeat, those builds were paused and no other Blood process was present at either boundary.
 
 ## P06 · Probe a local release
 

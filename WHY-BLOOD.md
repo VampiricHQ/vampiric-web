@@ -4,13 +4,13 @@ We want the first ten minutes of Rails in a language that compiles to a native e
 
 [Blood](https://blood-lang.org/) gives us an unusual combination. It can generate a router and a typed client from one service declaration. It also checks which services a function needs, right down to the clock. A framework could use the same information to make an app easy to start and safer to change. The language is young enough that we can help shape how people build web apps in it.
 
-**We’d keep production apps on Rails today.** Vampiric Web is an open-source experiment. [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) is early pre-alpha, and upgrades can break existing code before 1.0. The [security policy](https://github.com/anomalyco/blood/blob/v0.0.24/.github/SECURITY.md) documents gaps in the ownership checker and warns against production use of Blood’s unaudited cryptography and TLS.
+**We’d keep production apps on Rails today.** Vampiric Web is an open-source experiment. [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30) is early pre-alpha, and upgrades can break existing code before 1.0. The [security policy](https://github.com/anomalyco/blood/blob/v0.0.30/.github/SECURITY.md) documents gaps in the ownership checker and warns against production use of Blood’s unaudited cryptography and TLS.
 
 ## A clock in a request test
 
-Imagine a post scheduled for noon. A request at 11:59 should return 404. At noon the same URL should show the post. With [typed effects](https://github.com/anomalyco/blood/blob/v0.0.24/docs/guide/effects.md), a handler can declare that it needs a clock and a database. A test can supply a fixed time and a fresh in-memory database. If a helper later starts sending email, the compiler asks its callers to supply that service or pass the requirement along.
+Imagine a post scheduled for noon. A request at 11:59 should return 404. At noon the same URL should show the post. With [typed effects](https://github.com/anomalyco/blood/blob/v0.0.30/docs/guide/effects.md), a handler can declare that it needs a clock and a database. A test can supply a fixed time and a fresh in-memory database. If a helper later starts sending email, the compiler asks its callers to supply that service or pass the requirement along.
 
-[Run our small example](examples/effects/main.blood) with Blood 0.0.24. It demonstrates the same idea with files. The function declares its dependency with `needs`. The test uses `provide` to give it an empty file system, then checks a draft and a published post without touching a real file.
+[Run our small example](examples/effects/main.blood) with Blood 0.0.30. It demonstrates the same idea with files. The function declares its dependency with `needs`. The test uses `provide` to give it an empty file system, then checks a draft and a published post without touching a real file.
 
 ```sh
 cd examples/effects
@@ -21,10 +21,10 @@ The compiler checks that a service is available. [Our visibility tests](examples
 
 ## What Blood already ships
 
-- **Requests.** The [HTTP package](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/README.md) includes HTTP/1.1 and HTTP/2 servers, routing, forms, cookies, server-sent events and WebSockets. Even a WebSocket handshake without TLS uses Blood’s unaudited cryptography.
-- **Data.** [SQL](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/sql/README.md) supports SQLite and PostgreSQL, typed rows, transactions and forward-only migrations. Blood also has a [Redis client](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/redis/README.md).
-- **Pages and APIs.** The [HTML package](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/html/README.md) provides templates with context-aware escaping. Blood’s [package guide](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/README.md) marks both HTML and Redis as early. [Compile-time code generation](https://blood-lang.org/#meta) handles JSON serialization and can derive a router and a typed Blood client from the same API.
-- **Concurrent work and tests.** [Scoped tasks](https://github.com/anomalyco/blood/blob/v0.0.24/docs/guide/concurrency.md) can run in parallel and finish before their scope exits. The [toolchain](https://github.com/anomalyco/blood/tree/v0.0.24) supports incremental checks and can reuse test results when inputs haven’t changed.
+- **Requests.** The [HTTP package](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/http/README.md) includes HTTP/1.1 and HTTP/2 servers, routing, forms, cookies, server-sent events and WebSockets. Even a WebSocket handshake without TLS uses Blood’s unaudited cryptography.
+- **Data.** [SQL](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/sql/README.md) supports SQLite and PostgreSQL, typed rows, transactions and forward-only migrations. Blood also has a [Redis client](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/redis/README.md).
+- **Pages and APIs.** The [HTML package](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/html/README.md) provides templates with context-aware escaping. Blood’s [package guide](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/README.md) marks both HTML and Redis as early. [Compile-time code generation](https://blood-lang.org/#meta) handles JSON serialization and can derive a router and a typed Blood client from the same API.
+- **Concurrent work and tests.** [Scoped tasks](https://github.com/anomalyco/blood/blob/v0.0.30/docs/guide/concurrency.md) can run in parallel and finish before their scope exits. The [toolchain](https://github.com/anomalyco/blood/tree/v0.0.30) supports incremental checks and can reuse test results when inputs haven’t changed.
 
 ## What each language brings
 
@@ -45,11 +45,11 @@ Blood can tell us that `published` is a Boolean. Vampiric should make it obvious
 
 We’re borrowing [Active Record’s naming conventions](https://guides.rubyonrails.org/active_record_basics.html) and [Rails scaffolding](https://guides.rubyonrails.org/command_line.html) for the files a developer edits. [Laravel’s Artisan](https://laravel.com/docs/artisan) is a model for the command line. We like [Go’s deployment model](https://go.dev/doc/tutorial/compile-install) and [Rust’s compile-time ownership checks](https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html). The tradeoff for a Ruby developer is learning when to move or borrow a value. We’ll also have fewer ready-made integrations and browser tools.
 
-We’ll render HTML on the server first. After a form submission, a [Hotwire-style update](https://turbo.hotwired.dev/handbook/streams) could replace just the affected row. [Phoenix LiveView](https://hexdocs.pm/phoenix_live_view/Phoenix.LiveView.html) is the inspiration for live changes across tabs. We’d only use [WebAssembly](https://github.com/anomalyco/blood/tree/v0.0.24) where sharing a piece of Blood code, such as a complex validation rule, justifies the browser download.
+We’ll render HTML on the server first. After a form submission, a [Hotwire-style update](https://turbo.hotwired.dev/handbook/streams) could replace just the affected row. [Phoenix LiveView](https://hexdocs.pm/phoenix_live_view/Phoenix.LiveView.html) is the inspiration for live changes across tabs. We’d only use [WebAssembly](https://github.com/anomalyco/blood/tree/v0.0.30) where sharing a piece of Blood code, such as a complex validation rule, justifies the browser download.
 
 ## What we still need to measure
 
-Blood [compiles to native code without a garbage collector](https://github.com/anomalyco/blood/blob/v0.0.24/README.md). That could reduce memory use or latency, but a slow database query can still dominate a request. [Blood’s benchmarks](https://blood-lang.org/) measure individual workloads. We need to test a whole app before we can say it needs fewer servers.
+Blood [compiles to native code without a garbage collector](https://github.com/anomalyco/blood/blob/v0.0.30/README.md). That could reduce memory use or latency, but a slow database query can still dominate a request. [Blood’s benchmarks](https://blood-lang.org/) measure individual workloads. We need to test a whole app before we can say it needs fewer servers.
 
 Faster checks and clearer compiler errors might also save an AI agent time and retries. Explicit types may cost more tokens to write. We’ll measure accuracy, token use and time to a passing change on the same tasks.
 

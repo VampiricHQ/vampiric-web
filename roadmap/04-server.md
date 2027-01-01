@@ -2,7 +2,7 @@
 
 Start S01 as soon as the workspace builds. S02–S04 test whether the journal can serve simultaneous requests and use multiple cores. S05–S07 deliver Server-Sent Events (SSE) to Blood clients and test whether browsers can refresh automatically using Blood alone. S09 and S10 are independent extensions. S11 and S12 make the two transports available through generators. Keep every experiment on loopback with fictional data.
 
-Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use `blood check && blood test` for every card in addition to its focused checks. Each new test or harness named below is part of that card. Bound every wait and report the last completed step on timeout.
+Paths start at the repo root. Run checks from `framework/` on Blood 0.0.30. Use `blood check && blood test` for every card in addition to its focused checks. Each new test or harness named below is part of that card. Bound every wait and report the last completed step on timeout.
 
 ## S01 Prove the worker pool runs
 
@@ -14,7 +14,7 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 
 1. Add a workspace-only program named `server_probe` with `package.blood`, `main.blood` and `main_tests.blood`. Add Blood's `http` dependency and required grants, then run `blood pkg lock`. Keep probe routes out of the library and generated apps.
 2. Bind `http.BoundServer` on loopback port 0. Use `http.Exchange` for an inline ping and mark two routes with `BodyPlan.Worker`. Make inline dispatch of those routes fail the test. A missing worker lane can silently run them inline.
-3. Under native [PoolTasks](https://github.com/anomalyco/blood/blob/v0.0.24/docs/guide/concurrency.md), check `WorkerPool.max_workers()`, start two workers with four in-flight slots and provide a shareable `WorkerHandler`. Follow the [worker lifecycle](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/server/worker.blood#L25-L87). Fork `pool.run()` in a scope, provide `WorkerLane.FromPool` around the reactor, close before joining and release every owned handle.
+3. Under native [PoolTasks](https://github.com/anomalyco/blood/blob/v0.0.30/docs/guide/concurrency.md), check `WorkerPool.max_workers()`, start two workers with four in-flight slots and provide a shareable `WorkerHandler`. Follow the [worker lifecycle](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/http/server/worker.blood#L25-L87). Fork `pool.run()` in a scope, provide `WorkerLane.FromPool` around the reactor, close before joining and release every owned handle.
 4. Block the first worker on a test gate. Wait for its entry signal. Send ping and the second worker request over separate connections, record their completions, then release the first worker even on failure.
 
 **Verify** Run `blood test --engine native probes/server/main_tests.blood`. Both requests finish while the first is held. Removing the lane breaks the test.
@@ -29,13 +29,13 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 
 **Files** `framework/server/server.blood`, `framework/server/server_tests.blood`, `framework/journal/main.blood`
 
-1. Move the tested listener lifecycle into `vamp_server`. Accept a typed config with bounded connection count, body size, read and write deadlines and drain duration. Bind once, default to loopback and expose the assigned port through the [server handle](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/server/server.blood#L112-L148).
+1. Move the tested listener lifecycle into `vamp_server`. Accept a typed config with bounded connection count, body size, read and write deadlines and drain duration. Bind once, default to loopback and expose the assigned port through the [server handle](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/http/server/server.blood#L112-L148).
 2. Start the journal through `Exchange.FromApp`. Use the same route declarations as the in-memory tests. Check route conflicts and storage readiness before advertising the port. Keep signal handling at the executable boundary.
 3. On shutdown clear readiness, stop accepting connections and allow admitted requests to finish within the drain budget. Then close resources and join scoped tasks. Handle early bind and startup errors too. Scope cancellation is an immediate stop, so use the graceful path first.
 
 **Verify** Run `blood test --engine native server/server_tests.blood`. Bind port 0, read a response, reject a second bind on the same port, drain a held request, force a timeout on another run and rebind after exit. Test by readiness signals, without startup sleeps.
 
-**Stop** Keep the inline path for comparison. A [runtime trap](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/README.md#http11-server) exits the process and skips cleanup. Never rely on drain for durability.
+**Stop** Keep the inline path for comparison. A [runtime trap](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/http/README.md#http11-server) exits the process and skips cleanup. Never rely on drain for durability.
 
 ## S03 Dispatch journal requests off the reactor
 
@@ -46,7 +46,7 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 **Files** `framework/server/server.blood`, `framework/server/http_worker.blood`, `framework/journal/main.blood`, `framework/journal/test/http_worker_tests.blood`
 
 1. Reuse S01's pool setup. Assign routes that do database, filesystem or CPU work to the worker lane. Keep cheap head checks and socket operations on the reactor. Pass an owned request and request-local context into the same action functions used by J03.
-2. Compile a minimal handler against the [SQLite layer](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/sql/sqlite/README.md#transactions-and-pooling). Scoped forks can share an open layer, but `sql.Db` lacks a shareable service declaration. If the worker cannot reach it, start a scoped task owning one database and send typed operations over a bounded channel with individual reply channels.
+2. Compile a minimal handler against the [SQLite layer](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/sql/sqlite/README.md#transactions-and-pooling). Scoped forks can share an open layer, but `sql.Db` lacks a shareable service declaration. If the worker cannot reach it, start a scoped task owning one database and send typed operations over a bounded channel with individual reply channels.
 3. Keep each write transaction in one task. Set a finite busy timeout. Release database resources before sending the reply. Map queue saturation and transient contention to a retryable 503. Keep validation errors distinct. File-backed WAL readers are optional and writes still serialize.
 
 **Verify** Run `blood test --engine native journal/test/http_worker_tests.blood`. Compare inline and worker status, headers and bodies for draft, publish and withdraw. Hold a write, race another write and a ping, then check bounded contention, committed state and zero pending requests.
@@ -62,7 +62,7 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 **Files** `framework/probes/server/main.blood`, `framework/probes/server/main_tests.blood`, `framework/probes/server/parallel_tests.blood`, `framework/web/http_worker.blood`
 
 1. Make the probe use S03's server. Add a fixed CPU workload with a checked result and periodic cancellation checks. Expose test-only counters for active, admitted, rejected and finished jobs. Keep cancellation separate from a normal response.
-2. Hold every admission slot, confirm an additional worker request receives 503 promptly and verify ping still succeeds. Release the gate and check that admission recovers. Disconnect a queued client and a running client, then request shutdown. Bound work by deadlines, discard late replies and ensure a reused connection never receives one. [RequestMeta.cancelled](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/server/exchange.blood#L51-L67) is a snapshot.
+2. Hold every admission slot, confirm an additional worker request receives 503 promptly and verify ping still succeeds. Release the gate and check that admission recovers. Disconnect a queued client and a running client, then request shutdown. Bound work by deadlines, discard late replies and ensure a reused connection never receives one. [RequestMeta.cancelled](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/http/server/exchange.blood#L51-L67) is a snapshot.
 3. Write a native Blood test that builds the probe once with `blood build server_probe.main -o <temporary-path>`. Start it with one and then two workers. Wait for readiness, warm both configurations and repeat identical batches over independent sockets. Use Blood's process and clock services to measure the server's CPU seconds over elapsed seconds where supported. Record throughput, p50/p95 latency, failures, host limits and worker counts. Always stop and reap child processes.
 4. Follow the [benchmark plan](../BENCHMARKS.md). Check every response before reporting timings. Compare repeated runs on a host with at least two available cores. Save raw samples separately from a short summary.
 
@@ -95,12 +95,12 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 **Files** `framework/web/sse.blood`, `framework/web/server.blood`, `framework/journal/config/routes.blood`, `framework/journal/test/sse_tests.blood`
 
 1. Add a public `GET /posts/events` before the dynamic post route. Return `Outcome.Sse` with a fixed topic for the public collection. Set a heartbeat interval and cap open streams, queued bytes and write time. Refuse excess streams before opening the response.
-2. Provide one bounded [SseHub.Memory](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/server/sse_hub.blood#L1-L80) around both worker and reactor scopes. Subscribe the connection in `Exchange.on_send` for a successful stream. Handle a rejected subscription and release reservations on every failure. Remove live subscriptions on close and drain.
+2. Provide one bounded [SseHub.Memory](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/http/server/sse_hub.blood#L1-L80) around both worker and reactor scopes. Subscribe the connection in `Exchange.on_send` for a successful stream. Handle a rejected subscription and release reservations on every failure. Remove live subscriptions on close and drain.
 3. Map S05 to a named `posts_changed` frame. Publish outside locks. Bound topic count and frames per connection. Track rejected frames and slow consumers. The hub reports enqueued frames, so allow clients to resynchronize independently of push.
 
 **Verify** Run `blood test --engine native journal/test/sse_tests.blood`. Open two real streams and a separate editor connection. Assert event-stream headers, heartbeat, silence for drafts, one frame per public transition, continued progress with one stalled reader and zero subscribers after close. Inspect raw bytes for private text.
 
-**Stop** Single-shot [exchange tests](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/server/exchange.blood#L214-L220) cannot verify live SSE cleanup. Keep each hub attached to one reactor.
+**Stop** Single-shot [exchange tests](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/http/server/exchange.blood#L214-L220) cannot verify live SSE cleanup. Keep each hub attached to one reactor.
 
 ## S07 Refresh reader HTML and recover missed events
 
@@ -111,9 +111,9 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 **Files** `framework/journal/app/pages/posts.blood`, `framework/web/stream_client.blood`, `framework/journal/test/posts_live_tests.blood`
 
 1. Mark a stable reader region in list and detail HTML. Include an ordinary refresh link to the current reader URL. Keep every reader and editor action usable through HTML alone.
-2. Write a Blood client using [http.HttpStream](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/README.md#http11-client) against the S06 listener. On open, reconnect and `posts_changed`, fetch the reader URL afresh. Treat a genuine detail 404 as a removal and clear the withdrawn title and body. Never request an editor URL.
+2. Write a Blood client using [http.HttpStream](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/http/README.md#http11-client) against the S06 listener. On open, reconnect and `posts_changed`, fetch the reader URL afresh. Treat a genuine detail 404 as a removal and clear the withdrawn title and body. Never request an editor URL.
 3. Model refresh decisions as a pure Blood state machine. Coalesce bursts into one active request plus one pending refresh, ignore stale replies, revalidate periodically to recover a lost final event and back off on errors. Release the stream and timers on close.
-4. Probe a Blood-only browser target separately. Prove it can start, open SSE, fetch same-origin HTML, update the reader DOM and handle page visibility without any additional host code. The pinned [ui.web adapter](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/ui/web/README.md) depends on separate browser modules and does not satisfy that requirement. Only after the probe passes wire one subscription per tab to the same state machine. Dispose on page exit and revalidate on return.
+4. Probe a Blood-only browser target separately. Prove it can start, open SSE, fetch same-origin HTML, update the reader DOM and handle page visibility without any additional host code. The pinned [ui.web adapter](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/ui/web/README.md) depends on separate browser modules and does not satisfy that requirement. Only after the probe passes wire one subscription per tab to the same state machine. Dispose on page exit and revalidate on return.
 
 **Verify** Run `blood test --engine native journal/test/posts_live_tests.blood`. Inject fake events, clock and fetch responses for ordering tests. Then publish and withdraw against two real Blood subscribers, disconnect one and check convergence after reconnect. In the browser confirm the refresh link follows J03. Require a separate two-tab test without reloading before claiming automatic browser refresh.
 
@@ -159,14 +159,14 @@ Paths start at the repo root. Run checks from `framework/` on Blood 0.0.24. Use 
 
 **Files** `framework/web/websocket.blood`, `framework/journal/app/channels/posts.blood`, `framework/journal/config/routes.blood`, `framework/journal/test/channel_tests.blood`
 
-1. Add an opt-in loopback endpoint. Validate the handshake and allowed origin before upgrading. Use [Exchange.on_upgrade](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/server/exchange.blood#L205-L219) on the reactor. A worker upgrade returns 501. Transfer ownership to a bounded session task or close the detached connection immediately.
+1. Add an opt-in loopback endpoint. Validate the handshake and allowed origin before upgrading. Use [Exchange.on_upgrade](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/http/server/exchange.blood#L205-L219) on the reactor. A worker upgrade returns 501. Transfer ownership to a bounded session task or close the detached connection immediately.
 2. Authenticate using A02 before accepting subscriptions or sending application data. Apply the app policy to each typed subscribe and command, recheck before delivery and close on revocation. Let the server choose topic keys. Start with authorized refresh requests and responses.
-3. Use Blood's [frame helpers](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/websocket.blood). Enforce client masking, complete message and queue limits, heartbeat deadlines, clean close and explicit teardown. Reject unsupported fragmented messages until tested. Keep slow sockets off the reactor.
+3. Use Blood's [frame helpers](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/http/websocket.blood). Enforce client masking, complete message and queue limits, heartbeat deadlines, clean close and explicit teardown. Reject unsupported fragmented messages until tested. Keep slow sockets off the reactor.
 4. Test two authorized clients and one unauthorized client, wrong origin, revoked access, malformed input, overload, disconnect and server drain. Verify each detached socket closes exactly once and subscriptions return to zero.
 
 **Verify** Run `blood test --engine native journal/test/channel_tests.blood` against real loopback sockets. Confirm bidirectional exchange for allowed clients, no private data for denied clients and unaffected SSE readers.
 
-**Stop** [Blood warns](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/README.md) that WebSocket handshakes use unaudited cryptography even without TLS. Keep the feature experimental and disabled by default. Defer public deployment and channel generation.
+**Stop** [Blood warns](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/http/README.md) that WebSocket handshakes use unaudited cryptography even without TLS. Keep the feature experimental and disabled by default. Defer public deployment and channel generation.
 
 ## S11 Generate a channel and a small browser client
 

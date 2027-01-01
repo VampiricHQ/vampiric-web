@@ -41,14 +41,14 @@ test "provider verification precedes transactional enqueue, rollback and retry" 
         let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "provider")?
         defer temp.close_quiet()
         let path = temp.join("app.sqlite3")?
-        provide { sql.sqlite.Open(path, .{}), Jobs(true) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}), Jobs(true) } {
             install()?
             let failed: Option<vamp_webhooks.Receipt> = try accept("north")
             assert failed is .None
             assert sql"SELECT COUNT(*) FROM webhook_inbox".scalar<i64>()? == 0
             assert sql"SELECT COUNT(*) FROM vamp_jobs".scalar<i64>()? == 0
         }
-        provide { sql.sqlite.Open(path, .{}), Jobs(false) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}), Jobs(false) } {
             let wrong: Option<vamp_webhooks.Receipt> = try checkout("acct_other")
             assert wrong is .None
             let stripe = checkout("acct_abc")?
@@ -56,7 +56,7 @@ test "provider verification precedes transactional enqueue, rollback and retry" 
             let two = accept("south")?
             assert stripe.created && one.created && two.created && one.id != two.id
         }
-        provide { sql.sqlite.Open(path, .{}), Jobs(false) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}), Jobs(false) } {
             assert !accept("north")?.created
             assert !checkout("acct_abc")?.created
             assert sql"SELECT COUNT(*) FROM webhook_inbox".scalar<i64>()? == 3
@@ -85,7 +85,7 @@ test "an acknowledgement loss does not repeat the receiver effect or roll back a
         let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "receiver")?
         defer temp.close_quiet()
         let path = temp.join("receiver.sqlite3")?
-        provide { sql.sqlite.Open(path, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
             install()?
             sql.tx_write(|mut tx: sql.Tx| {
                 vamp_webhooks.register(tx, "north", "catalog", true)?
@@ -101,7 +101,7 @@ test "an acknowledgement loss does not repeat the receiver effect or roll back a
             assert vamp_webhooks.finish(old, .Accepted, 3)?
             sql.tx_write(|mut tx: sql.Tx| { vamp_webhooks.register(tx, "north", "catalog", false)? })?
         }
-        provide { sql.sqlite.Open(path, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
             assert vamp_webhooks.claim("north", "catalog", 35)? is .None
             sql.tx_write(|mut tx: sql.Tx| { vamp_webhooks.register(tx, "north", "catalog", true)? })?
             let retried = vamp_webhooks.claim("north", "catalog", 36)? ?? fail sql.Error.Transaction

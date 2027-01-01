@@ -102,7 +102,7 @@ priv fn journey_edition(bin: str, root: str, db: str, mode: str, at: i64, first:
 
 @timeout(ms: 900000)
 test "a publication grows a private editor in either direction without changing links or leaking a draft" {
-    provide { PublicationTest, std.sys.SystemStdio, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+    provide { tls.Unaudited, PublicationTest, sql.sqlite.Memory, std.sys.SystemStdio, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let bin = temp.join("field-notes")?
@@ -112,7 +112,7 @@ test "a publication grows a private editor in either direction without changing 
             std.sys.Fs.create_dir(root)?
             let db = "$root/posts.sqlite3"
             delivery_fixture(db)?
-            provide { sql.sqlite.Open(db, .{}) } {
+            provide { std.sys.Random.Live, sql.sqlite.Open(db, .{}) } {
                 let _ = sql"CREATE TABLE sessions (token_digest TEXT, post_id INTEGER, expires_at INTEGER)".exec()?
                 let one = std.enc.hex_str(std.crypto.sha256("alice-token"))
                 let two = std.enc.hex_str(std.crypto.sha256("bob-token"))
@@ -126,13 +126,13 @@ test "a publication grows a private editor in either direction without changing 
             assert failed.status != .Code(0)
             assert !std.sys.Fs.exists("$root/failed/public/index.html")?
             assert std.sys.Fs.read_text("$root/$to-43200/public/index.html")? == noon
-            provide { sql.sqlite.Open(db, .{}) } {
+            provide { std.sys.Random.Live, sql.sqlite.Open(db, .{}) } {
                 let _ = sql"UPDATE posts SET published = FALSE WHERE id = 1".exec()?
             }
             let _ = journey_edition(bin, root, db, to, 43202, false, true)?
             // Simulate the bug where a draft is selected as a public row.
             // This deliberately bad bundle never starts a listener.
-            provide { sql.sqlite.Open(db, .{}) } {
+            provide { std.sys.Random.Live, sql.sqlite.Open(db, .{}) } {
                 let _ = sql"UPDATE posts SET published = TRUE WHERE id = 3".exec()?
             }
             let broken = app_invoke(bin, root, ["package", db.clone(), "43203", "$root/leak", "static"])?

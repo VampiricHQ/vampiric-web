@@ -110,7 +110,7 @@ priv fn desk_journey(app: AppTrial, port: u16)
 
 @timeout(ms: 2_400_000)
 test "a fresh help desk keeps the photo and notes private and threads replayed mail into one closed ticket" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks,
+    provide { tls.Unaudited, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks,
               std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
               std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
               http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
@@ -119,7 +119,7 @@ test "a fresh help desk keeps the photo and notes private and threads replayed m
         let app = fresh_trial(temp.path(), "help_desk",
             ["vamp_mail_ingress", "vamp_notifications", "vamp_media", "vamp_webhooks"],
             r#"        Dep { name: "vamp_mail_ingress", caps: [] },
-        Dep { name: "vamp_notifications", caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "vamp_notifications", caps: [.Clock, .Fs, .Random, .Stdio] },
         Dep { name: "vamp_media", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
         Dep { name: "vamp_webhooks", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] },"#)?
         register_trial(app, "Ticket", "tickets", r#"desk_001(),
@@ -136,7 +136,7 @@ test "a fresh help desk keeps the photo and notes private and threads replayed m
         let server = start_trial(app)?
         defer server.abort()
         let port = ready_port(mut server)?
-        provide { sql.sqlite.Open(app.db, .{}) } { desk_journey(app, port)? }
+        provide { std.sys.Random.Live, sql.sqlite.Open(app.db, .{}) } { desk_journey(app, port)? }
         stop(mut server)?
     }
 }

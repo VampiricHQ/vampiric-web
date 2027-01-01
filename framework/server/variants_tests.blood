@@ -35,9 +35,9 @@ priv layer FakeProcessor(mode: str, id: i64): VariantProcessor needs { sql.Db } 
     }
 }
 
-priv fn request_in_pool(path: str, id: i64) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random }
+priv fn request_in_pool(path: str, id: i64) -> bool needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db, std.sys.Fs, std.sys.Clock }
     fails { sql.Error, vamp_web.StorageIssue, vamp_web.JobIssue } {
-    provide { sql.sqlite.Open(path, busy_ms: 5000), vamp_web.Events.Disabled, BlobStorage.Memory,
+    provide { std.sys.Random.Live, sql.sqlite.Open(path, busy_ms: 5000), vamp_web.Events.Disabled, BlobStorage.Memory,
               vamp_web.Sessions.Disabled, vamp_web.Identities.Disabled, StorageSessions, StorageIdentities, StoragePolicy, TestVariantAccess } {
         request_variant("alice", 7, id, .Thumbnail)? is .Pending
     }
@@ -49,14 +49,24 @@ test "simultaneous requests enqueue one variant and invoke the processor exactly
         let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "variant-race")?
         defer temp.close_quiet()
         let path = temp.join("variants.sqlite3")?
-        let id = provide { sql.sqlite.Open(path, .{}) } { install_variant_source()? }
+        let id = provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } { install_variant_source()? }
         scope {
-            let a = fork { let ok: Option<bool> = try request_in_pool(path, id); ok }
-            let b = fork { let ok: Option<bool> = try request_in_pool(path, id); ok }
+            let a = fork {
+                let held: Option<Option<bool>> = try {
+                    provide { std.sys.Random.Live, sql.sqlite.Memory } { let ok: Option<bool> = try request_in_pool(path, id); ok }
+                }
+                held ?? .None
+            }
+            let b = fork {
+                let held: Option<Option<bool>> = try {
+                    provide { std.sys.Random.Live, sql.sqlite.Memory } { let ok: Option<bool> = try request_in_pool(path, id); ok }
+                }
+                held ?? .None
+            }
             assert std.tasks.Task.join_ok(move a) == .Some(true)
             assert std.tasks.Task.join_ok(move b) == .Some(true)
         }
-        provide { sql.sqlite.Open(path, .{}), FakeProcessor("ok", id) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}), FakeProcessor("ok", id) } {
             let now = std.sys.Clock.wall().ns / 1_000_000_000
             let lease = claim_job("default", now)? ?? fail sql.Error.NotFound
             assert claim_job("default", now)? is .None

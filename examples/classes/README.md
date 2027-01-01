@@ -4,7 +4,7 @@ Alder Drawing and Elm Pottery each offer a Sunday workshop at 10 am. The fiction
 
 ## Repeat the booking journey
 
-Use Blood 0.0.24, Vamp CLI 0.0.19 and system IANA time-zone data. Set `VAMP_CLI` to the absolute executable path if needed. Cache the dependencies for [maps](../../extensions/vamp_maps/README.md), [recurrence](../../extensions/vamp_recurrence/README.md) and their pinned calendar, filter and pagination packages. From `framework/` run the following command.
+Use Blood 0.0.30, Vamp CLI 0.0.19 and system IANA time-zone data. Set `VAMP_CLI` to the absolute executable path if needed. Cache the dependencies for [maps](../../extensions/vamp_maps/README.md), [recurrence](../../extensions/vamp_recurrence/README.md) and their pinned calendar, filter and pagination packages. From `framework/` run the following command.
 
 ```text
 blood test --frozen --engine native test/marketplace_tests.blood

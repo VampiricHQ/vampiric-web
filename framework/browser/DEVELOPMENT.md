@@ -9,7 +9,7 @@ works as before.
 
 Use a disposable ChromeDriver session with scripts enabled. Point
 `VAMP_DEV_SESSION` at that session, on the same machine as the CLI.
-Choose a fixed port. Use Vamp CLI 0.0.19 with Blood 0.0.24. For registered
+Choose a fixed port. Use Vamp CLI 0.0.19 with Blood 0.0.30. For registered
 islands, install `wasm-validate` and `wasm-ld`. The CLI bundles the Blood
 Web DOM host and license. If you set `VAMP_BLOOD_WEB`, the CLI verifies
 that your copy matches the bundled files.

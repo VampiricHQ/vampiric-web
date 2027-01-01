@@ -31,7 +31,7 @@ test "private storage, two kinds of private content and disk purge work in a gen
         let path = "$root/storage/databases/development.sqlite3"
         assert std.sys.Fs.exists(path)?
         std.sys.write_text("$root/storage/$key", "private")?
-        provide { sql.sqlite.Open(path, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
             let _ = sql"INSERT INTO vamp_blobs(id, storage_key, filename, content_type, byte_size, created_at, state)
                 VALUES (77, $key, 'private.txt', 'text/plain', 7, 100, 'deleting')".exec()?
             let payload = "{\"record_id\":77}"
@@ -41,7 +41,7 @@ test "private storage, two kinds of private content and disk purge work in a gen
         let worker = app_invoke(bin, root, ["jobs", "work", "--once", "--json"])?
         std.r#test.assert_eq(worker.stdout, worker.status, .Code(0))
         assert !std.sys.Fs.exists("$root/storage/$key")?
-        provide { sql.sqlite.Open(path, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
             assert sql"SELECT COUNT(*) FROM vamp_blobs".scalar<i64>()? == 0
             assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE state = 'done'".scalar<i64>()? == 1
         }

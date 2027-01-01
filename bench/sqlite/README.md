@@ -4,7 +4,7 @@ The [native Blood runner](main.blood) exercises [vamp_sqlite v0.0.1](https://git
 
 ## Reproduce
 
-Use Blood 0.0.24 on a machine with thread-safe SQLite and extension loading enabled. Follow the [adapter build instructions](https://github.com/VampiricHQ/vamp_sqlite/tree/v0.0.1#install) to build the pinned upstream module and set `VAMP_SQLITE_EXTENSION` to its trusted absolute path. Loading it runs native code. Use a local disk for the scratch directory. A RAM-backed directory will measure different behavior.
+Use Blood 0.0.30 on a machine with thread-safe SQLite and extension loading enabled. Follow the [adapter build instructions](https://github.com/VampiricHQ/vamp_sqlite/tree/v0.0.1#install) to build the pinned upstream module and set `VAMP_SQLITE_EXTENSION` to its trusted absolute path. Loading it runs native code. Use a local disk for the scratch directory. A RAM-backed directory will measure different behavior.
 
 From this directory, run these commands. Choose unused output filenames to keep earlier measurements.
 

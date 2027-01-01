@@ -2,8 +2,8 @@ namespace vamp_server
 
 // Keep credentials out of readiness events and diagnostics. A PEM identity
 // is loaded once before the reactor or any worker can accept a request.
-priv fn tls_identity(certificate: str, key: str) -> tls.TlsServer
-    needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn tls_identity(certificate: str, key: str) -> tls.Server
+    needs { std.sys.Fs, tls.Tls } fails { std.sys.IoError } {
     let chain = std.sys.Fs.read_regular_bounded_nofollow(certificate, 262_144)
         ?? fail std.sys.io(.Invalid, "cannot read TLS certificate chain")
     // A caller can accidentally swap the two paths.
@@ -13,7 +13,7 @@ priv fn tls_identity(certificate: str, key: str) -> tls.TlsServer
     defer secret.zeroize()
     let identity = tls.ServerIdentity.from_pem(chain.view_of(), secret.view_of(), [])
         ?? fail std.sys.io(.Invalid, "invalid TLS identity")
-    tls.TlsServer.from_config(.{ identities: [move identity], fallback: .Some(0), alpn: ["http/1.1"] })
+    tls.Tls.open_server(.{ identities: [move identity], fallback: .Some(0), alpn: ["http/1.1"] })
         ?? fail std.sys.io(.Invalid, "invalid TLS configuration")
 }
 
@@ -24,7 +24,7 @@ pub fn serve_tls_workers(move server: http.BoundServer, signals: std.sys.SignalW
     certificate: str, key: str, limits: Option<vamp_web.ServerLimits> = .None)
     needs { http.Exchange, http.Ticker, http.SseHub, http.WorkerHandler, http.PipeLane,
             std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks,
-            std.sys.Fs, std.sys.Random }
+            std.sys.Fs, std.sys.Random, tls.Tls }
     fails { std.sys.IoError, http.RouteConflict } {
     let transport = try { tls_identity(certificate, key)? } catch {
         err => {

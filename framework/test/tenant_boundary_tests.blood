@@ -165,7 +165,7 @@ priv fn run_publication(mut cache: vamp_web.MemoryFragments, expected: i64) -> b
 }
 
 test "one reused request worker never inherits a workspace, owner or grant" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, vamp_web.Sessions.Disabled, ArticleSessions,
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, sql.sqlite.Memory, vamp_web.Sessions.Disabled, ArticleSessions,
               vamp_web.Identities.Disabled, ArticleUsers, ArticleOwners, vamp_web.Events.Disabled } {
         article_schema()?
         let worker = ArticleWorker {}
@@ -219,7 +219,7 @@ test "revocation follows one workspace across open channels, reconnect, durable 
         let routes = [vamp_web.ChannelRoute { name: "Articles", path: "/articles" }]
         let subscribe = vamp_web.ChannelRequest { id: 1, channel: "Articles", action: .Subscribe }
         let refresh = vamp_web.ChannelRequest { id: 1, channel: "Articles", action: .Refresh }
-        let (west, east, revoked, allowed) = provide { sql.sqlite.Open(db, .{}), ArticleAccess } {
+        let (west, east, revoked, allowed) = provide { std.sys.Random.Live, sql.sqlite.Open(db, .{}), ArticleAccess } {
             article_schema()?
             assert headline(mut cache, 10)? == "West"
             assert headline(mut cache, 20)? == "East"
@@ -247,7 +247,7 @@ test "revocation follows one workspace across open channels, reconnect, durable 
         }
         // A worker opening a new connection must recover both identities
         // from the saved request and check the current membership.
-        provide { sql.sqlite.Open(db, .{}), ArticleAccess } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(db, .{}), ArticleAccess } {
             assert (try west.receive(routes, refresh, true)) is .Err(.Denied)
             assert vamp_web.tenant_channel("member", 10) is .None
             assert vamp_web.tenant_channel("member", 0) is .None

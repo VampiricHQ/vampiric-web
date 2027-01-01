@@ -35,7 +35,7 @@ priv fn fallback_submission(session: str, port: u16, file: str, blocked: bool)
 }
 
 priv fn fallback_trial(app: InteractiveApp, browser: DemoHost, blocked: bool)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.r#test.Asserts, http.Client }
+    needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.r#test.Asserts, http.Client }
     fails { std.sys.IoError, std.json.Bad, std.os.Errno, http.ClientError, vamp_browser.BrowserError, sql.Error } {
     let home = std.r#test.TempDir.new_in("/tmp", "vamp-fallback")?
     defer home.close_quiet()
@@ -69,7 +69,7 @@ priv fn fallback_trial(app: InteractiveApp, browser: DemoHost, blocked: bool)
     std.r#test.assert_eq(label, styles, 1u64)
     std.r#test.assert_eq(label, denied, if blocked { 2u64 } else { 0u64 })
     stop(mut server)?
-    provide { sql.sqlite.Open(app.database, .{ busy_ms: 500 }) } {
+    provide { std.sys.Random.Live, sql.sqlite.Open(app.database, .{ busy_ms: 500 }) } {
         assert sql"SELECT count(*) FROM posts".scalar<i64>()? == 1
         assert sql"SELECT title FROM posts WHERE id=1 AND published=0".scalar<str>()? == "Aurora"
         assert sql"SELECT body FROM posts WHERE id=1".scalar<str>()? == "Café & snow"
@@ -77,7 +77,7 @@ priv fn fallback_trial(app: InteractiveApp, browser: DemoHost, blocked: bool)
 }
 
 priv fn interactive_fallback(app: InteractiveApp, browser: DemoHost)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.r#test.Asserts, http.Client }
+    needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.r#test.Asserts, http.Client }
     fails { std.sys.IoError, std.json.Bad, std.os.Errno, std.Malformed, http.ClientError, vamp_browser.BrowserError, sql.Error } {
     let work = std.r#test.TempDir.new_in("/tmp", "vamp-asset-trial")?
     defer work.close_quiet()

@@ -79,14 +79,14 @@ priv fn shop_journey(port: u16, a: str, b: str, token: str, session: str)
 
 @timeout(ms: 2_400_000)
 test "a fresh mixed storefront confirms the changed price and fulfills once without a customer redirect" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks,
+    provide { tls.Unaudited, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks,
               std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
               std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
               http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let app = fresh_trial(temp.path(), "storefront", ["vamp_cart"],
-            "        Dep { name: \"vamp_cart\", caps: [.Clock, .Fs, .Stdio] },")?
+            "        Dep { name: \"vamp_cart\", caps: [.Clock, .Fs, .Random, .Stdio] },")?
         register_trial(app, "Book", "shop", "stock_001(), shop_002()", "stock_seed()")?
         replace_fixture("${app.root}/config/app.blood", "priv struct AppConfig {",
             "priv struct AppConfig {\n    landing: str = \"\",")?
@@ -115,7 +115,7 @@ test "a fresh mixed storefront confirms the changed price and fulfills once with
         let (driver, endpoint) = vamp_browser.start_driver(chrome, temp.path())?
         defer driver.abort()
         let session = vamp_browser.open_session(endpoint, chromium, "${temp.path()}/customer", .Html)?
-        provide { sql.sqlite.Open(app.db, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(app.db, .{}) } {
             shop_journey(port, std.enc.hex_str(std.sys.Random.bytes(32)?), std.enc.hex_str(std.sys.Random.bytes(32)?),
                 std.enc.hex_str(std.sys.Random.bytes(32)?), session)?
         }

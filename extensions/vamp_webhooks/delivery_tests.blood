@@ -31,7 +31,7 @@ test "bad signatures and failed enqueue leave neither receipt nor job, then rede
         let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "hooks")?
         defer temp.close_quiet()
         let path = temp.join("app.sqlite3")?
-        provide { sql.sqlite.Open(path, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
             install()?
             provide { Recorded(true) } {
                 let unverified = try { let _ = ping("one", "{}")?; false } catch { Issue.Unverified => true, _ => ? }
@@ -75,7 +75,7 @@ test "an inactive destination cannot be queued or claimed, and repeated IDs cann
         let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "hooks")?
         defer temp.close_quiet()
         let path = temp.join("app.sqlite3")?
-        provide { sql.sqlite.Open(path, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
             install()?
             let unknown = try { let _ = send("5")?; false } catch { Issue.Inactive => true, _ => ? }
             assert unknown
@@ -102,7 +102,7 @@ test "retry delays and expired leases exhaust a bounded budget and only a scoped
         let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "hooks")?
         defer temp.close_quiet()
         let path = temp.join("app.sqlite3")?
-        provide { sql.sqlite.Open(path, .{}), Managers } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}), Managers } {
             install()?
             destination(true)?
             let id = send("5")?

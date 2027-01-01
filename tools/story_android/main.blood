@@ -1,6 +1,6 @@
 namespace stage_reader
 
-// Native inputs must live inside the package. Blood 0.0.24's common
+// Native inputs must live inside the package. Blood 0.0.30's common
 // link settings would also compile them into the Linux probe, so apply
 // them only to a private copy of the reader and its shared rules.
 priv const SOURCES: [str; 6] = [
@@ -68,14 +68,14 @@ priv fn blood(cwd: str, move args: Vec<str>) -> str needs { std.sys.Process } fa
     cmd.cwd = cwd.clone()
     cmd.args = args
     cmd.timeout_ns = 120_000_000_000
-    let result = std.sys.Process.run_status(cmd) ?? fail Problem { message: "Cannot run Blood 0.0.24 in $cwd." }
+    let result = std.sys.Process.run_status(cmd) ?? fail Problem { message: "Cannot run Blood 0.0.30 in $cwd." }
     if result.timed_out || result.status != .Code(0) { fail Problem { message: "Blood failed in $cwd. ${result.stderr}" } }
     result.stdout
 }
 
 priv fn cache(framework: str, name: str) -> str needs { std.sys.Process } fails { Problem } {
     let json = blood(framework, ["pkg", "info", name.clone(), "--json", "--frozen"])?
-    let missing = Problem { message: "Fetch the locked $name dependency in $framework with Blood 0.0.24." }
+    let missing = Problem { message: "Fetch the locked $name dependency in $framework with Blood 0.0.30." }
     let info = std.json.decode<std.json.Value>(json) ?? fail missing
     if (info.get("cached") ?? fail missing).as_bool() != .Some(true) { fail missing }
     (info.get("cache_path") ?? fail missing).as_str() ?? fail missing
@@ -199,7 +199,7 @@ priv fn stage(framework: str, dest: str, port: u16 = 0, target: Target = .Androi
         write("$dest/reader/platform.blood", read("$framework/../tools/story_android/platform.blood.in")?)?
     }
     if port == 0 {
-        write("$dest/workspace.blood", "Workspace { members: [\"shared\", \"reader\"], toolchain: \"0.0.24\" }\n")?
+        write("$dest/workspace.blood", "Workspace { members: [\"shared\", \"reader\"], toolchain: \"0.0.30\" }\n")?
     } else {
         std.sys.Fs.create_dir("$dest/transport") ?? fail Problem { message: "Cannot create $dest/transport." }
         copy_package("$connected/clients/transport", "$dest/transport")?
@@ -212,10 +212,10 @@ priv fn stage(framework: str, dest: str, port: u16 = 0, target: Target = .Androi
         write("$dest/workspace.blood", """
             Workspace {
                 members: ["shared", "reader", "transport"]
-                toolchain: "0.0.24"
+                toolchain: "0.0.30"
                 grants: [
-                    Grant { via: ["http", "schedule"], caps: [.Clock] },
-                    Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+                    Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] },
+                    Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
                 ]
             }
             """)?

@@ -1,6 +1,6 @@
 # Installing Vampiric extensions
 
-A runtime extension is a Blood package. Install it from the generated application's root with Blood 0.0.24. Each repository has its own tests, license, version and installation guide. Select the features you need. For example, to add [Stripe](https://github.com/VampiricHQ/vamp_stripe/tree/v0.0.1) to a fresh app, run
+A runtime extension is a Blood package. Install it from the generated application's root with Blood 0.0.30. Each repository has its own tests, license, version and installation guide. Select the features you need. For example, to add [Stripe](https://github.com/VampiricHQ/vamp_stripe/tree/v0.0.1) to a fresh app, run
 
 ```sh
 vamp add stripe --dry-run --json
@@ -17,7 +17,7 @@ For a manual install without a starter, `vamp docs stripe` shows the exact comma
 
 [Vampiric Docs](https://vampiric.dev/ecosystem/docs/) adds grouped navigation, an outline, Markdown, callouts, steps, code tabs, cards and previous and next links. Use [Markdown alone](https://github.com/VampiricHQ/vamp_markdown/tree/v0.0.1) for a fragment inside your existing layout. Docs supplies the whole reading experience, including an optional search form for a server route.
 
-Use [Vamp CLI 0.0.23](https://github.com/VampiricHQ/cli/releases/tag/v0.0.23) and Blood 0.0.24 to install the [tagged package](https://github.com/VampiricHQ/vamp_docs/tree/v0.0.1) in an HTML app. The starter needs no host grants, FFI, setup prompt or browser JavaScript.
+Use [Vamp CLI 0.0.23](https://github.com/VampiricHQ/cli/releases/tag/v0.0.23) and Blood 0.0.30 to install the [tagged package](https://github.com/VampiricHQ/vamp_docs/tree/v0.0.1) in an HTML app. The starter needs no host grants, FFI, setup prompt or browser JavaScript.
 
 ```sh
 vamp new guide --static --no-seo --no-wasm
@@ -124,7 +124,7 @@ The [media companion](vamp_media/README.md) resumes private uploads and serves a
 
 Use [themes](vamp_theme/README.md) for shared layouts with editable overrides, [reports](vamp_reports/README.md) for resumable CSV imports and expiring downloads, and the [GraphQL reader](vamp_graphql/README.md) for bounded, read-only queries. Each package documents its supported subset.
 
-Run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen` and `blood test --frozen --engine native` inside the package. To exercise the Web consumers, run the corresponding [integration tests](../roadmap/17-extensions.md) from `framework/` with Blood 0.0.24. The tests copy sources from `../extensions` into temporary directories. In a combined CLI workspace set `VAMP_EXTENSION_SOURCES` to the absolute path of this directory.
+Run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen` and `blood test --frozen --engine native` inside the package. To exercise the Web consumers, run the corresponding [integration tests](../roadmap/17-extensions.md) from `framework/` with Blood 0.0.30. The tests copy sources from `../extensions` into temporary directories. In a combined CLI workspace set `VAMP_EXTENSION_SOURCES` to the absolute path of this directory.
 
 ## Extension catalog
 

@@ -1,7 +1,7 @@
 # Build the experimental iPhone Simulator reader
 
 Use an Apple Silicon Mac with Xcode selected, an iOS 17 or newer Simulator
-runtime, Blood 0.0.24 and the framework's locked dependencies cached. The
+runtime, Blood 0.0.30 and the framework's locked dependencies cached. The
 pinned Metal renderer requires Clang with C23 `#embed` and Objective-C ARC.
 This is the local [R04 trial](../../roadmap/12-connected-apps.md#r04-deliver-the-same-reader-on-ios-and-android).
 Use a disposable simulator and the fictional loopback account only.
@@ -13,7 +13,7 @@ the source trees. The [stager](../story_android/main.blood) supplies the
 Blood app delegate, scene delegate and live worker for this target.
 
 ```sh
-export PATH="$HOME/.blood/toolchains/v0.0.24:$PATH"
+export PATH="$HOME/.blood/toolchains/v0.0.30:$PATH"
 unset BLOOD_CC BLOOD_IOS_SIMULATOR_SDK
 root=$(pwd -P)
 work=$(mktemp -d)
@@ -68,7 +68,7 @@ does not install, launch or operate a simulator.
 
 ## Linux checks
 
-Run these from `tools/story_ios/` with Blood 0.0.24 and the pinned UI cached.
+Run these from `tools/story_ios/` with Blood 0.0.30 and the pinned UI cached.
 
 ```sh
 blood check --frozen

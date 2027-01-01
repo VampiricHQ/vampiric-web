@@ -262,7 +262,7 @@ priv layer InvoiceEditor(host: str): http.App needs { sql.Db, vamp_web.Sessions,
 }
 
 test "invoice editor opens only for the owner" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, InvoiceCredentials, vamp_web.Sessions.Memory(.{ secure: false }),
+    provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, InvoiceCredentials, vamp_web.Sessions.Memory(.{ secure: false }),
               InvoiceStore, InvoiceEditor("127.0.0.1:3000") } {
         seed_invoices()?
         let visit = vamp_web.Sessions.rotate(vamp_web.Sessions.create()?.handle, .Some(7))?
@@ -316,7 +316,7 @@ priv fn invoice_state(changed: bool) needs { sql.Db, std.r#test.Asserts } fails 
 
 test "an invoice saves adds, edits and explicit removals atomically through both HTTP formats" {
     for json in [false, true] {
-        provide { std.sys.Clock.Live, sql.sqlite.Memory, InvoiceCredentials, vamp_web.Sessions.Memory(.{ secure: false }),
+        provide { std.sys.Random.Live, std.sys.Clock.Live, sql.sqlite.Memory, InvoiceCredentials, vamp_web.Sessions.Memory(.{ secure: false }),
                   InvoiceStore, InvoiceEditor("127.0.0.1:3000") } {
             seed_invoices()?
             let guest = vamp_web.Sessions.create()?
@@ -389,7 +389,7 @@ priv fn invoice_journey(session: str, port: u16, cookie: str)
 
 @timeout(ms: 180_000)
 test "a script-free invoice form keeps edits and selections while the user corrects one line" {
-    provide { PublicationTest, std.tasks.PoolTasks, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    provide { tls.Unaudited, PublicationTest, std.tasks.PoolTasks, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
               http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None,
               sql.sqlite.Memory, InvoiceCredentials, vamp_web.Sessions.Memory(.{ secure: false }), InvoiceStore } {
         let driver_path = std.sys.which("chromedriver", .BinaryOnly) ?? ""

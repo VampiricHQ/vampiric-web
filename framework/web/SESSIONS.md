@@ -17,4 +17,4 @@ blood test web/sessions_tests.blood
 blood test --engine native journal/test/session_tests.blood
 ```
 
-Do not enable real identities without a reviewed token and comparison provider, a supported host and a separate deployment review. Read [Blood's security status](https://github.com/anomalyco/blood/blob/v0.0.24/.github/SECURITY.md), [OWASP session management](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html) and [OWASP form protection](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html).
+Do not enable real identities without a reviewed token and comparison provider, a supported host and a separate deployment review. Read [Blood's security status](https://github.com/anomalyco/blood/blob/v0.0.30/.github/SECURITY.md), [OWASP session management](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html) and [OWASP form protection](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html).

@@ -8,7 +8,7 @@ runs in the reader’s browser against the headings already in the HTML.
 
 ## Prepare a project
 
-Use Blood 0.0.24, the matching Vamp CLI 0.0.19 development build and the
+Use Blood 0.0.30, the matching Vamp CLI 0.0.19 development build and the
 [Blood Web host pinned by Web](../../framework/web/ISLANDS.md#build-the-island-examples).
 Set `VAMP_CLI` to the executable and `VAMP_BLOOD_WEB` to the absolute path
 of the Blood Web directory containing `LICENSE` and `js/blood-dom.min.js`.
@@ -21,7 +21,7 @@ outside the checkout and use a fresh project named `handbook`. The setup
 tool replaces its generated package, workspace, lock and static entry point.
 
 ```sh
-export BLOOD_TOOLCHAIN=0.0.24 BLOOD_TOOLCHAIN_AUTO=0
+export BLOOD_TOOLCHAIN=0.0.30 BLOOD_TOOLCHAIN_AUTO=0
 WEB="$PWD"
 WORK="$(mktemp -d)"
 cd "$WORK"

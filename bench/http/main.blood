@@ -339,10 +339,10 @@ priv fn overlap(input: Fixture, workers: u64, run: u64) -> str
 }
 
 priv fn held_writer(input: Fixture, config: ChildConfig) -> str
-    needs { std.sys.Fs, http.Client, std.sys.Clock, std.tasks.Tasks } fails { BenchIssue } {
+    needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db,  std.sys.Fs, http.Client, std.sys.Clock, std.tasks.Tasks } fails { BenchIssue } {
     let output = "case name=held_writer lead_ms=100 runs=3\n"
     try {
-        provide { sql.sqlite.Open(config.database, busy_ms: 500) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(config.database, busy_ms: 500) } {
             for run in 1..4 {
                 output.push(overlap(input, config.workers, run)?)
             }
@@ -356,7 +356,7 @@ priv fn held_writer(input: Fixture, config: ChildConfig) -> str
 }
 
 priv fn exercise(config: ChildConfig, check_lock: bool) -> str
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio,
+    needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio,
             http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll }
     fails { std.sys.IoError, BenchIssue } {
     let expected = prepare(config)?
@@ -404,7 +404,7 @@ priv fn exercise(config: ChildConfig, check_lock: bool) -> str
 priv fn probe_command(binary: str) -> std.sys.Command needs { std.sys.Env } {
     let cmd = std.sys.command(binary)
     if binary == "blood" {
-        let env: Vec<str> = ["BLOOD_TOOLCHAIN=0.0.24", "BLOOD_TOOLCHAIN_AUTO=0"]
+        let env: Vec<str> = ["BLOOD_TOOLCHAIN=0.0.30", "BLOOD_TOOLCHAIN_AUTO=0"]
         for (key, value) in std.sys.Env.vars() {
             if key != "BLOOD_TOOLCHAIN" && key != "BLOOD_TOOLCHAIN_AUTO" { env.push("$key=$value") }
         }
@@ -433,7 +433,7 @@ priv fn limits() -> str needs { std.sys.Fs } {
 }
 
 priv fn run(check_lock: bool) -> str
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio, std.sys.Env,
+    needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio, std.sys.Env,
             http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll }
     fails { std.sys.IoError, BenchIssue } {
     let capacity = http.WorkerPool.max_workers()
@@ -448,7 +448,7 @@ priv fn run(check_lock: bool) -> str
     build.timeout_ns = 600_000_000_000
     if std.sys.Process.run_status(build)?.status != .Code(0) { fail .Build }
     let compiler = metadata("blood", ["--version"])
-    if !compiler.starts_with("blood 0.0.24 ") { fail .Build }
+    if !compiler.starts_with("blood 0.0.30 ") { fail .Build }
     let revision = std.sys.Env.var("VAMP_BENCH_REVISION") ?? metadata("git", ["rev-parse", "HEAD"])
     let output = "probe_version=1 max_workers=$capacity admission=4 parallel_clients=2 warmup=4 batches=3 requests_per_batch=24\n"
     output.push("app=journal revision=${std.json.encode(revision)} compiler=${std.json.encode(compiler)} settings=--release database=sqlite host=shared\n")
@@ -468,17 +468,17 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
         std.sys.Stdio.write_err_bytes("Run blood run in bench/http, optionally with -- --held-writer.\n")?
         return 2
     }
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks,
-              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Random.Live,
-              std.sys.TlsRoots.Live, http.DnsLookup, http.TlsNone,
-              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
-        try {
+    try {
+        provide { tls.Unaudited, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks,
+                  std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Random.Live,
+                  std.sys.TlsRoots.Live, http.DnsLookup, http.TlsNone, sql.sqlite.Memory,
+                  http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
             let result = run(!args.is_empty())?
             std.sys.Stdio.write_out(result)?
             0
-        } catch {
-            std.sys.IoError { .. } => { std.sys.Stdio.write_err_bytes("http benchmark I/O failed. Timing omitted.\n")?; 1 },
-            issue => { std.sys.Stdio.write_err_bytes("http benchmark rejected $issue. Timing omitted.\n")?; 1 },
         }
+    } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.write_err_bytes("http benchmark I/O failed. Timing omitted.\n")?; 1 },
+        issue => { std.sys.Stdio.write_err_bytes("http benchmark rejected. Timing omitted.\n")?; 1 },
     }
 }

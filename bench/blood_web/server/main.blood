@@ -84,7 +84,7 @@ priv fn measure(port: u16, expected: str) -> str
 }
 
 priv fn run(base: str, program: str, fixture: Vec<u8>, at: i64) -> str
-    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, http.Client,
+    needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, http.Client,
             http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll }
     fails { std.sys.IoError, Rejected } {
     let temp = std.r#test.TempDir.new()?
@@ -112,7 +112,7 @@ priv fn run(base: str, program: str, fixture: Vec<u8>, at: i64) -> str
 }
 
 priv fn compare(base: str, trials: u64) -> str
-    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, http.Client,
+    needs { std.sys.Random, sql.sqlite.Sqlite, sql.Db, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, http.Client,
             http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll }
     fails { std.sys.IoError, Rejected } {
     let temp = std.r#test.TempDir.new()?
@@ -141,11 +141,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         std.sys.Stdio.eprintln("usage: paired-reader PREPARED_DIRECTORY TRIALS | --summary CSV")
         return 2
     }
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks,
-              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Random.Live,
-              std.sys.TlsRoots.Live, http.DnsLookup, http.TlsNone,
-              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
-        try {
+    try {
+        provide { tls.Unaudited, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks,
+                  std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Random.Live,
+                  std.sys.TlsRoots.Live, http.DnsLookup, http.TlsNone, sql.sqlite.Memory,
+                  http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
             if args[0] == "--summary" {
                 let csv = std.sys.Fs.read_text(args[1]) ?? fail Rejected.Csv
                 std.sys.Stdio.write_out(summary(csv)?)?
@@ -155,9 +155,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             if trials == 0 || trials > 100 { return 2 }
             std.sys.Stdio.write_out(compare(std.sys.Fs.resolve(args[0])?, trials)?)?
             0
-        } catch {
-            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("I/O failed at $path. Timing omitted."); 1 },
-            issue => { std.sys.Stdio.eprintln("Reader benchmark rejected $issue. Timing omitted."); 1 },
         }
+    } catch {
+        std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("I/O failed at $path. Timing omitted."); 1 },
+        issue => { std.sys.Stdio.eprintln("Reader benchmark rejected. Timing omitted."); 1 },
     }
 }

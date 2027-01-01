@@ -193,7 +193,7 @@ fn probe() -> Observation
 pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, ServerFailed, http.WorkerLimitExceeded, http.RouteConflict } {
     let args = std.os.args()
     if args.len() == 4 && args[0] == "--rehearse" {
-        provide { Loopback, http.ClientFetch(LOOPBACK_CLIENT) } { rehearsal([args[1].clone(), args[2].clone(), args[3].clone()])? }
+        provide { tls.Unaudited, Loopback, http.ClientFetch(LOOPBACK_CLIENT) } { rehearsal([args[1].clone(), args[2].clone(), args[3].clone()])? }
         return
     }
     if !args.is_empty() {
@@ -213,7 +213,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, Serv
         }
         return
     }
-    let observed = provide { Loopback, http.ClientFetch(LOOPBACK_CLIENT) } { probe()? }
+    let observed = provide { tls.Unaudited, Loopback, http.ClientFetch(LOOPBACK_CLIENT) } { probe()? }
     std.sys.Stdio.write_out("entered=${observed.entered} ping=${observed.ping} second_worker=${observed.second_worker} released=${observed.released}\n")?
     if !(observed.entered && observed.ping && observed.second_worker && observed.released) {
         fail ServerFailed {}

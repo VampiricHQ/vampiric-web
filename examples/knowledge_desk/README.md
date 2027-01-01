@@ -4,7 +4,7 @@ Two teams have a procedure called **Arrival**. Asking “Where do visitors check
 
 ## Run the trial
 
-Use Blood 0.0.24 and Vamp CLI 0.0.19. From `framework/`, set `VAMP_CLI` to the absolute path of the CLI binary if the default installation differs. The package cache must contain the Git dependencies pinned by [search](../../extensions/vamp_search/package.lock) and [retrieval](../../extensions/vamp_retrieval/package.lock). Running `blood test --frozen` in each package primes a new cache.
+Use Blood 0.0.30 and Vamp CLI 0.0.19. From `framework/`, set `VAMP_CLI` to the absolute path of the CLI binary if the default installation differs. The package cache must contain the Git dependencies pinned by [search](../../extensions/vamp_search/package.lock) and [retrieval](../../extensions/vamp_retrieval/package.lock). Running `blood test --frozen` in each package primes a new cache.
 
 ```text
 blood test --engine native --frozen test/knowledge_desk_tests.blood

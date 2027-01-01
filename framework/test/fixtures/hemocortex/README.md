@@ -1,6 +1,6 @@
 # Hemocortex provider contract
 
-Run from `framework/` with Blood 0.0.24. The ordinary workspace has no
+Run from `framework/` with Blood 0.0.30. The ordinary workspace has no
 Hemocortex dependency. The opt-in tests create temporary full-stack apps
 with `vamp new trial --full-stack --no-wasm --hemocortex`. Each app needs
 the pinned Git packages available when the CLI locks its dependencies.
@@ -42,7 +42,7 @@ It checks title ties, withdrawal, nested transactions, notifications
 and visibility after reconnecting. PostgreSQL has its own opt-in suite.
 
 At the revisions above, the transport test passed all four generated
-contract cases with Blood 0.0.24 and the server configured.
+contract cases with Blood 0.0.30 and the server configured.
 
 For the combined contract run, add PostgreSQL's `initdb`, `pg_ctl` and
 `createdb` to PATH. The PostgreSQL test owns a fresh cluster and port.

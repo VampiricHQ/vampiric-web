@@ -11,7 +11,7 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 **Files** `framework/web/{view,forms,view_tests}.blood`, `framework/vamp/templates/components/`, `framework/journal/app/pages/{layout,posts,pages}.blood`, `framework/journal/test/posts_tests.blood`.
 
 1. Record the current Post and Page response assertions before refactoring. Extract one layout function accepting typed title and rendered content, plus a list item partial and a reusable field error component. Keep model access out of templates. Pass values and formatted labels explicitly.
-2. Use the [Blood HTML package](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/html/README.md) to distinguish text, URLs and rendered markup. Only typed renderer results can fill a markup slot. Refuse malformed templates. Never concatenate form input into HTML.
+2. Use the [Blood HTML package](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/html/README.md) to distinguish text, URLs and rendered markup. Only typed renderer results can fill a markup slot. Refuse malformed templates. Never concatenate form input into HTML.
 3. Give controls stable IDs, labels, submitted values, field error references and an accessible error summary. Bind only allowlisted fields. Handle missing unchecked boxes explicitly. Test duplicate fields, ambiguous arrays, stale ID, markup, attribute quotes and unsafe URL rejection.
 4. Update scaffold templates to consume the same helpers. Compile a fixture after renaming one field. Require the diagnostic to point at the stale view.
 
@@ -45,7 +45,7 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 **Files** `framework/web/{api,api_tests}.blood`, `framework/journal/app/actions/posts.blood`, `framework/journal/test/posts_api_tests.blood` and the [CLI generators](https://github.com/VampiricHQ/cli/tree/main/generate).
 
 1. Create a public Post representation containing only fields a reader may see. Define one versioned service for list and detail under `/api/v1/posts`. Implement it with the J01 query. Keep separate input and output types. Test that adding an internal model field leaves the response unchanged.
-2. Use [http.Api, std.Json and Loopback](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/http/README.md#http11-server) to derive typed routes and a Blood client. Mount JSON and HTML actions in one controller. Identify API routes by their declared JSON output independently of the URL.
+2. Use [http.Api, std.Json and Loopback](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/http/README.md#http11-server) to derive typed routes and a Blood client. Mount JSON and HTML actions in one controller. Identify API routes by their declared JSON output independently of the URL.
 3. Define predictable errors for invalid input, unsupported content type, invalid fields, missing record and internal failure. Cap JSON size and pagination, reject unknown writable keys and parameter conflicts. Assert a hidden row returns exactly the same 404 as missing. Default cross-origin requests to denied.
 4. Use `vamp generate controller Post --output json` on an existing model, resource or scaffold. The optional `vamp new NAME --api` preset omits views, editor and asset boot. Check that the preset has no direct HTML dependency. Export the schema from the same endpoint metadata with `vamp api schema`. Compare route, parameter, status and response fields with a checked-in fixture. Fail explicitly for an unsupported shape.
 5. Run a compiled client against the real listener and the loopback provider. Modify a return type in a temporary copy and require a stale client reference to fail at check time.
@@ -119,7 +119,7 @@ Use the generated app as the integration fixture. Run compiler checks from `fram
 
 **Verify** `blood test web/sessions_tests.blood journal/test/session_tests.blood`. Repeat the rejected form flow using the live loopback fixture with test providers. Assert test credentials are never loaded by a normal build.
 
-**Stop** Treat session support as local and experimental under [Blood's current security constraints](https://github.com/anomalyco/blood/blob/v0.0.24/.github/SECURITY.md). No custom cryptography.
+**Stop** Treat session support as local and experimental under [Blood's current security constraints](https://github.com/anomalyco/blood/blob/v0.0.30/.github/SECURITY.md). No custom cryptography.
 
 ## A02 Generate authentication and authorize every access path
 

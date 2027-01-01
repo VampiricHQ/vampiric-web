@@ -8,7 +8,7 @@ priv fn queued_replica(start: Transfer) -> Edit needs { sql.Db } fails { sql.Err
 }
 
 test "a real replica merge cannot advance its WAL under a simulated filesystem capacity limit" {
-    provide { std.sys.SystemStdio, std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Random.Live, std.sys.SystemStdio, std.sys.Clock.Live, sql.sqlite.Memory } {
         seed_authority()?
         let start = download(1)?
         let scope = start.scope
@@ -19,7 +19,7 @@ test "a real replica merge cannot advance its WAL under a simulated filesystem c
         let expected = fresh(1)?
         provide { std.sim.SimDisk, std.sys.SimFs } {
             let path = "/reader.sqlite3"
-            let offline = provide { sql.sqlite.Open(path, .{}) } {
+            let offline = provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
                 let proposal = queued_replica(start)?
                 let _ = sql.sqlite.Sqlite.wal_checkpoint_mode(.Truncate)?
                 let used = std.sys.Fs.stat(path)?.len
@@ -32,11 +32,11 @@ test "a real replica merge cannot advance its WAL under a simulated filesystem c
                 std.sim.Disk.faults(.{ eio_at: 0, space: used + 32 + 24 + page })
                 let failure = try merge(scope, changes)
                 std.sim.Disk.faults(.{ eio_at: 0, space: 0 })
-                // Blood 0.0.24 maps bsqlite.Full to sql.Error.Internal.
+                // Blood 0.0.30 maps bsqlite.Full to sql.Error.Internal.
                 assert failure is .Err(sql.Error.Internal)
                 proposal
             }
-            provide { sql.sqlite.Open(path, .{}) } {
+            provide { std.sys.Random.Live, sql.sqlite.Open(path, .{}) } {
                 assert sql.sqlite.Sqlite.pragma_str("integrity_check")? == "ok"
                 assert local_window(scope)? == initial && pending(scope)? == offline
                 merge(scope, changes)?
@@ -47,7 +47,7 @@ test "a real replica merge cannot advance its WAL under a simulated filesystem c
 }
 
 test "SQLite returns SQLITE_FULL while growing a real replica and Blood can replay after reopening" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+    provide { std.sys.Random.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
               std.sys.Clock.Live, sql.sqlite.Memory } {
         if std.sys.Env.var("VAMP_SQLITE_SESSION") != .Some("1") {
             std.r#test.skip("set VAMP_SQLITE_SESSION=1 with the SQLite CLI")
@@ -59,7 +59,7 @@ test "SQLite returns SQLITE_FULL while growing a real replica and Blood can repl
         let start = download(1)?
         let scope = start.scope
         let initial = fresh(1)?
-        let offline = provide { sql.sqlite.Open(file, .{}) } { queued_replica(start)? }
+        let offline = provide { std.sys.Random.Live, sql.sqlite.Open(file, .{}) } { queued_replica(start)? }
         let writer = authenticated(2)?
         let a = std.text.repeat("a", 256)
         let b = std.text.repeat("b", 256)
@@ -80,7 +80,7 @@ test "SQLite returns SQLITE_FULL while growing a real replica and Blood can repl
         assert full.status != .Code(0) && full.stdout.contains("2|256")
         // The shell can omit the numeric suffix for command-line SQL.
         std.r#test.assert_eq(full.stderr, full.stderr.contains("database or disk is full"), true)
-        provide { sql.sqlite.Open(file, .{}) } {
+        provide { std.sys.Random.Live, sql.sqlite.Open(file, .{}) } {
             assert sql.sqlite.Sqlite.pragma_str("integrity_check")? == "ok"
             assert local_window(scope)? == initial && pending(scope)? == offline
             merge(scope, replay)?

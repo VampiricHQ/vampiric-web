@@ -6,7 +6,7 @@ The email provider, addresses, accounts and recordings are fictional.
 
 ## Repeat the journey
 
-Use Blood 0.0.24 and Vamp CLI 0.0.19. Set `VAMP_CLI` to the absolute CLI
+Use Blood 0.0.30 and Vamp CLI 0.0.19. Set `VAMP_CLI` to the absolute CLI
 executable if needed. Cache the pinned dependencies of
 [webhooks](../../extensions/vamp_webhooks/README.md) and
 [media](../../extensions/vamp_media/README.md). Run this from `framework/`.
