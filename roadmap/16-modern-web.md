@@ -4,6 +4,8 @@ These briefs extend the [publication planner](../framework/web/STATIC.md), [isla
 
 See [verified work](../ROADMAP.md#verified-work) for completed trials. Use Blood 0.0.24 for project code, browser logic and tests. Run the checks from `framework/`. Use only pinned, unmodified external browser hosts. Keep generators, build commands and installation in [Vamp CLI](https://github.com/VampiricHQ/cli). A deployed app must work without the CLI.
 
+For browser trials use matching Chromium and ChromeDriver binaries. For V12 and I08–I10 set `VAMP_BLOOD_WEB` to the absolute path of the [pinned Blood Web checkout](../framework/web/ISLANDS.md#build-the-island-examples). A skipped browser case leaves that target unverified.
+
 ## V08 Build pages from typed content collections
 
 - [x] [Typed collections and rebuild checks](../framework/test/collection_tests.blood) passed for local page and author snapshots.

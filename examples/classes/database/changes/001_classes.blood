@@ -1,0 +1,38 @@
+namespace classes
+
+priv fn classes_001() -> sql.Migration {
+    .{ version: 1, name: "workshops", up: "CREATE TABLE studios (
+            id INTEGER PRIMARY KEY, name TEXT NOT NULL, area TEXT NOT NULL, zone TEXT NOT NULL,
+            lat INTEGER NOT NULL, lon INTEGER NOT NULL, listed INTEGER NOT NULL);
+        CREATE TABLE access_cards (ticket TEXT PRIMARY KEY, visitor INTEGER, studio INTEGER,
+            CHECK ((visitor IS NULL) != (studio IS NULL)));
+        CREATE TABLE workshops (studio INTEGER NOT NULL REFERENCES studios(id), slot INTEGER NOT NULL,
+            day TEXT NOT NULL, seats INTEGER NOT NULL CHECK (seats BETWEEN 0 AND 1), instant TEXT NOT NULL DEFAULT '',
+            revision INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (studio, slot));
+        CREATE TABLE bookings (studio INTEGER NOT NULL, slot INTEGER NOT NULL, visitor INTEGER NOT NULL,
+            revision INTEGER NOT NULL, active INTEGER NOT NULL,
+            PRIMARY KEY (studio, slot, visitor), FOREIGN KEY(studio,slot) REFERENCES workshops(studio,slot));
+        CREATE UNIQUE INDEX one_seat ON bookings(studio,slot) WHERE active = 1" }
+}
+
+// Resolve civil times at import. HTTP workers need only the resulting
+// instants, even on a host without a time zone database.
+priv fn resolve_schedule() needs { sql.Db, std.sys.Fs } fails { sql.Error } {
+    let rows = sql"SELECT s.id, w.slot, w.day, w.instant, s.name, s.zone, s.lat, s.lon
+        FROM studios s JOIN workshops w ON s.id = w.studio".query_as<Workshop>()?
+    for row in rows {
+        let entry = class_time(row) ?? fail sql.Error.Usage
+        let instant = std.time.format_datetime_utc(std.time.utc(entry.starts))
+        let _ = sql"UPDATE workshops SET instant = $instant WHERE studio = ${row.id} AND slot = ${row.slot}".exec()?
+    }
+}
+
+priv fn classes_seed() -> Vec<sql.Query> {
+    [
+        sql"INSERT OR IGNORE INTO studios VALUES
+            (1, 'Alder drawing', 'River', 'America/Toronto', 48900, -90310, 1),
+            (2, 'Elm pottery', 'Hill', 'America/Winnipeg', 48905, -90340, 1)",
+        sql"INSERT OR IGNORE INTO workshops(studio,slot,day,seats) VALUES
+            (1,1,'2026-03-01',1), (1,2,'2026-03-08',1), (2,1,'2026-03-01',1), (2,2,'2026-03-08',1)"
+    ]
+}

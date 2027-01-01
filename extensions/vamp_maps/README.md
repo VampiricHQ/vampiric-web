@@ -39,4 +39,16 @@ test "find both banks of the date line" {
 - Pass decoded query pairs to `nearby`. Each place name must identify exactly one recorded location. Bounds include their edges and may cross the date line. Supply latitude and longitude as signed integer thousandths of a degree, between ±90,000 and ±180,000 respectively.
 - The radius defaults to 25 km. Select `km` or `mi` and an integer from 1 to 20,000. The [haversine calculation](https://www.movable-type.co.uk/scripts/latlong.html) uses a spherical radius of 6,371 km. Distances are approximate straight-line estimates, rounded to metres before filtering and sorting. Ties use ascending positive venue IDs.
 - Limit matches to 10,000 per snapshot and 1–100 per page. The page number and selected filters travel with links to local details at `<directory>/<id>`. Keep the underlying snapshot stable while paging and authorize each direct request again.
-- Always render `page.list` and supply translated labels from the current request. The optional `Location.tile` is a local image of the whole bounding box with longitude increasing to the right and latitude increasing upward. The decorative SVG numbers its points in list order. Omit the image path if the asset is unavailable. The list stays usable even if the browser fails to load it.
+- Always render `page.list` and supply translated labels from the current request. The optional `Location.tile` is a local image of the whole bounding box with longitude increasing to the right and latitude increasing upward. Omit the image path if the asset is unavailable. The list stays usable even if the browser fails to load it.
+
+## Make the markers links
+
+`page.map()?` keeps the SVG decorative and numbers the markers in list order. For a map with keyboard access, pass the same local path to `list` and `linked_map`. The [classes example](../../examples/classes/app/pages/classes.blood) uses this option.
+
+```blood
+let path = "/venues/"
+let list = page.list(path)?
+let map = page.linked_map(path, "Workshop locations")?
+```
+
+Each marker is an SVG link with the venue label as its accessible name. Tab follows list order and Enter opens the same detail page, including the page number and encoded filters. The second argument names the map group for assistive technology. Both map modes omit the SVG when there are no matches or no tile.

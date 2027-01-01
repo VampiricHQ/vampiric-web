@@ -1,0 +1,47 @@
+namespace classes
+
+priv fn directory(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error, vamp_maps.Issue } {
+    if req.query().is_empty() { return schedule("2026-03-01", "All")? }
+    if req.query().len() > 100 { return http.Response.status(400) }
+    let query = std.bytes.to_str(req.query()) ?? return http.Response.status(400)
+    let pairs = http.parse_query_pairs(query) ?? return http.Response.status(400)
+    if pairs.len() != 2 || pairs[0].0 != "day" || pairs[1].0 != "area" { return http.Response.status(400) }
+    schedule(pairs[0].1, pairs[1].1)?
+}
+
+priv fn class_request(req: http.Request, action: str) -> http.Response
+    needs { sql.Db, std.sys.Clock }
+    fails { sql.Error, vamp_recurrence.Issue, vamp_maps.Issue, html.Error } {
+    if action == "schedule" { return directory(req)? }
+    if action == "tile" {
+        let map = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 500"><rect width="1000" height="500" fill="linen"/><path d="M30 100 Q430 90 490 220 T970 380" stroke="teal" stroke-width="30" fill="none"/><text x="280" y="175" font-size="28">Hill</text><text x="600" y="200" font-size="28">River</text></svg>"#
+        return http.Response.text(200, map).with_content_type("image/svg+xml")
+    }
+    let slot = vamp_web.positive_id(req.param(0) ?? "") ?? return http.Response.status(404)
+    let id = vamp_web.positive_id(req.param(1) ?? "") ?? return http.Response.status(404)
+    let row = workshop(id, slot)? ?? return http.Response.status(404)
+    if action == "details" { return class_page(row)? }
+    let cookie = req.header("Cookie") ?? ""
+    let card = cookie.strip_prefix("card=") ?? return http.Response.status(404)
+    if action == "roster" { return roster(card, id, slot)? }
+    if action == "calendar" { return booking_calendar(card, row)? }
+    if action != "booking" { return http.Response.status(404) }
+    let host = req.header("Host") ?? ""
+    if !host.starts_with("127.0.0.1:") || req.header("Origin") != .Some("http://$host") {
+        return http.Response.status(403)
+    }
+    let input = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? return http.Response.status(400)
+    if input != "seat=book" && input != "seat=cancel" { return http.Response.status(400) }
+    let status = reserve_class(card, id, slot, input == "seat=cancel")?
+    if status == 201 || status == 200 {
+        return http.Response.text(status, "Booked. Return to the workshop to download your calendar entry.")
+    }
+    if status == 409 { return http.Response.text(status, "No seat available for this request.") }
+    http.Response.status(status)
+}
+
+priv fn workshops(req: http.Request, action: str) -> http.Response needs { sql.Db, std.sys.Clock } {
+    let result = class_request(req, action) ?? http.Response.status(503)
+    if action == "schedule" || action == "tile" || action == "details" { return result }
+    result.with_header("Cache-Control", "private, no-store")
+}

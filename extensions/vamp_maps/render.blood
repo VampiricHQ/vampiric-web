@@ -26,9 +26,13 @@ priv fn label(metres_away: i64, unit: Unit) -> str {
     "${tenths / 10}.${tenths % 10} $suffix"
 }
 
-pub fn Directory.list(page: Directory, path: str, labels: Labels = .{}) -> html.Html fails { Issue } {
+priv fn check_path(path: str) fails { Issue } {
     if !path.ends_with("/") || path.contains("?") || path.contains("#") { fail .Path }
     let _ = html.Url.parse_local(path) ?? fail .Path
+}
+
+pub fn Directory.list(page: Directory, path: str, labels: Labels = .{}) -> html.Html fails { Issue } {
+    check_path(path)?
     if page.rows.is_empty() { return html"<p>${labels.empty}</p>" }
     let rows = Vec.new<html.Html>()
     for row in page.rows {
@@ -50,6 +54,29 @@ pub fn Directory.list(page: Directory, path: str, labels: Labels = .{}) -> html.
 /// Draw one numbered marker per visible row on an app-provided image.
 /// Mark the visual duplicate decorative. The list remains the full interface.
 pub fn Directory.map(page: Directory) -> html.Html fails { Issue } {
+    draw_map(page, [], "")?
+}
+
+/// Opt into SVG links with the same local detail path as Directory.list.
+/// Keep the text list available for readers who cannot use the map.
+pub fn Directory.linked_map(page: Directory, path: str, title: str = "Venue map") -> html.Html fails { Issue } {
+    check_path(path)?
+    let links = Vec.new<str>()
+    for row in page.rows {
+        let destination = link(page, path, row.venue.id)?
+        links.push("${destination.as_str()}")
+    }
+    draw_map(page, links, title)?
+}
+
+priv fn pin(mut body: html.Buffer, id: i64, x: i64, y: i64, number: u64) {
+    body.element("circle", [("data-pin", "$id"), ("cx", "$x"), ("cy", "$y"),
+        ("r", "18"), ("fill", "#222"), ("stroke", "white")], "")
+    body.element("text", [("x", "$x"), ("y", "$y"), ("dy", "5"),
+        ("text-anchor", "middle"), ("fill", "white")], "$number")
+}
+
+priv fn draw_map(page: Directory, links: [str], title: str) -> html.Html fails { Issue } {
     let path = page.location.tile ?? return html.Html.empty()
     if page.rows.is_empty() { return html.Html.empty() }
     let _ = html.Url.parse_local(path) ?? return html.Html.empty()
@@ -58,8 +85,13 @@ pub fn Directory.map(page: Directory) -> html.Html fails { Issue } {
     let buffer = html.Buffer.new()
     buffer.element_with("svg", |mut tag: html.Tag| -> () {
         tag.attr("viewBox", "-20 -20 1040 540")
-        tag.attr("aria-hidden", "true")
-        tag.attr("focusable", "false")
+        if links.is_empty() {
+            tag.attr("aria-hidden", "true")
+            tag.attr("focusable", "false")
+        } else {
+            tag.attr("role", "group")
+            tag.attr("aria-label", title)
+        }
     }, |mut body: html.Buffer| -> () {
         body.element("image", [("href", path.clone()), ("width", "1000"), ("height", "500"),
             ("preserveAspectRatio", "none")], "")
@@ -67,10 +99,15 @@ pub fn Directory.map(page: Directory) -> html.Html fails { Issue } {
             let row = page.rows[i].venue
             let x = 1000 * eastward(box.west, row.point.lon) / span
             let y = 500 * (box.north - row.point.lat) / (box.north - box.south)
-            body.element("circle", [("data-pin", "${row.id}"), ("cx", "$x"), ("cy", "$y"),
-                ("r", "18"), ("fill", "#222"), ("stroke", "white")], "")
-            body.element("text", [("x", "$x"), ("y", "$y"), ("dy", "5"),
-                ("text-anchor", "middle"), ("fill", "white")], "${i + 1}")
+            if links.is_empty() {
+                pin(mut body, row.id, x, y, i + 1)
+            } else {
+                body.element_with("a", |mut anchor: html.Tag| -> () {
+                    anchor.attr("href", links[i])
+                    anchor.attr("tabindex", "0")
+                    anchor.attr("aria-label", row.label)
+                }, |mut marker: html.Buffer| -> () { pin(mut marker, row.id, x, y, i + 1) })
+            }
         }
     })
     buffer.finish_strict() ?? fail .Path

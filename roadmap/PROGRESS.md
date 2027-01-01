@@ -1,8 +1,10 @@
 # Progress and completion notes
 
-The [verified checklist](../ROADMAP.md#verified-work) covers **162 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
+The [verified checklist](../ROADMAP.md#verified-work) covers **163 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
 
 ## January 1, 2027 · Local application trials
+
+- **E07** — The map package passed check, lint and six tests per engine. The generated app passed 22 tests and the [relocated server trial](../framework/test/marketplace_tests.blood) passed with no skips. Two visitors competed for one seat. After cancellation, the other visitor booked at the same local hour and downloaded an updated calendar entry. Map pins matched the list destinations. A separate local Chromium run used Tab and Enter with scripts disabled. The checked-in native trial compares the HTML without a browser.
 
 - **E10** — The generated app passed doctor, frozen check, lint and its native test. The [Web trial](../framework/test/help_desk_tests.blood) passed focused check, lint and one native case. With no developer tools on its path the release processed jobs, recorded one reply, accepted one follow-up and closed one ticket. It denied another team and customer, kept staff notes private and withdrew image access on revocation. Signed fixtures used a separately reviewed PNG, a raw MIME follow-up and recorded email.
 

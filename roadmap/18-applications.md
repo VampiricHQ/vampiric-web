@@ -6,6 +6,8 @@ After a trial passes, give [Vamp CLI](https://github.com/VampiricHQ/cli) the sta
 
 Checked trials link to their implementation and results. Other files and checks are proposed. Run the commands from `framework/` with loopback services, temporary storage and provider stubs. Use the [browser prerequisites](../framework/test/browser/README.md) where indicated. A skipped check leaves that target open. Local evidence covers neither hosted delivery nor live integrations.
 
+Set `VAMP_CLI` to the absolute CLI executable path. E02, E09 and E11 read browser assets directly from the [pinned Blood Web checkout](../framework/web/ISLANDS.md#build-the-island-examples). Set `VAMP_BLOOD_WEB` to that directory even when the CLI bundles a host. E01, E02, E06, E09 and E11 need matching Chromium and ChromeDriver binaries.
+
 ## E01 Launch two marketing sites from one portfolio
 
 - [x] The [portfolio](../examples/portfolio/README.md) and [script-free browser trial](../framework/test/browser/portfolio_tests.blood) verified two branded mounts, validation and private lead capture.
@@ -91,6 +93,8 @@ Checked trials link to their implementation and results. Other files and checks 
 **Stop** Leave taxes, shipping integrations and real charges outside this shop.
 
 ## E07 Book a class through a provider marketplace
+
+- [x] A [fresh marketplace](../examples/classes/README.md) and its [native test](../framework/test/marketplace_tests.blood) verified identical map and list links, retained filters, a booking race, calendar updates and isolated provider rosters.
 
 **Requires** D11 X16 X23
 

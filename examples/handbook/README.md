@@ -9,7 +9,7 @@ runs in the reader’s browser against the headings already in the HTML.
 ## Prepare a project
 
 Use Blood 0.0.24, the matching Vamp CLI 0.0.19 development build and the
-[Blood Web host pinned by Web](../../framework/web/ISLANDS.md#reproduce).
+[Blood Web host pinned by Web](../../framework/web/ISLANDS.md#build-the-island-examples).
 Set `VAMP_CLI` to the executable and `VAMP_BLOOD_WEB` to the absolute path
 of the Blood Web directory containing `LICENSE` and `js/blood-dom.min.js`.
 The setup tool verifies the host digest and copies the license. The first

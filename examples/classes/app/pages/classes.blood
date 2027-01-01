@@ -1,0 +1,46 @@
+namespace classes
+
+priv fn marker(row: Workshop) -> Option<vamp_maps.Venue> {
+    .Some(.{ id: row.id, label: "${row.name} · ${row.day} at 10 am ${row.zone}", point: .{ lat: row.lat, lon: row.lon } })
+}
+
+priv fn schedule(day: str, area: str) -> http.Response needs { sql.Db } fails { sql.Error, vamp_maps.Issue } {
+    if area != "River" && area != "Hill" && area != "All" { return http.Response.status(400) }
+    let rows = sql"SELECT s.id, w.slot, w.day, w.instant, s.name, s.zone, s.lat, s.lon
+        FROM studios s JOIN workshops w ON s.id = w.studio
+        WHERE s.listed = 1 AND w.instant != '' AND w.day = $day AND ($area = 'All' OR s.area = $area) ORDER BY s.id".query_as<Workshop>()?
+    let place = vamp_maps.Location { name: "Valley", center: .{ lat: 48900, lon: -90325 },
+        bounds: .{ south: 48850, north: 48950, west: -90400, east: -90250 }, tile: .Some("/valley.svg") }
+    let page = vamp_maps.nearby(rows, marker, [place],
+        [("q[place_eq]", "Valley"), ("q[radius_lteq]", "20"), ("q[unit_eq]", "km")])?
+    let slot = if rows.is_empty() { 0 } else { rows[0].slot }
+    let path = "/workshops/$slot/"
+    let results = page.list(path)?
+    let pins = page.linked_map(path, "Workshop locations")?
+    let dates = vamp_web.select_input("day", [("2026-03-01", "2026-03-01"), ("2026-03-08", "2026-03-08")], day)
+    let areas = vamp_web.select_input("area", [("All", "All"), ("River", "River"), ("Hill", "Hill")], area)
+    http.Response.html(200, html"""
+        <!doctype html><html lang="en"><head><meta charset="utf-8"><title>Valley classes</title></head>
+        <body><main><h1>Valley classes</h1>
+        <form method="get" action="/classes">
+          <label>Sunday $dates</label>
+          <label>Area $areas</label>
+          <button>Find classes</button>
+        </form><h2>Workshops for $day · $area</h2>
+        $results$pins</main></body></html>
+        """)
+}
+
+priv fn class_page(row: Workshop) -> http.Response fails { html.Error } {
+    let at = row.instant
+    let change = html.Url.parse_local("/booking/${row.slot}/${row.id}")?
+    let calendar = html.Url.parse_local("/calendar/${row.slot}/${row.id}")?
+    http.Response.html(200, html"""
+        <main><h1>${row.name}</h1>
+        <time datetime="$at">${row.day} · 10 am ${row.zone}</time>
+        <form method="post" action="$change">
+          <button name="seat" value="book">Book this class</button>
+          <button name="seat" value="cancel">Cancel my booking</button>
+        </form><a href="$calendar">Download my calendar entry</a></main>
+        """)
+}

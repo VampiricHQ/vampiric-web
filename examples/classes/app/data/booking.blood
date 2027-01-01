@@ -1,0 +1,83 @@
+namespace classes
+
+@derive(sql.Row)
+priv struct Workshop {
+    id: i64, slot: i64, day: str, instant: str, name: str, zone: str, lat: i64, lon: i64
+}
+
+priv fn class_time(row: Workshop) -> vamp_recurrence.Occurrence needs { std.sys.Fs } fails { vamp_recurrence.Issue } {
+    let first = std.time.parse_rfc3339("2026-03-01T10:00:00Z") ?? fail vamp_recurrence.Issue.Range
+    let series = vamp_recurrence.Series { id: "studio-${row.id}", title: row.name.clone(),
+        zone: row.zone.clone(), first: std.time.utc(first), count: 2, revision: 1, duration: 3600, lead: 900 }
+    let slots = series.expand()?
+    if row.slot < 1 || row.slot > 2 || slots.len() != 2 { fail .Range }
+    slots[(row.slot - 1).to_u64()].clone()
+}
+
+priv fn workshop(id: i64, slot: i64) -> Option<Workshop> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT s.id, w.slot, w.day, w.instant, s.name, s.zone, s.lat, s.lon
+        FROM studios s JOIN workshops w ON s.id = w.studio
+        WHERE s.listed = 1 AND s.id = $id AND w.slot = $slot AND w.instant != ''".query_as<Workshop>()?
+    if rows.len() != 1 { return .None }
+    .Some(rows[0].clone())
+}
+
+// A cancelled booking stays a receipt. A retry from that visitor must not
+// silently buy a seat somebody else has since claimed.
+priv fn reserve_class(ticket: str, id: i64, slot: i64, cancel: bool) -> u16
+    needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> u16 {
+        let visitor = tx.scalar<i64>(sql"SELECT COALESCE(MAX(visitor),0) FROM access_cards WHERE ticket = $ticket")?
+        if visitor <= 0 || tx.scalar<i64>(sql"SELECT COUNT(*) FROM studios WHERE id = $id AND listed = 1")? == 0 {
+            return 404
+        }
+        let scope = sql"studio = $id AND slot = $slot AND visitor = $visitor"
+        let active = tx.scalar<i64>(sql"SELECT COALESCE(MAX(active),-1) FROM bookings WHERE $scope")?
+        if cancel {
+            if active == -1 { return 404 }
+            if active == 0 { return 204 }
+            if tx.exec(sql"UPDATE bookings SET active = 0, revision = revision + 1 WHERE $scope AND active = 1")? != 1 {
+                fail sql.Error.Transaction
+            }
+            if tx.exec(sql"UPDATE workshops SET seats = 1, revision = revision + 1
+                WHERE studio = $id AND slot = $slot AND seats = 0")? != 1 { fail sql.Error.Transaction }
+            return 204
+        }
+        if active == 1 { return 200 }
+        if active == 0 { return 409 }
+        if tx.exec(sql"UPDATE workshops SET seats = 0, revision = revision + 1
+            WHERE studio = $id AND slot = $slot AND seats = 1")? != 1 { return 409 }
+        let _ = tx.exec(sql"INSERT INTO bookings SELECT studio, slot, $visitor, revision, 1 FROM workshops
+            WHERE studio = $id AND slot = $slot")?
+        201
+    })?
+}
+
+@derive(Copy, sql.Row)
+priv struct Booking { visitor: i64, revision: i32, active: i64 }
+
+priv fn booking_calendar(ticket: str, row: Workshop) -> http.Response
+    needs { sql.Db, std.sys.Clock } fails { sql.Error, vamp_recurrence.Issue } {
+    let rows = sql"SELECT b.visitor, b.revision, b.active FROM bookings b
+        JOIN access_cards a ON a.visitor = b.visitor
+        WHERE a.ticket = $ticket AND b.studio = ${row.id} AND b.slot = ${row.slot}".query_as<Booking>()?
+    if rows.len() != 1 { return http.Response.status(404) }
+    let start = std.time.parse_rfc3339(row.instant) ?? fail vamp_recurrence.Issue.Range
+    let finish = std.time.add(start, std.time.seconds(3600)) ?? fail vamp_recurrence.Issue.Range
+    let data = vamp_calendar.export_calendar([.{ uid: "studio-${row.id}-${row.slot - 1}", timestamp: std.sys.Clock.wall(),
+        starts_at: start, ends_at: finish, summary: row.name.clone(), sequence: rows[0].revision,
+        status: if rows[0].active == 1 { .Confirmed } else { .Cancelled } }],
+        .{ time_zone: row.zone.clone() }) ?? fail vamp_recurrence.Issue.Calendar
+    http.Response.text(200, data).with_content_type("text/calendar; charset=utf-8")
+        .with_header("Content-Disposition", "attachment; filename=workshop.ics")
+}
+
+priv fn roster(ticket: str, id: i64, slot: i64) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let owner = sql"SELECT COUNT(*) FROM access_cards WHERE ticket = $ticket AND studio = $id".scalar<i64>()?
+    if owner != 1 { return http.Response.status(404) }
+    let visitor = sql"SELECT COALESCE(MAX(b.visitor),0) FROM bookings b
+        JOIN access_cards a ON a.studio = b.studio WHERE a.ticket = $ticket
+        AND b.studio = $id AND b.slot = $slot AND b.active = 1".scalar<i64>()?
+    if visitor == 0 { return http.Response.text(200, "No active booking") }
+    http.Response.text(200, "Visitor $visitor")
+}

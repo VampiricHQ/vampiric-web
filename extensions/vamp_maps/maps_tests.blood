@@ -50,14 +50,41 @@ test "filters and page state survive links, map pins and a lost tile" {
     assert map.contains("data-pin=\"2\"") && map.contains("data-pin=\"9\"")
     assert map.contains("cx=\"550\"") && map.contains("cx=\"450\"")
     assert map.contains("/assets/bay.svg")
+    assert map.contains("aria-hidden=\"true\"") && !map.contains("<a ")
     places[0].tile = .None
     let offline = nearby(venues(), permitted, places, params, 2)?
     assert offline.map()?.is_empty() && offline.list("/venues/")?.as_str() == first
+    assert offline.linked_map("/venues/")?.is_empty()
     params.push(("page", "2"))
     let second = nearby(venues(), permitted, places, params, 2)?
     let list = second.list("/venues/")?.into_str()
     assert second.rows.len() == 1 && second.rows[0].venue.id == 5
     assert list.contains("rel=\"prev\"") && list.contains("/venues/5?page=2")
+}
+
+test "linked pins share the list's destination, filters, order and accessible venue name" {
+    let params: Vec<(str, str)> = [("q[place_eq]", "Bay & Pier"), ("q[radius_lteq]", "25")]
+    let page = nearby(venues(), permitted, [geocoder()], params, 2)?
+    let list = page.list("/fr/lieux/")?.into_str()
+    let map = page.linked_map("/fr/lieux/", "Plan & lieux")?.into_str()
+    assert !map.contains("aria-hidden") && !map.contains("DENIED") && !map.contains("<Pier>")
+    assert map.contains("role=\"group\"") && map.contains("aria-label=\"Plan &amp; lieux\"")
+    assert map.count("<a ") == 2 && map.count("tabindex=\"0\"") == 2
+    assert map.contains("aria-label=\"East &amp; &lt;Pier&gt;\"")
+    let pins = map.split("<a ")
+    for i in 0..page.rows.len() {
+        let id = page.rows[i].venue.id
+        let row = list.split_once("data-venue=\"$id\"><a href=\"")?
+        let href = row.after.split_once("\"")?.before
+        let pin = pins[i + 1].split_once("</a>")?.before
+        assert href.starts_with("/fr/lieux/$id?page=1&amp;")
+        assert pin.contains("href=\"$href\"") && pin.contains("data-pin=\"$id\"")
+    }
+    assert (try page.linked_map("//outside.example/")) is .Err(.Path)
+    assert (try page.linked_map("/venues/?next=/")) is .Err(.Path)
+    params.push(("page", "2"))
+    let second = nearby(venues(), permitted, [geocoder()], params, 2)?
+    assert second.linked_map("/fr/lieux/")?.as_str().contains("/fr/lieux/5?page=2&amp;")
 }
 
 test "distance input, units, service area, uniqueness and authorization are explicit" {

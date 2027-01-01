@@ -1,0 +1,115 @@
+namespace vamp_test
+
+priv fn book_together(port: u16, cookie: str, gate: std.sync.Barrier) -> u16 needs { http.Client } {
+    let _ = gate.wait()
+    let result = trial_request(port, "/booking/2/1", cookie, "seat=book") ?? return 0
+    result.status
+}
+
+// Compare the href inside each numbered marker with that venue's own list
+// entry. A second copy of the list alone must never satisfy this check.
+priv fn workshop_links(page: str, day: str, area: str, slot: i64, ids: [i64])
+    needs { std.r#test.Asserts } fails { std.NotFound } {
+    assert page.contains("value=\"$day\" selected=\"selected\"")
+    assert page.contains("value=\"$area\" selected=\"selected\"")
+    assert page.count("selected=\"selected\"") == 2
+    let svg = page.split_once("<svg")?.after.split_once("</svg>")?.before
+    assert svg.contains("aria-label=\"Workshop locations\"") && !svg.contains("aria-hidden")
+    assert page.count("data-venue=") == ids.len && svg.count("data-pin=") == ids.len
+    assert svg.count("<a ") == ids.len
+    for id in ids {
+        let row = page.split_once("data-venue=\"$id\"><a href=\"")?.after
+        let href = row.split_once("\"")?.before
+        assert href.starts_with("/workshops/$slot/$id?page=1&amp;")
+        let pin = svg.split_once("<a href=\"$href\"")?.after.split_once("</a>")?.before
+        assert pin.contains("data-pin=\"$id\"") && pin.contains("tabindex=\"0\"")
+        let title = if id == 1 { "Alder drawing" } else { "Elm pottery" }
+        assert pin.contains("aria-label=\"$title · $day at 10 am")
+    }
+}
+
+priv fn marketplace(port: u16, left: str, right: str, river: str, hill: str)
+    needs { sql.Db, http.Client, std.tasks.Tasks, std.r#test.Asserts }
+    fails { sql.Error, http.ClientError, http.InvalidHeader, std.NotFound } {
+    let _ = sql"INSERT INTO access_cards VALUES ($left, 7, NULL), ($right, 8, NULL),
+        ($river, NULL, 1), ($hill, NULL, 2)".exec()?
+    let day = "/classes?day=2026-03-08&area="
+    let all = trial_request(port, "${day}All")?
+    assert all.status == 200 && all.body.contains("America/Toronto") && all.body.contains("America/Winnipeg")
+    workshop_links(all.body, "2026-03-08", "All", 2, [1, 2])?
+    let area = trial_request(port, "${day}River")?
+    workshop_links(area.body, "2026-03-08", "River", 2, [1])?
+    assert !area.body.contains("Elm pottery") && !area.body.contains("Visitor")
+    let hill_only = trial_request(port, "/classes?day=2026-03-01&area=Hill")?
+    workshop_links(hill_only.body, "2026-03-01", "Hill", 1, [2])?
+    assert !hill_only.body.contains("Alder drawing")
+    assert trial_request(port, "/classes?day=2026-03-09&area=River")?.body.contains("No nearby venues")
+    assert trial_request(port, "/valley.svg")?.body.contains("<svg")
+    let winter = trial_request(port, "/workshops/1/1")?
+    let spring = trial_request(port, "/workshops/2/1")?
+    assert winter.body.contains("15:00:00") && spring.body.contains("14:00:00")
+    assert winter.body.contains("10 am") && spring.body.contains("10 am")
+    assert trial_request(port, "/workshops/2/2")?.body.contains("15:00:00")
+
+    let a = "card=$left"
+    let b = "card=$right"
+    let gate = std.sync.Barrier.new(2)
+    let (one, two) = scope {
+        let first = fork { book_together(port, a, gate) }
+        let second = fork { book_together(port, b, gate) }
+        (std.tasks.Task.join_ok(move first), std.tasks.Task.join_ok(move second))
+    }
+    assert (one == 201 && two == 409) || (one == 409 && two == 201)
+    let winner = if one == 201 { a.clone() } else { b.clone() }
+    let next = if one == 201 { b.clone() } else { a.clone() }
+    let visitor: i64 = if one == 201 { 8 } else { 7 }
+    let calendar = "/calendar/2/1"
+    let booking = "/booking/2/1"
+    assert trial_request(port, booking, winner, "seat=book")?.status == 200
+    let original = trial_request(port, calendar, winner)?
+    assert original.private && original.body.contains("DTSTART:20260308T140000Z")
+    assert original.body.contains("UID:studio-1-1") && original.body.contains("SEQUENCE:1")
+    assert trial_request(port, calendar, next)?.status == 404
+    assert trial_request(port, booking, next, "seat=cancel")?.status == 404
+    assert trial_request(port, booking, winner, "seat=cancel")?.status == 204
+    let cancelled = trial_request(port, calendar, winner)?
+    assert cancelled.body.contains("STATUS:CANCELLED") && cancelled.body.contains("SEQUENCE:2")
+    assert trial_request(port, booking, next, "seat=book")?.status == 201
+    let updated = trial_request(port, calendar, next)?
+    assert updated.body.contains("UID:studio-1-1") && updated.body.contains("SEQUENCE:3")
+    assert updated.body.contains("STATUS:CONFIRMED") && updated.body.contains("DTSTART:20260308T140000Z")
+    assert sql"SELECT COUNT(*) FROM bookings WHERE active = 1".scalar<i64>()? == 1
+    assert sql"SELECT COUNT(*) FROM bookings WHERE active = 0".scalar<i64>()? == 1
+    let list = trial_request(port, "/roster/2/1", "card=$river")?
+    assert list.private && list.body == "Visitor $visitor"
+    assert trial_request(port, "/roster/2/1", "card=$hill")?.status == 404
+    assert trial_request(port, "/roster/2/2", "card=$river")?.status == 404
+    assert trial_request(port, "/roster/2/2", "card=$hill")?.body == "No active booking"
+    assert trial_request(port, "/roster/2/1", next)?.status == 404
+}
+
+@timeout(ms: 2_400_000)
+test "a class stays at ten local time while two people book, cancel and transfer the last seat" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+              std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let app = fresh_trial(temp.path(), "classes", ["vamp_maps", "vamp_recurrence"], r#"        Dep { name: "vamp_maps", caps: [] },
+        Dep { name: "vamp_recurrence", caps: [.Fs] },
+        Dep { name: "vamp_calendar", source: .Git { url: "https://github.com/VampiricHQ/vamp_calendar.git", tag: "v0.0.1" } },"#)?
+        register_trial(app, "Workshop", "workshops", "classes_001()", "classes_seed()")?
+        let seed = "for query in seed_app() { let _ = query.exec()? }"
+        replace_fixture("${app.root}/database/migrations.blood", seed, "$seed\n            resolve_schedule()?")?
+        ship_trial(app, "booking")?
+        let server = start_trial(app)?
+        defer server.abort()
+        let port = ready_port(mut server)?
+        provide { sql.sqlite.Open(app.db, .{}) } {
+            marketplace(port, std.enc.hex_str(std.sys.Random.bytes(32)?), std.enc.hex_str(std.sys.Random.bytes(32)?),
+                std.enc.hex_str(std.sys.Random.bytes(32)?), std.enc.hex_str(std.sys.Random.bytes(32)?))?
+        }
+        stop(mut server)?
+    }
+}

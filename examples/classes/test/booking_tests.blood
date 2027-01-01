@@ -1,0 +1,42 @@
+namespace classes
+
+test "the class finder keeps both filters and links the same class from the list and map" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        let _ = sql.migrate(migrations())?
+        for row in seed_app() { let _ = row.exec()? }
+        resolve_schedule()?
+        let response = http.call(.Get, "/classes?day=2026-03-08&area=Hill")
+        assert response.status == 200
+        let .Text(page) = response.body else { assert false; return }
+        assert page.contains("value=\"2026-03-08\" selected=\"selected\"")
+        assert page.contains("value=\"Hill\" selected=\"selected\"")
+        assert page.count("selected=\"selected\"") == 2
+        assert page.count("href=\"/workshops/2/2?page=1") == 2 && !page.contains("/workshops/2/1")
+        assert page.contains("data-venue=\"2\"") && page.contains("data-pin=\"2\"")
+        assert page.contains("tabindex=\"0\"") && !page.contains("aria-hidden")
+    }
+}
+
+test "a visitor keeps the original booking identity on cancellation and another visitor can take the seat" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        let _ = sql.migrate(migrations())?
+        for row in seed_app() { let _ = row.exec()? }
+        resolve_schedule()?
+        let _ = sql"INSERT INTO access_cards VALUES ('ash',8,NULL),('lime',9,NULL),('elm',NULL,2)".exec()?
+        assert http.call(.Get, "/classes").status == 200
+        assert http.call(.Get, "/classes?day=2026-03-01&area=East").status == 400
+        assert http.call(.Post, "/booking/2/1", "Cookie: card=ash\r\n", "seat=book").status == 403
+        assert reserve_class("elm", 1, 2, false)? == 404
+        assert reserve_class("ash", 1, 2, false)? == 201
+        assert reserve_class("ash", 1, 2, false)? == 200
+        assert reserve_class("lime", 1, 2, false)? == 409
+        assert reserve_class("lime", 1, 2, true)? == 404
+        assert reserve_class("ash", 1, 2, true)? == 204
+        assert reserve_class("lime", 1, 2, false)? == 201
+        assert reserve_class("ash", 1, 2, true)? == 204
+        assert reserve_class("ash", 1, 2, false)? == 409
+        assert sql"SELECT seats FROM workshops WHERE studio = 1 AND slot = 2".scalar<i64>()? == 0
+        assert http.call(.Get, "/roster/2/1", "Cookie: card=elm\r\n").status == 404
+        assert http.call(.Get, "/calendar/2/1", "Cookie: card=lime\r\n").status == 200
+    }
+}
