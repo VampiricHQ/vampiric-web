@@ -1,6 +1,6 @@
 # Progress and completion notes
 
-The [verified checklist](../ROADMAP.md#verified-work) covers **148 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
+The [verified checklist](../ROADMAP.md#verified-work) covers **152 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
 
 ## January 1, 2027 · Local application trials
 
@@ -13,6 +13,14 @@ These checks used newly generated applications. A local example still needs a CL
 ## January 1, 2027 · Local extension trials
 
 The source packages under [extensions](../extensions/README.md) have independent manifests and locks. These checks used Blood 0.0.24 and temporary consumers. No package was published or added to the CLI registry.
+
+- **X14** — The standalone parser passed check, lint and five tests on both engines. The native [mailbox consumer](../framework/test/fixtures/mail_ingress/consumer_tests.blood.in) accepted one reply after signature verification and rejected tampering, ambiguous recipients, unknown senders, bounces, automatic messages and unsupported or oversized files. No external ingress was enabled.
+
+- **X19** — The adapter passed check, lint and four tests on each engine. The native [Web trial](../framework/test/shared_store_tests.blood) passed check, lint and both consumer cases with `VAMP_TEST_REDIS=1`. Two processes shared a temporary Redis 7.4.12 on loopback. They checked concurrent counts, expiry, outage denial, withdrawal, recovery and the independent SQLite baseline. TLS, authentication and hosted failover remain outside this trial.
+
+- **X18** — The package passed check, lint and four tests on each engine. The isolated listener, Wasm client and [browser trial](../framework/test/browser/presence_tests.blood) passed check and lint. Chromium passed the native trial with three tabs in two profiles. A controlled clock, expiring in-process leases and bounded polling exercised suspension, tenant isolation, revocation and sign-out. Cross-process delivery and durable messages are separate.
+
+- **X16** — Four package tests passed on each engine. The [consumer](../framework/test/fixtures/recurrence/consumer_tests.blood.in) replayed the fixed UTC scheduler, moved one class, cancelled one already leased and matched the dates in the calendar and reminder queue. Both Toronto clock changes were checked. Only bounded weekly rules are supported.
 
 - **X02** — Six tests passed on both engines. A [two-brand Web trial](../framework/test/theme_tests.blood) checked real fingerprinted asset requests, contrast, labels and keyboard focus at 390 and 1280 pixels. An edited header survived an upgrade and removing one brand preserved the other byte for byte. CLI catalog registration remains separate.
 - **X24** — Five tests passed on both engines. The [Web trial](../framework/test/fixtures/graphql/consumer_tests.blood.in) queried two authors and 160 visible posts in two SQLite queries. Hidden, foreign and unauthorized rows left pages and totals unchanged. Rejected requests issued no queries. The reader accepts named queries, literal pagination and one list relationship. Variables, directives, introspection, writes and subscriptions remain out of scope.

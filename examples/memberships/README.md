@@ -100,6 +100,10 @@ The controller verifies the exact bytes, a service reads the session ID and the 
 
 Run `vamp test test/stripe_tests.blood` to repeat the signed request and worker checks. The test seeds two organizations with the same session ID on different connected accounts. Only one should be flagged. A missing checkout or unavailable queue returns 503 so delivery can be retried. Failure to enqueue rolls the receipt back.
 
+## Schedule recurring events
+
+The optional [reminder example](calendar/reminders.blood) uses the [recurrence package](../../extensions/vamp_recurrence/README.md) to plan notifications in a venue's time zone. Run `blood test --frozen --engine native test/recurrence_tests.blood` in `framework/` to try a reschedule during delivery. The test copies this example into a separate consumer. The basic membership starter keeps its original calendar dependencies.
+
 ## Boundaries
 
 * The route needs a server-supplied `VAMP_SECRET_STRIPE_WEBHOOK` and stays unavailable without it. The tests inject a fictional value directly. The app accepts up to 64 KiB per request, below the library's 1 MiB verifier cap. Review that ceiling against actual event sizes.

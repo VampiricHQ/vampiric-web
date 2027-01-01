@@ -1,0 +1,150 @@
+namespace vamp_redis
+
+/// Separate local endpoints are optional. No binding is installed globally.
+pub struct Binding {
+    pub port: u16
+    pub app: str
+    pub tenant: i64
+    pub generation: i64
+}
+
+pub struct Fragments { pub binding: Binding }
+pub struct Budget { pub binding: Binding }
+
+@derive(Eq)
+pub enum Read { Hit(str), Miss, Bypass }
+
+@derive(Copy, Eq)
+pub enum Admission { Decided(vamp_throttle.Decision), Unavailable }
+
+pub const MAX_FRAGMENT: u64 = 16384
+
+priv fn name(value: str, path: bool) -> bool {
+    if value.is_empty() || value.len() > 128 { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && !(path && b == '/') { return false }
+    }
+    true
+}
+
+priv fn prefix(binding: Binding, kind: str) -> Option<str> {
+    if binding.port == 0 || binding.generation <= 0 || binding.tenant <= 0 || !name(binding.app, false) {
+        return .None
+    }
+    .Some("vamp:$kind:${binding.app}:${binding.tenant}:${binding.generation}")
+}
+
+priv fn fragment(binding: Binding, digest: str) -> Option<str> {
+    if digest.len() != 64 { return .None }
+    for i in 0..digest.len() {
+        let b = digest.byte(i)
+        if !std.text.is_ascii_digit(b) && (b < 'a' || b > 'f') { return .None }
+    }
+    let namespace_key = prefix(binding, "fragment") ?? return .None
+    .Some("$namespace_key:$digest")
+}
+
+/// RESP2 bulk strings count bytes. Values may include Unicode and embedded CRLF.
+priv fn command(parts: [str]) -> str {
+    let wire = "*${parts.len}\r\n"
+    for part in parts { wire.push("\u{24}${part.len()}\r\n$part\r\n") }
+    wire
+}
+
+@derive(Copy, Eq)
+priv enum Shape { Single, Bulk, Counter }
+
+priv fn complete(reply: str, shape: Shape) -> bool {
+    let header = reply.split_once("\r\n") ?? return false
+    if header.before.starts_with("-") || shape == .Single { return true }
+    if shape == .Counter { return reply.count("\r\n") >= 6 }
+    if header.before == "\u{24}-1" { return true }
+    let text = header.before.strip_prefix("\u{24}") ?? return true
+    let size = text.parse_i64() ?? return true
+    size < 0 || size > MAX_FRAGMENT.to_i64() || header.after.len() >= size.to_u64() + 2
+}
+
+/// One short-lived loopback connection per operation. Never retry a request
+/// whose write may already have reached the store.
+priv fn exchange(port: u16, request: str, shape: Shape) -> str
+    needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let address = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(2130706433), port)
+    let socket = std.sys.Net.connect(address, .Some(.{ sec: 0, nsec: 250000000 }))?
+    defer std.sys.Net.close_quiet(move socket)
+    std.sys.Net.set_nonblocking(socket, true)?
+    std.sys.Net.send(socket, request)?
+    let bytes = std.bytes.Bytes.new()
+    let start = std.sys.Clock.now()
+    let maximum = MAX_FRAGMENT + 128
+    while bytes.len() < maximum && std.sys.Clock.now() - start < 500000000 {
+        if std.sys.Net.readable(socket)? == 0 {
+            std.sys.Clock.sleep(std.time.millis(1))
+            continue
+        }
+        if std.sys.Net.recv_upto(socket, mut bytes, maximum - bytes.len())? == 0 { break }
+        let value = bytes.to_str() ?? continue
+        if complete(value, shape) { return value.clone() }
+    }
+    fail std.sys.io(.Invalid, "incomplete shared store reply")
+}
+
+priv fn bulk(reply: str) -> Read {
+    if reply == "\u{24}-1\r\n" { return .Miss }
+    let header = reply.split_once("\r\n") ?? return .Bypass
+    let text = header.before.strip_prefix("\u{24}") ?? return .Bypass
+    let size = text.parse_i64() ?? return .Bypass
+    let value = header.after.strip_suffix("\r\n") ?? return .Bypass
+    if size < 0 || size > MAX_FRAGMENT.to_i64() || value.len() != size.to_u64() { return .Bypass }
+    .Hit(value.clone())
+}
+
+pub fn Fragments.get(cache: Fragments, digest: str) -> Read needs { std.sys.Clock, std.sys.Net } {
+    let key = fragment(cache.binding, digest) ?? return .Bypass
+    let result = exchange(cache.binding.port, command(["GET", key]), .Bulk) ?? return .Bypass
+    bulk(result)
+}
+
+pub fn Fragments.put(cache: Fragments, digest: str, value: str, ttl_ms: i64) -> bool
+    needs { std.sys.Clock, std.sys.Net } {
+    let key = fragment(cache.binding, digest) ?? return false
+    if ttl_ms < 1 || ttl_ms > 3600000 || value.len() > MAX_FRAGMENT { return false }
+    let request = command(["SET", key, value.clone(), "PX", "$ttl_ms"])
+    let result = exchange(cache.binding.port, request, .Single) ?? return false
+    result == "+OK\r\n"
+}
+
+pub fn Fragments.remove(cache: Fragments, digest: str) -> bool needs { std.sys.Clock, std.sys.Net } {
+    let key = fragment(cache.binding, digest) ?? return false
+    let result = exchange(cache.binding.port, command(["DEL", key]), .Single) ?? return false
+    result == ":1\r\n" || result == ":0\r\n"
+}
+
+priv fn decision(reply: str, limit: i64, wait: i64) -> Admission {
+    let result = reply.strip_prefix("+OK\r\n+QUEUED\r\n+QUEUED\r\n*2\r\n:") ?? return .Unavailable
+    let count = result.strip_suffix("\r\n:1\r\n") ?? return .Unavailable
+    let used = count.parse_i64() ?? return .Unavailable
+    if used <= 0 { return .Unavailable }
+    if used > limit { return .Decided(.{ allowed: false, remaining: 0, retry_after: wait }) }
+    .Decided(.{ allowed: true, remaining: limit - used, retry_after: 0 })
+}
+
+/// One atomic MULTI/EXEC per attempt. Include the fixed UTC boundary in the
+/// key so cleanup latency cannot extend a policy window. Denials also count.
+/// Refreshing the TTL keeps the old bucket at most one period past its last use.
+pub fn Budget.consume(budget: Budget, policy: vamp_throttle.Policy, subject: [u8; 32], now: i64)
+    -> Admission needs { std.sys.Clock, std.sys.Net } {
+    let scope = prefix(budget.binding, "rate") ?? return .Unavailable
+    if !name(policy.name, true) || policy.limit < 1 || policy.seconds < 1 ||
+        policy.seconds > 86400 || now < 0 { return .Unavailable }
+    let wait = policy.seconds - (now % policy.seconds)
+    if now > 9223372036854775807 - wait { return .Unavailable }
+    let expires = now + wait
+    let key = "$scope:${policy.name}:${policy.seconds}:$expires:${std.enc.hex_32(subject)}"
+    let request = command(["MULTI"])
+    request.push(command(["INCR", key.clone()]))
+    request.push(command(["EXPIRE", key, "${policy.seconds}"]))
+    request.push(command(["EXEC"]))
+    let reply = exchange(budget.binding.port, request, .Counter) ?? return .Unavailable
+    decision(reply, policy.limit, wait)
+}

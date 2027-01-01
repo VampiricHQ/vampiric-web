@@ -1,0 +1,72 @@
+namespace appointments
+
+priv fn reminder_schema() -> str {
+    "CREATE TABLE calendars (series TEXT PRIMARY KEY, revision BIGINT NOT NULL, slots TEXT NOT NULL);
+    CREATE TABLE appointments (
+        id INTEGER PRIMARY KEY, series TEXT NOT NULL REFERENCES calendars(series),
+        uid TEXT UNIQUE NOT NULL, current_job BIGINT REFERENCES vamp_jobs(id),
+        delivered INTEGER NOT NULL DEFAULT 0)"
+}
+
+@derive(sql.Row, Copy)
+priv struct ReminderId { id: i64, delivered: i64 }
+
+@derive(sql.Row)
+priv struct Edition { revision: i64, slots: str }
+
+/// A complete, bounded series replaces its previous reminder plan. An obsolete
+/// job already leased by a worker must also pass the current_job check below.
+priv fn publish(series: vamp_recurrence.Series) -> i64
+    needs { std.sys.Fs, sql.Db, vamp_web.Events }
+    fails { sql.Error, vamp_web.JobIssue, vamp_recurrence.Issue } {
+    let occurrences = series.expand()?
+    let id = series.id
+    let version = series.revision.to_i64()
+    let slots = ""
+    for entry in occurrences {
+        let due = entry.reminder ?? -1
+        slots.push("${entry.index}=$due,")
+    }
+    let (count, changes) = sql.tx_write(|mut tx: sql.Tx| -> (i64, vamp_web.PendingChanges) {
+        let pending = vamp_web.PendingChanges {}
+        let prior = tx.returning_opt<Edition>(sql"INSERT INTO calendars (series, revision, slots)
+            VALUES ($id, 0, '') ON CONFLICT (series) DO UPDATE SET series = excluded.series
+            RETURNING revision, slots")? ?? fail sql.Error.Transaction
+        if prior.revision > version || (prior.revision == version && prior.slots != slots) {
+            fail sql.Error.Transaction
+        }
+        if prior.revision == version { return (0, pending) }
+        let _ = tx.exec(sql"UPDATE calendars SET revision = $version, slots = $slots WHERE series = $id")?
+        let _ = tx.exec(sql"UPDATE vamp_jobs SET state = 'done' WHERE kind = 'Remind' AND state = 'ready'
+            AND id IN (SELECT current_job FROM appointments WHERE series = $id)")?
+        let _ = tx.exec(sql"UPDATE appointments SET current_job = NULL WHERE series = $id")?
+        let count = 0i64
+        for entry in occurrences {
+            let due = entry.reminder ?? continue
+            let row = tx.returning_opt<ReminderId>(sql"INSERT INTO appointments (series, uid)
+                VALUES ($id, ${entry.uid}) ON CONFLICT (uid) DO UPDATE SET uid = excluded.uid
+                RETURNING id, delivered")? ?? fail sql.Error.Transaction
+            if row.delivered != 0 { continue }
+            let job = vamp_web.record_job("Remind", row.id,
+                .{ queue: "reminders", due_at: due, key: .Some("${entry.uid}:$version") })
+            let job_id = vamp_server.enqueue_in(tx, [.{ name: "Remind" }], job, mut pending)?
+            let _ = tx.exec(sql"UPDATE appointments SET current_job = $job_id WHERE id = ${row.id}")?
+            count += 1
+        }
+        (count, pending)
+    })?
+    changes.dispatch()
+    count
+}
+
+/// Record a local notification exactly once. External delivery would still need
+/// an idempotency key and a fresh recipient permission check.
+priv fn deliver(lease: vamp_server.JobLease, now: i64) -> bool
+    needs { sql.Db } fails { sql.Error, vamp_web.JobIssue } {
+    let appointment = lease.record([.{ name: "Remind" }])?.record_id
+    sql.tx_write(|mut tx: sql.Tx| -> bool {
+        if !vamp_server.owns_job(tx, lease, now)? { return false }
+        tx.exec(sql"UPDATE appointments SET delivered = 1
+            WHERE id = $appointment AND current_job = ${lease.id} AND delivered = 0")? == 1
+    })?
+}

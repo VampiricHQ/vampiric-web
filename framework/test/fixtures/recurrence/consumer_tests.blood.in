@@ -1,0 +1,63 @@
+namespace appointments
+
+priv fn install() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([
+        sql.Migration { version: 1, name: "jobs", up: vamp_web.job_schema(false) },
+        sql.Migration { version: 2, name: "fixed", up: vamp_web.schedule_schema() },
+        sql.Migration { version: 3, name: "appointments", up: reminder_schema() }
+    ])?
+}
+
+test "the spring gap, a moved class, a cancelled leased job and a repeated tick produce one notification" {
+    provide { std.sys.SystemFs, std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+        install()?
+        let first = std.time.utc(std.time.parse_rfc3339("2024-03-03T02:30:00Z")?)
+        let series = vamp_recurrence.Series { id: "art", zone: "America/Toronto", title: "Sketch",
+            first, count: 3, revision: 1, gap: .Skip, duration: 3600, lead: 1800 }
+        let start = std.time.parse_rfc3339("2024-03-03T07:00:00Z")?.ns / 1_000_000_000
+        let kinds: Vec<vamp_web.JobKind> = [.{ name: "Expand" }]
+        let ticks = [vamp_web.Schedule { name: "Daily", start, interval: 86400,
+            job: vamp_web.record_job("Expand", 1) }]
+        assert vamp_server.tick_jobs(kinds, ticks, start)?.enqueued == 1
+        assert vamp_server.tick_jobs(kinds, ticks, start)?.enqueued == 0
+        assert publish(series)? == 2 && publish(series)? == 0
+        assert vamp_server.claim_job("reminders", start - 1)? is .None
+        let prior = vamp_server.claim_job("reminders", start)? ?? fail sql.Error.Transaction
+        let old = series.clone()
+        let moved = std.time.utc(std.time.parse_rfc3339("2024-03-18T11:00:00Z")?)
+        series.changes = [.{ index: 0 }, .{ index: 2, replacement: .Some(moved) }]
+        series.revision = 2
+        assert publish(series)? == 1 && publish(series)? == 0
+        let stale: Option<i64> = try publish(old)
+        assert stale is .None && !deliver(prior, start + 1)?
+        assert vamp_server.finish_job(prior, .Missing, start + 1)?
+        assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE state = 'ready' AND queue = 'reminders'".scalar<i64>()? == 1
+        let due = std.time.parse_rfc3339("2024-03-18T14:30:00Z")?.ns / 1_000_000_000
+        assert vamp_server.claim_job("reminders", due - 1)? is .None
+        let job = vamp_server.claim_job("reminders", due)? ?? fail sql.Error.Transaction
+        assert deliver(job, due)? && !deliver(job, due + 1)?
+        assert vamp_server.finish_job(job, .Complete, due + 1)?
+        series.revision = 3
+        assert publish(series)? == 0
+        let text = series.calendar(std.time.parse_rfc3339("2024-03-02T01:00:00Z")?)?
+        assert text.contains("STATUS:CANCELLED") && text.contains("UID:art-2") && !text.contains("UID:art-1")
+        assert text.contains("SEQUENCE:3") && text.contains("DTSTART:20240318T150000Z")
+        assert sql"SELECT COUNT(*) FROM appointments WHERE delivered = 1".scalar<i64>()? == 1
+    }
+}
+
+test "the later fall occurrence schedules one UTC reminder and displays in the venue zone" {
+    provide { std.sys.SystemFs, std.sys.Clock.Fixed, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+        install()?
+        let local = std.time.utc(std.time.parse_rfc3339("2024-11-03T01:30:00Z")?)
+        let series = vamp_recurrence.Series { id: "walk", zone: "America/Toronto", title: "Walk",
+            first: local, count: 1, revision: 1, fold: .Later, duration: 1800, lead: 600 }
+        let expected = std.time.parse_rfc3339("2024-11-03T06:30:00Z")?
+        assert series.expand()?[0].starts == expected
+        assert vamp_server.presentation_zone(series.zone)?.civil(expected) == local
+        assert publish(series)? == 1 && publish(series)? == 0
+        let due = std.time.parse_rfc3339("2024-11-03T06:20:00Z")?.ns / 1_000_000_000
+        assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE due_at = $due".scalar<i64>()? == 1
+        assert series.calendar(expected)?.contains("DTSTART:20241103T063000Z")
+    }
+}

@@ -1,0 +1,147 @@
+namespace vamp_test
+
+priv fn build_presence(root: str, upstream: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts }
+    fails { std.sys.IoError, std.Malformed } {
+    let packages = std.sys.Env.var("VAMP_EXTENSION_SOURCES") ?? "../extensions"
+    let fixture = "test/fixtures/presence"
+    for name in ["client", "connected", "extension", "dom"] { std.sys.Fs.make_dir_all("$root/$name")? }
+    for name in ["web", "server"] {
+        copy_workspace_sources(name, "$root/$name")?
+        let manifest = "$root/$name/package.blood"
+        let source = std.sys.Fs.read_text(manifest)?
+        let head = source.split_once("// vamp:begin workspace tests") ?? continue
+        let tail = head.after.split_once("// vamp:end workspace tests") ?? fail std.sys.io(.Invalid, manifest)
+        std.sys.write_text(manifest, "${head.before}${tail.after}")?
+    }
+    for name in ["package", "presence"] {
+        let _ = std.sys.Fs.copy_file("$packages/vamp_presence/$name.blood", "$root/extension/$name.blood")?
+    }
+    for name in ["package", "frame"] {
+        let _ = std.sys.Fs.copy_file("probes/wasm/dom/$name.blood", "$root/dom/$name.blood")?
+    }
+    let _ = std.sys.Fs.copy_file("probes/connected/access.blood", "$root/connected/access.blood")?
+    for (src, dest) in [("workspace", "workspace"), ("client", "client/package"), ("server", "connected/package"),
+                        ("island", "client/main"), ("listener", "connected/main")] {
+        let _ = std.sys.Fs.copy_file("$fixture/$src.blood.in", "$root/$dest.blood")?
+    }
+    let host = std.sys.Fs.read_regular_bounded_nofollow("$upstream/js/blood-dom.min.js", 65_536)?
+    assert std.enc.hex_str(std.crypto.sha256(host.view_of())) == vamp_web.ISLAND_HOST_DIGEST
+    std.sys.Fs.write("$root/dom.js", host.into_vec())?
+    let _ = compiler_ok(root, ["pkg", "lock", "--offline"])?
+    let _ = compiler_ok(root, ["build", "presence_browser.bw_open_entry", "--frozen", "--target",
+        "wasm32-unknown-unknown", "--emit", "cdylib", "--opt", "z", "--lto", "full", "-o", "$root/presence.wasm"])?
+    let _ = compiler_ok(root, ["build", "connected.main", "--frozen", "-o", "$root/reader"])?
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RoomDisplay { label: str, typing: bool }
+
+priv fn visible_room(session: str, port: u16, account: str, expected: str)
+    needs { http.Client, std.sys.Clock, std.r#test.Asserts }
+    fails { http.ClientError, http.InvalidHeader, std.json.Bad, vamp_browser.BrowserError } {
+    let remote = http.Client.execute(stories_request(port, account, "/read")?)?
+    assert remote.status == 200 && remote.headers.get("Cache-Control") == .Some("no-store")
+    let raw = remote.text()?
+    let members = std.json.decode<Vec<RoomDisplay>>(raw)?
+    assert std.json.encode(members) == raw
+    let labels = Vec.new<str>()
+    for member in members {
+        labels.push(if member.typing { "${member.label} (typing)" } else { member.label.clone() })
+    }
+    let fresh = std.text.join(labels, " · ")
+    std.r#test.assert_eq("authorized roster", fresh, expected)
+    story_text(session, "#status", "Live")?
+    story_text(session, "#roster", fresh)?
+}
+
+priv fn select_room_tab(session: str, tab: std.json.Value)
+    needs { http.Client } fails { http.ClientError, vamp_browser.BrowserError } {
+    let _ = vamp_browser.webdriver("POST", "$session/window", "{\"handle\":${std.json.encode(tab)}}")?
+}
+
+@timeout(ms: 1_500_000)
+test "three Chromium tabs share two presence leases per account at most, recover and lose access" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let source = std.sys.Env.var("VAMP_BLOOD_WEB") ?? ""
+        if source.is_empty() { std.r#test.skip("set VAMP_BLOOD_WEB to the pinned Blood Web checkout") }
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? fail std.NotFound {}
+        let driver = std.sys.which("chromedriver", .BinaryOnly) ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new_in("/var/tmp", "rooms")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        build_presence(root, source)?
+        let cmd = std.sys.command("$root/reader")
+        cmd.cwd = root.clone()
+        cmd.timeout_ns = 120_000_000_000
+        let server = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+        defer server.abort()
+        let port = ready_port(mut server)?
+        let base = "http://127.0.0.1:$port"
+        let (one, first) = vamp_browser.start_driver(driver, root)?
+        defer one.abort()
+        let a = vamp_browser.open_session(first, browser, "$root/reader-a", .Scripts)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", a) }
+        let (two, second) = vamp_browser.start_driver(driver, root)?
+        defer two.abort()
+        let b = vamp_browser.open_session(second, browser, "$root/reader-b", .Scripts)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", b) }
+        story_visit(a, base, "/fixture/login/a")?
+        story_text(a, "#status", "Live")?
+        let original = vamp_browser.webdriver("GET", "$a/window")?
+        let opened = vamp_browser.webdriver("POST", "$a/window/new", r#"{"type":"tab"}"#)?
+        let other = opened.get("handle")?
+        select_room_tab(a, other)?
+        story_visit(a, base, "/room/two")?
+        story_text(a, "#status", "Live")?
+        story_visit(b, base, "/fixture/login/b")?
+        story_text(b, "#status", "Live")?
+        readers_left(port, 3)?
+        let both = "Ari · Bea"
+        visible_room(b, port, "b", both)?
+        visible_room(a, port, "a", both)?
+        select_room_tab(a, original)?
+        visible_room(a, port, "a", both)?
+        let start = vamp_browser.element(a, "#typing")?
+        let _ = vamp_browser.webdriver("POST", "$a/element/$start/click")?
+        story_text(a, "#roster", "Ari (typing) · Bea")?
+        visible_room(b, port, "b", "Ari (typing) · Bea")?
+        // Drain the failed fetch first, then freeze the actual second account's tab.
+        block_story_requests(b, ["*/pulse/*"])?
+        story_text(b, "#status", "Retrying")?
+        story_text(b, "#roster", "Roster unavailable")?
+        let _ = storage_command(b, "Page.setWebLifecycleState", r#"{"state":"frozen"}"#)?
+        change_story(port, "pause")?
+        visible_room(a, port, "a", both)?
+        select_room_tab(a, other)?
+        visible_room(a, port, "a", both)?
+        change_story(port, "expire")?
+        readers_left(port, 2)?
+        visible_room(a, port, "a", "Ari")?
+        let _ = storage_command(b, "Page.setWebLifecycleState", r#"{"state":"active"}"#)?
+        block_story_requests(b, [])?
+        story_text(b, "#status", "Live")?
+        readers_left(port, 3)?
+        visible_room(b, port, "b", both)?
+        visible_room(a, port, "a", both)?
+        change_story(port, "revoke")?
+        story_text(b, "#status", "Access removed")?
+        story_text(b, "#roster", "Roster unavailable")?
+        assert http.Client.execute(stories_request(port, "b", "/read")?)?.status == 403
+        assert http.Client.execute(stories_request(port, "b", "/pulse/one", true)?)?.status == 403
+        assert http.Client.execute(stories_request(port, "c", "/read")?)?.status == 403
+        visible_room(a, port, "a", "Ari")?
+        select_room_tab(a, original)?
+        visible_room(a, port, "a", "Ari")?
+        story_click(a, "#logout")?
+        story_text(a, "#signed-out", "Signed out")?
+        select_room_tab(a, other)?
+        story_text(a, "#status", "Access removed")?
+        story_text(a, "#roster", "Roster unavailable")?
+        assert http.Client.execute(stories_request(port, "a", "/read")?)?.status == 403
+        stop(mut server)?
+    }
+}

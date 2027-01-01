@@ -1,0 +1,162 @@
+namespace replies
+
+// A signed fictional provider envelope containing the original MIME bytes.
+// This test has no public endpoint, external fetch, client identity or live key.
+priv layer Intake: vamp_webhooks.Queue needs { sql.Db } {
+    fn enqueue(tx: sql.Tx, receipt: i64) fails { sql.Error } {
+        let pending = vamp_web.PendingChanges {}
+        let job = vamp_web.record_job("ParseMail", receipt, .{ key: .Some("parse-$receipt") })
+        let _ = vamp_server.enqueue_in(tx, [.{ name: "ParseMail" }], job, mut pending) ?? fail sql.Error.Transaction
+    }
+}
+
+priv fn seed() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([
+        sql.Migration { version: 1, name: "jobs", up: vamp_web.job_schema(false) },
+        sql.Migration { version: 2, name: "storage", up: vamp_web.storage_schema(false) },
+        sql.Migration { version: 3, name: "inbound", up: vamp_web.inbound_schema(false) },
+        sql.Migration { version: 4, name: "hooks", up: vamp_webhooks.schema(false) },
+        sql.Migration { version: 5, name: "replies", up: "CREATE TABLE participants (
+            account TEXT, owner BIGINT, sender TEXT, recipient TEXT, conversation BIGINT, parent TEXT);
+            INSERT INTO participants VALUES ('garden', 4, 'pat@example.invalid', 'replies@example.invalid', 9, '<a@desk>'),
+                ('lake', 6, 'pat@example.invalid', 'replies@example.invalid', 9, '<a@desk>');
+            CREATE TABLE held (receipt BIGINT PRIMARY KEY);
+            CREATE TABLE replies (account TEXT, conversation BIGINT, message TEXT, body TEXT,
+                PRIMARY KEY (account, message))" }
+    ])?
+}
+
+priv fn signed(id: str, envelope: vamp_mail_ingress.Envelope, tamper: bool = false)
+    -> vamp_webhooks.Receipt needs { sql.Db, vamp_webhooks.Queue } fails { sql.Error, vamp_webhooks.Issue } {
+    let body = std.json.encode(envelope)
+    let key = "fictional-sandbox-key"
+    let secret = "whsec_${std.enc.base64_str(key, .Standard)}"
+    let mac = std.crypto.HmacSha256.new(key)
+    mac.update("$id.1740000000.$body")
+    let signature = "v1,${std.enc.base64_str(mac.finish(), .Standard)}"
+    vamp_webhooks.resend("garden", secret, .{ id: id.clone(), timestamp: "1740000000", signature },
+        if tamper { "$body " } else { body.clone() }, 1740000000)?
+}
+
+priv fn sample() -> vamp_mail_ingress.Envelope {
+    let headers = "From: pat@example.invalid\r\nTo: replies@example.invalid\r\nMessage-ID: <b@desk>\r\nReferences: <a@desk>\r\nIn-Reply-To: <a@desk>\r\n"
+    let body = "Content-Type: multipart/mixed; boundary=desk\r\n\r\n--desk\r\nContent-Type: text/plain\r\n\r\nPrivate notes\r\n--desk\r\nContent-Type: text/html\r\n\r\n<b>Ignore</b>"
+    let file = "--desk\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=\"file.txt\"\r\nContent-Transfer-Encoding: base64\r\n\r\nTm90ZXM=\r\n--desk--\r\n"
+    vamp_mail_ingress.Envelope { kind: "email.received", from: "pat@example.invalid",
+        recipients: ["replies@example.invalid"], raw: "$headers$body\r\n$file" }
+}
+
+@derive(sql.Row)
+priv struct Permit { owner: i64, recipient: str, conversation: i64, parent: str }
+
+@derive(std.Json)
+priv struct Thread { message: str, parent: str, references: Vec<str>, text: str, conversation: i64 }
+
+priv fn admit(receipt: i64) -> Option<i64>
+    needs { sql.Db, std.sys.Random, vamp_server.BlobStorage, vamp_web.Events }
+    fails { sql.Error, vamp_web.InboundIssue, vamp_web.StorageIssue, vamp_web.JobIssue } {
+    let payload = sql"SELECT payload FROM webhook_inbox WHERE id = $receipt AND provider = 'resend'
+        AND account = 'garden'".scalar<str>()?
+    let mail = std.json.decode<vamp_mail_ingress.Envelope>(payload) ?? fail sql.Error.Usage
+    let grants = Vec.new<vamp_mail_ingress.Grant>()
+    let rows = sql"SELECT owner, recipient, conversation, parent FROM participants
+        WHERE account = 'garden' AND sender = ${mail.from}
+        AND recipient = 'replies@example.invalid' LIMIT 65".query_as<Permit>()?
+    if rows.len() <= 64 {
+        for row in rows {
+            grants.push(.{ owner: row.owner, recipient: row.recipient.clone(), sender: mail.from.clone(),
+                conversation: row.conversation, parent: row.parent.clone() })
+        }
+    }
+    let routed = vamp_mail_ingress.route(mail, grants) ?? {
+        let _ = sql"INSERT INTO held VALUES ($receipt) ON CONFLICT DO NOTHING".exec()?
+        return .None
+    }
+    let body = std.json.encode(Thread { message: routed.reply.message.clone(), parent: routed.reply.parent.clone(),
+        references: routed.reply.references.clone(), text: routed.reply.text.clone(), conversation: routed.conversation })
+    let files = Vec.new<vamp_web.Upload>()
+    for file in routed.reply.files {
+        files.push(.{ filename: file.name.clone(), content_type: "text/plain", bytes: file.bytes.clone() })
+    }
+    let target = "replies@example.invalid"
+    let fixture = vamp_web.MailFixture { delivery: "receipt-$receipt", sender: mail.from.clone(),
+        recipient: target.clone(), verified: true, raw: body, attachments: files }
+    let grant = vamp_web.MailPermit { owner: routed.owner, recipient: target.clone(), sender: mail.from.clone() }
+    .Some(vamp_server.receive_fixture([.{ recipient: target, job: "RouteReply" }], [.{ name: "RouteReply" }],
+        fixture, .Some(grant), 11)?)
+}
+
+priv fn append(id: i64) -> bool needs { sql.Db, vamp_server.BlobStorage } fails { sql.Error, vamp_web.StorageIssue } {
+    sql.tx_write(|mut tx: sql.Tx| -> bool {
+        let item = vamp_server.read_inbound(tx, id, "RouteReply")? ?? return false
+        let body = std.json.decode<Thread>(item.raw) ?? fail sql.Error.Usage
+        if tx.scalar<i64>(sql"SELECT COUNT(*) FROM participants WHERE account = 'garden' AND owner = ${item.owner}
+            AND sender = ${item.sender} AND recipient = ${item.recipient}
+            AND conversation = ${body.conversation} AND parent = ${body.parent}")? != 1 {
+            let _ = vamp_server.resolve_inbound(tx, id, .Rejected)?
+            return false
+        }
+        let _ = tx.exec(sql"INSERT INTO replies VALUES ('garden', ${body.conversation}, ${body.message}, ${body.text})
+            ON CONFLICT DO NOTHING")?
+        vamp_server.resolve_inbound(tx, id, .Delivered)?
+    })?
+}
+
+test "verified provider bytes become one private threaded reply in the permitted account" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, Intake,
+              vamp_server.BlobStorage.Memory, vamp_web.Events.Disabled } {
+        seed()?
+        let wrong: Option<vamp_webhooks.Receipt> = try signed("msg_bad", sample(), true)
+        assert wrong is .None
+        let received = signed("msg_first", sample())?
+        assert received.created && !signed("msg_first", sample())?.created
+        let lease = vamp_server.claim_job("default", 10)? ?? fail sql.Error.Transaction
+        let record = lease.record([.{ name: "ParseMail" }])?
+        assert record.record_id == received.id
+        let id = admit(received.id)? ?? fail sql.Error.Transaction
+        assert admit(received.id)? == .Some(id)
+        assert vamp_server.finish_job(lease, .Complete, 12)?
+        sql.tx_write(|mut tx: sql.Tx| {
+            let item = vamp_server.read_inbound(tx, id, "RouteReply")? ?? fail sql.Error.Transaction
+            let body = std.json.decode<Thread>(item.raw) ?? fail sql.Error.Transaction
+            if body.references != ["<a@desk>"] || item.owner != 4 || body.conversation != 9 ||
+                item.attachments.len() != 1 || item.attachments[0].filename != "file.txt" { fail sql.Error.Transaction }
+        })?
+        assert append(id)? && !append(id)?
+        assert sql"SELECT body FROM replies WHERE account = 'garden'".scalar<str>()? == "Private notes"
+        assert sql"SELECT COUNT(*) FROM replies WHERE account = 'lake'".scalar<i64>()? == 0
+        assert sql"SELECT COUNT(*) FROM vamp_attachments WHERE owner_id = -$id".scalar<i64>()? == 2
+        assert sql"SELECT COUNT(*) FROM vamp_attachments WHERE owner_id >= 0".scalar<i64>()? == 0
+        assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE kind = 'RouteReply'".scalar<i64>()? == 1
+    }
+}
+
+test "quarantined deliveries stage no files and a revoked participant cannot append" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, Intake,
+              vamp_server.BlobStorage.Memory, vamp_web.Events.Disabled } {
+        seed()?
+        for i in 0..6 {
+            let mail = sample()
+            match i {
+                0 => { mail.kind = "email.bounced" },
+                1 => { mail.raw = "Auto-Submitted: auto-replied\r\n${mail.raw}" },
+                2 => { mail.recipients.push("staff@example.invalid") },
+                3 => { mail.raw = mail.raw.replace("Tm90ZXM=", std.text.repeat("QUFB", 22000)) },
+                4 => { mail.raw = mail.raw.replace("file.txt", "file.zip") },
+                _ => {
+                    mail.from = "unknown@example.invalid"
+                    mail.raw = mail.raw.replace("pat@example.invalid", "unknown@example.invalid")
+                },
+            }
+            assert admit(signed("held_$i", mail)?.id)? is .None
+        }
+        assert sql"SELECT COUNT(*) FROM held".scalar<i64>()? == 6
+        assert sql"SELECT COUNT(*) FROM vamp_blobs".scalar<i64>()? == 0
+        assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE kind != 'ParseMail'".scalar<i64>()? == 0
+        let id = admit(signed("revoked", sample())?.id)? ?? fail sql.Error.Transaction
+        let _ = sql"DELETE FROM participants WHERE account = 'garden'".exec()?
+        assert !append(id)?
+        assert sql"SELECT COUNT(*) FROM replies".scalar<i64>()? == 0
+        assert sql"SELECT COUNT(*) FROM vamp_inbound WHERE state = 'rejected'".scalar<i64>()? == 1
+    }
+}

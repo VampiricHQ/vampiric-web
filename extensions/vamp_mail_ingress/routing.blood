@@ -1,0 +1,45 @@
+namespace vamp_mail_ingress
+
+/// A provider delivery already verified by the host. Do not construct this
+/// from an HTTP request, or pass untrusted headers as the envelope.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Envelope {
+    pub kind: str
+    pub from: str
+    pub recipients: Vec<str>
+    pub raw: str
+}
+
+pub struct Grant {
+    pub conversation: i64
+    pub owner: i64
+    pub sender: str
+    pub recipient: str
+    pub parent: str
+}
+
+pub struct Routed { pub conversation: i64, pub owner: i64, pub reply: Reply }
+
+/// Supply current grants in the provider account's scope. A header or an
+/// earlier conversation reference never selects an account or grants access.
+pub fn route(envelope: Envelope, grants: [Grant]) -> Routed fails { Quarantine } {
+    if envelope.kind == "email.bounced" { fail .Automatic }
+    if envelope.kind != "email.received" { fail .Unsupported }
+    let reply = parse(envelope.raw, envelope.from, envelope.recipients)?
+    let target = 0i64
+    let owner = 0i64
+    for grant in grants {
+        if grant.sender != envelope.from || grant.recipient != envelope.recipients[0] { continue }
+        if grant.parent != reply.parent { continue }
+        if grant.owner <= 0 || grant.conversation <= 0 { fail .Denied }
+        if target != 0 { fail .Ambiguous }
+        target = grant.conversation
+        owner = grant.owner
+    }
+    if target == 0 { fail .Denied }
+    for grant in grants {
+        if reply.references.contains(grant.parent) && (target != grant.conversation || owner != grant.owner) { fail .Ambiguous }
+    }
+    Routed { conversation: target, owner, reply }
+}

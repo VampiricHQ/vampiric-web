@@ -1,0 +1,91 @@
+namespace shared_trial
+
+/// This fixture's local file models a committed publication and trusted clock.
+/// Neither the request body nor the request headers can change store bindings.
+@derive(std.Json)
+struct Publication {
+    port: u16
+    app: str = "press"
+    tenant: i64 = 7
+    generation: i64 = 1
+    revision: i64 = 1
+    visible: bool = true
+    title: str = "First"
+    now: i64 = 119
+}
+
+fn binding(row: Publication) -> vamp_redis.Binding {
+    vamp_redis.Binding { port: row.port, app: row.app.clone(), tenant: row.tenant, generation: row.generation }
+}
+
+fn digest(row: Publication) -> str fails { vamp_web.UnknownFragment } {
+    let key = vamp_web.FragmentKey { app: row.app.clone(), tenant: .Some(row.tenant.to_u64()),
+        environment: "trial", generation: row.generation, locale: "en", format: "html",
+        template: "front", target: "index", versions: ["${row.revision}"] }
+    key.digest()?
+}
+
+priv fn page(row: Publication, request: http.Request) -> http.Response needs { std.sys.Net, std.sys.Clock } {
+    let cache = vamp_redis.Fragments { binding: binding(row) }
+    let key = digest(row) ?? return http.Response.status(500)
+    if !row.visible {
+        let _ = cache.remove(key)
+        return http.Response.status(404).with_header("Cache-Control", "no-store")
+    }
+    let cached = cache.get(key)
+    let state = "bypass"
+    let text = row.title.clone()
+    if cached is .Hit(value) {
+        text = value.clone()
+        state = "hit"
+    } else if cached is .Miss {
+        if cache.put(key, text, 60000) { state = "miss" }
+    }
+    let validators = vamp_web.PublicValidators.from_html("en", text)
+    if validators.matches(request.header("If-None-Match") ?? "") {
+        return http.Response.status(304).with_header("ETag", validators.etag).with_header("Cache-Control", "no-cache")
+    }
+    http.Response.text(200, text).with_header("X-Fragment", state).with_header("ETag", validators.etag)
+        .with_header("Cache-Control", "no-cache")
+}
+
+priv fn protected_action(row: Publication) -> http.Response needs { std.sys.Net, std.sys.Clock } {
+    let budget = vamp_redis.Budget { binding: binding(row) }
+    let policy = vamp_throttle.Policy { name: "checkout/ip", limit: 2, seconds: 60 }
+    let result = budget.consume(policy, std.crypto.sha256("test subject"), row.now)
+    let .Decided(decision) = result else { return http.Response.status(503).with_header("Cache-Control", "no-store") }
+    if !decision.allowed { return http.Response.status(429).with_header("Retry-After", "${decision.retry_after}") }
+    http.Response.text(200, "${decision.remaining}")
+}
+
+priv layer Routes: http.Exchange {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add_with_plan(.Get, "/public", 1, .Worker {})?
+        router.add_with_plan(.Post, "/checkout", 2, .Worker {})?
+    }
+    fn handle(_meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(http.Response.status(500))
+    }
+}
+
+priv layer Workers: http.WorkerHandler needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let source = std.sys.Fs.read_text("shared.json") ?? return .Reply(http.Response.status(503))
+        let row = std.json.decode<Publication>(source) ?? return .Reply(http.Response.status(503))
+        if meta.route_id == 1 { return .Reply(page(row, req)) }
+        .Reply(protected_action(row))
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, http.WorkerLimitExceeded, http.RouteConflict } {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.Signals.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+              std.sys.Random.Live, std.tasks.PoolTasks, Routes, Workers, http.Ticker.None, http.SseHub.None, http.PipeLane.None } {
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer { let _ = try signals.close() }
+        let pool = http.WorkerPool.new(.{ workers: 2, offload: .{ max_in_flight: 8 } })?
+        defer pool.release()
+        let (server, handle) = vamp_server.bind(.{ drain_ms: 300 })?
+        defer handle.release()
+        vamp_server.serve_workers(move server, signals, pool)?
+    }
+}

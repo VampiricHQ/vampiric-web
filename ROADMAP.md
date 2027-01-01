@@ -2,7 +2,7 @@
 
 **Goal** — Make Vampiric the first choice for a full-stack Blood app, whether it publishes static files, serves requests or does both. Keep the familiar [Rails workflows](https://guides.rubyonrails.org/) and one predictable place to edit a rule. A maintainer or coding agent should be able to find it, change it and prove the result without reading the entire app.
 
-**Today** — **148 of 172 tasks are verified.** See the [remaining work](#work-remaining) and [local checks](roadmap/PROGRESS.md). The verified work includes checks for [Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) and [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
+**Today** — **152 of 172 tasks are verified.** See the [remaining work](#work-remaining) and [local checks](roadmap/PROGRESS.md). The verified work includes checks for [Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) and [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
 
 **Start here** — Try the [mixed publication guide](framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview) or the [opt-in island starter](framework/web/ISLANDS.md). See the [feature comparison](roadmap/BLOOD-WEB.md) and [paired benchmarks](BENCHMARKS.md#blood-web-comparison) for tradeoffs.
 
@@ -108,6 +108,10 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 
 ## Verified work
 
+- [x] [X14 · Route signed multipart replies into private conversations](extensions/vamp_mail_ingress/README.md)
+- [x] [X19 · Share cache entries and request limits across processes](extensions/vamp_redis/README.md)
+- [x] [X18 · Show active collaborators across tabs](extensions/vamp_presence/README.md)
+- [x] [X16 · Weekly events, time-zone changes and reconciled reminder jobs](extensions/vamp_recurrence/README.md)
 - [x] [P10 · Check deployment adapters against route requirements](roadmap/16-modern-web.md#p10-check-deployment-adapters-against-route-requirements)
 - [x] [X02 · Share a theme while keeping brand and application overrides editable](extensions/vamp_theme/README.md)
 - [x] [X24 · Bounded GraphQL reads over permission-scoped data](extensions/vamp_graphql/README.md)

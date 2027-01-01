@@ -47,6 +47,10 @@ The [notification package](vamp_notifications/README.md) separates inbox entries
 
 The [cart package](vamp_cart/README.md) quotes server-side prices and reserves inventory before checkout. The [stationery trial](../framework/test/cart_tests.blood) lets two buyers compete for a final item.
 
+The [calendar companion](vamp_recurrence/README.md) follows weekly venue times across clock changes. The [mail ingress adapter](vamp_mail_ingress/README.md) routes a signed fixture into a private conversation.
+
+Use [presence](vamp_presence/README.md) for short-lived workspace rosters and [Redis](vamp_redis/README.md) for a shared public cache and request limits across servers.
+
 Use [themes](vamp_theme/README.md) for shared layouts with editable overrides, [reports](vamp_reports/README.md) for resumable CSV imports and expiring downloads, and the [GraphQL reader](vamp_graphql/README.md) for bounded, read-only queries. Each package documents its supported subset.
 
 Run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen` and `blood test --frozen --engine native` inside the package. To exercise the Web consumers, run the corresponding [integration tests](../roadmap/17-extensions.md) from `framework/` with Blood 0.0.24. The tests copy sources from `../extensions` into temporary directories. In a combined CLI workspace set `VAMP_EXTENSION_SOURCES` to the absolute path of this directory.

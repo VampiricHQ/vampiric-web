@@ -1,0 +1,171 @@
+namespace shared_trial
+
+priv const IMAGE: str = "redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe"
+
+priv fn checked(program: str, args: [str]) -> str needs { std.sys.Process, std.r#test.Asserts }
+    fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.to_vec()
+    cmd.timeout_ns = 300_000_000_000
+    let out = std.sys.Process.run_status(cmd)?
+    std.r#test.assert_eq("$program ${out.stderr} ${out.stdout}", out.status, .Code(0))
+    out.stdout.trim().clone()
+}
+
+priv fn remove_fixture(id: str) needs { std.sys.Process } {
+    let cmd = std.sys.command("docker")
+    cmd.args = ["rm", "--force", "--volumes", id.clone()]
+    cmd.timeout_ns = 30_000_000_000
+    let _ = try std.sys.Process.run_status(cmd)
+}
+
+priv fn redis_port(id: str) -> u16 needs { std.sys.Process, std.r#test.Asserts, std.sys.Net, std.sys.Clock }
+    fails { std.sys.IoError } {
+    let mapping = checked("docker", ["port", id.clone(), "6379/tcp"])?
+    let number = mapping.strip_prefix("127.0.0.1:") ?? fail std.sys.io(.Invalid, "expected loopback")
+    let port = std.num.parse_u16(number) ?? fail std.sys.io(.Invalid, "invalid port")
+    let cache = vamp_redis.Fragments { binding: binding(Publication { port }) }
+    let probe = std.enc.hex_32(std.crypto.sha256("startup"))
+    for _ in 0..40u64 {
+        if cache.get(probe) == .Miss { return port }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    fail std.sys.io(.Invalid, "store failed readiness")
+}
+
+priv fn launch(bin: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(bin)
+    cmd.timeout_ns = 120_000_000_000
+    std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+}
+
+@derive(std.Json)
+priv struct Ready { event: str, port: u16 }
+
+priv fn ready(mut child: std.sys.IoChild) -> u16
+    needs { std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 512 {
+        if child.read_stdout_within(mut bytes, 8_000_000_000)? == 0 { break }
+        if bytes.byte(bytes.len() - 1) == 10 { break }
+    }
+    let info = std.json.decode_bytes<Ready>(bytes.view_of())?
+    assert info.event == "ready" && info.port > 0
+    info.port
+}
+
+priv fn fetch(port: u16, tag: str = "") -> http.ClientResponse
+    needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let req = http.ClientRequest.get("http://127.0.0.1:$port/public").with_timeout(.{ total_ms: 3000 })
+    if !tag.is_empty() { req = req.with_header("If-None-Match", tag)? }
+    http.Client.execute(req)?
+}
+
+priv fn charge(port: u16) -> http.ClientResponse needs { http.Client } fails { http.ClientError } {
+    let req = http.ClientRequest.post("http://127.0.0.1:$port/checkout").with_timeout(.{ total_ms: 3000 })
+        .with_text_body("test")
+    http.Client.execute(req)?
+}
+
+priv fn admitted(port: u16) -> str needs { http.Client } {
+    let result = charge(port) ?? return "transport"
+    if result.status != 200 { return "denied" }
+    result.text() ?? "invalid"
+}
+
+priv fn stop(mut child: std.sys.IoChild)
+    needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.os.Errno } {
+    std.sys.Process.kill(child.pid().to_u64(), std.os.SIGTERM)?
+    assert child.wait_within(6_000_000_000)? == .Some(.Code(0))
+}
+
+@timeout(ms: 480000)
+test "two live Web processes share a disposable store, bypass failed fragments and deny unmetered writes" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Net.Live,
+              std.sys.Poll.Live, std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live,
+              std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let bin = std.sys.Fs.resolve("replica")?
+        let _ = checked("blood", ["build", "--frozen", "--slot", "replica", "--dev", "--opt", "0",
+            "shared_trial.main", "-o", bin.clone()])?
+        let id = checked("docker", ["run", "--detach", "--pull=never", "--publish", "127.0.0.1::6379",
+            IMAGE.clone(), "redis-server", "--maxmemory", "32mb", "--maxmemory-policy", "noeviction",
+            "--appendonly", "yes", "--appendfsync", "always", "--save", ""])?
+        defer remove_fixture(id)
+        let source = Publication { port: redis_port(id)? }
+        std.sys.write_text("shared.json", std.json.encode(source))?
+        let first = launch(bin)?
+        defer first.abort()
+        let second = launch(bin)?
+        defer second.abort()
+        let a = ready(mut first)?
+        let b = ready(mut second)?
+        assert a != b && first.pid() != second.pid()
+        let miss = fetch(a)?
+        assert miss.status == 200 && miss.text()? == "First" && miss.headers.get("X-Fragment") == .Some("miss")
+        let tag = miss.headers.get("ETag") ?? fail std.NotFound {}
+        assert fetch(b)?.headers.get("X-Fragment") == .Some("hit")
+        assert fetch(b, tag)?.status == 304
+        scope {
+            let left = fork { admitted(a) }
+            let right = fork { admitted(b) }
+            let x = std.tasks.Task.join_ok(move left)
+            let y = std.tasks.Task.join_ok(move right)
+            assert (x == "1" && y == "0") || (x == "0" && y == "1")
+        }
+        let denied = charge(b)?
+        assert denied.status == 429 && denied.headers.get("Retry-After") == .Some("1")
+        for field in ["app", "tenant", "generation"] {
+            let other = source.clone()
+            if field == "app" { other.app = "library" }
+            if field == "tenant" { other.tenant = 11 }
+            if field == "generation" { other.generation = 2 }
+            std.sys.write_text("shared.json", std.json.encode(other))?
+            assert fetch(b)?.headers.get("X-Fragment") == .Some("miss")
+            assert admitted(a) == "1"
+        }
+        source.now = 120
+        std.sys.write_text("shared.json", std.json.encode(source))?
+        assert admitted(b) == "1"
+        let _ = checked("docker", ["stop", "--time", "3", id.clone()])?
+        assert fetch(a)?.headers.get("X-Fragment") == .Some("bypass")
+        assert charge(b)?.status == 503
+        source.visible = false
+        std.sys.write_text("shared.json", std.json.encode(source))?
+        assert fetch(a, tag)?.status == 404 && fetch(b)?.status == 404
+        let _ = checked("docker", ["start", id.clone()])?
+        source.port = redis_port(id)?
+        std.sys.write_text("shared.json", std.json.encode(source))?
+        // Failed removal left stale bytes. The publication check still wins.
+        let cache = vamp_redis.Fragments { binding: binding(source) }
+        assert cache.get(digest(source)?) == .Hit("First")
+        assert fetch(b, tag)?.status == 404
+        assert cache.get(digest(source)?) == .Miss
+        assert admitted(a) == "0" && charge(b)?.status == 429
+        source.title = "Fresh"
+        source.visible = true
+        source.revision = 2
+        std.sys.write_text("shared.json", std.json.encode(source))?
+        let fresh = fetch(a, tag)?
+        assert fresh.status == 200 && fresh.text()? == "Fresh" && fresh.headers.get("ETag") != .Some(tag.clone())
+        assert fetch(b)?.headers.get("X-Fragment") == .Some("hit")
+        let test_key = std.enc.hex_32(std.crypto.sha256("expiry"))
+        assert cache.put(test_key, "notes\r\nété", 1000)
+        assert cache.get(test_key) == .Hit("notes\r\nété")
+        std.sys.Clock.sleep(std.time.millis(1200))
+        assert cache.get(test_key) == .Miss
+        stop(mut first)?
+        stop(mut second)?
+    }
+}
+
+test "the original SQLite provider remains independent of either Redis binding" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let _ = sql.migrate([vamp_throttle.migration(1)])?
+        let policy = vamp_throttle.Policy { name: "checkout/ip", limit: 2, seconds: 60 }
+        let subject = std.crypto.sha256("test subject")
+        assert vamp_throttle.consume(policy, "press", subject, 119)?.remaining == 1
+        assert vamp_throttle.consume(policy, "press", subject, 119)?.remaining == 0
+        assert vamp_throttle.consume(policy, "press", subject, 119)?.retry_after == 1
+        assert vamp_throttle.consume(policy, "press", subject, 120)?.allowed
+    }
+}

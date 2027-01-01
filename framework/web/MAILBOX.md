@@ -18,6 +18,10 @@ parser ships with this adapter. Do not decode HTTP input into a
 `vamp_web.MailFixture`. Its verification flag simulates a provider in a local
 test and cannot establish trust on the public internet.
 
+The optional [mail ingress trial](../../extensions/vamp_mail_ingress/README.md)
+checks a signed fixture before decoding its multipart body. It also checks
+the account, recipient and conversation before storing a reply.
+
 ## Delivery and routing
 
 * Call `vamp_server.receive_fixture(app_mailboxes(), app_jobs(), fixture, grant, now)`

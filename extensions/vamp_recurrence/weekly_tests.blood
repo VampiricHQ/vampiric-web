@@ -1,0 +1,72 @@
+namespace vamp_recurrence
+
+priv fn series() -> Series fails { Issue } {
+    let first = std.time.parse_rfc3339("2024-03-03T02:30:00Z") ?? fail Issue.Range
+    Series { id: "art", zone: "America/Toronto", title: "Painting", first: std.time.utc(first),
+        count: 3, revision: 1, duration: 3600, lead: 900 }
+}
+
+test "a spring gap can fail, omit one key or move forward without shifting later Sundays" {
+    provide { std.sys.SystemFs } {
+        let class = series()?
+        assert (try class.expand()) is .Err(.Gap)
+        class.gap = .Skip
+        let rows = class.expand()?
+        assert rows.len() == 2 && rows[0].uid == "art-0" && rows[1].uid == "art-2"
+        assert rows[0].starts == std.time.parse_rfc3339("2024-03-03T07:30:00Z")?
+        assert rows[1].starts == std.time.parse_rfc3339("2024-03-17T06:30:00Z")?
+        class.gap = .ShiftForward
+        let all = class.expand()?
+        assert all[1].starts == std.time.parse_rfc3339("2024-03-10T07:30:00Z")?
+        assert all[2].starts == rows[1].starts
+        assert all[1].reminder == .Some(all[1].starts.ns / 1_000_000_000 - 900)
+    }
+}
+
+test "fall overlap resolves to the selected instant and maintains an elapsed duration" {
+    provide { std.sys.SystemFs } {
+        let class = series()?
+        class.first = std.time.utc(std.time.parse_rfc3339("2024-10-27T01:30:00Z")?)
+        assert (try class.expand()) is .Err(.Fold)
+        class.fold = .Earlier
+        let early = class.expand()?
+        class.fold = .Later
+        let late = class.expand()?
+        assert early[1].starts == std.time.parse_rfc3339("2024-11-03T05:30:00Z")?
+        assert late[1].starts == std.time.parse_rfc3339("2024-11-03T06:30:00Z")?
+        assert early[1].ends == late[1].starts
+        assert early[1].uid == late[1].uid && early[2].starts == late[2].starts
+    }
+}
+
+test "a moved occurrence retains its UID and a cancellation carries a calendar revision without a reminder" {
+    provide { std.sys.SystemFs } {
+        let class = series()?
+        let new_day = std.time.utc(std.time.parse_rfc3339("2024-03-11T15:00:00Z")?)
+        class.changes = [.{ index: 0 }, .{ index: 1, replacement: .Some(new_day) }]
+        class.revision = 4
+        let rows = class.expand()?
+        assert rows[0].reminder is .None
+        assert rows[1].uid == "art-1" && rows[1].starts == std.time.parse_rfc3339("2024-03-11T19:00:00Z")?
+        let output = class.calendar(std.time.parse_rfc3339("2024-03-01T00:00:00Z")?)?
+        assert output.contains("UID:art-0\r\n") && output.contains("SEQUENCE:4\r\n") && output.contains("STATUS:CANCELLED")
+        assert output.contains("DTSTART:20240311T190000Z")
+    }
+}
+
+test "unsupported rules, duplicate edits and unbounded or unknown schedules are rejected" {
+    provide { std.sys.SystemFs } {
+        let class = series()?
+        class.rule = "FREQ=MONTHLY"
+        assert (try class.expand()) is .Err(.Rule)
+        class.rule = "FREQ=WEEKLY"
+        class.count = 105
+        assert (try class.expand()) is .Err(.Rule)
+        class.count = 3
+        class.changes = [.{ index: 2 }, .{ index: 2 }]
+        assert (try class.expand()) is .Err(.Duplicate)
+        class.changes = []
+        class.zone = "Unknown/Place"
+        assert (try class.expand()) is .Err(.Zone)
+    }
+}

@@ -1,0 +1,85 @@
+namespace presence_browser
+
+// One finite same-origin request per tab. A reply always replaces the whole
+// authorized projection. Tokens retire older requests and scheduled timers.
+priv struct View {
+    tab: str
+    token: u32 = 0
+    fetching: bool = false
+    connected: bool = false
+    stopped: bool = false
+}
+
+priv fn request(mut view: View, mut frame: island_dom.Frame, activity: str) {
+    if view.fetching { frame.command(29, view.token, "") }
+    view.token += 1
+    view.fetching = true
+    frame.command(28, view.token, "POST\n/pulse/${view.tab}\n\n$activity")
+}
+
+@export("bw_open_entry")
+pub fn bw_open_entry(entry: [u8], _input: [u8]) -> u64 {
+    let tab = std.bytes.to_str(entry) ?? return 0
+    if tab != "one" && tab != "two" { return 0 }
+    std.hot.box_new(View { tab })
+}
+
+@export("bw_mount")
+pub fn bw_mount(handle: u64, mut out: [u8]) -> u32 {
+    let view = std.hot.try_box_take<View>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move view) }
+    if view.token != 0 { return 0 }
+    let frame = island_dom.Frame.new()
+    frame.ops.push_bytes([13, 1, 13, 2, 13, 3, 9, 3, 1, 1])
+    request(mut view, mut frame, "join")
+    frame.write(mut out)
+}
+
+@export("bw_resume")
+pub fn bw_resume(handle: u64, mut out: [u8]) -> u32 { bw_mount(handle, mut out) }
+
+priv fn receive(mut view: View, payload: [u8]) -> Option<str> {
+    if payload.len() > 8192 { return .None }
+    let data = std.bytes.to_str(payload) ?? return .None
+    let message = data.split_once("\n") ?? return .None
+    if message.before == "403" { view.stopped = true; return .None }
+    if message.before != "200" { return .None }
+    let rows = std.json.decode<Vec<vamp_presence.Display>>(message.after) ?? return .None
+    .Some(vamp_presence.summary(rows))
+}
+
+@export("bw_notify")
+pub fn bw_notify(handle: u64, kind: u32, token: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let view = std.hot.try_box_take<View>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move view) }
+    if view.stopped || token != view.token { return 0 }
+    let frame = island_dom.Frame.new()
+    if kind == 2 && !view.fetching {
+        let event = if view.connected { "present" } else { "join" }
+        request(mut view, mut frame, event)
+    } else if (kind == 3 || kind == 4) && view.fetching {
+        view.fetching = false
+        let roster: Option<str> = if kind == 3 { receive(mut view, payload) } else { .None }
+        view.connected = roster is .Some
+        frame.text(1, roster ?? "Roster unavailable")
+        frame.text(2, if view.stopped { "Access removed" } else if view.connected { "Live" } else { "Retrying" })
+        if !view.stopped {
+            view.token += 1
+            frame.command(2, view.token, if view.connected { "200" } else { "400" })
+        }
+    }
+    frame.write(mut out)
+}
+
+@export("bw_event")
+pub fn bw_event(handle: u64, slot: u32, _payload: [u8], mut out: [u8]) -> u32 {
+    let view = std.hot.try_box_take<View>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move view) }
+    if view.stopped || !view.connected || slot != 1 { return 0 }
+    let frame = island_dom.Frame.new()
+    request(mut view, mut frame, "typing")
+    frame.write(mut out)
+}
+
+@export("bw_close")
+pub fn bw_close(handle: u64) { std.hot.box_drop<View>(handle) }

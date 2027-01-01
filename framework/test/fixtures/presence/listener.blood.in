@@ -1,0 +1,145 @@
+namespace connected
+
+// Isolated loopback only. Use the connected reader's fixed accounts,
+// session handles and mutable membership policy from its access.blood.
+priv layer Tenant: vamp_web.TenantPolicy needs { Directory } {
+    fn allows(scope: vamp_web.TenantScope, _operation: vamp_web.Access) -> bool {
+        Directory.tenant(scope.actor) == .Some(scope.tenant.to_i64())
+    }
+}
+
+priv layer Members: vamp_presence.Directory needs { vamp_web.Identities, vamp_web.AccessPolicy, vamp_web.TenantPolicy } {
+    fn allowed(key: vamp_presence.Key, visit: vamp_presence.Visit) -> bool {
+        let scope = vamp_web.TenantScope { tenant: key.tenant, actor: visit.actor }
+        key.room == 1 && scope.allowed(.Deliver)
+    }
+    fn label(_key: vamp_presence.Key, _viewer: vamp_presence.Visit, actor: u64) -> Option<str> {
+        match actor { 1 => .Some("Ari"), 2 => .Some("Bea"), _ => .None }
+    }
+}
+
+priv struct Desk { room: vamp_presence.Room, now: u64 = 0 }
+
+priv fn open_desk(state: Desk) -> std.sync.Mutex<Desk> { std.sync.Mutex.new(state.clone()) }
+
+priv fn release(move table: std.sync.Mutex<Desk>) {
+    let _ = std.sync.Mutex.into_inner<Desk>(move table)
+}
+
+priv fn page(tab: str, text: str) -> http.Response {
+    let body = html"""
+        <!doctype html><html lang="en"><head><title>Reading room</title><link rel="icon" href="data:,">
+        <script type="module" src="/dom.js"></script></head>
+        <body><main><h1>Reading room</h1>
+        <section data-bw-island="$tab" data-bw-entry="$tab" data-bw-on="load" data-bw-src="/presence.wasm">
+          <p data-b="1" id="roster" aria-live="polite">$text</p>
+          <output data-b="2" id="status">Snapshot</output>
+          <button type="button" data-b="3" id="typing">Start typing</button>
+        </section>
+        <form action="/logout" method="post"><button type="submit" id="logout">Sign out</button></form>
+        </main></body></html>
+        """
+    http.Response.html(200, move body).with_header("Content-Security-Policy",
+        "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src data:; form-action 'self'")
+}
+
+priv fn respond(mut desk: Desk, req: http.Request) -> http.Response
+    needs { Directory, vamp_presence.Directory, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy, vamp_web.TenantPolicy } {
+    let denied = http.Response.status(403)
+    let cookie = vamp_web.session_handle(req.header("Cookie") ?? "") ?? return denied
+    let handle = cookie ?? return denied
+    let scope = vamp_web.tenant_scope(handle, 10, .Read) ?? return denied
+    // The two fixture accounts each have one server-issued session reference.
+    let visit = vamp_presence.Visit { actor: scope.actor, session: 1000 + scope.actor }
+    let path = req.param(0) ?? ""
+    if req.route_id == 6 {
+        if !scope.allowed(.Write) { return denied }
+        match path {
+            "pause" => desk.now = 4000,
+            "expire" => desk.now = 10000,
+            "revoke" => Directory.revoke_partner(),
+            _ => return http.Response.status(400),
+        }
+        let _ = desk.room.sweep(desk.now) ?? return http.Response.status(500)
+        return http.Response.empty(204)
+    }
+    if req.route_id == 7 {
+        if !scope.allowed(.Write) { return denied }
+        let count = desk.room.sweep(desk.now) ?? return http.Response.status(500)
+        return http.Response.json(200, count)
+    }
+    if req.route_id == 8 {
+        Directory.sign_out(scope.actor)
+        desk.room.sign_out(visit)
+        return http.Response.html(200, html"<main><p id=\"signed-out\">Signed out</p></main>")
+            .with_header("Set-Cookie", "vamp_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")
+    }
+    if req.route_id == 5 {
+        let channel = vamp_web.channel_open(handle) ?? return denied
+        if !channel.authorize(.Subscribe) || !channel.delivery() { return denied }
+        let tab: u64 = match path { "one" => 1, "two" => 2, _ => return http.Response.status(400) }
+        let body = std.bytes.to_str(req.body_bytes()) ?? return http.Response.status(400)
+        let event: vamp_presence.Activity = match body {
+            "present" => .Present, "typing" => .Typing, "join" => .Reconnected, _ => return http.Response.status(400),
+        }
+        desk.room.touch(visit, tab, event, desk.now) ?? return denied
+    }
+    let rows = desk.room.read(visit, desk.now) ?? return denied
+    if req.route_id == 3 {
+        if path != "one" && path != "two" { return http.Response.status(404) }
+        return page(path, vamp_presence.summary(rows))
+    }
+    http.Response.json(200, rows)
+}
+
+priv layer ReadingRoom(host: str, js: Vec<u8>, wasm: Vec<u8>, state: Desk): http.App
+    needs { Directory, vamp_presence.Directory, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy, vamp_web.TenantPolicy } {
+    let table: std.sync.Mutex<Desk> = open_desk(state)
+    defer release(move table)
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Get, "/dom.js", 1)?
+        router.add(.Get, "/presence.wasm", 2)?
+        router.add(.Get, "/room/{tab}", 3)?
+        router.add(.Get, "/read", 4)?
+        router.add(.Post, "/pulse/{tab}", 5, .{ max_body: .Some(16) })?
+        router.add(.Post, "/control/{action}", 6)?
+        router.add(.Get, "/count", 7)?
+        router.add(.Post, "/logout", 8)?
+        router.add(.Get, "/fixture/login/{account}", 9)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(response) { return response }
+        if req.header("Host") != .Some(host.clone()) || !req.query().is_empty() { return http.Response.status(400) }
+        if req.method() == .Post && req.header("Origin") != .Some("http://$host") { return http.Response.status(403) }
+        if req.route_id == 1 { return http.Response.bytes(200, js.clone()).with_content_type("text/javascript") }
+        if req.route_id == 2 { return http.Response.bytes(200, wasm.clone()).with_content_type("application/wasm") }
+        if req.route_id == 9 {
+            let name = req.param(0) ?? ""
+            if name != "a" && name != "b" { return http.Response.status(403) }
+            let handle = name.repeat(32)
+            return http.Response.empty(303).with_header("Location", "/room/one")
+                .with_header("Set-Cookie", "vamp_session=$handle; HttpOnly; Path=/; SameSite=Strict")
+        }
+        table.with(|mut desk: Desk| -> http.Response { respond(mut desk, req) }).with_header("Cache-Control", "no-store")
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.tasks.PoolTasks, FixtureSessions, Accounts, Membership, Readers, Tenant, Members,
+              http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+        let js = std.sys.Fs.read_regular_bounded_nofollow("dom.js", 65_536)?
+        if std.enc.hex_str(std.crypto.sha256(js.view_of())) != vamp_web.ISLAND_HOST_DIGEST { return 2 }
+        let wasm = std.sys.Fs.read_regular_bounded_nofollow("presence.wasm", vamp_web.MAX_ASSET_BYTES)?
+        let room = vamp_presence.Room.new(.{ tenant: 10, room: 1 }, .{ members: 2, tabs_per_member: 2,
+            lease_ms: 10000, typing_ms: 3000 }) ?? return 2
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer { let _ = try signals.close() }
+        let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 200 })?
+        defer handle.release()
+        provide { ReadingRoom("127.0.0.1:${handle.port()}", js.into_vec(), wasm.into_vec(), Desk { room }), http.Exchange.FromApp } {
+            vamp_server.serve(move server, signals)?
+        }
+    }
+    0
+}

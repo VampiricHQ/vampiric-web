@@ -1,0 +1,131 @@
+namespace vamp_presence
+
+@derive(Copy, Eq)
+pub struct Key { pub tenant: u64, pub room: u64 }
+
+/// A verified account and opaque server-side session reference, never wire input.
+@derive(Copy, Eq)
+pub struct Visit { pub actor: u64, pub session: u64 }
+
+pub service Directory {
+    fn allowed(key: Key, visit: Visit) -> bool
+    fn label(key: Key, viewer: Visit, actor: u64) -> Option<str>
+}
+
+@derive(Copy)
+pub struct Limits {
+    pub members: u64 = 64
+    pub tabs_per_member: u64 = 4
+    pub lease_ms: u64 = 30_000
+    pub typing_ms: u64 = 3_000
+}
+
+@derive(Eq, Copy, Show)
+pub enum Issue { Invalid, Clock, Denied, Full }
+
+@derive(Eq, Copy)
+pub enum Activity { Present, Typing, Stopped, Reconnected }
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Display { pub label: str, pub typing: bool }
+
+@derive(Copy)
+priv struct Lease { visit: Visit, tab: u64, seen: u64, typing: Option<u64> = .None }
+
+pub struct Room {
+    priv key: Key
+    priv limits: Limits
+    priv tabs: Vec<Lease> = []
+    priv now: u64 = 0
+}
+
+pub fn Room.new(key: Key, limits: Limits = .{}) -> Room fails { Issue } {
+    if key.tenant == 0 || key.room == 0 || limits.members == 0 || limits.members > 256 ||
+        limits.tabs_per_member == 0 || limits.tabs_per_member > 8 || limits.lease_ms > 300_000 ||
+        limits.typing_ms == 0 || limits.typing_ms >= limits.lease_ms { fail .Invalid }
+    Room { key, limits }
+}
+
+priv fn permitted(key: Key, visit: Visit) -> bool needs { Directory } {
+    visit.actor > 0 && visit.session > 0 && Directory.allowed(key, visit)
+}
+
+/// Use one monotonic server clock per room. Recheck the backing memberships
+/// even on idle snapshots so a removed member never survives until timeout.
+pub fn Room.sweep(mut room: Room, now: u64) -> u64 needs { Directory } fails { Issue } {
+    if now < room.now { fail .Clock }
+    room.now = now
+    let active = Vec.new<Lease>()
+    for lease in room.tabs {
+        if now - lease.seen >= room.limits.lease_ms || !permitted(room.key, lease.visit) { continue }
+        let current = lease
+        if current.typing is .Some(started) && now - started >= room.limits.typing_ms { current.typing = .None }
+        active.push(current)
+    }
+    room.tabs = active
+    room.tabs.len()
+}
+
+priv fn update(mut lease: Lease, event: Activity, now: u64) {
+    lease.seen = now
+    if event == .Typing { lease.typing = .Some(now) }
+    if event == .Stopped || event == .Reconnected { lease.typing = .None }
+}
+
+pub fn Room.touch(mut room: Room, visit: Visit, tab: u64, event: Activity, now: u64)
+    needs { Directory } fails { Issue } {
+    if tab == 0 { fail .Invalid }
+    let _ = room.sweep(now)?
+    if !permitted(room.key, visit) { fail .Denied }
+    let members = Set.new<u64>()
+    let own = 0u64
+    for lease in mut room.tabs {
+        if lease.visit == visit && lease.tab == tab { update(mut lease, event, now); return }
+        let _ = members.insert(lease.visit.actor)
+        if lease.visit.actor == visit.actor { own += 1 }
+    }
+    if own >= room.limits.tabs_per_member || (own == 0 && members.len() >= room.limits.members) { fail .Full }
+    let lease = Lease { visit, tab, seen: now }
+    update(mut lease, event, now)
+    room.tabs.push(lease)
+}
+
+/// Call after invalidating the session in the application's identity store.
+pub fn Room.sign_out(mut room: Room, visit: Visit) {
+    room.tabs.retain(|lease| lease.visit != visit)
+}
+
+priv fn displayable(text: str) -> bool {
+    if text.trim().is_empty() || text.len() > 96 { return false }
+    for i in 0..text.len() { if text.byte(i) < 32 || text.byte(i) == 127 { return false } }
+    true
+}
+
+pub fn Room.read(mut room: Room, viewer: Visit, now: u64) -> Vec<Display> needs { Directory } fails { Issue } {
+    let _ = room.sweep(now)?
+    if !permitted(room.key, viewer) { fail .Denied }
+    let rows = Vec.new<Display>()
+    let positions = Map.new<u64, u64>()
+    for lease in room.tabs {
+        let actor = lease.visit.actor
+        if (try positions.get(actor)) is .Ok(i) {
+            if lease.typing is .Some { rows[i].typing = true }
+            continue
+        }
+        let label = Directory.label(room.key, viewer, actor) ?? continue
+        if !displayable(label) { continue }
+        positions.insert(actor, rows.len())
+        rows.push(.{ label, typing: lease.typing is .Some })
+    }
+    rows.sort_by { a, b => a.label.cmp(b.label) }
+    rows
+}
+
+pub fn summary(rows: [Display]) -> str {
+    let names = Vec.new<str>()
+    for row in rows {
+        names.push(if row.typing { "${row.label} (typing)" } else { row.label.clone() })
+    }
+    std.text.join(names, " · ")
+}

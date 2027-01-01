@@ -213,6 +213,8 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 
 ## X14 Turn inbound email into a threaded reply
 
+- [x] The [mail adapter](../extensions/vamp_mail_ingress/README.md) and [mailbox trial](../framework/test/mail_ingress_tests.blood) verified a signed multipart message, private attachments, replay, revocation and quarantine.
+
 **Requires** B07 X10
 
 **Files** New `vamp_mail_ingress`, existing `vamp_resend`, [mailbox fixtures](../framework/web/MAILBOX.md), new `framework/test/mail_ingress_tests.blood`.
@@ -238,6 +240,8 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 **Stop** Record stub, disposable object store and browser evidence separately. No assumed Cloud storage.
 
 ## X16 Schedule recurring events in local time
+
+- [x] [Calendar companion](../extensions/vamp_recurrence/README.md) and [reminder trial](../framework/test/recurrence_tests.blood) verified using Toronto zone data, the Web scheduler and SQLite.
 
 **Requires** W06 B03
 
@@ -267,6 +271,8 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 
 ## X18 Show who is present in a shared workspace
 
+- [x] The [presence package](../extensions/vamp_presence/README.md) and [three-tab trial](../framework/test/browser/presence_tests.blood) verified member deduplication, typing expiry, reconnect, revocation and sign-out.
+
 **Requires** A05 R02
 
 **Files** New `vamp_presence`, [connected readers](../framework/probes/connected/README.md), new `framework/test/browser/presence_tests.blood`.
@@ -279,6 +285,8 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 **Stop** A presence event cannot grant membership or stand in for durable message history.
 
 ## X19 Share a cache and request budget across processes
+
+- [x] Two [Web servers](../framework/test/shared_store_tests.blood) used the [Redis adapter](../extensions/vamp_redis/README.md) to enforce a shared request budget, bypass a lost cache and withdraw stale pages.
 
 **Requires** B10 B11 A03
 

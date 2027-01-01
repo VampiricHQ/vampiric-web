@@ -1,0 +1,53 @@
+namespace vamp_redis
+
+priv fn endpoint() -> Binding { Binding { app: "press", tenant: 1, generation: 1, port: 6379 } }
+
+test "bulk framing counts bytes and only a complete, bounded reply becomes a hit" {
+    assert command(["GET", "été"]) == "*2\r\n\u{24}3\r\nGET\r\n\u{24}5\r\nété\r\n"
+    let header = "\u{24}7\r\n"
+    assert !complete("${header}a\r\n", .Bulk)
+    assert complete("${header}a\r\nb\r\nc\r\n", .Bulk)
+    assert bulk("${header}a\r\nb\r\nc\r\n") == .Hit("a\r\nb\r\nc")
+    assert bulk("\u{24}0\r\n\r\n") == .Hit("")
+    assert bulk("\u{24}-1\r\n") == .Miss
+    for bad in ["", "-ERR refused\r\n", "\u{24}2\r\nx\r\n", "\u{24}99999\r\n"] {
+        assert bulk(bad) == .Bypass
+    }
+}
+
+test "public fragment keys cannot cross application, tenant or generation" {
+    let binding = endpoint()
+    let digest = std.enc.hex_32(std.crypto.sha256("public"))
+    let one = fragment(binding, digest) ?? fail std.NotFound {}
+    for field in ["app", "tenant", "generation"] {
+        let other = endpoint()
+        if field == "app" { other.app = "another" }
+        if field == "tenant" { other.tenant = 2 }
+        if field == "generation" { other.generation = 2 }
+        assert fragment(other, digest) != .Some(one.clone())
+    }
+    binding.app = "bad:namespace"
+    assert prefix(binding, "fragment") is .None
+    assert fragment(endpoint(), "short") is .None
+}
+
+test "partial transactions, refusals and bad expiry acknowledgements cannot grant an admission" {
+    let start = "+OK\r\n+QUEUED\r\n+QUEUED\r\n*2\r\n"
+    assert decision("${start}:1\r\n:1\r\n", 2, 10) == .Decided(.{ allowed: true, remaining: 1, retry_after: 0 })
+    assert decision("${start}:3\r\n:1\r\n", 2, 10) == .Decided(.{ allowed: false, remaining: 0, retry_after: 10 })
+    for suffix in ["", ":1\r\n", ":1\r\n:0\r\n", ":-1\r\n:1\r\n", "-OOM\r\n:1\r\n"] {
+        assert decision("$start$suffix", 2, 10) == .Unavailable
+    }
+}
+
+test "SQLite-only applications retain the fixed-window throttle without a network binding" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let _ = sql.migrate([vamp_throttle.migration(1)])?
+        let policy = vamp_throttle.Policy { name: "checkout/ip", limit: 2, seconds: 60 }
+        let subject = std.crypto.sha256("test subject")
+        assert vamp_throttle.consume(policy, "tenant", subject, 60)?.remaining == 1
+        assert vamp_throttle.consume(policy, "tenant", subject, 119)?.remaining == 0
+        assert vamp_throttle.consume(policy, "tenant", subject, 119)?.retry_after == 1
+        assert vamp_throttle.consume(policy, "tenant", subject, 120)?.remaining == 1
+    }
+}

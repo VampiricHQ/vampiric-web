@@ -1,0 +1,86 @@
+namespace vamp_presence
+
+priv const NORTH: Key = Key { tenant: 1, room: 9 }
+priv const A: Visit = Visit { actor: 1, session: 100 }
+priv const B: Visit = Visit { actor: 2, session: 200 }
+
+priv layer Access(revoked: u64): Directory {
+    fn allowed(key: Key, visit: Visit) -> bool {
+        key == NORTH && visit.actor <= 3 && visit.session != revoked
+    }
+    fn label(_key: Key, viewer: Visit, actor: u64) -> Option<str> {
+        if viewer.actor == 3 && actor != 3 { return .None }
+        match actor { 1 => .Some("Ash"), 2 => .Some("Bee"), _ => .Some("Cam") }
+    }
+}
+
+test "tabs and sessions fold into one member without renewing a typing notice on read" {
+    provide { Access(0) } {
+        let room = Room.new(NORTH)?
+        room.touch(A, 1, .Typing, 100)?
+        room.touch(A, 2, .Present, 200)?
+        room.touch(B, 1, .Present, 300)?
+        assert room.sweep(400)? == 3
+        assert summary(room.read(B, 500)?) == "Ash (typing) · Bee"
+        room.touch(A, 1, .Present, 3000)?
+        assert summary(room.read(B, 3100)?) == "Ash · Bee"
+        assert room.sweep(30200)? == 2
+        assert summary(room.read(A, 30300)?) == "Ash"
+        assert room.read(A, 33000)?.is_empty()
+    }
+}
+
+test "a reconnect resets typing and sign-out clears only the retired session" {
+    let room = Room.new(NORTH)?
+    let second = Visit { actor: 1, session: 101 }
+    provide { Access(0) } {
+        room.touch(A, 1, .Typing, 0)?
+        room.touch(A, 1, .Reconnected, 1)?
+        assert summary(room.read(B, 2)?) == "Ash"
+        room.touch(A, 2, .Typing, 3)?
+        room.touch(second, 1, .Present, 4)?
+        room.sign_out(A)
+        assert room.sweep(5)? == 1 && summary(room.read(B, 6)?) == "Ash"
+    }
+    provide { Access(A.session) } {
+        assert (try room.touch(A, 1, .Reconnected, 7)) is .Err(.Denied)
+        assert (try room.read(A, 7)) is .Err(.Denied)
+        assert room.sweep(7)? == 1
+    }
+}
+
+test "both the viewer and active leases require current access before every delivery" {
+    let room = Room.new(NORTH)?
+    provide { Access(0) } {
+        room.touch(A, 1, .Present, 0)?
+        room.touch(B, 1, .Typing, 0)?
+        let wire = std.json.encode(room.read(A, 0)?)
+        assert wire == r#"[{"label":"Ash","typing":false},{"label":"Bee","typing":true}]"#
+        assert room.read(.{ actor: 3, session: 300 }, 1)?.is_empty()
+    }
+    provide { Access(B.session) } {
+        assert summary(room.read(A, 2)?) == "Ash"
+        assert (try room.touch(B, 1, .Typing, 2)) is .Err(.Denied)
+        assert (try room.read(B, 2)) is .Err(.Denied)
+    }
+    provide { Access(0) } { assert summary(room.read(A, 3)?) == "Ash" }
+}
+
+test "capacity, stale clocks and cross-tenant requests fail without displacing active visits" {
+    assert (try Room.new(NORTH, .{ members: 257 })) is .Err(.Invalid)
+    assert (try Room.new(NORTH, .{ lease_ms: 3000 })) is .Err(.Invalid)
+    provide { Access(0) } {
+        let room = Room.new(NORTH, .{ members: 1, tabs_per_member: 1 })?
+        room.touch(A, 1, .Present, 0)?
+        room.touch(A, 1, .Typing, 1)?
+        room.touch(A, 1, .Stopped, 1)?
+        assert (try room.touch(A, 2, .Present, 2)) is .Err(.Full)
+        assert (try room.touch(B, 1, .Present, 2)) is .Err(.Full)
+        assert (try room.read(B, 1)) is .Err(.Clock)
+        assert summary(room.read(A, 3)?) == "Ash"
+        room.touch(B, 1, .Present, 30001)?
+        assert summary(room.read(B, 30001)?) == "Bee"
+        let other = Room.new(.{ tenant: 2, room: 9 })?
+        assert (try other.touch(A, 1, .Present, 0)) is .Err(.Denied)
+    }
+}

@@ -1,0 +1,170 @@
+namespace vamp_mail_ingress
+
+@derive(Copy, Eq, Show)
+pub enum Quarantine { Size, Malformed, Unsupported, Automatic, Ambiguous, Denied }
+
+pub struct Attachment { pub name: str, pub bytes: Vec<u8> }
+
+pub struct Reply {
+    pub message: str
+    pub parent: str
+    pub references: Vec<str>
+    pub text: str = ""
+    pub files: Vec<Attachment> = []
+}
+
+priv fn visible(value: str, limit: u64) -> bool {
+    if value.is_empty() || value.len() > limit { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c < 33 || c > 126 { return false }
+    }
+    true
+}
+
+priv fn identifier(value: str) -> bool {
+    if !visible(value, 128) || !value.starts_with("<") || !value.ends_with(">") { return false }
+    let inner = value[1..value.len() - 1]
+    let pair = inner.split_once("@") ?? return false
+    !pair.before.is_empty() && !pair.after.is_empty() && !pair.after.contains("@") &&
+        !inner.contains("<") && !inner.contains(">") && !inner.contains(",")
+}
+
+priv struct Part {
+    sender: str = ""
+    recipient: str = ""
+    message: str = ""
+    parent: str = ""
+    references: Vec<str> = []
+    media: str = ""
+    disposition: str = ""
+    encoding: str = "8bit"
+    body: str
+}
+
+priv fn read_part(raw: str, root: bool) -> Part fails { Quarantine } {
+    let fields = raw.split_once("\r\n\r\n") ?? fail Quarantine.Malformed
+    if fields.before.len() > 8192 { fail .Size }
+    let result = Part { body: fields.after.clone() }
+    let seen = std.Set.new<str>()
+    let count = 0u64
+    for line in fields.before.split("\r\n") {
+        count += 1
+        if count > 32 || line.len() > 998 { fail .Size }
+        let pair = line.split_once(":") ?? fail Quarantine.Malformed
+        let name = pair.before.ascii_lower_str()
+        if !visible(name, 64) || !seen.insert(name.clone()) { fail .Ambiguous }
+        for i in 0..line.len() {
+            let b = line.byte(i)
+            if b < 32 || b == 127 { fail .Malformed }
+        }
+        let value = pair.after.trim()
+        match name {
+            "content-type" => { result.media = value.clone() },
+            "content-disposition" => { result.disposition = value.clone() },
+            "content-transfer-encoding" => { result.encoding = value.ascii_lower_str() },
+            "auto-submitted" => { if !value.eq_ignore_ascii_case("no") { fail .Automatic } },
+            "precedence" | "x-autoreply" | "x-autorespond" | "list-id" => fail .Automatic,
+            "return-path" => { if value == "<>" { fail .Automatic } },
+            "cc" | "bcc" | "resent-to" | "resent-from" | "delivered-to" => fail .Ambiguous,
+            _ => {
+                if !root { fail .Unsupported }
+                match name {
+                    "from" => { result.sender = value.clone() },
+                    "to" => { result.recipient = value.clone() },
+                    "message-id" => { result.message = value.clone() },
+                    "in-reply-to" => { result.parent = value.clone() },
+                    "references" => {
+                        for id in value.split(" ") {
+                            if !identifier(id) || result.references.len() >= 16 { fail .Malformed }
+                            result.references.push(id.clone())
+                        }
+                    },
+                    "subject" | "date" | "mime-version" => {},
+                    _ => fail .Unsupported,
+                }
+            },
+        }
+    }
+    result
+}
+
+priv fn parameter(text: str, key: str) -> str fails { Quarantine } {
+    let pair = text.split_once("=") ?? fail Quarantine.Unsupported
+    if !pair.before.trim().eq_ignore_ascii_case(key) { fail .Unsupported }
+    let token = pair.after.trim()
+    if token.starts_with("\"") && token.ends_with("\"") && token.len() >= 2 {
+        token = token[1..token.len()-1].clone()
+    }
+    if !visible(token, 70) { fail .Malformed }
+    for i in 0..token.len() {
+        let b = token.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '_' && b != '-' && b != '.' { fail .Unsupported }
+    }
+    token
+}
+
+priv fn collect(part: Part, depth: u64, mut count: u64, mut message: Reply) fails { Quarantine } {
+    if depth > 2 || count >= 8 { fail .Size }
+    count += 1
+    let media = part.media.clone()
+    let param = ""
+    if (try media.split_once(";")) is .Ok(pair) {
+        param = pair.after.trim().clone()
+        media = pair.before.trim().clone()
+    }
+    media = media.ascii_lower_str()
+    if media == "multipart/report" || media == "message/delivery-status" { fail .Automatic }
+    if !part.disposition.is_empty() {
+        let item = part.disposition.split_once(";") ?? fail Quarantine.Unsupported
+        if depth == 0 || !item.before.trim().eq_ignore_ascii_case("attachment") ||
+            media != "text/plain" || !param.is_empty() || part.encoding != "base64" { fail .Unsupported }
+        let name = parameter(item.after, "filename")?
+        if name.starts_with(".") || !name.ends_with(".txt") { fail .Unsupported }
+        if part.body.len() > 90_000 { fail .Size }
+        let encoded = part.body.replace("\r\n", "")
+        let bytes = std.enc.base64_decode_vec(encoded, .Standard) ?? fail Quarantine.Malformed
+        if bytes.len() > 65536 { fail .Size }
+        if bytes.is_empty() || bytes.contains(0) || (try std.text.from_utf8(bytes)) is .Err(_) { fail .Malformed }
+        message.files.push(.{ name, bytes })
+        return
+    }
+    if part.encoding != "7bit" && part.encoding != "8bit" { fail .Unsupported }
+    if media == "multipart/mixed" || media == "multipart/alternative" {
+        let boundary = parameter(param, "boundary")?
+        let delimiter = "--$boundary"
+        let rest = part.body.strip_prefix("$delimiter\r\n") ?? fail Quarantine.Malformed
+        while true {
+            let section = rest.split_once("\r\n$delimiter") ?? fail Quarantine.Malformed
+            collect(read_part(section.before, false)?, depth + 1, mut count, mut message)?
+            if section.after == "--" || section.after == "--\r\n" { break }
+            rest = section.after.strip_prefix("\r\n") ?? fail Quarantine.Malformed
+        }
+        return
+    }
+    if !param.is_empty() && !parameter(param, "charset")?.eq_ignore_ascii_case("utf-8") { fail .Unsupported }
+    if media == "text/html" { return }
+    if media != "text/plain" { fail .Unsupported }
+    if !message.text.is_empty() { fail .Ambiguous }
+    if part.body.len() > 65536 { fail .Size }
+    if part.body.trim().is_empty() { fail .Malformed }
+    message.text = part.body.clone()
+}
+
+/// The caller supplies trusted envelope addresses from the verified provider.
+/// Header agreement is a consistency check only. Require a separate conversation grant.
+pub fn parse(raw: str, sender: str, recipients: [str]) -> Reply fails { Quarantine } {
+    if raw.len() > 524288 { fail .Size }
+    if raw.contains("\0") { fail .Malformed }
+    if recipients.len != 1 { fail .Ambiguous }
+    let part = read_part(raw, true)?
+    if part.sender != sender || part.recipient != recipients[0] || !visible(sender, 254) ||
+        !visible(part.recipient, 254) || sender.contains(",") || part.recipient.contains(",") { fail .Denied }
+    if !identifier(part.message) || !identifier(part.parent) || part.parent == part.message { fail .Malformed }
+    if !part.references.is_empty() && part.references[part.references.len()-1] != part.parent { fail .Ambiguous }
+    let message = Reply { message: part.message.clone(), parent: part.parent.clone(), references: part.references.clone() }
+    let count = 0u64
+    collect(part, 0, mut count, mut message)?
+    if message.text.is_empty() { fail .Unsupported }
+    message
+}

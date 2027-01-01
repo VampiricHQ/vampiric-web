@@ -1,0 +1,112 @@
+namespace vamp_recurrence
+
+@derive(Copy, Eq)
+pub enum Gap { Reject, Skip, ShiftForward }
+
+@derive(Copy, Eq)
+pub enum Fold { Reject, Earlier, Later }
+
+@derive(Copy, Eq, Show)
+pub enum Issue { Rule, Zone, Range, Gap, Fold, Duplicate, Calendar }
+
+/// Index the original series, starting at zero. Changing the date of one
+/// occurrence must not change its calendar identity or reminder key.
+@derive(Copy)
+pub struct Change { pub index: u64, pub replacement: Option<std.time.DateTime> = .None }
+
+pub struct Series {
+    pub id: str
+    pub zone: str
+    pub title: str
+    pub first: std.time.DateTime
+    pub count: u64
+    pub revision: i32
+    pub duration: i64
+    pub lead: i64
+    pub rule: str = "FREQ=WEEKLY"
+    pub gap: Gap = .Reject
+    pub fold: Fold = .Reject
+    pub changes: Vec<Change> = []
+}
+
+pub struct Occurrence {
+    pub uid: str
+    pub index: u64
+    pub revision: i32
+    pub starts: std.time.Timestamp
+    pub ends: std.time.Timestamp
+    pub reminder: Option<i64>
+}
+
+priv fn wall(local: std.time.DateTime) -> std.time.Timestamp fails { Issue } {
+    let at = std.time.parse_rfc3339(std.time.format_datetime_utc(local)) ?? fail Issue.Range
+    if at.ns < 0 || at.ns % 1_000_000_000 != 0 { fail .Range }
+    at
+}
+
+priv fn instant(zone: time.TimeZone, local: std.time.Timestamp, gap: Gap, fold: Fold)
+    -> Option<std.time.Timestamp> fails { Issue } {
+    let offset = match zone.resolve_civil(std.time.utc(local)) {
+        .Unique(info) => info.offset_secs,
+        .Ambiguous { earlier, later } => match fold {
+            .Reject => fail Issue.Fold,
+            .Earlier => earlier.offset_secs,
+            .Later => later.offset_secs,
+        },
+        .Gap { before, .. } => match gap {
+            .Reject => fail Issue.Gap,
+            .Skip => return .None,
+            // Retain the minute within the gap, including non-hour changes.
+            .ShiftForward => before.offset_secs,
+        },
+    }
+    .Some(std.time.add(local, std.time.seconds(-offset.to_i64())) ?? fail Issue.Range)
+}
+
+pub fn Series.expand(series: Series) -> Vec<Occurrence> needs { std.sys.Fs } fails { Issue } {
+    if series.rule != "FREQ=WEEKLY" || series.count == 0 || series.count > 104 ||
+        series.id.is_empty() || series.id.len() > 48 || series.title.trim().is_empty() ||
+        series.revision < 1 || series.duration <= 0 || series.duration > 86400 ||
+        series.lead < 0 || series.lead > 604800 || series.changes.len() > series.count { fail .Rule }
+    for i in 0..series.id.len() {
+        let b = series.id.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' { fail .Rule }
+    }
+    let seen = std.Set.new<u64>()
+    for change in series.changes {
+        if change.index >= series.count || !seen.insert(change.index) { fail .Duplicate }
+    }
+    let zone = if series.zone == "UTC" { time.TimeZone.utc() }
+        else { time.load_system(series.zone) ?? fail Issue.Zone }
+    let first = wall(series.first)?
+    let rows = Vec.new<Occurrence>()
+    for index in 0..series.count {
+        // Add weeks in the civil coordinate space, then resolve every week independently.
+        let local = std.time.add(first, std.time.seconds(index.to_i64() * 604800)) ?? fail Issue.Range
+        let cancelled = false
+        for change in series.changes {
+            if change.index != index { continue }
+            if change.replacement is .Some(at) { local = wall(at)? }
+            else { cancelled = true }
+        }
+        let starts = instant(zone, local, series.gap, series.fold)? ?? continue
+        let ends = std.time.add(starts, std.time.seconds(series.duration)) ?? fail Issue.Range
+        let due = starts.ns / 1_000_000_000 - series.lead
+        if due < 0 { fail .Range }
+        rows.push(.{ uid: "${series.id}-$index", index, revision: series.revision, starts, ends,
+            reminder: if cancelled { .None } else { .Some(due) } })
+    }
+    rows
+}
+
+/// Emit a bounded list of independent calendar events, including cancellations.
+pub fn Series.calendar(series: Series, updated: std.time.Timestamp) -> str
+    needs { std.sys.Fs } fails { Issue } {
+    let events = Vec.new<vamp_calendar.Event>()
+    for entry in series.expand()? {
+        events.push(.{ uid: entry.uid.clone(), timestamp: updated, starts_at: entry.starts,
+            ends_at: entry.ends, summary: series.title.clone(), sequence: entry.revision,
+            status: if entry.reminder is .None { .Cancelled } else { .Confirmed } })
+    }
+    vamp_calendar.export_calendar(events, .{ time_zone: series.zone.clone() }) ?? fail Issue.Calendar
+}
