@@ -39,6 +39,47 @@ objects with their database and use a persistent volume across releases.
    grace period longer than a normal upload and transaction. Each call queues
    up to 50 abandoned objects. Repeat while a full batch is returned.
 
+## Keep an upload through form errors
+
+Freeze `vamp_web.upload_schema()` in a new application migration after
+the storage tables. Keep the existing purge worker. Use a private disk
+directory controlled exclusively by the application, with an immutable
+key for each upload. Enforce the byte limit before buffering the request.
+
+1. Choose the target and limits in application code. For example, issue
+   `vamp_server.reserve_upload(handle, plan, now)` for a
+   `vamp_web.UploadPlan` with `owner: 7`, `slot: "notes"`,
+   `filename: "notes.txt"`, `content_type: "text/plain"`,
+   `limit: 65536` and `ttl: 300`. The maximum lifetime is 900 seconds.
+   Bind the returned token to the private form. Keep it out of URLs and
+   logs. Never accept an owner or storage key from the form.
+2. Call `vamp_server.transfer_upload(handle, token, file, now)` once.
+   The server checks the actor, target, type and limit, records the digest
+   and releases its database lock before sending bytes to the provider.
+3. On each form attempt, call `vamp_server.verify_upload(handle, token, now)`
+   outside the database transaction. This reads the stored object and
+   checks its size, type and digest. Only the server keeps the resulting
+   `UploadVersion`. A form validation error can return the same token.
+4. In the short application write transaction, call
+   `vamp_server.claim_upload(tx, handle, version, owner, slot, now)` with
+   a fresh timestamp. Propagate failures. The claim rechecks access, the
+   reservation and its deadline. A retry before expiry returns the same
+   attachment target. A rollback leaves the original object staged.
+5. Run `vamp_server.expire_uploads(now)` periodically. Each call queues up
+   to 50 expired, unclaimed blobs. In-flight transfers have up to 900
+   additional seconds before reclamation. The queue retries failed deletes.
+
+Call `stage_blob` and `transfer_upload` outside any caller-owned transaction.
+Both release the writer during transfer. The disk and memory providers
+refuse overwrites. Keep other writers out of the storage directory.
+The framework issues no direct-to-bucket grant. The pinned `vamp_s3`
+connector supports conditional creation but lacks provider-enforced
+upload grants and version-specific reads.
+
+Run `blood test --engine native test/staged_upload_tests.blood` from
+`framework/`. The connector trial uses a disposable in-process object
+store and an HTTP stub. A real S3-compatible service remains unverified.
+
 ## Private reads and removal
 
 Downloads start closed. In `config/storage.blood` configure the trusted host.

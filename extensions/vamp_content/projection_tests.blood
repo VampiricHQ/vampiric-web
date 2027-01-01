@@ -1,0 +1,58 @@
+namespace vamp_content
+
+// The Web test runner sends complete snapshots to the disposable copy. Pass
+// only plain data back. HTML remains a comparison value, never trusted markup.
+@derive(std.Json)
+priv struct Trial { documents: Vec<Source>, people: Source, assets: Vec<Asset> }
+
+@derive(std.Json)
+priv struct Record {
+    id: str
+    locale: str
+    slug: str
+    title: str
+    author: str
+    revision: str
+    media: Vec<str>
+    body: str
+}
+
+@derive(std.Json)
+priv struct Projection {
+    pages: Vec<Record> = []
+    authors: Vec<Author> = []
+    navigation: str = ""
+    locations: Vec<str> = []
+    errors: Vec<str> = []
+}
+
+priv fn project(input: Trial) -> Projection {
+    let out = Projection {}
+    match (try compile(input.documents, input.people, input.assets, component)) {
+        .Ok(site) => {
+            out.authors = site.authors.clone()
+            out.navigation = site.navigation("en").into_str()
+            for page in site.pages {
+                out.locations.push(page.origin.clone())
+                out.pages.push(.{ id: page.id.clone(), locale: page.locale.clone(), slug: page.slug.clone(),
+                    title: page.title.clone(), author: page.author.clone(), revision: page.revision.clone(),
+                    media: page.media.clone(), body: page.body.as_str().to_owned() })
+            }
+        },
+        .Err(issues) => out.errors = issues.messages.clone(),
+    }
+    out
+}
+
+test "produce typed snapshots for the framework consumer" {
+    provide { std.sys.SystemFs } {
+        if std.sys.Fs.exists("trial.json")? {
+            let trials = std.json.decode<Vec<Trial>>(std.sys.Fs.read_text("trial.json")?)?
+            let outputs = Vec.new<Projection>()
+            for trial in trials { outputs.push(project(trial)) }
+            let file = std.sys.Fs.open("result.json", .CreateNew)?
+            defer std.sys.Fs.close_quiet(move file)
+            std.sys.Fs.write_all(file, std.json.encode(outputs))?
+        }
+    }
+}

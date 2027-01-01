@@ -1,0 +1,436 @@
+namespace vamp_test
+
+priv fn invoice_form() -> vamp_web.NestedForm {
+    vamp_web.NestedForm { parent: ["memo"], collection: "lines", fields: ["description", "quantity"],
+        integers: ["quantity"], limit: 8 }
+}
+
+test "nested inputs preserve row keys and map form and JSON to the same change" {
+    let form = invoice_form()
+    let fields = form.decode_form([("token", "csrf"), ("_method", "PATCH"), ("lock_version", "3"),
+        ("memo", "Quote"), ("lines[new7][description]", "Desk"), ("lines[new7][quantity]", "2")])?
+    let json = r#"{"lock_version":3,"memo":"Quote","lines":[{"key":"new7","description":"Desk","quantity":2}]}"#
+    assert form.decode_json("application/json", json)? == fields
+    assert fields.rows.len() == 1 && fields.rows[0].key == "new7" && fields.rows[0].operation == .Add
+}
+
+test "interleaved nested fields retain the first submitted order and the original row identity" {
+    let form = invoice_form()
+    let pairs: Vec<(str, str)> = [("token", "csrf"), ("_method", "PATCH"), ("lock_version", "3"), ("memo", "Quote")]
+    for index in 0..form.limit {
+        pairs.push(("lines[r$index][description]", "Desk $index"))
+    }
+    for index in 0..form.limit {
+        let reverse = form.limit - index - 1
+        pairs.push(("lines[r$reverse][quantity]", "$reverse"))
+    }
+    let edits = form.decode_form(pairs)?
+    assert edits.rows.len() == form.limit
+    for index in 0..form.limit {
+        let row = edits.rows[index]
+        assert row.key == "r$index" && row.values[0] == "Desk $index" && row.values[1] == "$index"
+    }
+    pairs.push(("lines[extra][description]", "Extra"))
+    assert (try form.decode_form(pairs)) is .Err(.TooLarge)
+    form.limit = 33
+    assert (try form.decode_form(pairs)) is .Err(.Invalid)
+    form.limit = 8
+    form.fields.push("owner_id")
+    assert (try form.decode_form(pairs)) is .Err(.Invalid)
+}
+
+test "nested collections reject forged keys, duplicate references, ambiguous fields and size overflow" {
+    let form = invoice_form()
+    let media = "application/json"
+    let existing = r#"{"key":"a","id":10,"lock_version":2,"description":"Desk","quantity":1}"#
+    let added = r#"{"key":"b","description":"Lamp","quantity":"3"}"#
+    let prefix = r#"{"memo":"Offer","lock_version":3,"lines":["#
+    for row in [
+        r#"{"key":"a","id":10,"lock_version":2,"remove":true}"#,
+        r#"{"key":"b","id":10,"lock_version":2,"remove":true}"#,
+        r#"{"key":"c","id":11,"remove":true}"#,
+        r#"{"key":"c","id":11,"lock_version":1,"remove":"true"}"#,
+        r#"{"key":"c","description":"x","quantity":1,"remove":true}"#,
+        r#"{"key":"x][id","description":"x","quantity":2}"#,
+        r#"{"key":"c","description":"x","quantity":2,"invoice_id":1}"#,
+        r#"{"key":"c","description":"x","quantity":2,"quantity":3}"#,
+        r#"{"key":"c","id":"20","lock_version":1,"description":"x","quantity":2}"#,
+        r#"{"key":"c","lock_version":1,"description":"x","quantity":2}"#,
+    ] {
+        assert (try form.decode_json(media, "$prefix$existing,$row]}")) is .Err
+    }
+    let base: Vec<(str, str)> = [("token","csrf"), ("lock_version","3"), ("memo","Offer"),
+        ("lines[a][id]","10"), ("lines[a][lock_version]","2"), ("lines[a][quantity]","1"), ("lines[a][description]","Desk")]
+    for field in ["lines[a][id]", "lines[a][quantity]", "lines[a][owner_id]", "lines[a][id][extra]",
+                  "lines[][id]", "lines[invalid-key][quantity]", "lines[b][lock_version]", "owner_id", "memo"] {
+        let pairs = base.clone()
+        pairs.push((field.clone(), "1"))
+        assert (try form.decode_form(pairs)) is .Err
+    }
+    let duplicate = base.clone()
+    duplicate.push(("lines[b][id]", "10"))
+    duplicate.push(("lines[b][lock_version]", "2"))
+    duplicate.push(("lines[b][remove]", "true"))
+    assert (try form.decode_form(duplicate)) is .Err(.Invalid)
+    form.limit = 1
+    assert (try form.decode_form(duplicate)) is .Err(.TooLarge)
+    assert (try form.decode_json(media, "$prefix$existing,$added]}")) is .Err(.Size)
+    assert (try form.decode_json(media, std.text.repeat("x", 65537))) is .Err(.Size)
+    assert (try form.decode_json("text/plain", "$prefix]}")) is .Err(.Media)
+    assert form.decode_json(media, "$prefix]}")?.rows.is_empty()
+}
+
+test "nested controls carry stable row IDs, escaped rejected values and keyboard links" {
+    let form = invoice_form()
+    let changes = vamp_web.NestedChanges { version: 3, values: ["Summer"], rows: [
+        .{ key: "book", operation: .Edit { id: 10, version: 5 }, values: ["Blue & white", "3\" <v>"] },
+        .{ key: "pen", operation: .Remove { id: 11, version: 1 }, values: ["Pen", "1"] },
+        .{ key: "new7", operation: .Add, values: ["", ""] },
+    ] }
+    let markup = form.render("/invoices/1", "csrf", changes, [
+        .{ field: form.path("book", "quantity"), code: "invalid_quantity", message: "Enter 1 to 99." },
+        .{ field: form.path("pen", "remove"), code: "required", message: "Keep this line." },
+        .{ field: form.path("new7", "description"), code: "blank", message: "Enter a description." },
+    ])?
+    let text = markup.as_str()
+    assert text.contains("method=\"post\"") && text.contains("action=\"/invoices/1\"")
+    assert text.contains("name=\"_method\" value=\"PATCH\"") && text.contains("name=\"lock_version\" value=\"3\"")
+    assert text.contains("name=\"lines[book][id]\" value=\"10\"") && text.contains("name=\"lines[book][lock_version]\" value=\"5\"")
+    assert text.contains("name=\"lines[pen][remove]\"") && text.contains("checked")
+    assert !text.contains("lines[new7][remove]") && !text.contains("lines[new7][id]")
+    assert text.contains("Blue &amp; white") && text.contains("3&quot; &lt;v&gt;")
+    for id in ["lines-book-quantity", "lines-pen-remove", "lines-new7-description"] {
+        assert text.count("id=\"$id\"") == 1 && text.contains("for=\"$id\"") && text.contains("href=\"#$id\"")
+        assert text.contains("aria-describedby=\"$id-error\"") && text.contains("id=\"$id-error\"")
+    }
+    assert text.count("autofocus") == 1 && text.count("aria-invalid=\"true\"") == 3
+}
+
+priv fn seed_invoices() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"CREATE TABLE invoices (id INTEGER PRIMARY KEY, actor INTEGER, memo TEXT, lock_version INTEGER)".exec()?
+    let _ = sql"CREATE TABLE invoice_lines (id INTEGER PRIMARY KEY, invoice_id INTEGER, description TEXT,
+        quantity INTEGER CHECK (quantity BETWEEN 1 AND 99), lock_version INTEGER)".exec()?
+    let _ = sql"INSERT INTO invoices VALUES (1, 7, 'Before', 3), (2, 7, 'Other', 1)".exec()?
+    let _ = sql"INSERT INTO invoice_lines VALUES (10, 1, 'Desk', 1, 2), (11, 1, 'Pen', 1, 3),
+        (12, 1, 'Omitted', 4, 1), (21, 2, 'Foreign', 1, 2)".exec()?
+}
+
+@derive(sql.Row)
+priv struct InvoiceHeader { memo: str, lock_version: i64 }
+
+@derive(sql.Row)
+priv struct InvoiceLine { id: i64, description: str, quantity: i64, lock_version: i64 }
+
+priv fn load_invoice(actor: i64) -> vamp_web.NestedChanges needs { sql.Db } fails { sql.Error } {
+    let header = sql"SELECT memo, lock_version FROM invoices WHERE id = 1 AND actor = $actor".query_one<InvoiceHeader>()?
+    // Show the first two lines only. Later lines stay untouched when this page submits.
+    let lines = sql"SELECT l.id, l.description, l.quantity, l.lock_version FROM invoice_lines l
+        JOIN invoices i ON i.id = l.invoice_id WHERE i.id = 1 AND i.actor = $actor
+        ORDER BY l.id LIMIT 2".query_as<InvoiceLine>()?
+    let rows = Vec.new<vamp_web.NestedRow>()
+    for line in lines {
+        rows.push(.{ key: "line${line.id}", operation: .Edit { id: line.id, version: line.lock_version },
+            values: [line.description.clone(), "${line.quantity}"] })
+    }
+    rows.push(.{ key: "new7", operation: .Add, values: ["", ""] })
+    vamp_web.NestedChanges { version: header.lock_version, values: [header.memo], rows }
+}
+
+priv fn blank_line(row: vamp_web.NestedRow) -> bool {
+    row.operation == .Add && row.values[0].is_empty() && row.values[1].is_empty()
+}
+
+priv layer InvoiceStore: vamp_server.NestedStore needs { sql.Db } {
+    fn revision(tx: sql.Tx, target: vamp_server.NestedTarget, child: Option<i64>) -> Option<i64> fails { sql.Error } {
+        let version = if child is .Some(id) {
+            tx.scalar<i64>(sql"SELECT COALESCE(MAX(l.lock_version), 0) FROM invoice_lines l
+                JOIN invoices i ON i.id = l.invoice_id
+                WHERE i.id = ${target.parent} AND i.actor = ${target.actor} AND l.id = $id")?
+        } else {
+            tx.scalar<i64>(sql"SELECT COALESCE(MAX(lock_version), 0) FROM invoices
+                WHERE id = ${target.parent} AND actor = ${target.actor}")?
+        }
+        if version > 0 { .Some(version) } else { .None }
+    }
+
+    fn update_parent(tx: sql.Tx, target: vamp_server.NestedTarget, version: i64, values: [str]) -> bool fails { sql.Error } {
+        tx.exec(sql"UPDATE invoices SET memo = ${values[0]}, lock_version = lock_version + 1
+            WHERE id = ${target.parent} AND actor = ${target.actor} AND lock_version = $version")? == 1
+    }
+
+    fn update_child(tx: sql.Tx, target: vamp_server.NestedTarget, row: vamp_web.NestedRow) -> bool fails { sql.Error } {
+        // The parent write already checked and locked this actor's invoice.
+        if blank_line(row) { return true }
+        let parent = target.parent
+        if row.operation is .Remove { id, version } {
+            return tx.exec(sql"DELETE FROM invoice_lines
+                WHERE invoice_id = $parent AND id = $id AND lock_version = $version")? == 1
+        }
+        let description = row.values[0]
+        let quantity = row.values[1].parse_i64() ?? fail sql.Error.Transaction
+        if row.operation is .Edit { id, version } {
+            return tx.exec(sql"UPDATE invoice_lines SET description = $description,
+                quantity = $quantity, lock_version = lock_version + 1
+                WHERE invoice_id = $parent AND id = $id AND lock_version = $version")? == 1
+        }
+        tx.exec(sql"INSERT INTO invoice_lines (invoice_id, description, quantity, lock_version)
+            VALUES ($parent, $description, $quantity, 1)")? == 1
+    }
+}
+
+priv layer InvoiceCredentials: vamp_web.SessionTokens, vamp_web.SessionClock {
+    let next: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(1)
+    fn issue() -> str fails { vamp_web.SessionError } {
+        let id = next.fetch_add(1, .AcqRel)
+        "invoice_session_000000000000000000000000000000_$id"
+    }
+    fn matches(stored: str, supplied: str) -> bool { stored == supplied }
+    fn now_ms() -> u64 { 1000 }
+}
+
+priv fn invoice_errors(changes: vamp_web.NestedChanges) -> Vec<vamp_web.NestedError> {
+    let errors = Vec.new<vamp_web.NestedError>()
+    for row in changes.rows {
+        if row.operation is .Remove || blank_line(row) { continue }
+        if row.values[0].trim().is_empty() {
+            errors.push(.{ field: invoice_form().path(row.key, "description"),
+                code: "blank", message: "Enter a description." })
+        }
+        let quantity = row.values[1].parse_i64() ?? 0
+        if quantity < 1 || quantity > 99 || "$quantity" != row.values[1] {
+            errors.push(.{ field: invoice_form().path(row.key, "quantity"),
+                code: "invalid_quantity", message: "Enter 1 to 99." })
+        }
+    }
+    errors
+}
+
+priv fn invoice_response(status: u16, json: bool, token: str, changes: vamp_web.NestedChanges,
+                         errors: [vamp_web.NestedError]) -> http.Response {
+    if json {
+        let problems = Vec.new<vamp_web.ApiFieldProblem>()
+        for issue in errors { problems.push(issue.problem()) }
+        return http.Response.json(status, problems)
+    }
+    let page = invoice_form().render("/invoices/1", token, changes, errors) ?? return http.Response.status(500)
+    http.Response.html(status, move page)
+}
+
+priv fn apply_invoice(visit: vamp_web.SessionVisit, changes: vamp_web.NestedChanges, json: bool) -> http.Response
+    needs { sql.Db, vamp_server.NestedStore } fails { sql.Error, vamp_web.ApiError } {
+    let actor = (visit.actor ?? return http.Response.status(403)).to_i64()
+    try { vamp_server.save_nested(.{ actor, parent: 1 }, changes)? } catch {
+        vamp_server.NestedConflict { row } => {
+            let field = if row is .Some(key) { invoice_form().path(key, "description") } else { "memo" }
+            return invoice_response(409, json, visit.form_token, changes, [
+                .{ field, code: "stale", message: "Reload the invoice." }
+            ])
+        },
+        vamp_web.ApiError.Missing => return http.Response.status(404),
+        err => fail err,
+    }
+    if json { return http.Response.json(200, true) }
+    http.Response.status(303).with_header("Location", "/")
+}
+
+priv layer InvoiceEditor(host: str): http.App needs { sql.Db, vamp_web.Sessions, vamp_server.NestedStore } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Get, "/", 1)?
+        router.add(.Get, "/invoices/1", 2)?
+        router.add(.Post, "/invoices/1", 3)?
+        router.add(.Patch, "/api/v1/invoices/1", 4)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        if req.route_id == 1 { return http.Response.ok("Invoices") }
+        if req.route_id == 2 {
+            let cookie = vamp_web.session_handle(req.header("Cookie") ?? "") ?? return http.Response.status(403)
+            let visit = vamp_web.Sessions.visit(cookie ?? return http.Response.status(403), .None) ?? return http.Response.status(403)
+            let actor = (visit.actor ?? return http.Response.status(403)).to_i64()
+            let changes = load_invoice(actor) ?? return http.Response.status(404)
+            return invoice_response(200, false, visit.form_token, changes, [])
+        }
+        let json = req.route_id == 4
+        let format: vamp_server.MutationFormat = if json { .Json } else { .Form }
+        let (visit, changes) = try { vamp_server.nested_input(req, host, false, format, invoice_form())? }
+            catch { reason => return http.Response.status(reason.status()) }
+        let errors = invoice_errors(changes)
+        if !errors.is_empty() { return invoice_response(422, json, visit.form_token, changes, errors) }
+        apply_invoice(visit, changes, json) ?? http.Response.status(503)
+    }
+}
+
+test "invoice editor opens only for the owner" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, InvoiceCredentials, vamp_web.Sessions.Memory(.{ secure: false }),
+              InvoiceStore, InvoiceEditor("127.0.0.1:3000") } {
+        seed_invoices()?
+        let visit = vamp_web.Sessions.rotate(vamp_web.Sessions.create()?.handle, .Some(7))?
+        assert http.call(.Get, "/invoices/1").status == 403
+        assert http.call(.Get, "/invoices/1", "Cookie: vamp_session=${visit.handle}\r\n").status == 200
+    }
+}
+
+priv fn submit_invoice(visit: vamp_web.SessionVisit, json: bool, qty: str = "2", remove: i64 = 11,
+                       version: i64 = 3, parent: i64 = 3, origin: str = "http://127.0.0.1:3000")
+    -> http.Response needs { http.App } {
+    let headers = "Host: 127.0.0.1:3000\r\nOrigin: $origin\r\nCookie: vamp_session=${visit.handle}\r\n"
+    if json {
+        let auth = "Content-Type: application/json\r\nX-CSRF-Token: ${visit.form_token}\r\n"
+        let body = """
+            {"memo":"After","lock_version":$parent,"lines":[
+            {"key":"book","id":10,"lock_version":2,"description":"Blue","quantity":$qty},
+            {"key":"pen","id":$remove,"lock_version":$version,"remove":true},
+            {"key":"new7","description":"Lamp","quantity":3}]}
+            """
+        return http.call(.Patch, "/api/v1/invoices/1", "$headers$auth", body)
+    }
+    let body = "token=${visit.form_token}&_method=PATCH&memo=After&lock_version=$parent"
+    body.push("&lines[book][id]=10&lines[book][lock_version]=2&lines[book][description]=Blue&lines[book][quantity]=$qty")
+    body.push("&lines[pen][id]=$remove&lines[pen][lock_version]=$version&lines[pen][remove]=true")
+    body.push("&lines[new7][description]=Lamp&lines[new7][quantity]=3")
+    http.call(.Post, "/invoices/1", "${headers}Content-Type: application/x-www-form-urlencoded\r\n", body)
+}
+
+priv fn invoice_state(changed: bool) needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    assert sql"SELECT COUNT(*) FROM invoice_lines".scalar<i64>()? == 4
+    assert sql"SELECT COUNT(*) FROM invoice_lines WHERE id = 12 AND invoice_id = 1
+        AND description = 'Omitted' AND quantity = 4 AND lock_version = 1".scalar<i64>()? == 1
+    assert sql"SELECT COUNT(*) FROM invoice_lines WHERE id = 21 AND invoice_id = 2
+        AND description = 'Foreign' AND quantity = 1 AND lock_version = 2".scalar<i64>()? == 1
+    if changed {
+        assert sql"SELECT COUNT(*) FROM invoices WHERE id = 1 AND memo = 'After' AND lock_version = 4".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM invoice_lines WHERE id = 10 AND description = 'Blue'
+            AND quantity = 2 AND lock_version = 3".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM invoice_lines WHERE id = 11".scalar<i64>()? == 0
+        assert sql"SELECT COUNT(*) FROM invoice_lines WHERE invoice_id = 1 AND description = 'Lamp'
+            AND quantity = 3 AND lock_version = 1".scalar<i64>()? == 1
+    } else {
+        assert sql"SELECT COUNT(*) FROM invoices WHERE id = 1 AND memo = 'Before' AND lock_version = 3".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM invoice_lines WHERE id = 10 AND description = 'Desk'
+            AND quantity = 1 AND lock_version = 2".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM invoice_lines WHERE id = 11 AND description = 'Pen'
+            AND quantity = 1 AND lock_version = 3".scalar<i64>()? == 1
+    }
+}
+
+test "an invoice saves adds, edits and explicit removals atomically through both HTTP formats" {
+    for json in [false, true] {
+        provide { std.sys.Clock.Live, sql.sqlite.Memory, InvoiceCredentials, vamp_web.Sessions.Memory(.{ secure: false }),
+                  InvoiceStore, InvoiceEditor("127.0.0.1:3000") } {
+            seed_invoices()?
+            let guest = vamp_web.Sessions.create()?
+            let visit = vamp_web.Sessions.rotate(vamp_web.Sessions.create()?.handle, .Some(7))?
+            let other = vamp_web.Sessions.rotate(vamp_web.Sessions.create()?.handle, .Some(8))?
+            assert submit_invoice(guest, json).status == 403
+            assert submit_invoice(other, json).status == 404
+            assert submit_invoice(visit, json, "2", 11, 3, 3, "https://foreign.example").status == 403
+            assert submit_invoice(visit, json, "2", 21, 2).status == 404
+            assert submit_invoice(visit, json, "2", 11, 3, 2).status == 409
+            let stale = submit_invoice(visit, json, "2", 11, 2)
+            assert stale.status == 409
+            let conflict = std.bytes.to_str(stale.body.as_bytes()) ?? ""
+            assert conflict.contains("lines[pen][description]")
+            let invalid = submit_invoice(visit, json, "0")
+            assert invalid.status == 422
+            let text = std.bytes.to_str(invalid.body.as_bytes()) ?? ""
+            if json {
+                let problems = std.json.decode<Vec<vamp_web.ApiFieldProblem>>(text)?
+                assert problems.len() == 1 && problems[0].code == "invalid_quantity"
+                assert problems[0].field == "lines[book][quantity]"
+            } else {
+                assert text.contains("href=\"#lines-book-quantity\"") && text.count("aria-invalid=\"true\"") == 1
+                assert text.contains("name=\"lines[book][quantity]\" type=\"text\" value=\"0\"")
+                assert text.contains("value=\"Blue\"") && text.contains("value=\"Lamp\"") && text.contains("checked")
+            }
+            invoice_state(false)?
+            // The last insert fails after earlier writes have actually run.
+            let _ = sql"CREATE TRIGGER refuse_add BEFORE INSERT ON invoice_lines
+                BEGIN SELECT RAISE(ABORT, 'hold'); END".exec()?
+            assert submit_invoice(visit, json).status == 503
+            invoice_state(false)?
+            let _ = sql"DROP TRIGGER refuse_add".exec()?
+            let saved = submit_invoice(visit, json)
+            if json { assert saved.status == 200 } else { assert saved.status == 303 }
+            assert submit_invoice(visit, json).status == 409
+            invoice_state(true)?
+        }
+    }
+}
+
+priv fn invoice_journey(session: str, port: u16, cookie: str)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    demo_open(session, port, "/")?
+    let _ = vamp_browser.webdriver("POST", "$session/cookie",
+        "{\"cookie\":{\"name\":\"vamp_session\",\"value\":\"$cookie\",\"path\":\"/\",\"httpOnly\":true}}")?
+    demo_open(session, port, "/invoices/1")?
+    for (selector, value) in [("#memo", "After"), ("#lines-line10-description", "Blue"), ("#lines-line10-quantity", "0"),
+                              ("#lines-new7-description", "Lamp"), ("#lines-new7-quantity", "3")] {
+        let input = vamp_browser.element(session, selector)?
+        let _ = vamp_browser.webdriver("POST", "$session/element/$input/clear")?
+        behavior_input_key(session, selector, value)?
+    }
+    let remove = vamp_browser.element(session, "#lines-line11-remove")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$remove/click")?
+    let save = vamp_browser.element(session, "button[type=submit]")?
+    vamp_browser.navigate(session, "$session/element/$save/click")?
+    let invalid = vamp_browser.element(session, "#lines-line10-quantity[aria-invalid=true]")?
+    if vamp_browser.element_id(vamp_browser.webdriver("GET", "$session/element/active")?)? != invalid {
+        fail vamp_browser.BrowserError.Unexpected("expected focus on the rejected quantity")
+    }
+    let _ = vamp_browser.element(session, "a[href='#lines-line10-quantity']")?
+    let _ = vamp_browser.element(session, "#lines-line11-remove:checked")?
+    let _ = vamp_browser.webdriver("POST", "$session/element/$invalid/clear")?
+    vamp_browser.navigate(session, "$session/element/$invalid/value", "{\"text\":\"2\\uE007\"}")?
+    if vamp_browser.webdriver("GET", "$session/url")? != .Str("http://127.0.0.1:$port/") {
+        fail vamp_browser.BrowserError.Unexpected("expected one successful redirect")
+    }
+}
+
+@timeout(ms: 180_000)
+test "a script-free invoice form keeps edits and selections while the user corrects one line" {
+    provide { PublicationTest, std.tasks.PoolTasks, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+              http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None,
+              sql.sqlite.Memory, InvoiceCredentials, vamp_web.Sessions.Memory(.{ secure: false }), InvoiceStore } {
+        let driver_path = std.sys.which("chromedriver", .BinaryOnly) ?? ""
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? ""
+        if driver_path.is_empty() || browser.is_empty() { std.r#test.skip("requires Chromium and ChromeDriver") }
+        seed_invoices()?
+        let visit = vamp_web.Sessions.rotate(vamp_web.Sessions.create()?.handle, .Some(7))?
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let (driver, endpoint) = vamp_browser.start_driver(driver_path, temp.path())?
+        defer driver.abort()
+        let session = vamp_browser.open_session(endpoint, browser, temp.join("profile")?, .Html)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", session) }
+        let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
+        defer handle.release()
+        let port = handle.port()
+        let cookie = visit.handle
+        let error = provide { InvoiceEditor("127.0.0.1:$port"), http.Exchange.FromApp } {
+            scope {
+                let client = fork {
+                    defer handle.shutdown()
+                    try {
+                        invoice_journey(session, port, cookie)?
+                        ""
+                    } catch {
+                        vamp_browser.BrowserError.Startup => "invoice startup failed",
+                        vamp_browser.BrowserError.Unexpected(reason) => reason,
+                        vamp_browser.BrowserError.Request(reason) => reason,
+                        err => "HTTP exchange failed $err",
+                    }
+                }
+                try { server.run()? } catch {
+                    err => {
+                        let _ = std.tasks.Task.join_ok(move client)
+                        fail err
+                    },
+                }
+                std.tasks.Task.join_ok(move client)
+            }
+        }
+        if !error.is_empty() { std.r#test.fail_msg(error) }
+        invoice_state(true)?
+    }
+}

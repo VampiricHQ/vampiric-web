@@ -1,7 +1,21 @@
 # Progress and completion notes
 
-The [verified checklist](../ROADMAP.md#verified-work) covers **120 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
+The [verified checklist](../ROADMAP.md#verified-work) covers **126 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
 
+## January 1, 2027 · Local extension trials
+
+The source packages under [extensions](../extensions/README.md) have independent manifests and locks. These checks used Blood 0.0.24 and temporary consumers. No package was published or added to the CLI registry.
+
+- **X04** — Seven package tests passed on each engine. Both [collection cases](../framework/test/cms_source_tests.blood) passed, including a fresh CLI 0.0.19 app using embedded Hemocortex. The tests compared published posts with recorded API pages, interrupted a sync, invalidated an author link and retried an expired cursor. Draft and public editions stayed separate. Hosted providers and media transfer remain untested.
+
+- **X03** — Seven package tests passed on each engine. The [source trial](../framework/test/content_source_tests.blood) passed five editions through the V08 planner, comparing HTML, navigation, author and image references, a move, broken anchor and repair. Front matter is flat and the input collection must already be public.
+- **X05** — Six package tests passed on each engine. The [feed trial](../framework/test/feed_tests.blood) compared mounted Web routes with parsed RSS, Atom, JSON Feed, alternate links and sitemaps through translation, rename and withdrawal. The existing SEO adapter supplies canonical URLs. The trial cannot remove copies already downloaded.
+- **X06** — Four package tests passed on each engine. The [search trial](../framework/test/search_tests.blood) exercised public discovery, private projections, withdrawal and an actual Blood Wasm finder in Chromium. The alphabetical index remained usable with scripts disabled. The public index is limited to 256 visible documents and 64 KiB per language.
+
+## January 1, 2027 · Local framework checks
+
+- **B12** — All four [staged upload tests](../framework/test/staged_upload_tests.blood) and 25 regressions passed with zero skips. Verified progress on a second connection during transfer and verification, changed bytes, size limits, revoked access, retained files through rollback, duplicate claims, expiry races and retryable cleanup. The [new migration and workflow](../framework/web/STORAGE.md#keep-an-upload-through-form-errors) bound reservations to 8 MiB and 1–900 seconds. Frozen check and lint passed. A disposable in-process store exercised the pinned S3 client. No remote bucket was used. The adapter lacks enforceable direct grants and version-addressed reads.
+- **W07** — All seven [nested-form tests](../framework/test/nested_form_tests.blood) and 26 regressions passed with no skips. Chromium focused the invalid quantity, kept the unsaved rows and removal selection and submitted a keyboard correction. Both transports agreed on field paths and codes. Foreign, stale and wrong-origin writes were refused, a late insert failure rolled back earlier changes, and an omitted line survived. Frozen check and lint passed. The [form helpers](../framework/web/CRUD.md) cover one level, 32 rows, 16 fields per level and 65,536 bytes. The app owns validation and conditional writes. The database trial used SQLite.
 ## December 31, 2026 · Local framework checks
 
 - **V12** — The two [panel tests](../framework/test/browser/panel_tests.blood) and 21 stream and navigation regressions passed with zero skips. Chromium 159 accepted input while another panel waited. The tests checked authorization before streaming, sibling state on retry, a 12-second timeout, cancellation after disconnect, dialog focus, Back and direct visits and retries without Wasm. Frozen check and lint passed. The [streaming fixture](../framework/server/STREAMING.md) used a direct connection. Proxy buffering remains unmeasured.

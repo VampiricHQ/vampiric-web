@@ -1,0 +1,295 @@
+namespace vamp_test
+
+// Exercise the real connector against a disposable conditional store.
+// The inner transport is http.Client.Stub. No socket or bucket is used.
+priv layer DisposableBucket: http.Client needs { http.Client, http.ClientStubCtrl, vamp_server.BlobStorage } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let path = req.url.strip_prefix("https://objects.example") ?? ""
+        let key = path.strip_prefix("/staging/") ?? ""
+        let status = 400u16
+        let body: Vec<u8> = []
+        if vamp_web.storage_key(key) && req.headers.get("authorization") is .Some {
+            if req.method == .Put && req.headers.get("if-none-match") == .Some("*") {
+                if req.body is .Bytes { data } {
+                    status = if (try vamp_server.BlobStorage.put(key, data)) is .Ok { 200 } else { 412 }
+                }
+            } else if req.method == .Get {
+                if (try vamp_server.BlobStorage.read(key)) is .Ok(data) {
+                    status = 200
+                    body = data
+                } else { status = 404 }
+            } else if req.method == .Delete {
+                if (try vamp_server.BlobStorage.remove(key)) is .Ok { status = 204 }
+            }
+        }
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_bytes(req.method, .Exact { path: path.clone() }, status, body)
+        http.Client.open(req)?
+    }
+    ..
+}
+
+test "vamp_s3 conditional writes and byte limits against a disposable offline store" {
+    provide { std.sys.Clock.Fixed, vamp_server.BlobStorage.Memory, http.Client.Stub(.{}), DisposableBucket } {
+        let site = vamp_s3.Config { endpoint: "https://objects.example", bucket: "staging",
+            signing_region: "us-east-1", max_bytes: 4 }
+        let keys = vamp_s3.Credentials { access_key: "fixture", secret_key: "fictional" }
+        let key = std.text.repeat("a", 48)
+        assert (try vamp_s3.put_new(site, keys, key, [1, 2, 3, 4, 5])) is .Err(.TooLarge)
+        assert http.ClientStubCtrl.request_count() == 0
+        vamp_s3.put_new(site, keys, key, [1, 0, 255, 2])?
+        assert (try vamp_s3.put_new(site, keys, key, [9])) is .Err(.Exists)
+        assert vamp_s3.get(site, keys, key)? == [1u8, 0, 255, 2]
+        vamp_s3.delete(site, keys, key)?
+        assert (try vamp_s3.get(site, keys, key)) is .Err(.NotFound)
+        assert http.ClientStubCtrl.request_count() == 5 && http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+priv layer UploadSessions: vamp_web.Sessions needs { vamp_web.Sessions } {
+    fn actor(handle: str) -> Option<u64> fails { vamp_web.SessionError } {
+        match handle { "author" => .Some(7), "delegate" => .Some(8), _ => .None }
+    }
+    ..
+}
+
+priv layer UploadUsers: vamp_web.Identities needs { vamp_web.Identities } {
+    fn active(actor: u64) -> bool { actor == 7 || actor == 8 }
+    ..
+}
+
+// Two editors can write this slot, but cannot exchange reservations.
+priv layer Editors: vamp_web.AccessPolicy {
+    fn allows(actor: u64, owner: u64, op: vamp_web.Access) -> bool {
+        (actor == 7 || actor == 8) && (owner == 7 || owner == 8) && (op == .Write || op == .Download)
+    }
+}
+
+priv fn install_uploads() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([
+        .{ version: 1, name: "jobs", up: vamp_web.job_schema(false) },
+        .{ version: 2, name: "storage", up: vamp_web.storage_schema(false) },
+        .{ version: 3, name: "uploads", up: vamp_web.upload_schema() },
+    ])?
+}
+
+priv fn notes_plan() -> vamp_web.UploadPlan {
+    .{ owner: 7, slot: "notes", filename: "notes.txt", content_type: "text/plain", limit: 5, ttl: 30 }
+}
+
+priv fn notes_file(text: str = "first") -> vamp_web.Upload {
+    .{ filename: "notes.txt", content_type: "text/plain", bytes: std.bytes.of_str(text) }
+}
+
+priv fn finish_upload(handle: str, version: vamp_server.UploadVersion, owner: i64, slot: str, now: i64,
+    reject: bool = false) -> i64
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy }
+    fails { sql.Error, vamp_web.StorageIssue } {
+    sql.tx_write(|mut tx: sql.Tx| -> i64 {
+        let id = vamp_server.claim_upload(tx, handle, version, owner, slot, now)?
+        if reject { fail sql.Error.Transaction }
+        id
+    })?
+}
+
+test "disk staging validates the reservation and retains the exact upload after a failed form" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live,
+              vamp_web.Sessions.Disabled, UploadSessions, vamp_web.Identities.Disabled, UploadUsers,
+              Editors, vamp_web.Events.Disabled, sql.sqlite.Memory } {
+        let root = std.r#test.TempDir.new()?
+        defer root.close_quiet()
+        install_uploads()?
+        provide { vamp_server.BlobStorage.Disabled } {
+            let unsupported: Option<str> = try vamp_server.reserve_upload("author", notes_plan(), 100)
+            assert unsupported is .None
+        }
+        provide { vamp_server.BlobStorage.Disk(root.path()) } {
+            let plan = notes_plan()
+            plan.limit = vamp_web.MAX_UPLOAD_BYTES + 1
+            assert (try plan.validate()) is .Err(.TooLarge)
+            plan.limit = 0
+            assert (try plan.validate()) is .Err(.TooLarge)
+            plan = notes_plan()
+            plan.ttl = 901
+            assert (try plan.validate()) is .Err(.Unavailable)
+            plan.ttl = 0
+            assert (try plan.validate()) is .Err(.Unavailable)
+            let guest: Option<str> = try vamp_server.reserve_upload("guest", notes_plan(), 100)
+            assert guest is .None
+            assert sql"SELECT COUNT(*) FROM vamp_blobs".scalar<i64>()? == 0
+            let token = vamp_server.reserve_upload("author", notes_plan(), 100)?
+            assert vamp_web.storage_key(token)
+            let key = sql"SELECT storage_key FROM vamp_blobs".scalar<str>()?
+            assert token != key
+            let wrong: Option<()> = try vamp_server.transfer_upload("delegate", token, notes_file(), 101)
+            let over: Option<()> = try vamp_server.transfer_upload("author", token, notes_file("longer"), 101)
+            let media: Option<()> = try vamp_server.transfer_upload("author", token, notes_file("a\0b"), 101)
+            let binary = notes_file()
+            binary.content_type = "application/octet-stream"
+            let mismatch: Option<()> = try vamp_server.transfer_upload("author", token, binary, 101)
+            assert wrong is .None && over is .None && media is .None && mismatch is .None
+            assert (try vamp_server.BlobStorage.read(key)) is .Err(_)
+            vamp_server.transfer_upload("author", token, notes_file(), 102)?
+            let replaced: Option<()> = try vamp_server.transfer_upload("author", token, notes_file("other"), 103)
+            assert replaced is .None
+            let version = vamp_server.verify_upload("author", token, 103)?
+            let wrong_actor: Option<i64> = try finish_upload("delegate", version, 7, "notes", 104)
+            let wrong_owner: Option<i64> = try finish_upload("author", version, 8, "notes", 104)
+            let wrong_slot: Option<i64> = try finish_upload("author", version, 7, "avatar", 104)
+            assert wrong_actor is .None && wrong_owner is .None && wrong_slot is .None
+            provide { vamp_web.AccessPolicy.Deny } {
+                let denied: Option<i64> = try finish_upload("author", version, 7, "notes", 104)
+                let read: Option<vamp_server.UploadVersion> = try vamp_server.verify_upload("author", token, 104)
+                assert denied is .None && read is .None
+            }
+            let rolled = try { let _ = finish_upload("author", version, 7, "notes", 105, true)?; false }
+                catch { sql.Error.Transaction => true, _ => ? }
+            assert rolled
+            assert sql"SELECT COUNT(*) FROM vamp_attachments".scalar<i64>()? == 0
+            assert sql"SELECT COUNT(*) FROM vamp_blobs WHERE state = 'staged'".scalar<i64>()? == 1
+            assert vamp_server.reclaim_blobs(120, 1)? == 0
+            let fresh = vamp_server.verify_upload("author", token, 120)?
+            let id = finish_upload("author", fresh, 7, "notes", 120)?
+            let replay = vamp_server.verify_upload("author", token, 121)?
+            assert finish_upload("author", replay, 7, "notes", 121)? == id
+            assert sql"SELECT COUNT(*) FROM vamp_attachments".scalar<i64>()? == 1
+            assert vamp_server.expire_uploads(200)? == 0
+            assert !vamp_server.purge_blob(id)?
+            assert vamp_server.download_blob("author", 7, id)? == .Some(notes_file().bytes)
+        }
+    }
+}
+
+priv layer FailedUploadDelete: vamp_server.BlobStorage needs { vamp_server.BlobStorage } {
+    fn remove(_key: str) fails { vamp_web.StorageIssue } { fail .Provider }
+    ..
+}
+
+test "changed bytes and expired tokens cannot attach and a failed purge can retry" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live,
+              vamp_web.Sessions.Disabled, UploadSessions, vamp_web.Identities.Disabled, UploadUsers,
+              Editors, vamp_web.Events.Disabled, sql.sqlite.Memory } {
+        let root = std.r#test.TempDir.new()?
+        defer root.close_quiet()
+        install_uploads()?
+        provide { vamp_server.BlobStorage.Disk(root.path()) } {
+            let token = vamp_server.reserve_upload("author", notes_plan(), 100)?
+            vamp_server.transfer_upload("author", token, notes_file(), 101)?
+            let key = sql"SELECT storage_key FROM vamp_blobs".scalar<str>()?
+            let path = root.join("storage/$key")?
+            assert (try vamp_server.BlobStorage.put(key, "other")) is .Err(_)
+            // Simulate damage outside the exclusive provider.
+            std.sys.Fs.write_atomic(path, "other")?
+            let changed: Option<vamp_server.UploadVersion> = try vamp_server.verify_upload("author", token, 110)
+            std.sys.Fs.write_atomic(path, "more bytes")?
+            let resized: Option<vamp_server.UploadVersion> = try vamp_server.verify_upload("author", token, 111)
+            assert changed is .None && resized is .None
+            std.sys.Fs.write_atomic(path, "first")?
+            let proof = vamp_server.verify_upload("author", token, 129)?
+            let expired: Option<i64> = try finish_upload("author", proof, 7, "notes", 130)
+            assert expired is .None
+            let unused = vamp_server.reserve_upload("author", notes_plan(), 100)?
+            let late: Option<()> = try vamp_server.transfer_upload("author", unused, notes_file(), 130)
+            assert late is .None
+            assert vamp_server.expire_uploads(129)? == 0
+            assert vamp_server.expire_uploads(130)? == 2
+            assert vamp_server.expire_uploads(131)? == 0
+            let id = sql"SELECT id FROM vamp_blobs WHERE storage_key = $key".scalar<i64>()?
+            provide { FailedUploadDelete } {
+                let failed: Option<bool> = try vamp_server.purge_blob(id)
+                assert failed is .None
+            }
+            assert sql"SELECT COUNT(*) FROM vamp_blobs WHERE state = 'deleting'".scalar<i64>()? == 2
+            assert vamp_server.purge_blob(id)? && vamp_server.purge_blob(id)?
+            assert !std.sys.Fs.exists(path)?
+            let abandoned = sql"SELECT id FROM vamp_blobs".scalar<i64>()?
+            assert vamp_server.purge_blob(abandoned)?
+            assert sql"SELECT COUNT(*) FROM vamp_uploads".scalar<i64>()? == 0
+            assert sql"SELECT COUNT(*) FROM vamp_attachments".scalar<i64>()? == 0
+        }
+    }
+}
+
+priv fn unrelated_write(path: str) needs { std.sys.Clock, std.sys.Fs } fails { vamp_web.StorageIssue } {
+    let probe: Option<i64> = try {
+        provide { sql.sqlite.Open(path, busy_ms: 20) } {
+            sql"INSERT INTO progress VALUES (1)".exec()?
+        }
+    }
+    if probe != .Some(1) { fail .Provider }
+}
+
+priv layer PausedTransfer(path: str): vamp_server.BlobStorage
+    needs { std.sys.Clock, std.sys.Fs, vamp_server.BlobStorage } {
+    fn immutable_keys() -> bool { true }
+    fn put(key: str, bytes: [u8]) fails { vamp_web.StorageIssue } {
+        unrelated_write(path)?
+        vamp_server.BlobStorage.put(key, bytes)?
+    }
+    fn read(key: str) -> Vec<u8> fails { vamp_web.StorageIssue } {
+        unrelated_write(path)?
+        vamp_server.BlobStorage.read(key)?
+    }
+    ..
+}
+
+priv fn racing_completion(path: str, gate: std.sync.Barrier, proof: vamp_server.UploadVersion) -> i64
+    needs { std.sys.Fs, std.sys.Clock, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy } {
+    let _ = gate.wait()
+    let result: Option<i64> = try {
+        provide { sql.sqlite.Open(path, busy_ms: 5000) } {
+            try { finish_upload("author", proof, 7, "notes", 129)? }
+            catch { vamp_web.StorageIssue.Unavailable => 0i64, _ => ? }
+        }
+    }
+    result ?? -1
+}
+
+priv fn racing_expiry(path: str, gate: std.sync.Barrier) -> i64
+    needs { std.sys.Fs, std.sys.Clock, vamp_web.Events } {
+    let _ = gate.wait()
+    let result: Option<u64> = try {
+        provide { sql.sqlite.Open(path, busy_ms: 5000) } { vamp_server.expire_uploads(130)? }
+    }
+    (result ?? 2).to_i64()
+}
+
+@timeout(ms: 60_000)
+test "transfer and verification free the writer, then one of cleanup and attachment wins" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks,
+              vamp_web.Sessions.Disabled, UploadSessions, vamp_web.Identities.Disabled, UploadUsers,
+              Editors, vamp_web.Events.Disabled } {
+        let root = std.r#test.TempDir.new()?
+        defer root.close_quiet()
+        let path = root.join("race.sqlite3")?
+        provide { vamp_server.BlobStorage.Disk(root.path()) } {
+            let proof = provide { sql.sqlite.Open(path, .{}), PausedTransfer(path) } {
+                install_uploads()?
+                let _ = sql"CREATE TABLE progress (step INTEGER)".exec()?
+                let token = vamp_server.reserve_upload("author", notes_plan(), 100)?
+                vamp_server.transfer_upload("author", token, notes_file(), 105)?
+                let version = vamp_server.verify_upload("author", token, 129)?
+                assert sql"SELECT COUNT(*) FROM progress".scalar<i64>()? == 2
+                version
+            }
+            let gate = std.sync.Barrier.new(2)
+            let (attached, expired) = scope {
+                let claim = fork { racing_completion(path, gate, proof) }
+                let sweep = fork { racing_expiry(path, gate) }
+                (std.tasks.Task.join_ok(move claim), std.tasks.Task.join_ok(move sweep))
+            }
+            provide { sql.sqlite.Open(path, .{}) } {
+                let id = sql"SELECT id FROM vamp_blobs".scalar<i64>()?
+                let links = sql"SELECT COUNT(*) FROM vamp_attachments".scalar<i64>()?
+                if expired == 1 {
+                    assert attached == 0 && links == 0
+                    assert vamp_server.purge_blob(id)?
+                } else {
+                    assert expired == 0 && attached == id && links == 1
+                    assert !vamp_server.purge_blob(id)?
+                    assert vamp_server.download_blob("author", 7, id)? == .Some(notes_file().bytes)
+                }
+            }
+        }
+    }
+}

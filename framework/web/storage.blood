@@ -178,15 +178,18 @@ pub fn storage_key(key: str) -> bool {
     true
 }
 
-pub fn validate_upload(file: Upload, limit: u64 = MAX_UPLOAD_BYTES) fails { StorageIssue } {
-    let size = file.bytes.len()
-    if size > limit || size > MAX_UPLOAD_BYTES { fail .TooLarge }
-    let name = file.filename
+priv fn upload_name(name: str) fails { StorageIssue } {
     if name.trim().is_empty() || name.len() > 255 || name == "." || name == ".." { fail .Name }
     for i in 0..name.len() {
         let c = name.byte(i)
         if c < 32 || c == 127 || c == '/' || c == '\\' { fail .Name }
     }
+}
+
+pub fn validate_upload(file: Upload, limit: u64 = MAX_UPLOAD_BYTES) fails { StorageIssue } {
+    let size = file.bytes.len()
+    if size > limit || size > MAX_UPLOAD_BYTES { fail .TooLarge }
+    upload_name(file.filename)?
     if file.content_type == "application/octet-stream" { return }
     if file.content_type == "text/plain" {
         if (try std.text.from_utf8(file.bytes)) is .Err(_) || file.bytes.contains(0) { fail .Media }
@@ -225,4 +228,45 @@ pub fn storage_schema(postgres: bool) -> str {
         FOREIGN KEY(owner_id, slot) REFERENCES vamp_attachment_slots(owner_id, slot)
     );
     CREATE INDEX vamp_attachments_owner ON vamp_attachments(owner_id, slot, blob_id)"
+}
+
+/// A form chooses the owner, slot and limits. Only the opaque reservation
+/// token travels back with a later submission. All times are Unix seconds.
+pub struct UploadPlan {
+    pub owner: i64
+    pub slot: str
+    pub many: bool = false
+    pub filename: str
+    pub content_type: str
+    pub limit: u64
+    pub ttl: i64 = 300
+}
+
+pub const MAX_TRANSFER_SECONDS: i64 = 900
+
+pub fn UploadPlan.validate(plan: UploadPlan) fails { StorageIssue } {
+    if plan.owner <= 0 || !job_name(plan.slot) { fail .Slot }
+    if plan.limit == 0 || plan.limit > MAX_UPLOAD_BYTES { fail .TooLarge }
+    if plan.ttl < 1 || plan.ttl > MAX_TRANSFER_SECONDS { fail .Unavailable }
+    upload_name(plan.filename)?
+    match plan.content_type {
+        "application/octet-stream" | "text/plain" | "image/png" | "image/jpeg" | "image/avif" | "image/webp" => {},
+        _ => fail .Media,
+    }
+}
+
+/// An additive migration for apps that already have the private storage tables.
+pub fn upload_schema() -> str {
+    "CREATE TABLE vamp_uploads (
+        blob_id BIGINT PRIMARY KEY REFERENCES vamp_blobs(id) ON DELETE CASCADE,
+        token TEXT NOT NULL UNIQUE,
+        actor_id BIGINT NOT NULL CHECK (actor_id > 0),
+        owner_id BIGINT NOT NULL CHECK (owner_id > 0),
+        slot TEXT NOT NULL,
+        allow_many BIGINT NOT NULL CHECK (allow_many IN (0, 1)),
+        byte_limit BIGINT NOT NULL CHECK (byte_limit BETWEEN 1 AND 8388608),
+        expires_at BIGINT NOT NULL,
+        digest TEXT
+    );
+    CREATE INDEX vamp_upload_deadlines ON vamp_uploads(expires_at, blob_id)"
 }

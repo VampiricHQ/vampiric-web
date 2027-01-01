@@ -1,5 +1,7 @@
 # Set page metadata and check the result
 
+For a localized publication, the [local feed package](../../extensions/vamp_feeds/README.md) uses the same public page plan for alternate links, structured articles, feeds and a sitemap.
+
 Use a Vamp CLI build that lists `vamp seo audit` in `vamp commands` and
 `--no-seo` in `vamp help new`. Use the matching Web source for the optional
 head slot in `vamp_web.page_layout`.

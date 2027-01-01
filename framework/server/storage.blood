@@ -6,22 +6,29 @@ pub struct StagedBlob { pub id: i64, priv storage_key: str }
 pub fn stage_blob(file: vamp_web.Upload, now: i64) -> StagedBlob
     needs { sql.Db, std.sys.Random, BlobStorage } fails { sql.Error, vamp_web.StorageIssue } {
     vamp_web.validate_upload(file)?
-    if now < 0 { fail sql.Error.Usage }
+    if now < 0 || now > 9223372036854775807 - vamp_web.MAX_TRANSFER_SECONDS { fail sql.Error.Usage }
     let key = new_blob_key()?
     let size = file.bytes.len().to_i64()
+    let protected_until = now + vamp_web.MAX_TRANSFER_SECONDS
     let row = sql"INSERT INTO vamp_blobs(storage_key, filename, content_type, byte_size, created_at, state)
-        VALUES ($key, ${file.filename}, ${file.content_type}, $size, $now, 'writing') RETURNING id".returning_opt<QueueId>()?
+        VALUES ($key, ${file.filename}, ${file.content_type}, $size, $protected_until, 'writing') RETURNING id".returning_opt<QueueId>()?
         ?? fail sql.Error.Transaction
-    // Commit the reservation first so crashes leave a sweepable key. Lock that
-    // row before creating bytes. A sweep that wins first prevents the late put.
-    sql.tx_write(|mut tx: sql.Tx| {
-        if tx.exec(sql"UPDATE vamp_blobs SET state = 'writing' WHERE id = ${row.id}
-            AND storage_key = $key AND state = 'writing'")? != 1 { fail vamp_web.StorageIssue.Unavailable }
-        BlobStorage.put(key, file.bytes)?
-        if tx.exec(sql"UPDATE vamp_blobs SET state = 'staged' WHERE id = ${row.id}
-            AND state = 'writing'")? != 1 { fail sql.Error.Transaction }
-    })?
+    write_object(row.id, key, file.bytes, now)?
     StagedBlob { id: row.id, storage_key: key }
+}
+
+// While state is writing, created_at is the earliest safe sweep time.
+// No transaction spans provider I/O. Only the original writing row may
+// publish this key. A late writer cannot revive a swept reservation.
+priv fn write_object(id: i64, key: str, bytes: [u8], ready_at: i64)
+    needs { sql.Db, BlobStorage } fails { sql.Error, vamp_web.StorageIssue } {
+    BlobStorage.put(key, bytes)?
+    let size = bytes.len().to_i64()
+    if sql"UPDATE vamp_blobs SET state = 'staged', byte_size = $size, created_at = $ready_at
+        WHERE id = $id AND storage_key = $key AND state = 'writing'".exec()? != 1 {
+        BlobStorage.remove(key)?
+        fail vamp_web.StorageIssue.Unavailable
+    }
 }
 
 pub fn blob_active(tx: sql.Tx, id: i64) -> bool needs { sql.Db } fails { sql.Error } {
@@ -93,10 +100,24 @@ pub fn detach_blob(tx: sql.Tx, owner: i64, slot: str, id: i64, mut pending: vamp
 pub fn reclaim_blobs(now: i64, grace: i64) -> u64 needs { sql.Db, vamp_web.Events } fails { sql.Error, vamp_web.JobIssue } {
     if grace < 1 || now < 0 { fail sql.Error.Usage }
     if now < grace { return 0 }
-    let cutoff = now - grace
+    sweep_blobs(now - grace, false)?
+}
+
+pub fn expire_uploads(now: i64) -> u64 needs { sql.Db, vamp_web.Events } fails { sql.Error, vamp_web.JobIssue } {
+    if now < 0 { fail sql.Error.Usage }
+    sweep_blobs(now, true)?
+}
+
+priv fn sweep_blobs(cutoff: i64, reservations: bool) -> u64 needs { sql.Db, vamp_web.Events } fails { sql.Error, vamp_web.JobIssue } {
     let (count, changes) = sql.tx_write(|mut tx: sql.Tx| -> (u64, vamp_web.PendingChanges) {
-        let rows = tx.query_as<QueueId>(sql"SELECT id FROM vamp_blobs WHERE state IN ('staged','writing')
-            AND created_at <= $cutoff ORDER BY created_at, id LIMIT 50")?
+        let rows = if reservations {
+            tx.query_as<QueueId>(sql"SELECT b.id FROM vamp_blobs b JOIN vamp_uploads u ON u.blob_id = b.id
+                WHERE b.state IN ('staged','writing') AND u.expires_at <= $cutoff AND b.created_at <= $cutoff
+                ORDER BY u.expires_at, b.id LIMIT 50")?
+        } else {
+            tx.query_as<QueueId>(sql"SELECT id FROM vamp_blobs WHERE state IN ('staged','writing')
+                AND created_at <= $cutoff ORDER BY created_at, id LIMIT 50")?
+        }
         let total = 0u64
         let pending = vamp_web.PendingChanges {}
         for row in rows {
@@ -123,4 +144,113 @@ pub fn purge_blob(id: i64) -> bool needs { sql.Db, BlobStorage } fails { sql.Err
         let _ = sql"DELETE FROM vamp_blobs WHERE id = $id AND state = 'deleting' AND storage_key = $path".exec()?
     }
     sql"SELECT COUNT(*) FROM vamp_blobs WHERE id = $id".scalar<i64>()? == 0
+}
+
+priv fn upload_actor(handle: str, owner: i64) -> i64
+    needs { vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy } fails { vamp_web.StorageIssue } {
+    if owner <= 0 { fail .Unavailable }
+    let actor = vamp_web.require_access(handle, owner.to_u64(), .Write) ?? fail vamp_web.StorageIssue.Unavailable
+    vamp_web.positive_id("$actor") ?? fail vamp_web.StorageIssue.Unavailable
+}
+
+/// Reserve only server-selected slots. The form gets a random token distinct
+/// from the provider key. No storage operation runs in this transaction.
+pub fn reserve_upload(handle: str, plan: vamp_web.UploadPlan, now: i64) -> str
+    needs { sql.Db, std.sys.Random, BlobStorage, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy }
+    fails { sql.Error, vamp_web.StorageIssue } {
+    plan.validate()?
+    if !BlobStorage.immutable_keys() { fail vamp_web.StorageIssue.Provider }
+    if now < 0 || now > 9223372036854775807 - 2 * vamp_web.MAX_TRANSFER_SECONDS { fail sql.Error.Usage }
+    let actor = upload_actor(handle, plan.owner)?
+    let token = new_blob_key()?
+    let key = new_blob_key()?
+    if token == key { fail vamp_web.StorageIssue.Key }
+    let expires = now + plan.ttl
+    let limit = plan.limit.to_i64()
+    let many = if plan.many { 1i64 } else { 0i64 }
+    sql.tx_write(|mut tx: sql.Tx| {
+        let blob = tx.returning_one<QueueId>(sql"INSERT INTO vamp_blobs(storage_key, filename, content_type,
+            byte_size, created_at, state) VALUES ($key, ${plan.filename}, ${plan.content_type}, 0, $expires, 'writing')
+            RETURNING id")?
+        let _ = tx.exec(sql"INSERT INTO vamp_uploads(blob_id, token, actor_id, owner_id, slot, allow_many, byte_limit, expires_at)
+            VALUES (${blob.id}, $token, $actor, ${plan.owner}, ${plan.slot}, $many, $limit, $expires)")?
+    })?
+    token
+}
+
+@derive(sql.Row)
+priv struct ReservedObject {
+    id: i64, actor_id: i64, owner_id: i64, slot: str, allow_many: i64, byte_limit: i64, expires_at: i64,
+    filename: str, content_type: str, storage_key: str, state: str, byte_size: i64, digest: Option<str>
+}
+
+priv fn reserved_object(handle: str, token: str, now: i64) -> ReservedObject
+    needs { sql.Db, BlobStorage, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy }
+    fails { sql.Error, vamp_web.StorageIssue } {
+    if !BlobStorage.immutable_keys() { fail vamp_web.StorageIssue.Provider }
+    if now < 0 || !vamp_web.storage_key(token) { fail vamp_web.StorageIssue.Unavailable }
+    let row = sql"SELECT b.id, u.actor_id, u.owner_id, u.slot, u.allow_many, u.byte_limit, u.expires_at,
+        b.filename, b.content_type, b.storage_key, b.state, b.byte_size, u.digest
+        FROM vamp_uploads u JOIN vamp_blobs b ON b.id = u.blob_id
+        WHERE u.token = $token AND u.expires_at > $now".query_opt<ReservedObject>()?
+        ?? fail vamp_web.StorageIssue.Unavailable
+    if upload_actor(handle, row.owner_id)? != row.actor_id { fail vamp_web.StorageIssue.Unavailable }
+    row
+}
+
+/// Elect one writer before transferring bytes. A crash leaves a bounded
+/// writing lease for the ordinary purge worker to recover.
+pub fn transfer_upload(handle: str, token: str, file: vamp_web.Upload, now: i64)
+    needs { sql.Db, BlobStorage, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy }
+    fails { sql.Error, vamp_web.StorageIssue } {
+    let row = reserved_object(handle, token, now)?
+    if row.state != "writing" || row.digest is .Some { fail vamp_web.StorageIssue.Unavailable }
+    if file.filename != row.filename || file.content_type != row.content_type { fail vamp_web.StorageIssue.Media }
+    vamp_web.validate_upload(file, row.byte_limit.to_u64())?
+    let digest = std.enc.hex_32(std.crypto.sha256(file.bytes))
+    let deadline = row.expires_at + vamp_web.MAX_TRANSFER_SECONDS
+    sql.tx_write(|mut tx: sql.Tx| {
+        if tx.exec(sql"UPDATE vamp_blobs SET created_at = $deadline
+            WHERE id = ${row.id} AND storage_key = ${row.storage_key} AND state = 'writing'")? != 1 ||
+            tx.exec(sql"UPDATE vamp_uploads SET digest = $digest
+            WHERE blob_id = ${row.id} AND token = $token AND digest IS NULL AND expires_at > $now")? != 1 {
+            fail vamp_web.StorageIssue.Unavailable
+        }
+    })?
+    write_object(row.id, row.storage_key, file.bytes, row.expires_at)?
+}
+
+/// A verification belongs to one attempt at saving a form. Never accept
+/// version fields from the request or carry them across a form retry.
+pub struct UploadVersion { priv row: ReservedObject, priv digest: str }
+
+pub fn verify_upload(handle: str, token: str, now: i64) -> UploadVersion
+    needs { sql.Db, BlobStorage, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy }
+    fails { sql.Error, vamp_web.StorageIssue } {
+    let row = reserved_object(handle, token, now)?
+    if row.state != "staged" && row.state != "active" { fail vamp_web.StorageIssue.Unavailable }
+    let bytes = BlobStorage.read(row.storage_key)?
+    if bytes.len().to_i64() != row.byte_size { fail vamp_web.StorageIssue.Unavailable }
+    let digest = std.enc.hex_32(std.crypto.sha256(bytes))
+    if row.digest != .Some(digest.clone()) { fail vamp_web.StorageIssue.Unavailable }
+    vamp_web.validate_upload(.{ filename: row.filename.clone(), content_type: row.content_type.clone(),
+        bytes: move bytes }, row.byte_limit.to_u64())?
+    UploadVersion { row, digest }
+}
+
+/// Propagate failures so any other form writes roll back. Repeated claims
+/// of this version can only see the same owner and slot. No provider I/O.
+pub fn claim_upload(tx: sql.Tx, handle: str, version: UploadVersion, owner: i64, slot: str, now: i64) -> i64
+    needs { sql.Db, vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy }
+    fails { sql.Error, vamp_web.StorageIssue } {
+    let row = version.row
+    if now < 0 || now >= row.expires_at || owner != row.owner_id || slot != row.slot ||
+        upload_actor(handle, owner)? != row.actor_id { fail vamp_web.StorageIssue.Unavailable }
+    if tx.exec(sql"UPDATE vamp_blobs SET state = 'active' WHERE id = ${row.id}
+        AND storage_key = ${row.storage_key} AND byte_size = ${row.byte_size} AND content_type = ${row.content_type}
+        AND state IN ('staged','active') AND EXISTS (SELECT 1 FROM vamp_uploads WHERE blob_id = ${row.id}
+            AND digest = ${version.digest} AND actor_id = ${row.actor_id} AND owner_id = $owner AND slot = $slot
+            AND allow_many = ${row.allow_many} AND expires_at > $now)")? != 1 { fail vamp_web.StorageIssue.Unavailable }
+    link_blob(tx, StagedBlob { id: row.id, storage_key: row.storage_key.clone() }, owner, slot, row.allow_many == 1)?
+    row.id
 }

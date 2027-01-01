@@ -1,0 +1,35 @@
+namespace channel
+
+@derive(std.Json)
+priv struct PublishedArticle { id: i64, slug: str, title: str, body: str, media: Vec<str> }
+
+priv fn studio_rows() -> Vec<PublishedArticle> needs { sql.Db } fails { sql.Error, std.sys.IoError } {
+    let result = Vec.new<PublishedArticle>()
+    let all = published_posts()?
+    for post in all {
+        let ids = [post.id]
+        let content = post_content(ids)?
+        if content.len() != 1 || content[0].id != post.id { fail sql.Error.Transaction }
+        let media = Vec.new<str>()
+        if content[0].cover_id is .Some(id) { media.push(id.clone()) }
+        if post_images(ids)?.lookup(post.id) is .Some(images) {
+            for image in images { if !media.contains(image.asset_id) { media.push(image.asset_id.clone()) } }
+        }
+        result.push(.{ id: post.id, slug: post.slug.clone(), title: post.title.clone(),
+            body: content[0].body.clone(), media })
+    }
+    result
+}
+
+test "the generated Hemocortex publication reader exports one public snapshot" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let database = std.sys.Fs.resolve("storage/databases/development.hcx")?
+        provide { vamp_hemocortex.Open(database) } {
+            let rows = sql.tx_with(.ReadOnly, |mut tx: sql.Tx| -> Vec<PublishedArticle> {
+                provide { sql.InTx(tx.id()) } { studio_rows()? }
+            })?
+            assert rows.len() == 1 && rows[0].slug == "first-frost"
+            std.sys.write_text("studio.json", std.json.encode(rows))?
+        }
+    }
+}

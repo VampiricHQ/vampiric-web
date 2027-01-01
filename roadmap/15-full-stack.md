@@ -66,6 +66,8 @@ These proposed tasks build on the [data](05-data.md), [web](06-web.md) and [serv
 
 ## W07 Edit a parent and its children in one form
 
+- [x] [Invoice and line-item trials](../framework/test/nested_form_tests.blood) passed with HTML, JSON, SQLite and scripts-disabled Chromium.
+
 **Requires** W05 D02
 
 **Files** `framework/web/{forms,form_control,mutations}.blood`, `framework/server/mutations.blood`, new `framework/test/nested_form_tests.blood`.
@@ -136,6 +138,8 @@ These proposed tasks build on the [data](05-data.md), [web](06-web.md) and [serv
 **Stop** Preserve server authorization and form protections. Keep development allowances out of releases.
 
 ## B12 Stage private uploads before attaching them
+
+- [x] [Disk staging and offline connector checks](../framework/test/staged_upload_tests.blood) passed. Direct provider grants remain disabled.
 
 **Requires** B06 A03
 

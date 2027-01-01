@@ -1,0 +1,62 @@
+namespace vamp_search
+
+priv fn highlight(text: str, words: [str]) -> html.Html {
+    let parts = Vec.new<html.Html>()
+    for word in text.split(" ") {
+        if !parts.is_empty() { parts.push(html" ") }
+        let folded = std.text.lower(word)
+        let selected = for term in words {
+            if folded.contains(term) { break true }
+        } else { false }
+        if selected { parts.push(html"<mark>$word</mark>") }
+        else { parts.push(html"$word") }
+    }
+    html.Html.concat(parts)
+}
+
+pub fn Results.render(results: Results, path: str) -> html.Html fails { html.Error } {
+    let rows = Vec.new<html.Html>()
+    for hit in results.hits {
+        let doc = hit.document
+        let url = html.Url.parse_local(doc.url)?
+        let title = highlight(doc.title, results.words)
+        let heading = highlight(doc.heading, results.words)
+        let excerpt = highlight(doc.excerpt, results.words)
+        rows.push(html.strict"<li><a href=\"$url\">$title</a> $heading<p>$excerpt</p></li>"?)
+    }
+    let links = vamp_pagination.navigation(results.links, path, results.keep)?
+    html"<ol>${html.Html.concat(rows)}</ol>$links"
+}
+
+/// Always render the alphabetic links. Only the optional Wasm binding
+/// reveals the search control, so a failed load leaves a working index.
+pub fn Index.finder(search: Index, module: str) -> html.Html fails { html.Error } {
+    let _ = html.Url.parse_local(module)?
+    let fr = search.wire.locale == "fr"
+    let label = if fr { "Rechercher" } else { "Search" }
+    let all = if fr { "Toutes les pages" } else { "All pages" }
+    let links = Vec.new<html.Html>()
+    for doc in search.wire.documents {
+        let url = html.Url.parse_local(doc.url)?
+        links.push(html.strict"<li><a href=\"$url\">${doc.title}</a> ${doc.heading}</li>"?)
+    }
+    let results = Vec.new<html.Html>()
+    for i in 0..MAX_HITS {
+        let row = "${i * 2 + 4}"
+        let link = "${i * 2 + 5}"
+        results.push(html.strict"<li data-b=\"$row\" hidden><a data-b=\"$link\"></a></li>"?)
+    }
+    let state = search.encode()
+    html.strict"""
+        <section lang="${search.wire.locale}">
+          <div data-bw-island="search" data-bw-on="load" data-bw-entry="search" data-bw-state="$state" data-bw-src="$module">
+            <div role="search" data-b="3" hidden>
+              <label>$label <input type="search" data-b="1" maxlength="96"></label>
+              <output aria-live="polite" data-b="2"></output>
+              <ol>${html.Html.concat(results)}</ol>
+            </div>
+          </div>
+          <h2>$all</h2><ul>${html.Html.concat(links)}</ul>
+        </section>
+        """?
+}

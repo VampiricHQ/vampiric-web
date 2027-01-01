@@ -1,0 +1,100 @@
+namespace vamp_feeds
+
+priv struct Alternate { language: str, url: str }
+
+@derive(std.Json)
+priv struct Schema {
+    @std.Json(rename: "@context") context: str = "https://schema.org"
+    @std.Json(rename: "@type") kind: str = "Article"
+    url: str
+    headline: str
+    description: str
+    @std.Json(rename: "inLanguage") language: str
+    @std.Json(rename: "datePublished") published: str
+    @std.Json(rename: "dateModified") modified: str
+}
+
+priv fn head(record: Record, links: [Alternate]) -> Head fails { Issue } {
+    let href = html.Url.parse(record.url) ?? fail .Path
+    let buf = html.Buffer.new()
+    buf.html(html"""
+        <link rel="canonical" href="$href">
+        """)
+    if links.len() > 1 {
+        for link in links {
+            let alt = html.Url.parse(link.url) ?? fail .Path
+            buf.html(html"""
+                <link rel="alternate" hreflang="${link.language}" href="$alt">
+                """)
+        }
+    }
+    buf.json_script("application/ld+json", Schema {
+        url: record.url.clone(), headline: record.article.title.clone(), description: record.article.summary.clone(),
+        language: record.article.language.clone(), published: std.time.format_rfc3339(record.published),
+        modified: std.time.format_rfc3339(record.modified),
+    })
+    Head { path: record.article.path.clone(), canonical: record.url.clone(), markup: buf.finish_strict() ?? fail .Markup }
+}
+
+priv fn escaped(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;")
+}
+
+priv const XML_DECL: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+
+priv fn rss(site: Site, home: str, records: [Record]) -> str {
+    let title = escaped(site.title)
+    let out = "${XML_DECL}<rss version=\"2.0\"><channel><title>$title</title><link>$home</link><description>$title</description>\n"
+    for row in records {
+        // An RSS description carries HTML-encoded text inside an XML element.
+        let summary = escaped(escaped(row.article.summary))
+        let stamp = std.time.format_civil(std.time.utc(row.published), "%a, %d %b %Y %T GMT")
+        out.push("<item><guid isPermaLink=\"false\">${row.id}</guid><link>${row.url}</link>")
+        out.push("<title>${escaped(row.article.title)}</title><description>$summary</description><pubDate>$stamp</pubDate></item>\n")
+    }
+    out.push("</channel></rss>\n")
+    out
+}
+
+priv fn atom(site: Site, home: str, now: std.time.Timestamp, records: [Record]) -> str {
+    let out = "${XML_DECL}<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>${escaped(site.title)}</title>"
+    out.push("<id>${home}atom.xml</id><updated>${std.time.format_rfc3339(now)}</updated>")
+    out.push("<author><name>${escaped(site.author)}</name></author><link rel=\"self\" href=\"${home}atom.xml\"/><link href=\"$home\"/>\n")
+    for row in records {
+        out.push("<entry xml:lang=\"${row.article.language}\"><id>${row.id}</id><link href=\"${row.url}\"/>")
+        out.push("<title>${escaped(row.article.title)}</title><summary type=\"text\">${escaped(row.article.summary)}</summary>")
+        out.push("<published>${std.time.format_rfc3339(row.published)}</published><updated>${std.time.format_rfc3339(row.modified)}</updated></entry>\n")
+    }
+    out.push("</feed>\n")
+    out
+}
+
+@derive(std.Json)
+priv struct Item {
+    id: str
+    url: str
+    title: str
+    content_text: str
+    language: str
+    date_published: str
+    date_modified: str
+}
+
+@derive(std.Json)
+priv struct Feed {
+    version: str = "https://jsonfeed.org/version/1.1"
+    title: str
+    home_page_url: str
+    feed_url: str
+    items: Vec<Item>
+}
+
+priv fn json_feed(site: Site, home: str, records: [Record]) -> str {
+    let feed = Feed { title: site.title.clone(), home_page_url: home.clone(), feed_url: "${home}feed.json", items: [] }
+    for row in records {
+        feed.items.push(.{ id: row.id.clone(), url: row.url.clone(), title: row.article.title.clone(),
+            content_text: row.article.summary.clone(), language: row.article.language.clone(),
+            date_published: std.time.format_rfc3339(row.published), date_modified: std.time.format_rfc3339(row.modified) })
+    }
+    std.json.encode(feed)
+}

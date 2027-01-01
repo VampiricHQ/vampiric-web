@@ -1,6 +1,9 @@
 namespace vamp_server
 
 pub shareable service BlobStorage default BlobStorage.Disabled {
+    /// Opt in only when the application exclusively controls deletion and
+    /// the provider refuses a second write to any existing key.
+    fn immutable_keys() -> bool { false }
     fn put(key: str, bytes: [u8]) fails { vamp_web.StorageIssue }
     fn read(key: str) -> Vec<u8> from {} fails { vamp_web.StorageIssue }
     fn remove(key: str) fails { vamp_web.StorageIssue }
@@ -26,6 +29,8 @@ priv fn drop_blobs(move state: std.sync.Mutex<BlobBook>) {
 pub layer BlobStorage.Memory: BlobStorage {
     let state: std.sync.Mutex<BlobBook> = std.sync.Mutex.new(BlobBook {})
     defer drop_blobs(move state)
+
+    fn immutable_keys() -> bool { true }
 
     fn put(key: str, bytes: [u8]) fails { vamp_web.StorageIssue } {
         if !vamp_web.storage_key(key) { fail .Key }
@@ -70,6 +75,7 @@ priv fn disk_object(root: str, key: str) -> str needs { std.sys.Fs } fails { vam
 }
 
 pub layer BlobStorage.Disk(root: str): BlobStorage needs { std.sys.Fs } {
+    fn immutable_keys() -> bool { true }
     fn put(key: str, bytes: [u8]) fails { vamp_web.StorageIssue } {
         if bytes.len() > vamp_web.MAX_UPLOAD_BYTES { fail .TooLarge }
         let path = disk_object(root, key)?

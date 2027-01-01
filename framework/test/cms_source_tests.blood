@@ -1,0 +1,89 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct StudioStory { id: i64, slug: str, title: str, body: str, media: Vec<str> }
+
+@derive(std.Json)
+priv struct SourceStory {
+    id: str
+    slug: str
+    title: str
+    body: str
+    media: Vec<str>
+    revision: u64 = 1
+    kind: str = "story"
+}
+
+@derive(std.Json)
+priv struct CmsRequest { studio: Vec<StudioStory>, pages: Vec<str> }
+
+@derive(std.Json)
+priv struct CmsPage { after: str, next: str, more: bool, rows: Vec<SourceStory> }
+
+priv fn compare_sources(rows: [StudioStory]) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.r#test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, vamp_web.RouteIssue } {
+    let records = Vec.new<SourceStory>()
+    for row in rows {
+        records.push(.{ id: "post-${row.id}", slug: row.slug.clone(), title: row.title.clone(),
+            body: row.body.clone(), media: row.media.clone() })
+    }
+    let pages: Vec<str> = [
+        std.json.encode(CmsPage { after: "", next: "page2", more: true, rows: [records[0].clone()] }),
+        std.json.encode(CmsPage { after: "page2", next: "complete", more: false, rows: records.clone() }),
+    ]
+    let raw = extension_output("vamp_cms", std.json.encode(CmsRequest { studio: rows.to_vec(), pages }))?
+    assert !raw.contains("field-draft") && !raw.contains("private draft")
+    let data = std.json.decode<Vec<SourceStory>>(raw)?
+    assert data.len() == rows.len()
+    let collection = vamp_web.Collection<SourceStory> { name: "articles", origin: "news.json",
+        route: .Some(1), complete: true, rows: data }
+    let snapshot = collection.snapshot(|row| vamp_web.CollectionEntry { key: row.id.clone(),
+        revision: "${row.revision}", keys: [.Slug(row.slug.clone())] })
+    let route = vamp_web.named_route(1, .{ method: "GET", name: "article", handler: "show",
+        pattern: "/posts/{slug}/", origin: "config/routes.blood" })
+    route.export = true
+    route.access = .Public
+    let output = vamp_web.collection_pages([route], [snapshot])?
+    assert output.len() == rows.len()
+    for page in output {
+        let row = collection.rows[page.inputs[0].row]
+        assert page.output.path == "/posts/${row.slug}/"
+        assert page.inputs[0].source.key == row.id
+    }
+    raw
+}
+
+@timeout(ms: 900_000)
+test "paginated API data and an ordered Studio snapshot feed the same collection routes" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let raw = compare_sources([
+            .{ id: 9, slug: "ice", title: "Ice", body: "Lake", media: ["cover", "winter"] },
+            .{ id: 3, slug: "snow", title: "Snow", body: "River", media: [] },
+        ])?
+        assert raw.contains("winter") && !raw.contains("cursor")
+    }
+}
+
+@timeout(ms: 2_100_000)
+test "a fresh Hemocortex app projects only published rows into the CMS adapter" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        if std.sys.Env.var("VAMP_TEST_HEMOCORTEX_EMBEDDED") != .Some("1") {
+            std.r#test.skip("Set VAMP_TEST_HEMOCORTEX_EMBEDDED=1 with Vamp CLI 0.0.19")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        stage_cli(bin)?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "channel", "--static", "--no-wasm", "--no-seo", "--hemocortex",
+            "--local", web, "--json"])?
+        let root = temp.join("channel")?
+        let _ = std.sys.Fs.copy_file("test/fixtures/cms/reader.blood.in", "$root/test/cms_tests.blood")?
+        let _ = compiler_ok(root, ["test", "--frozen", "--engine", "native", "test/cms_tests.blood"])?
+        let rows = std.json.decode<Vec<StudioStory>>(std.sys.Fs.read_text("$root/studio.json")?)?
+        assert rows.len() == 1 && rows[0].slug == "first-frost"
+        let raw = compare_sources(rows)?
+        assert raw.contains("First frost")
+    }
+}

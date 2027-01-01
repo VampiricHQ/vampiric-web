@@ -41,6 +41,42 @@ pub fn api_reject(reason: vamp_web.ApiError) -> http.Answered {
     http.Answered { answer: api_error(reason) }
 }
 
+pub fn api_blank(field: str) -> http.Response {
+    http.Response.json(422, vamp_web.ApiFieldProblem { field: field.clone(), code: "blank" })
+}
+
+/// Send one write. A missing, malformed or unexpected success reply cannot
+/// establish whether the server committed. Leave reconciliation to the caller.
+pub fn write_json<T: std.Json>(session: vamp_web.ApiSession, verb: vamp_web.WriteVerb, path: str, data: T)
+    -> str needs { http.Call } fails { vamp_web.WriteIssue } {
+    if !session.valid() || !path.starts_with("/") || path.starts_with("//") { fail .Invalid }
+    let method: http.Method = match verb { .Create => .Post, .Update => .Patch, .Destroy => .Delete }
+    let req = http.ClientRequest.new(method, "${session.origin}$path").with_json(data)
+        .with_max_response_bytes(vamp_web.MAX_API_BYTES).with_timeout(.{ total_ms: 10_000 })
+    let request = req.with_options(.{ headers: [
+        ("Origin", session.origin.clone()), ("Cookie", "vamp_session=${session.handle}"), ("X-CSRF-Token", session.token.clone()),
+    ] }) ?? fail vamp_web.WriteIssue.Invalid
+    let response = http.Call.execute(request) ?? fail vamp_web.WriteIssue.Uncertain
+    let status: u16 = if verb == .Destroy { 204 } else if verb == .Create { 201 } else { 200 }
+    if response.status == status {
+        if verb == .Destroy && !response.body.is_empty() { fail .Uncertain }
+        return std.bytes.to_str(response.body) ?? fail vamp_web.WriteIssue.Uncertain
+    }
+    match response.status {
+        400 | 413 | 415 => fail .Invalid,
+        401 | 403 => fail .Denied,
+        404 => fail .Missing,
+        409 => fail .Stale,
+        422 => {
+            let text = std.bytes.to_str(response.body) ?? fail vamp_web.WriteIssue.Uncertain
+            let problem = std.json.decode<vamp_web.ApiFieldProblem>(text) ??
+                vamp_web.ApiFieldProblem { field: "", code: "invalid_fields" }
+            fail .Validation(problem)
+        },
+        _ => fail .Uncertain,
+    }
+}
+
 /// The local listener serves plain HTTP. Require exact same-origin requests
 /// when an Origin is present. Do not advertise any cross-origin permission.
 priv fn validate_read(req: http.Request, collection: bool) fails { vamp_web.ApiError } {

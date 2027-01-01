@@ -1,0 +1,236 @@
+namespace vamp_feeds
+
+test "an empty edition has no fabricated entries" {
+    let output = publish(.{ origin: "https://field.example", mount: "/news/", title: "Field", author: "Sam",
+        updated: "2026-01-01T12:00:00Z" }, [], [])?
+    assert !output.rss.contains("<item>")
+    assert !output.atom.contains("<entry>")
+    assert output.json.contains("\"items\":[]")
+}
+
+priv fn trial_site() -> Site {
+    Site { origin: "https://field.example", mount: "/journal/", title: "Local & abroad", author: "M. Gray",
+        updated: "2026-01-03T12:00:00Z" }
+}
+
+priv fn story(id: str, path: str, language: str) -> Article {
+    Article { key: id.clone(), path: path.clone(), language: language.clone(), group: "weather",
+        created: "2026-01-01T00:00:00Z", updated: "2026-01-01T12:00:00Z", published: true,
+        title: "Rain & <sun>", summary: "Été </script><img src=x> & snow" }
+}
+
+// Scan real XML tokens and check matching close tags, including nested entries.
+priv fn elements(text: str, root: str, tag: str) -> Vec<str> fails { xml.Error, std.Malformed } {
+    let reader = xml.Scanner.new()
+    reader.push(std.bytes.of_str(text))
+    reader.finish()
+    let stack = Vec.new<str>()
+    let values = Vec.new<str>()
+    let started = false
+    loop {
+        match reader.next()? {
+            .Eof => break,
+            .NeedMore => fail std.Malformed { at: reader.offset() },
+            .Token { token } => {
+                let source = reader.buffer()
+                match token.kind {
+                    .StartTag | .EmptyTag => {
+                        let name = std.bytes.to_str(token.qualified(source))?
+                        if stack.is_empty() {
+                            if name != root || started { fail std.Malformed { at: reader.offset() } }
+                            started = true
+                        }
+                        if token.kind == .StartTag { stack.push(name) }
+                    },
+                    .EndTag => {
+                        let open = stack.pop() ?? fail std.Malformed { at: reader.offset() }
+                        if !token.named(source, open) { fail std.Malformed { at: reader.offset() } }
+                    },
+                    .Text => {
+                        if !stack.is_empty() && stack[stack.len() - 1] == tag {
+                            values.push(xml.decode(token.content(source)))
+                        }
+                    },
+                    .Pi => {},
+                    _ => fail std.Malformed { at: reader.offset() },
+                }
+            },
+        }
+    }
+    if !started || !stack.is_empty() { fail std.Malformed { at: reader.offset() } }
+    values
+}
+
+test "all formats use one stable order and preserve text without activating markup" {
+    let site = trial_site()
+    let rows: Vec<Article> = [story("b", "/fr/neige/", "fr"), story("a", "/en/snow/", "en")]
+    let pages: Vec<Route> = [.{ path: "/fr/neige/", indexed: true }, .{ path: "/en/snow/", indexed: true }]
+    let first = publish(site, pages, rows)?
+    let base = "https://field.example/journal/"
+    assert elements(first.rss, "rss", "guid")? == ["${base}id/a", "${base}id/b"]
+    assert elements(first.rss, "rss", "pubDate")?[0] == "Thu, 01 Jan 2026 00:00:00 GMT"
+    assert elements(first.rss, "rss", "description")?[1] == "Été &lt;/script&gt;&lt;img src=x&gt; &amp; snow"
+    assert elements(first.atom, "feed", "id")? == ["${base}atom.xml", "${base}id/a", "${base}id/b"]
+    assert elements(first.atom, "feed", "summary")?[1] == rows[0].summary
+    assert elements(first.sitemap, "urlset", "loc")? == ["${base}en/snow/", "${base}fr/neige/"]
+    let feed = std.json.decode<Feed>(first.json)?
+    assert feed.title == site.title && feed.home_page_url == base && feed.feed_url == "${base}feed.json"
+    assert feed.items.len() == 2 && feed.items[0].id == "${base}id/a" && feed.items[0].language == "en"
+    assert feed.items[1].url == "${base}fr/neige/" && feed.items[1].content_text == rows[0].summary
+    for page in first.heads {
+        let head = page.markup.as_str()
+        assert head.count("rel=\"canonical\"") == 1 && head.count("hreflang=") == 2
+        assert head.count("</script>") == 1 && !head.contains("<img")
+        let data = head.split_once("application/ld+json\">")?.after.split_once("</script>")?.before
+        let schema = std.json.decode<Schema>(data)?
+        assert schema.kind == "Article" && schema.url == page.canonical && schema.description == rows[0].summary
+    }
+    rows.reverse()
+    pages.reverse()
+    let same = publish(site, pages, rows)?.changes(first)
+    assert same.writes.is_empty() && same.invalidate.is_empty() && same.retired.is_empty()
+    site.limit = 1
+    let limited = publish(site, pages, rows)?
+    assert elements(limited.rss, "rss", "guid")? == ["${base}id/a"]
+    assert elements(limited.atom, "feed", "id")?.len() == 2
+    assert std.json.decode<Feed>(limited.json)?.items.len() == 1
+    assert limited.heads.len() == 2 && limited.sitemap == first.sitemap
+}
+
+test "unlisted, private and scheduled articles cannot enter a discovery document" {
+    let rows = [story("a", "/draft/", "en"), story("b", "/later/", "en"),
+        story("c", "/unlisted/", "en"), story("d", "/absent/", "en")]
+    rows[0].published = false
+    rows[1].created = "2029-01-01T00:00:00Z"
+    let edition = publish(trial_site(), [
+        .{ path: "/draft/", indexed: true }, .{ path: "/later/", indexed: true },
+        .{ path: "/unlisted/", indexed: false }, .{ path: "/404.html", indexed: true },
+        .{ path: "/about.html", indexed: true },
+    ], rows)?
+    assert edition.heads.is_empty()
+    assert elements(edition.rss, "rss", "guid")?.is_empty()
+    assert elements(edition.atom, "feed", "id")?.len() == 1
+    assert std.json.decode<Feed>(edition.json)?.items.is_empty()
+    assert elements(edition.sitemap, "urlset", "loc")? == ["https://field.example/journal/about.html"]
+}
+
+test "reject ambiguous identities, invalid links, dates, controls and oversized windows" {
+    let site = trial_site()
+    let pages: Vec<Route> = [.{ path: "/a/", indexed: true }, .{ path: "/b/", indexed: true }]
+    let a = story("same", "/a/", "en")
+    let b = story("same", "/b/", "fr")
+    assert (try publish(site, pages, [a.clone(), b.clone()])) is .Err(.Duplicate)
+    b.key = "fr"
+    b.language = "en"
+    assert (try publish(site, pages, [a.clone(), b.clone()])) is .Err(.Duplicate)
+    b.language = "fr"
+    b.updated = "2025-03-21T00:00:00Z"
+    assert (try publish(site, pages, [b])) is .Err(.Date)
+    a.title = "Invalid\u{1}control"
+    assert (try publish(site, pages, [a])) is .Err(.Text)
+    for path in ["//outside/", "/a/../", "/a?a=b/", "/a/%2f/", "/a#b/"] {
+        assert (try publish(site, [.{ path: path.clone(), indexed: true }], [])) is .Err(.Path)
+    }
+    site.limit = 0
+    assert (try publish(site, [], [])) is .Err(.Limit)
+    site.limit = 101
+    assert (try publish(site, [], [])) is .Err(.Limit)
+}
+
+@derive(std.Json)
+priv struct Snapshot {
+    origin: str
+    mount: str
+    pages: Vec<Route>
+    articles: Vec<Article>
+}
+
+@derive(std.Json)
+priv struct Published {
+    locations: Vec<str>
+    ids: Vec<str>
+    urls: Vec<str>
+    heads: Vec<str>
+    changed: Vec<str>
+    retired: Vec<str>
+}
+
+priv fn compare(current: Edition, previous: Edition) -> Published
+    needs { std.r#test.Asserts } fails { xml.Error, std.Malformed, std.json.Bad } {
+    let delta = current.changes(previous)
+    let files = Map.new<str, str>()
+    files.insert("rss.xml", previous.rss.clone())
+    files.insert("atom.xml", previous.atom.clone())
+    files.insert("feed.json", previous.json.clone())
+    files.insert("sitemap.xml", previous.sitemap.clone())
+    for file in delta.writes { files.insert(file.name.clone(), file.content.clone()) }
+    assert files.lookup("rss.xml") == .Some(current.rss.clone())
+    assert files.lookup("atom.xml") == .Some(current.atom.clone())
+    assert files.lookup("feed.json") == .Some(current.json.clone())
+    assert files.lookup("sitemap.xml") == .Some(current.sitemap.clone())
+    let ids = elements(current.rss, "rss", "guid")?
+    let atom = elements(current.atom, "feed", "id")?
+    let json = std.json.decode<Feed>(current.json)?
+    let urls = Vec.new<str>()
+    assert atom.len() == ids.len() + 1 && json.items.len() == ids.len()
+    for i in 0..ids.len() {
+        assert atom[i+1] == ids[i] && json.items[i].id == ids[i]
+        urls.push(json.items[i].url.clone())
+    }
+    let heads = Vec.new<str>()
+    for head in current.heads { heads.push(head.markup.as_str().to_owned()) }
+    Published { locations: elements(current.sitemap, "urlset", "loc")?, ids, urls, heads,
+        changed: delta.invalidate, retired: delta.retired }
+}
+
+test "rebuilding after a rename and withdrawal retires old links, including in translations" {
+    let site = trial_site()
+    let first = publish(site, [.{ path: "/en/rain/", indexed: true }], [story("a", "/en/rain/", "en")])?
+    let both = publish(site, [.{ path: "/en/snow/", indexed: true }, .{ path: "/fr/neige/", indexed: true }],
+        [story("a", "/en/snow/", "en"), story("b", "/fr/neige/", "fr")])?
+    let last = publish(site, [.{ path: "/en/snow/", indexed: true }], [story("a", "/en/snow/", "en")])?
+    let added = compare(both, first)?
+    assert added.retired == ["/en/rain/"] && added.changed == ["/en/snow/", "/fr/neige/"]
+    assert added.heads[0].contains("hreflang=\"fr\"") && added.heads[1].contains("hreflang=\"en\"")
+    let removed = compare(last, both)?
+    assert removed.retired == ["/fr/neige/"] && removed.changed == ["/en/snow/"]
+    assert removed.ids == [added.ids[0].clone()]
+    for output in [last.rss, last.atom, last.json, last.sitemap, removed.heads[0].clone()] {
+        assert !output.contains("neige") && !output.contains("/en/rain/") && !output.contains("hreflang")
+    }
+    // When run by the independent Web harness, consume its real public plans
+    // and return the parsed IDs and URLs for comparison with the Web sitemap.
+    provide { std.sys.SystemFs } {
+        if std.sys.Fs.exists("trial.json")? {
+            let plans = std.json.decode<Vec<Snapshot>>(std.sys.Fs.read_text("trial.json")?)?
+            let result = Vec.new<Published>()
+            let previous = publish(site, [], [])?
+            for plan in plans {
+                site.origin = plan.origin.clone()
+                site.mount = plan.mount.clone()
+                let current = publish(site, plan.pages, plan.articles)?
+                result.push(compare(current, previous)?)
+                previous = current
+            }
+            std.sys.write_text("result.json", std.json.encode(result))?
+        }
+    }
+}
+
+test "order by instant across offsets and reject invalid deployment settings" {
+    let site = trial_site()
+    let pages: Vec<Route> = [.{ path: "/en/", indexed: true }, .{ path: "/fr/", indexed: true }]
+    let earlier = story("a", "/en/", "en")
+    earlier.created = "2026-01-01T03:00:00+02:00"
+    let later = story("z", "/fr/", "fr")
+    later.created = "2025-12-31T22:00:00-05:00"
+    let ordered = publish(site, pages, [earlier.clone(), later.clone()])?
+    let feed = std.json.decode<Feed>(ordered.json)?
+    assert feed.items[0].id.ends_with("/z") && feed.items[0].date_published == "2026-01-01T03:00:00Z"
+    assert feed.items[1].id.ends_with("/a") && feed.items[1].date_published == "2026-01-01T01:00:00Z"
+    site.origin = "https://example.org/path"
+    assert (try publish(site, pages, [])) is .Err(.Path)
+    site.origin = "https://example.org"
+    site.mount = "/garden/../"
+    assert (try publish(site, pages, [])) is .Err(.Path)
+}

@@ -29,6 +29,12 @@ Setup runs from the app root using the CLI’s reviewed copy of the extension’
 
 Only Image currently needs these local steps. Other extensions finish without a setup prompt. Their integration steps are listed below. To add local work to an extension, follow the [contribution guide](../CONTRIBUTING.md#extension-setup).
 
+## Local source packages
+
+The [Markdown importer](vamp_content/README.md), [CMS adapter](vamp_cms/README.md), [feeds](vamp_feeds/README.md) and [search](vamp_search/README.md) live in this checkout. Each has its own manifest, lock and tests. They are awaiting separate releases and CLI review.
+
+Run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen` and `blood test --frozen --engine native` inside the package. To exercise the Web consumers, run the corresponding [integration tests](../roadmap/17-extensions.md) from `framework/` with Blood 0.0.24. The tests copy sources from `../extensions` into temporary directories. In a combined CLI workspace set `VAMP_EXTENSION_SOURCES` to the absolute path of this directory.
+
 ## Extension catalog
 
 Looking for a package to build? The [extension roadmap](../roadmap/17-extensions.md) lists proposed integrations, changes to existing packages and the app trials that need them.
@@ -104,7 +110,7 @@ SQLite remains the generated app default. Preview `vamp add postgres --dry-run`,
 
 For MySQL or MongoDB, review the native dependency first. Both connectors can open network connections outside Blood’s capability checks. `vamp add mysql` and `vamp add mongodb` install a library and a service starter. Choose where to bind them. SQL dialect conversion, data migration and replacing the default generator’s SQLite setup are separate changes.
 
-For [Amazon RDS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_CommonTasks.Connect.html), match the database engine, endpoint and CA to the driver. Verify the connection, failure behavior and migrations on an isolated instance before deployment. Local engine tests do not establish compatibility with Aurora, IAM authentication or DocumentDB. For S3, review [the storage provider](https://github.com/VampiricHQ/vamp_s3) and use a disposable bucket. The current `stage_blob` path holds a database write transaction while sending bytes. Measure that lock time before enabling remote uploads.
+For [Amazon RDS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_CommonTasks.Connect.html), match the database engine, endpoint and CA to the driver. Verify the connection, failure behavior and migrations on an isolated instance before deployment. Local engine tests do not establish compatibility with Aurora, IAM authentication or DocumentDB. For S3, review [the storage provider](https://github.com/VampiricHQ/vamp_s3) and use a disposable bucket. Web 0.0.19 holds a database write transaction while sending bytes. The local [staging changes](../framework/web/STORAGE.md#keep-an-upload-through-form-errors) move transfer outside that transaction. The pinned S3 adapter lacks enforceable direct grants and version-addressed reads, so direct uploads remain disabled.
 
 ## Choose the right integration point
 

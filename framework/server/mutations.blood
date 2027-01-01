@@ -78,3 +78,67 @@ pub fn mutate_once(request: vamp_web.MutationRequest) -> i64
     pending.dispatch()
     id
 }
+
+/// Keep authentication and the method override on the existing write
+/// path. Authorize the actor against the route's parent in the store.
+pub fn nested_input(req: http.Request, host: str, secure: bool, format: MutationFormat, form: vamp_web.NestedForm)
+    -> (vamp_web.SessionVisit, vamp_web.NestedChanges) needs { vamp_web.Sessions } fails { vamp_web.ApiError } {
+    if req.body_bytes().len() > vamp_web.MAX_FORM_BYTES { fail .Size }
+    let input = mutation_input(req, host, secure, format) ?? fail vamp_web.ApiError.Denied
+    let session = vamp_web.mutation_session(input, true) ?? fail vamp_web.ApiError.Denied
+    if session.verb != .Update || session.visit.actor is .None { fail .Denied }
+    let media = req.header("Content-Type") ?? ""
+    let changes = if format == .Json {
+        form.decode_json(media, req.body_bytes())?
+    } else {
+        let text = vamp_web.form_text(media, req.body_bytes()) ?? fail vamp_web.ApiError.Input
+        let pairs = http.parse_query_pairs(text) ?? fail vamp_web.ApiError.Input
+        try { form.decode_form(pairs)? } catch {
+            vamp_web.FormError.TooLarge => fail vamp_web.ApiError.Size,
+            _ => fail vamp_web.ApiError.Fields,
+        }
+    }
+    (session.visit, changes)
+}
+
+@derive(Copy)
+pub struct NestedTarget { pub actor: i64, pub parent: i64 }
+
+pub struct NestedConflict { pub row: Option<str> }
+
+/// Both lookups and conditional writes must enforce the actor and parent
+/// scope. Return None for an inaccessible row. Return false for a missed
+/// version guard. Do all writes through the supplied transaction.
+pub service NestedStore {
+    fn revision(tx: sql.Tx, target: NestedTarget, child: Option<i64>) -> Option<i64> fails { sql.Error }
+    fn update_parent(tx: sql.Tx, target: NestedTarget, version: i64, values: [str]) -> bool fails { sql.Error }
+    fn update_child(tx: sql.Tx, target: NestedTarget, row: vamp_web.NestedRow) -> bool fails { sql.Error }
+}
+
+/// Call after application validation. Reject every stale or foreign row
+/// before the first write. Conditional writes close the race with other
+/// transactions. Omission has no effect on an existing child.
+pub fn save_nested(target: NestedTarget, changes: vamp_web.NestedChanges)
+    needs { sql.Db, NestedStore } fails { sql.Error, vamp_web.ApiError, NestedConflict } {
+    if target.actor <= 0 || target.parent <= 0 { fail vamp_web.ApiError.Denied }
+    if changes.version <= 0 || changes.version == std.i64.MAX || changes.rows.len() > 32 {
+        fail vamp_web.ApiError.Fields
+    }
+    sql.tx_write(|mut tx: sql.Tx| {
+        let version = NestedStore.revision(tx, target, .None)? ?? fail vamp_web.ApiError.Missing
+        if version != changes.version { fail NestedConflict { row: .None } }
+        let ids = Set.new<i64>()
+        for row in changes.rows {
+            let (id, expected) = row.operation.target() ?? continue
+            if id <= 0 || expected <= 0 || expected == std.i64.MAX || !ids.insert(id) { fail vamp_web.ApiError.Fields }
+            let current = NestedStore.revision(tx, target, .Some(id))? ?? fail vamp_web.ApiError.Missing
+            if current != expected { fail NestedConflict { row: .Some(row.key.clone()) } }
+        }
+        if !NestedStore.update_parent(tx, target, changes.version, changes.values)? {
+            fail NestedConflict { row: .None }
+        }
+        for row in changes.rows {
+            if !NestedStore.update_child(tx, target, row)? { fail NestedConflict { row: .Some(row.key.clone()) } }
+        }
+    })?
+}

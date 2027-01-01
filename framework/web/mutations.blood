@@ -79,3 +79,121 @@ pub fn mutation_json(media: str, body: [u8], verb: WriteVerb, names: [str]) -> M
     }
     MutationFields { version: version, values: values }
 }
+
+@derive(Copy, Eq)
+pub enum RowOperation {
+    Add
+    Edit { id: i64, version: i64 }
+    Remove { id: i64, version: i64 }
+}
+
+@derive(Eq)
+pub struct NestedRow {
+    pub key: str
+    pub operation: RowOperation
+    pub values: Vec<str>
+}
+
+/// Keep submitted spelling until the application validates domain values.
+/// Child values follow the declared order, regardless of transport.
+@derive(Eq)
+pub struct NestedChanges {
+    pub version: i64
+    pub values: Vec<str>
+    pub rows: Vec<NestedRow>
+}
+
+priv fn NestedForm.changes(form: NestedForm, version: i64, move values: Vec<str>, rows: [RowFields])
+    -> NestedChanges fails { FormError } {
+    let keys = Set.new<str>()
+    let ids = Set.new<i64>()
+    let changes = NestedChanges { version, values, rows: [] }
+    for row in rows {
+        if !input_key(row.key) || !keys.insert(row.key.clone()) { fail .Invalid }
+        let fields = Map.new<str, str>()
+        for (name, value) in row.pairs {
+            if name != "id" && name != "lock_version" && name != "remove" && !form.fields.contains(name) {
+                fail .Invalid
+            }
+            if fields.get_view(name) is .Some { fail .Invalid }
+            fields.insert(name.clone(), value.clone())
+        }
+        let remove = match (fields.lookup("remove") ?? "false") {
+            "true" => true, "false" => false, _ => fail FormError.Invalid,
+        }
+        let op: RowOperation = if fields.lookup("id") is .Some(text) {
+            let id = mutation_version(text)?
+            if !ids.insert(id) { fail .Invalid }
+            let revision = mutation_version(fields.lookup("lock_version") ?? fail FormError.Invalid)?
+            if remove { .Remove { id, version: revision } } else { .Edit { id, version: revision } }
+        } else {
+            if remove || fields.get_view("lock_version") is .Some { fail .Invalid }
+            .Add
+        }
+        let submitted = Vec.new<str>()
+        for name in form.fields {
+            if fields.lookup(name) is .Some(value) { submitted.push(value) }
+            else if remove { submitted.push("") }
+            else { fail .Invalid }
+        }
+        changes.rows.push(.{ key: row.key.clone(), operation: op, values: submitted })
+    }
+    changes
+}
+
+/// Call after the normal mutation session and CSRF check.
+pub fn NestedForm.decode_form(form: NestedForm, pairs: [(str, str)]) -> NestedChanges fails { FormError } {
+    let parent = Vec.new<(str, str)>()
+    let rows = split_nested_fields(form, pairs, mut parent)?
+    let fields = mutation_form(parent, .Update, form.parent)?
+    form.changes(fields.version, fields.values, rows)?
+}
+
+priv fn json_row(form: NestedForm, value: std.json.Value) -> RowFields fails { ApiError } {
+    let .Object { keys, values } = value else { fail .Fields }
+    if keys.len() > form.fields.len() + 4 { fail .Fields }
+    let row = RowFields { key: (value.get("key") ?? fail ApiError.Fields).as_str() ?? fail ApiError.Fields }
+    let seen = Set.new<str>()
+    for i in 0..keys.len() {
+        let name = keys[i]
+        if !seen.insert(name.clone()) { fail .Input }
+        if name == "key" { continue }
+        let field = values[i]
+        let text = if name == "id" || name == "lock_version" {
+            std.json.encode(field)
+        } else if name == "remove" {
+            let checked = field.as_bool() ?? fail ApiError.Fields
+            if checked { "true" } else { "false" }
+        } else if form.integers.contains(name) && field.is_number() {
+            std.json.encode(field)
+        } else { field.as_str() ?? fail ApiError.Fields }
+        row.pairs.push((name.clone(), text))
+    }
+    row
+}
+
+pub fn NestedForm.decode_json(form: NestedForm, media: str, body: [u8]) -> NestedChanges fails { ApiError } {
+    if !nested_form_valid(form) { fail .Fields }
+    let allowed = form.parent.clone()
+    allowed.push("lock_version")
+    allowed.push(form.collection.clone())
+    let input = api_object(media, body, allowed)?
+    let version = mutation_version(std.json.encode(input.get("lock_version") ?? fail ApiError.Fields)) ?? fail ApiError.Fields
+    let values = Vec.new<str>()
+    for name in form.parent {
+        values.push((input.get(name) ?? fail ApiError.Fields).as_str() ?? fail ApiError.Fields)
+    }
+    let children = input.get(form.collection) ?? fail ApiError.Fields
+    if !children.is_array() { fail .Fields }
+    if children.len() > form.limit { fail .Size }
+    let rows = Vec.new<RowFields>()
+    for i in 0..children.len() { rows.push(json_row(form, children.at(i) ?? fail ApiError.Fields)?) }
+    form.changes(version, values, rows) ?? fail ApiError.Fields
+}
+
+pub fn RowOperation.target(op: RowOperation) -> Option<(i64, i64)> {
+    match op {
+        .Add => .None,
+        .Edit { id, version } | .Remove { id, version } => .Some((id, version)),
+    }
+}

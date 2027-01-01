@@ -73,6 +73,7 @@ pub struct ApiEndpoint {
     pub status: u16
     pub response: str
     pub fields: Vec<ApiField>
+    @std.Json(omit_empty) pub failures: Vec<ApiFailure> = []
 }
 
 @derive(std.Json, Eq)
@@ -80,3 +81,155 @@ pub struct ApiSchema { pub version: u8 = 1, pub endpoints: Vec<ApiEndpoint> = []
 
 @derive(Copy)
 pub struct UnsupportedApi {}
+
+/// An owned JSON controller reports field names only from its writable allowlist.
+@derive(std.Json, Eq)
+pub struct ApiFieldProblem { pub error: str = "invalid_fields", pub field: str, pub code: str }
+
+@derive(std.Json, Eq)
+pub struct ApiFailure {
+    pub status: u16
+    pub error: str
+    @std.Json(omit_empty) pub field_errors: Vec<str> = []
+}
+
+pub fn write_failures(validates_fields: bool) -> Vec<ApiFailure> {
+    let failures: Vec<ApiFailure> = []
+    let errors: Vec<ApiError> = [.Input, .Denied, .Missing, .Conflict, .Size, .Media, .Fields, .Internal]
+    for reason in errors {
+        let failure = ApiFailure { status: reason.status(), error: reason.problem().error }
+        if reason == .Fields && validates_fields { failure.field_errors.push("blank") }
+        failures.push(failure)
+    }
+    failures
+}
+
+/// Schema format 1 is independent of the route version. Retain the URL in each
+/// operation so two versions can be checked and served in the same application.
+@derive(std.Json, Eq)
+pub struct WriteContract {
+    pub version: u8 = 1
+    pub operations: Vec<ApiEndpoint> = []
+}
+
+@derive(Eq)
+pub struct ApiBreak { pub method: str, pub path: str, pub field: str }
+
+priv fn ApiEndpoint.issue(route: ApiEndpoint, field: str) -> ApiBreak {
+    ApiBreak { method: route.method.clone(), path: route.path.clone(), field: field.clone() }
+}
+
+priv fn ApiEndpoint.input(route: ApiEndpoint, source: str, name: str) -> Option<ApiParam> {
+    for param in route.params {
+        if param.source == source && param.name == name { return .Some(param.clone()) }
+    }
+    .None
+}
+
+priv fn WriteContract.find(contract: WriteContract, route: ApiEndpoint) -> Option<ApiEndpoint> {
+    for declared in contract.operations {
+        if declared.method == route.method && declared.path == route.path { return .Some(declared.clone()) }
+    }
+    .None
+}
+
+/// This projection describes the generated, session-protected JSON writes.
+/// Keep the original schema export available for arbitrary read-only controllers.
+pub fn ApiSchema.write_contract(schema: ApiSchema) -> WriteContract fails { ApiBreak } {
+    if schema.version != 1 { fail ApiBreak { method: "", path: "", field: "version" } }
+    let contract = WriteContract {}
+    for route in schema.endpoints {
+        if route.method == "GET" || route.method == "HEAD" { continue }
+        let create = route.method == "POST"
+        let destroy = route.method == "DELETE"
+        if !create && !destroy && route.method != "PATCH" && route.method != "PUT" { fail route.issue("method") }
+        let tail = route.path.strip_prefix("/api/v") ?? fail route.issue("path")
+        let prefix = tail.split_once("/") ?? fail route.issue("path")
+        let version = positive_id(prefix.before) ?? fail route.issue("path")
+        let resource = if create { prefix.after.clone() } else { prefix.after.strip_suffix("/{id}") ?? fail route.issue("path") }
+        if "$version" != prefix.before || !engine_word(resource) || contract.find(route) is .Some { fail route.issue("path") }
+        let seen: Vec<str> = []
+        for param in route.params {
+            let key = "${param.source}.${param.name}"
+            if seen.contains(key) || param.name.is_empty() { fail route.issue(param.name) }
+            seen.push(key)
+        }
+        for header in ["Origin", "Cookie", "X-CSRF-Token"] {
+            let param = route.input("header", header) ?? fail route.issue(header)
+            if !param.required || param.kind != "str" { fail route.issue(header) }
+        }
+        if !create {
+            for key in [("path", "id"), ("body", "lock_version")] {
+                let param = route.input(key.0, key.1) ?? fail route.issue(key.1)
+                if !param.required || param.kind != "i64" { fail route.issue(key.1) }
+            }
+        }
+        let projections: Vec<str> = []
+        for field in route.fields {
+            if field.name.is_empty() || projections.contains(field.name) { fail route.issue(field.name) }
+            projections.push(field.name.clone())
+        }
+        let status: u16 = if create { 201 } else if destroy { 204 } else { 200 }
+        if route.status != status { fail route.issue("status") }
+        if route.failures.is_empty() { fail route.issue("failures") }
+        if destroy {
+            if !route.fields.is_empty() || route.response != "void" { fail route.issue("response") }
+        } else {
+            for name in ["id", "lock_version"] {
+                if !route.fields.contains(ApiField { name: name.clone(), kind: "integer" }) { fail route.issue(name) }
+            }
+        }
+        contract.operations.push(route.clone())
+    }
+    contract
+}
+
+/// A client selects one trusted origin. Never encode the session as part of a
+/// contract or an application record. Cleartext is for loopback fixtures only.
+pub struct ApiSession {
+    pub origin: str
+    pub handle: str
+    pub token: str
+}
+
+pub fn ApiSession.valid(session: ApiSession) -> bool {
+    if !valid_session_value(session.handle) || !valid_session_value(session.token) { return false }
+    let parts = session.origin.split_once("://") ?? return false
+    let authority = parts.after
+    let name = authority.split(":")[0]
+    if !valid_host_name(name) { return false }
+    if parts.before != "https" && (parts.before != "http" || (name != "127.0.0.1" && name != "localhost")) { return false }
+    let profile = Profile { environment: .Release, hosts: [name.clone()] }
+    profile.accepts_host(authority)
+}
+
+@derive(Eq)
+pub enum WriteIssue {
+    Invalid, Denied, Missing, Stale, Validation(ApiFieldProblem), Uncertain,
+}
+
+/// The client can ignore extra response keys and omit new optional inputs.
+/// A formerly accepted input cannot disappear, even if it was optional.
+pub fn WriteContract.check_client(proposed: WriteContract, client: WriteContract) fails { ApiBreak } {
+    if proposed.version != 1 || client.version != 1 {
+        fail ApiBreak { method: "", path: "", field: "version" }
+    }
+    for prior in client.operations {
+        let next = proposed.find(prior) ?? fail prior.issue("path")
+        if next.operation != prior.operation { fail prior.issue("operation") }
+        if next.status != prior.status { fail prior.issue("status") }
+        for input in prior.params {
+            let param = next.input(input.source, input.name) ?? fail prior.issue(input.name)
+            if param.kind != input.kind || (param.required && !input.required) { fail prior.issue(input.name) }
+        }
+        for param in next.params {
+            if param.required && prior.input(param.source, param.name) is .None { fail prior.issue(param.name) }
+        }
+        for field in prior.fields {
+            if !next.fields.contains(field) { fail prior.issue(field.name) }
+        }
+        for problem in next.failures {
+            if !prior.failures.contains(problem) { fail prior.issue(problem.error) }
+        }
+    }
+}

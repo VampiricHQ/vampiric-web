@@ -1,0 +1,117 @@
+namespace vamp_content
+
+priv fn article() -> Source {
+    Source { origin: "notes/fern.md", text: "---\nid: field-1\nslug: fern\ntitle: Forest fern\nlocale: en\nrevision: a\nauthor: sam\n---\n## Leaf shapes\n\n[Jump](#leaf-shapes)\n" }
+}
+
+priv fn people() -> Source {
+    Source { origin: "authors.json", text: r#"[{"id":"sam","name":"Sam","revision":"a"}]"# }
+}
+
+test "resolve the front matter to typed records and working heading anchors" {
+    let site = compile([article()], people(), [], component)?
+    let page = site.pages[0]
+    assert page.path == "/en/fern/"
+    assert page.origin == "notes/fern.md"
+    assert page.author == site.authors[0].id
+    assert page.body.as_str().contains("<h2 id=\"leaf-shapes\">Leaf shapes</h2>")
+    assert page.body.as_str().contains("href=\"#leaf-shapes\"")
+}
+
+priv fn manifest() -> Vec<Asset> {
+    [
+        .{ logical: "vamp-image/fern.jpg/320-160.webp", file: "vamp-leaf01.webp" },
+        .{ logical: "vamp-image/fern.jpg/640-320.webp", file: "vamp-leaf02.webp" },
+    ]
+}
+
+priv fn note(block: Component) -> html.Html {
+    if block is .Callout(value) { return html"<aside class=\"note\">${value.text}</aside>" }
+    component(block)
+}
+
+test "bind typed components to the application's view and active image variants" {
+    let doc = article()
+    doc.text.push(r#"::callout {"title":"Note","text":"<b>Careful</b>"}"#)
+    doc.text.push("\n")
+    doc.text.push(r#"::gallery {"caption":"Forest & coast","photos":[{"source":"fern.jpg","alt":"Green fern"}]}"#)
+    doc.text.push("\n\n<raw>\n")
+    let site = compile([doc.clone()], people(), manifest(), note)?
+    let markup = site.pages[0].body.as_str()
+    assert markup.contains("<aside class=\"note\">&lt;b&gt;Careful&lt;/b&gt;</aside>")
+    assert markup.contains("<figure>") && markup.contains("<figcaption>Forest &amp; coast</figcaption>")
+    assert markup.contains("srcset=") && markup.contains("/assets/vamp-leaf01.webp 320w")
+    assert markup.contains("alt=\"Green fern\"") && markup.contains("width=\"640\"")
+    assert markup.contains("&lt;raw&gt;") && !markup.contains("<raw>")
+    assert site.pages[0].media == ["fern.jpg"]
+    assert (try compile([doc], people(), [], note)) is .Err
+}
+
+test "collect missing field, duplicate slug and missing anchor across input files" {
+    let doc = article()
+    doc.origin = "second.md"
+    doc.text = doc.text.replace("title: Forest fern\n", "").replace("field-1", "field-2")
+        .replace("#leaf-shapes", "#lost").replace("## Leaf shapes", "## Another")
+    let .Err(issues) = try compile([doc, article()], people(), [], component) else {
+        std.r#test.fail_msg("accepted broken documents")
+        return
+    }
+    let errors = std.text.join(issues.messages, "\n")
+    assert errors.contains("second.md:1: missing title")
+    assert errors.contains("notes/fern.md:1: duplicate slug /en/fern/ (also second.md)")
+    assert errors.contains("broken anchor /en/fern/#lost")
+}
+
+test "references to a later page and a moved source survive a clean rebuild" {
+    let referrer = article()
+    referrer.text.push("\n[More](/fr/guide/#visite)")
+    let guide = article()
+    guide.origin = "old/guide.md"
+    guide.text = guide.text.replace("field-1", "field-2").replace("locale: en", "locale: fr")
+        .replace("slug: fern", "slug: guide").replace("Leaf shapes", "Visite").replace("#leaf-shapes", "#visite")
+    let before = compile([referrer.clone(), guide.clone()], people(), [], component)?
+    guide.origin = "moved/guide.md"
+    let moved = compile([guide.clone(), referrer.clone()], people(), [], component)?
+    assert moved.pages[1].origin == "moved/guide.md"
+    assert before.navigation("en").as_str() == moved.navigation("en").as_str()
+    assert !moved.navigation("en").as_str().contains("/fr/guide/")
+    assert before.pages[1].body.as_str() == moved.pages[1].body.as_str()
+    guide.text = guide.text.replace("Visite", "Visite du parc").replace("#visite", "#visite-du-parc")
+    assert (try compile([referrer.clone(), guide.clone()], people(), [], component)) is .Err
+    referrer.text = referrer.text.replace("#visite", "#visite-du-parc")
+    let fixed = compile([referrer, guide], people(), [], component)?
+    assert fixed.pages[0].body.as_str().contains("/fr/guide/#visite-du-parc")
+    assert fixed.pages[1].headings[0].id == "visite-du-parc"
+}
+
+test "only explicit directives run and code examples stay literal" {
+    for line in ["{{ expr }}", "$${operation()}", "<%= name %>", "::run {}", "::callout {}",
+            r#"::callout {"title":"ok","text":"fine","other":"ignored"}"#] {
+        let doc = article()
+        doc.text.push(line)
+        assert (try compile([doc], people(), [], component)) is .Err
+    }
+    let guide = article()
+    guide.text.push("\n```text\n::gallery {}\n## Neither a heading\n{{ expr }}\n[Bad](#missing)\n```\n")
+    let site = compile([guide], people(), [], component)?
+    assert site.pages[0].headings.len() == 1
+    assert site.pages[0].body.as_str().contains("::gallery {}")
+}
+
+test "local files are bounded and invalid names or malformed records never produce a site" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/fern.md", article().text)?
+        let doc = Source.read("/fern.md")?
+        let site = compile([doc.clone()], people(), [], component)?
+        assert site.pages[0].origin == "/fern.md"
+        std.sys.write_text("/large.md", std.text.repeat("x", vamp_markdown.MAX_SOURCE + 1))?
+        let oversized: Option<Source> = try Source.read("/large.md")
+        assert oversized is .None
+        let foreign = Source { origin: "authors.json", text: "[]" }
+        assert (try compile([doc.clone()], foreign, [], component)) is .Err
+        let bad = Source { origin: "authors.json", text: "[{" }
+        assert (try compile([doc.clone()], bad, [], component)) is .Err
+        doc.text = doc.text.replace("slug: fern", "slug: ../other")
+        assert (try compile([doc], people(), [], component)) is .Err
+    }
+}

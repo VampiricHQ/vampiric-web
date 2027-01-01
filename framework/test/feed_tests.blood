@@ -1,0 +1,92 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct FeedArticle {
+    key: str
+    language: str
+    path: str
+    title: str
+    summary: str
+    published: bool = true
+    group: str = "weather"
+    created: str = "2026-01-02T09:00:00Z"
+    updated: str = "2026-01-02T10:00:00Z"
+}
+
+@derive(std.Json)
+priv struct FeedSnapshot {
+    origin: str
+    mount: str
+    pages: Vec<vamp_web.PageUse>
+    articles: Vec<FeedArticle>
+}
+
+@derive(std.Json)
+priv struct FeedCheck {
+    locations: Vec<str>
+    ids: Vec<str>
+    urls: Vec<str>
+    heads: Vec<str>
+    changed: Vec<str>
+    retired: Vec<str>
+}
+
+test "feeds, localized heads and sitemap follow the same mounted collection through rename and withdrawal" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let en = vamp_web.Locale.En.tag()
+        let fr = vamp_web.Locale.Fr.tag()
+        let route = vamp_web.named_route(1, .{ method: "GET", name: "guide", handler: "guides_show",
+            pattern: "/{language}/{slug}/", origin: "config/routes.blood" })
+        route.export = true
+        route.access = .Public
+        let trials = Vec.new<FeedSnapshot>()
+        let expected = Vec.new<Vec<str>>()
+        for edition in 0..3 {
+            let plan = vamp_web.PublicationPlan { origin: "https://notes.example", mount: "/garden/",
+                pages: [], discovery: .{ sitemap: true } }
+            let site = vamp_web.SiteMount.new(plan.origin, plan.mount)?
+            let rows: Vec<str> = [en.clone()]
+            if edition == 1 { rows.push(fr.clone()) }
+            let notes = vamp_web.Collection<str> { name: "translations", origin: "posts.json",
+                complete: true, rows, route: .Some(1) }
+            let slug = if edition == 0 { "rain" } else { "snow" }
+            let source = notes.snapshot(|lang| vamp_web.CollectionEntry {
+                key: "guide-$lang", revision: "$edition",
+                keys: [.Slug(lang.clone()), .Slug(if lang == fr { "neige" } else { slug.clone() })],
+            })
+            let pages = vamp_web.collection_pages([route.clone()], [source])?
+            let articles = Vec.new<FeedArticle>()
+            let locations = Vec.new<str>()
+            for page in pages {
+                let path = page.output.page.url
+                let input = page.inputs[0]
+                let language = notes.rows[input.row]
+                articles.push(.{ key: input.source.key.clone(), path: path.clone(), language: language.clone(),
+                    title: "Forecast", summary: "Snow & rain" })
+                plan.pages.push(.{ path: path.clone(), view: "guides", html_bytes: 80 })
+                locations.push(site.canonical(path)?)
+            }
+            plan.pages.push(.{ path: "/private-link/", view: "hidden", html_bytes: 90, indexed: false })
+            articles.push(.{ key: "hidden", language: en.clone(), path: "/private-link/", title: "PRIVATE", summary: "PRIVATE" })
+            let files = vamp_web.publication_files(site, plan.pages, [], plan.discovery)?
+            assert files.len() == 1 && files[0].file == "sitemap.xml"
+            assert files[0].content.count("<loc>") == locations.len()
+            for url in locations { assert files[0].content.contains("<loc>$url</loc>") }
+            expected.push(locations)
+            trials.push(.{ origin: plan.origin, mount: plan.mount, pages: plan.pages, articles })
+        }
+        let output = extension_output("vamp_feeds", std.json.encode(trials))?
+        let data = std.json.decode<Vec<FeedCheck>>(output)?
+        assert !output.contains("PRIVATE") && !output.contains("/private-link/") && data.len() == 3
+        for i in 0..data.len() {
+            assert data[i].locations == expected[i] && data[i].urls == expected[i]
+            assert data[i].ids[0] == "https://notes.example/garden/id/guide-en"
+            assert data[i].heads[0].contains(expected[i][0])
+        }
+        assert data[1].retired == ["/en/rain/"] && data[1].changed == ["/en/snow/", "/fr/neige/"]
+        assert data[1].heads[0].contains("https://notes.example/garden/fr/neige/")
+        assert data[1].heads[1].contains("https://notes.example/garden/en/snow/")
+        assert data[2].retired == ["/fr/neige/"] && data[2].changed == ["/en/snow/"]
+        assert !data[2].heads[0].contains("hreflang") && !data[2].heads[0].contains("neige")
+    }
+}

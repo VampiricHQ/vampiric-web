@@ -2,7 +2,7 @@
 
 **Goal** — Make Vampiric the first choice for a full-stack Blood app, whether it publishes static files, serves requests or does both. Keep the familiar [Rails workflows](https://guides.rubyonrails.org/) and one predictable place to edit a rule. A maintainer or coding agent should be able to find it, change it and prove the result without reading the entire app.
 
-**Today** — **120 of 172 tasks are verified.** See the [remaining work](#work-remaining) and [local checks](roadmap/PROGRESS.md). The verified work includes checks for [Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) and [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
+**Today** — **126 of 172 tasks are verified.** See the [remaining work](#work-remaining) and [local checks](roadmap/PROGRESS.md). The verified work includes checks for [Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) and [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
 
 **Start here** — Try the [mixed publication guide](framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview) or the [opt-in island starter](framework/web/ISLANDS.md). See the [feature comparison](roadmap/BLOOD-WEB.md) and [paired benchmarks](BENCHMARKS.md#blood-web-comparison) for tradeoffs.
 
@@ -37,7 +37,7 @@ The expanded roadmap covers **24 framework features**, **24 extension projects**
 | If you use… | Build on verified work | Next workflows to prove |
 | --- | --- | --- |
 | [Rails](https://guides.rubyonrails.org/) | Models, schema rollout, scoped reports, reservation retries, jobs, mail and tenant isolation | [Full-stack workflows](roadmap/15-full-stack.md) including account recovery, queue controls and cross-process updates |
-| [Gatsby](https://www.gatsbyjs.com/docs/content-and-data/) | Static routes, [typed collections](roadmap/16-modern-web.md#v08-build-pages-from-typed-content-collections), images, incremental rebuilds and SEO | [Source adapters, feeds and search](roadmap/17-extensions.md#x03-turn-local-documents-into-typed-content) and shared themes |
+| [Gatsby](https://www.gatsbyjs.com/docs/content-and-data/) | Static routes, [typed collections](roadmap/16-modern-web.md#v08-build-pages-from-typed-content-collections), images, incremental rebuilds, SEO, [Markdown, feeds and search](extensions/README.md#local-source-packages) | [Headless publishing](roadmap/18-applications.md) and shared themes |
 | [Next.js](https://nextjs.org/docs/app/getting-started/layouts-and-pages) | Mixed releases, [on-demand regeneration](roadmap/16-modern-web.md#v10-generate-public-pages-on-demand-and-refresh-them), revision previews, streamed panels and dialogs | [Shared reads](roadmap/16-modern-web.md#i08-share-typed-reads-across-rendering-and-navigation), client workspaces and offline access |
 | [Nuxt](https://nuxt.com/docs/4.x/guide/concepts/rendering) | Shared views, [route rules](roadmap/16-modern-web.md#v09-resolve-delivery-rules-for-each-named-route), server endpoints and localized pages | [Theme layers](roadmap/17-extensions.md#x02-share-a-theme-between-independently-editable-sites) and deployment adapters |
 
@@ -108,6 +108,12 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 
 ## Verified work
 
+- [x] [X04 · Incremental CMS imports and offline snapshots from published Studio posts](extensions/vamp_cms/README.md)
+- [x] [X03 · Markdown documents, author data, local links and typed galleries](extensions/vamp_content/README.md)
+- [x] [X05 · Localized RSS, Atom, JSON Feed and discovery metadata](extensions/vamp_feeds/README.md)
+- [x] [X06 · Static search in Chromium and permission-scoped directory results](extensions/vamp_search/README.md)
+- [x] [B12 · Stage private uploads before attaching them](roadmap/15-full-stack.md#b12-stage-private-uploads-before-attaching-them)
+- [x] [W07 · Edit a parent and its children in one form](roadmap/15-full-stack.md#w07-edit-a-parent-and-its-children-in-one-form)
 - [x] [V12 · Stream a dashboard with nested layouts and independent panels](roadmap/16-modern-web.md#v12-stream-a-dashboard-with-nested-layouts-and-independent-panels)
 - [x] [A05 · Keep tenant boundaries through background work and live updates](roadmap/15-full-stack.md#a05-keep-tenant-boundaries-through-background-work-and-live-updates)
 - [x] [V11 · Preview and publish a specific editorial revision](roadmap/16-modern-web.md#v11-preview-and-publish-a-specific-editorial-revision)

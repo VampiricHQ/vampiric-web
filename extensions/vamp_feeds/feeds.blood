@@ -1,0 +1,201 @@
+namespace vamp_feeds
+
+@derive(Eq, Show, Copy)
+pub enum Issue { Limit, Text, Date, Path, Duplicate, Language, Key, Markup }
+
+/// The application supplies one clock reading for a complete public snapshot.
+@derive(std.Json)
+pub struct Site {
+    pub origin: str
+    pub mount: str = "/"
+    pub title: str
+    pub author: str
+    pub updated: str
+    pub limit: u64 = 50
+}
+
+/// Use the canonical directory path before the deployment mount is applied.
+@derive(std.Json)
+pub struct Route {
+    pub path: str
+    pub indexed: bool
+}
+
+/// The public key outlives renames. Set the same translation group on
+/// related records. A blank group never associates unrelated records.
+@derive(std.Json)
+pub struct Article {
+    pub key: str
+    pub path: str
+    pub group: str = ""
+    pub language: str
+    pub title: str
+    pub summary: str
+    pub published: bool
+    pub created: str
+    pub updated: str
+}
+
+pub struct Head {
+    pub path: str
+    pub canonical: str
+    pub markup: html.Html
+}
+
+pub struct Edition {
+    pub rss: str
+    pub atom: str
+    pub json: str
+    pub sitemap: str
+    pub heads: Vec<Head>
+}
+
+priv struct Record {
+    article: Article
+    id: str
+    url: str
+    published: std.time.Timestamp
+    modified: std.time.Timestamp
+}
+
+priv fn check_text(value: str) fails { Issue } {
+    if value.len() > 4096 { fail .Limit }
+    if value.trim().is_empty() || value.contains("\u{fffe}") || value.contains("\u{ffff}") { fail .Text }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c < 32 && c != '\t' && c != '\n' && c != '\r' { fail .Text }
+    }
+}
+
+priv fn check_key(value: str) fails { Issue } {
+    if value.is_empty() || value.len() > 128 { fail .Key }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' { fail .Key }
+    }
+}
+
+priv fn check_path(path: str, document: bool = false) fails { Issue } {
+    if path == "/" { return }
+    if path.len() > 1024 { fail .Limit }
+    let tail = path.strip_prefix("/") ?? fail .Path
+    let dirs = if document && path.ends_with(".html") {
+        tail.strip_suffix(".html") ?? fail .Path
+    } else { tail.strip_suffix("/") ?? fail .Path }
+    for part in dirs.split("/") {
+        if part.is_empty() || part.len() > 255 { fail .Path }
+        for i in 0..part.len() {
+            let c = part.byte(i)
+            if !std.text.is_ascii_lower(c) && !std.text.is_ascii_digit(c) &&
+                (i == 0 || (c != '-' && c != '_')) { fail .Path }
+        }
+    }
+}
+
+/// Rebuild discovery from the current plan. Private, scheduled and unlisted
+/// rows never contribute a URL, language alternate or syndicated item.
+pub fn publish(site: Site, pages: [Route], articles: [Article]) -> Edition fails { Issue } {
+    if site.limit == 0 || site.limit > 100 || pages.len() > 50000 || articles.len() > 50000 { fail .Limit }
+    check_text(site.title)?
+    check_text(site.author)?
+    check_path(site.mount)?
+    let seo = vamp_seo.Site { origin: site.origin.clone() }
+    let home = vamp_seo.canonical(seo, site.mount) ?? fail .Path
+    let base = site.mount.strip_suffix("/") ?? fail .Path
+    let now = std.time.parse_rfc3339(site.updated) ?? fail .Date
+    let listed = Set.new<str>()
+    let all = Set.new<str>()
+    for route in pages {
+        if route.path == "/404.html" { continue }
+        check_path(route.path, true)?
+        if !all.insert(route.path.clone()) { fail .Duplicate }
+        if route.indexed { let _ = listed.insert(route.path.clone()) }
+    }
+    let records = Vec.new<Record>()
+    let found = Set.new<str>()
+    let claimed = Set.new<str>()
+    let keys = Set.new<str>()
+    let groups = Map.new<str, Vec<Alternate>>()
+    for article in articles {
+        let _ = found.insert(article.path.clone())
+        if !article.published || !listed.contains(article.path) { continue }
+        let created = std.time.parse_rfc3339(article.created) ?? fail .Date
+        if created > now { continue }
+        let modified = std.time.parse_rfc3339(article.updated) ?? fail .Date
+        if modified < created || modified > now { fail .Date }
+        check_key(article.key)?
+        if !keys.insert(article.key.clone()) || !claimed.insert(article.path.clone()) { fail .Duplicate }
+        if article.language != "en" && article.language != "fr" { fail .Language }
+        check_text(article.title)?
+        check_text(article.summary)?
+        let address = vamp_seo.canonical(seo, "$base${article.path}") ?? fail .Path
+        if !article.group.is_empty() {
+            check_key(article.group)?
+            let links = groups.lookup(article.group) ?? []
+            for link in links {
+                if link.language == article.language { fail .Duplicate }
+            }
+            links.push(.{ language: article.language.clone(), url: address.clone() })
+            links.sort_by { a, b => a.language.cmp(b.language) }
+            groups.insert(article.group.clone(), links)
+        }
+        records.push(.{ article: article.clone(), url: address, id: "${home}id/${article.key}",
+            published: created, modified })
+    }
+    records.sort_by { a, b =>
+        if a.published == b.published { a.id.cmp(b.id) } else { b.published.cmp(a.published) }
+    }
+    let entries = Vec.new<vamp_seo.Entry>()
+    let heads = Vec.new<Head>()
+    for record in records {
+        let article = record.article
+        entries.push(.{ path: "$base${article.path}", modified: .Some(std.time.utc(record.modified).date) })
+        heads.push(head(record, groups.lookup(article.group) ?? [])?)
+    }
+    for route in pages {
+        if !listed.contains(route.path) || found.contains(route.path) { continue }
+        entries.push(.{ path: "$base${route.path}" })
+    }
+    entries.sort_by { a, b => a.path.cmp(b.path) }
+    let sitemap = if entries.is_empty() {
+        "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"/>\n"
+    } else { vamp_seo.sitemap(seo, entries) ?? fail .Path }
+    let count = if records.len() < site.limit { records.len() } else { site.limit }
+    let visible = records[0..count]
+    Edition { rss: rss(site, home, visible), atom: atom(site, home, now, visible),
+        json: json_feed(site, home, visible), sitemap, heads }
+}
+
+/// Write discovery files to the staged root. Invalidate changed and retired
+/// article paths in the application's rebuild plan before reusing any HTML.
+pub struct File { pub name: str, pub content: str }
+
+pub struct Changes {
+    pub writes: Vec<File> = []
+    pub invalidate: Vec<str> = []
+    pub retired: Vec<str> = []
+}
+
+priv fn changed(mut delta: Changes, name: str, current: str, previous: str) {
+    if current != previous { delta.writes.push(.{ name: name.clone(), content: current.clone() }) }
+}
+
+pub fn Edition.changes(current: Edition, previous: Edition) -> Changes {
+    let delta = Changes {}
+    changed(mut delta, "rss.xml", current.rss, previous.rss)
+    changed(mut delta, "atom.xml", current.atom, previous.atom)
+    changed(mut delta, "feed.json", current.json, previous.json)
+    changed(mut delta, "sitemap.xml", current.sitemap, previous.sitemap)
+    let prior = Map.new<str, u64>()
+    for i in 0..previous.heads.len() { prior.insert(previous.heads[i].path.clone(), i) }
+    let seen = Set.new<str>()
+    for page in current.heads {
+        let _ = seen.insert(page.path.clone())
+        if prior.lookup(page.path) is .Some(i) && previous.heads[i].markup.as_str() == page.markup.as_str() { continue }
+        delta.invalidate.push(page.path.clone())
+    }
+    for page in previous.heads {
+        if !seen.contains(page.path) { delta.retired.push(page.path.clone()) }
+    }
+    delta
+}

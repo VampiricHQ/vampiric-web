@@ -1,0 +1,179 @@
+namespace vamp_search
+
+pub const MAX_PAGES: u64 = 256
+pub const MAX_BYTES: u64 = 65_536
+pub const MAX_QUERY: u64 = 96
+pub const MAX_TERMS: u64 = 6
+pub const MAX_HITS: u64 = 8
+
+@derive(Copy, Eq, Show)
+pub enum Issue { Incomplete, Locale, Budget, Duplicate, Document, Query, Page, Schema }
+
+/// This is the entire projection that can reach the static finder.
+@derive(std.Json, Eq)
+pub struct Document {
+    pub title: str
+    pub heading: str
+    pub url: str
+    pub excerpt: str
+}
+
+@derive(std.Json)
+pub struct Page {
+    pub key: str
+    pub locale: str
+    pub listed: bool = false
+    pub document: Document
+}
+
+@derive(std.Json)
+priv struct Wire {
+    locale: str
+    documents: Vec<Document>
+}
+
+pub struct Index { priv wire: Wire }
+
+@derive(Eq)
+pub struct Hit { pub score: u64, pub document: Document }
+
+priv fn language(locale: str) fails { Issue } {
+    if locale != "en" && locale != "fr" { fail .Locale }
+}
+
+priv fn valid(text: str, limit: u64) -> bool {
+    if text.len() > limit { return false }
+    for i in 0..text.len() {
+        if text.byte(i) < 32 || text.byte(i) == 127 { return false }
+    }
+    true
+}
+
+priv fn validate(documents: [Document]) fails { Issue } {
+    if documents.len() > MAX_PAGES { fail .Budget }
+    let urls = Set.new<str>()
+    for doc in documents {
+        if !valid(doc.title, 192) || !valid(doc.heading, 192) || !valid(doc.excerpt, 512) ||
+            !valid(doc.url, 384) || doc.title.trim().is_empty() || !doc.url.starts_with("/") ||
+            doc.url.contains("?") || doc.url.contains("\\") { fail .Document }
+        let _ = html.Url.parse_local(doc.url) ?? fail Issue.Document
+        if !urls.insert(doc.url.clone()) { fail .Duplicate }
+    }
+}
+
+priv fn index(move wire: Wire) -> Index fails { Issue } {
+    language(wire.locale)?
+    validate(wire.documents)?
+    wire.documents.sort_by { a, b =>
+        let title = std.text.lower(a.title).cmp(std.text.lower(b.title))
+        if title == .Equal { a.url.cmp(b.url) } else { title }
+    }
+    if std.json.encode(wire).len() > MAX_BYTES { fail .Budget }
+    Index { wire }
+}
+
+/// Derive from one complete edition. Replacing the entire bounded index
+/// prevents an old key or route surviving a rename or withdrawal.
+pub fn publication(locale: str, rows: [Page], complete: bool) -> Index fails { Issue } {
+    if !complete { fail .Incomplete }
+    if rows.len() > 1024 { fail .Budget }
+    let keys = Set.new<str>()
+    let documents = Vec.new<Document>()
+    for row in rows {
+        language(row.locale)?
+        if row.locale != locale { continue }
+        if !valid(row.key, 128) || row.key.trim().is_empty() { fail .Document }
+        if !keys.insert(row.key.clone()) { fail .Duplicate }
+        if row.listed {
+            if documents.len() >= MAX_PAGES { fail .Budget }
+            documents.push(row.document.clone())
+        }
+    }
+    index(Wire { locale: locale.clone(), documents })?
+}
+
+pub fn Index.encode(search: Index) -> str { std.json.encode(search.wire) }
+pub fn Index.locale(search: Index) -> str { search.wire.locale.clone() }
+
+pub fn read_public(data: str) -> Index fails { Issue } {
+    if data.len() > MAX_BYTES { fail .Budget }
+    index(std.json.decode<Wire>(data) ?? fail Issue.Schema)?
+}
+
+priv fn tokens(raw: str) -> Vec<str> fails { Issue } {
+    if !valid(raw, MAX_QUERY) { fail .Query }
+    let words = Vec.new<str>()
+    for word in std.text.lower(raw).split_whitespace() {
+        if !words.contains(word) { words.push(word.clone()) }
+        if words.len() > MAX_TERMS { fail .Query }
+    }
+    words
+}
+
+priv fn relevance(doc: Document, words: [str]) -> u64 {
+    let title = std.text.lower(doc.title)
+    let heading = std.text.lower(doc.heading)
+    let excerpt = std.text.lower(doc.excerpt)
+    let score = 0u64
+    for word in words {
+        if title == word { score += 16 }
+        else if title.contains(word) { score += 8 }
+        else if heading.contains(word) { score += 4 }
+        else if excerpt.contains(word) { score += 1 }
+        else { return 0 }
+    }
+    score
+}
+
+priv fn ranked(docs: [Document], words: [str]) -> Vec<Hit> {
+    let hits = Vec.new<Hit>()
+    if words.is_empty() { return hits }
+    for doc in docs {
+        let score = relevance(doc, words)
+        if score > 0 { hits.push(.{ score, document: doc.clone() }) }
+    }
+    hits.sort_by { a, b =>
+        if a.score == b.score { a.document.url.cmp(b.document.url) } else { b.score.cmp(a.score) }
+    }
+    hits
+}
+
+pub fn Index.find(search: Index, raw: str) -> Vec<Hit> fails { Issue } {
+    ranked(search.wire.documents, tokens(raw)?)
+}
+
+pub struct Results {
+    pub total: u64
+    pub hits: Vec<Hit>
+    pub links: vamp_pagination.Links
+    pub keep: Vec<(str, str)>
+    priv words: Vec<str>
+}
+
+/// Supply trusted request context separately from decoded parameters. The
+/// model callback returns no projection for an inaccessible record. Only
+/// current, authorized documents take part in validation, search or paging.
+pub fn directory<C, T>(context: C, rows: [T], project: fn(C, T) -> Option<Document>,
+                       pairs: [(str, str)], limit: i64 = 10) -> Results fails { Issue } {
+    if rows.len() > 1024 { fail .Budget }
+    if pairs.len() > 32 { fail .Query }
+    for pair in pairs {
+        if pair.1.len() > MAX_QUERY { fail .Query }
+    }
+    let filters = vamp_filters.parse(pairs, [.Contains("text")], extras: ["page"]) ?? fail Issue.Query
+    let words = tokens(filters.contains("text") ?? "")?
+    let docs = Vec.new<Document>()
+    for row in rows {
+        if project(context, row) is .Some(doc) {
+            if docs.len() >= MAX_PAGES { fail .Budget }
+            docs.push(doc)
+        }
+    }
+    validate(docs)?
+    let hits = ranked(docs, words)
+    let window = vamp_pagination.offset(pairs, hits.len().to_i64(), limit: limit) ?? fail Issue.Page
+    let start = window.offset.to_u64()
+    let end = start + window.limit.to_u64()
+    Results { total: hits.len(), hits: hits.slice(start, if end > hits.len() { hits.len() } else { end }),
+        links: window.links, keep: filters.pairs(), words }
+}

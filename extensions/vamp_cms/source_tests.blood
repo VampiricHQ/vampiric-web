@@ -1,0 +1,156 @@
+namespace vamp_cms
+
+priv fn story(revision: u64 = 1) -> Entry {
+    Entry { id: "post-1", revision, kind: "story", slug: "snow", title: "Snow", body: "Lake", author: "ada", media: ["ice"] }
+}
+
+priv fn author() -> Entry {
+    Entry { id: "ada", revision: 1, kind: "author", title: "Ada" }
+}
+
+priv fn first() -> str {
+    std.json.encode(Page { after: "", next: "1", more: true, rows: [story()] })
+}
+
+priv fn last() -> str {
+    std.json.encode(Page { after: "1", next: "2", more: false, rows: [story(), author()] })
+}
+
+test "an interrupted page sequence cannot advance the offline edition" {
+    provide { std.sys.MemFs } {
+        let feed = Channel { directory: "/", source: "news" }
+        let original = feed.sync([first(), last()])?
+        assert original.rows.len() == 2 && original.cursor == "2"
+        let update = std.json.encode(Page { after: "2", next: "3", more: true, rows: [story(2)] })
+        assert (try feed.sync([update])) is .Err(.Incomplete)
+        assert feed.offline()? == original
+    }
+}
+
+priv layer Expiring: Source {
+    fn fetch(source: str, preview: bool, after: str) -> str fails { Issue } {
+        if preview || source != "news" { fail .Transport }
+        if after == "2" { fail .Expired }
+        if after.is_empty() {
+            return std.json.encode(Page { after: "", next: "4", more: false, rows: [author(), story(4)] })
+        }
+        fail .Invalid
+    }
+}
+
+test "expired cursors restart once and replace the whole snapshot" {
+    provide { std.sys.MemFs, Expiring } {
+        let feed = Channel { directory: "/", source: "news" }
+        let _ = feed.sync([first(), last()])?
+        let refreshed = feed.refresh()?
+        assert refreshed.rows[1].revision == 4 && refreshed.cursor == "4"
+        assert refreshed == feed.offline()?
+        assert (try feed.refresh()) is .Err(.Invalid)
+        assert refreshed == feed.offline()?
+    }
+}
+
+test "changes resume from the committed cursor, preserve links and reject stale or conflicting versions" {
+    provide { std.sys.MemFs } {
+        let feed = Channel { directory: "/", source: "news" }
+        let _ = feed.sync([first(), last()])?
+        let update = story(2)
+        update.slug = "thaw"
+        update.media = ["river", "tree"]
+        let delta = std.json.encode(Page { after: "2", next: "3", more: false, rows: [update.clone()] })
+        let saved = feed.sync([delta.clone()])?
+        assert saved.rows[1] == update
+        let clean = std.json.encode(Page { after: "", next: "3", more: false, rows: [update.clone(), author()] })
+        let rebuild = Channel { directory: "/", source: "clean" }
+        assert saved.rows == rebuild.sync([clean])?.rows
+        assert (try feed.sync([delta])) is .Err(.Conflict)
+        for invalid in [story(1), story(2)] {
+            let bad = std.json.encode(Page { after: "3", next: "4", more: false, rows: [invalid.clone()] })
+            assert (try feed.sync([bad])) is .Err(.Conflict)
+        }
+        let gone = Entry { id: "ada", revision: 2, kind: "deleted" }
+        let orphan = std.json.encode(Page { after: "3", next: "4", more: false, rows: [gone.clone()] })
+        assert (try feed.sync([orphan])) is .Err(.MissingAuthor)
+        assert feed.offline()? == saved
+        let remove = Entry { id: "post-1", revision: 3, kind: "deleted" }
+        let both = std.json.encode(Page { after: "3", next: "4", more: false, rows: [gone, remove] })
+        let removed = feed.sync([both])?
+        assert removed.cursor == "4" && removed.rows[1].kind == "deleted"
+        assert !std.json.encode(removed).contains("river")
+        assert feed.offline()? == removed
+    }
+}
+
+test "public and preview caches are distinct and never store provider metadata" {
+    provide { std.sys.MemFs } {
+        let feed = Channel { directory: "/", source: "news" }
+        let preview = Channel { directory: "/", source: "news", preview: true }
+        let saved = feed.sync([first().replace("{\"after\"", "{\"authorization\":\"private\",\"after\""), last()])?
+        assert !std.json.encode(saved).contains("private")
+        let draft = story()
+        draft.kind = "draft"
+        draft.title = "Private winter"
+        let page = std.json.encode(Page { after: "", next: "drafts", more: false, rows: [draft, author()] })
+        assert (try feed.sync([page.clone()], true)) is .Err(.Invalid)
+        let notes = preview.sync([page])?
+        assert notes.rows[1].title == "Private winter"
+        assert feed.offline()? == saved
+        assert preview.offline()? == notes
+        std.sys.Fs.write_atomic("/news-public.json", std.json.encode(notes))?
+        assert (try feed.offline()) is .Err(.Invalid)
+    }
+}
+
+test "broken page chains and duplicate fields never install an incomplete edition" {
+    provide { std.sys.MemFs } {
+        let feed = Channel { directory: "/", source: "news" }
+        for invalid in [
+            r#"{"after":"","next":"1","more":false,"more":true,"rows":[]}"#,
+            r#"{"after":"","next":"1","more":false,"rows":[{"id":"a","kind":"draft","kind":"story","revision":1,"slug":"a","title":"private"}]}"#,
+            r#"{"after":"","next":"../x","more":false,"rows":[]}"#,
+            r#"{"after":"","next":"1","more":false,"rows":[{"id":"a","kind":"deleted","revision":1,"body":"old"}]}"#,
+        ] {
+            assert (try feed.sync([invalid.clone()])) is .Err(.Invalid)
+        }
+        assert (try feed.sync([first(), first()])) is .Err(.Conflict)
+        let pages = Vec.new<str>()
+        for i in 0..65 {
+            pages.push(std.json.encode(Page { after: if i == 0 { "" } else { "$i" }, next: "${i + 1}", more: true, rows: [] }))
+        }
+        assert (try feed.sync(pages)) is .Err(.Limit)
+        assert !std.sys.Fs.exists("/news-public.json")?
+    }
+}
+
+test "a complete Studio import retires old pages and skips no revision check" {
+    provide { std.sys.MemFs } {
+        let studio = Channel { directory: "/", source: "studio" }
+        let post = PublishedPost { id: 1, slug: "snow", title: "Snow", body: "Lake", media: ["ice"] }
+        let prior = studio.studio(7, [post.clone()])?
+        assert prior.published()?[0].media == ["ice"]
+        assert (try studio.studio(6, [])) is .Err(.Conflict)
+        assert (try studio.studio(8, [post.clone(), post])) is .Err(.Conflict)
+        assert studio.offline()? == prior
+        assert studio.studio(8, [])?.published()?.is_empty()
+        let preview = Channel { directory: "/", source: "studio", preview: true }
+        let private = preview.sync([first(), last()])?
+        assert (try private.published()) is .Err(.Invalid)
+    }
+}
+
+@derive(std.Json)
+priv struct Consumer { pages: Vec<str>, studio: Vec<PublishedPost> }
+
+test "the disposable Web reader consumes the same rows from recorded pages and Studio" {
+    provide { std.sys.SystemFs } {
+        if !std.sys.Fs.exists("trial.json")? { return }
+        let input = std.json.decode<Consumer>(std.sys.Fs.read_text("trial.json")?)?
+        let json = Channel { directory: ".", source: "news" }
+        let studio = Channel { directory: ".", source: "studio" }
+        let saved = json.sync(input.pages)?
+        let snapshot = studio.studio(1, input.studio)?
+        assert saved.published()? == snapshot.published()?
+        assert json.offline()? == saved && studio.offline()? == snapshot
+        std.sys.write_text("result.json", std.json.encode(saved.published()?))?
+    }
+}

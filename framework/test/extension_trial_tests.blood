@@ -1,0 +1,44 @@
+namespace vamp_test
+
+@derive(std.Json, Copy)
+priv struct TrialVerdict { ok: bool, executed: u64, passed: u64, skipped: u64, refused: u64 }
+
+priv fn passed_trial(report: str) -> bool {
+    let verdict = std.json.decode<TrialVerdict>(report) ?? return false
+    verdict.ok && verdict.passed > 0 && verdict.passed == verdict.executed &&
+        verdict.skipped == 0 && verdict.refused == 0
+}
+
+test "an empty or skipped extension run cannot establish integration" {
+    assert !passed_trial(r#"{"ok":true,"executed":0,"passed":0,"skipped":0,"refused":0}"#)
+    assert !passed_trial(r#"{"ok":true,"executed":1,"passed":1,"skipped":1,"refused":0}"#)
+    assert passed_trial(r#"{"ok":true,"executed":1,"passed":1,"skipped":0,"refused":0}"#)
+}
+
+// Use exactly the checked-in sources and lock. Never carry a previous
+// trial's data, compiler cache or result into the isolated directory.
+priv fn copy_trial_sources(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(to)?
+    for item in std.sys.Fs.list(from)? {
+        let name = item.name
+        if name.starts_with(".") || name == "tmp" || name == "target" { continue }
+        if item.kind == .Dir {
+            copy_trial_sources("$from/$name", "$to/$name")?
+        } else if item.kind == .File && (name.ends_with(".blood") || name == "package.lock" || name.ends_with(".blood.in")) {
+            let _ = std.sys.Fs.copy_file("$from/$name", "$to/$name")?
+        }
+    }
+}
+
+priv fn extension_output(name: str, input: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.r#test.Asserts } fails { std.sys.IoError } {
+    let temp = std.r#test.TempDir.new()?
+    defer temp.close_quiet()
+    let root = temp.path()
+    let sources = std.sys.Env.var("VAMP_EXTENSION_SOURCES") ?? "../extensions"
+    copy_trial_sources("$sources/$name", root)?
+    std.sys.write_text("$root/trial.json", input)?
+    let result = compiler_ok(root, ["test", "--engine", "native", "--frozen", "--json"])?
+    std.r#test.assert_eq(result, passed_trial(result), true)
+    std.sys.Fs.read_text("$root/result.json") ?? fail std.sys.io(.Invalid, "$name missing or invalid result.json")
+}

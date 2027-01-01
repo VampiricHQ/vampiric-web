@@ -1,0 +1,79 @@
+namespace search_island
+
+// One immutable public projection per finder. All matches are computed
+// locally. No request, URL parameter or browser storage contains a query.
+priv struct Finder { index: vamp_search.Index, mounted: bool = false }
+
+@export("bw_open_entry")
+pub fn bw_open_entry(entry: [u8], input: [u8]) -> u64 {
+    if (std.bytes.to_str(entry) ?? "") != "search" || input.len() > vamp_search.MAX_BYTES { return 0 }
+    let index = vamp_search.read_public(std.bytes.to_str(input) ?? return 0) ?? return 0
+    std.hot.box_new(Finder { index })
+}
+
+priv fn hidden(mut frame: island_dom.Frame, id: u8, value: bool) {
+    frame.ops.push_bytes([11, id])
+    frame.string("hidden")
+    frame.ops.push_byte(if value { 1 } else { 0 })
+}
+
+@export("bw_mount")
+pub fn bw_mount(handle: u64, mut out: [u8]) -> u32 {
+    let finder = std.hot.try_box_take<Finder>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move finder) }
+    if finder.mounted { return 0 }
+    let frame = island_dom.Frame.new()
+    // Input, status, control group and eight link rows.
+    for i in 1..(4 + 2 * vamp_search.MAX_HITS) { frame.ops.push_bytes([13, i.to_u8()]) }
+    frame.ops.push_bytes([9, 1, 2, 1])
+    hidden(mut frame, 3, false)
+    let count = frame.write(mut out)
+    finder.mounted = count > 0
+    count
+}
+
+@export("bw_resume")
+pub fn bw_resume(handle: u64, mut out: [u8]) -> u32 { bw_mount(handle, mut out) }
+
+@export("bw_event")
+pub fn bw_event(handle: u64, slot: u32, payload: [u8], mut out: [u8]) -> u32 {
+    if slot != 1 { return 0 }
+    let finder = std.hot.try_box_take<Finder>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move finder) }
+    if !finder.mounted { return 0 }
+    let frame = island_dom.Frame.new()
+    let fr = finder.index.locale() == "fr"
+    let hits = Vec.new<vamp_search.Hit>()
+    let status = if fr { "Raccourcissez votre recherche." } else { "Shorten your search." }
+    if payload.len() <= vamp_search.MAX_QUERY && (try std.bytes.to_str(payload)) is .Ok(text) {
+        if (try finder.index.find(text)) is .Ok(matched) {
+            hits = matched
+            let n = hits.len()
+            let visible = if n > vamp_search.MAX_HITS { vamp_search.MAX_HITS } else { n }
+            status = if text.trim().is_empty() { "" }
+                else if fr { "Résultats : $visible / $n" }
+                else { "Showing $visible of $n" }
+        }
+    }
+    frame.text(2, status)
+    for i in 0..vamp_search.MAX_HITS {
+        let row = (4 + i * 2).to_u8()
+        let link = row + 1
+        hidden(mut frame, row, i >= hits.len())
+        if i < hits.len() {
+            let doc = hits[i].document
+            frame.text(link, if doc.heading.is_empty() { doc.title.clone() } else { "${doc.title} · ${doc.heading}" })
+            frame.ops.push_bytes([4, link])
+            frame.string("href")
+            frame.string(doc.url)
+        } else {
+            frame.text(link, "")
+            frame.ops.push_bytes([5, link])
+            frame.string("href")
+        }
+    }
+    frame.write(mut out)
+}
+
+@export("bw_close")
+pub fn bw_close(handle: u64) { std.hot.box_drop<Finder>(handle) }

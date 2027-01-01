@@ -60,3 +60,58 @@ version. Successful deletion returns 204. The error statuses include 403 for den
 access, 404 outside the owner scope or after deletion, 409 for a stale version and
 422 for invalid fields. Read endpoints retain the generated typed client. The compiled
 schema lists the write parameters and response types.
+
+## Edit an invoice and its lines together
+
+An application can opt into one level of nested edits. The
+[invoice fixture](../test/nested_form_tests.blood) shows the complete HTTP handler,
+SQLite store and script-free form. Configure the fields in the order the application
+reads them.
+
+```blood
+let form = vamp_web.NestedForm {
+    parent: ["memo"], collection: "lines", fields: ["description", "quantity"],
+    integers: ["quantity"], limit: 8,
+}
+```
+
+Give each row a stable key such as `book` or `new7`. The key identifies a control
+throughout correction. Only the stored ID identifies an existing line. Use
+`form.render("/invoices/1", visit.form_token, changes)` to render labelled controls,
+including a removal checkbox on each existing row. Add a blank `.Add` row for a new
+entry. Decide in the application whether a completely blank entry can be skipped.
+
+The HTML control `lines[book][quantity]` corresponds to the first quantity below.
+Send this object with the normal session cookie, Origin and CSRF header.
+
+```json
+{
+  "memo": "After",
+  "lock_version": 3,
+  "lines": [
+    {"key":"book", "id":10, "lock_version":2, "description":"Blue", "quantity":2},
+    {"key":"pen", "id":11, "lock_version":3, "remove":true},
+    {"key":"new7", "description":"Lamp", "quantity":3}
+  ]
+}
+```
+
+1. Call `vamp_server.nested_input` with the trusted authority, scheme flag, route
+   format and form. Both formats yield the authenticated visit and `NestedChanges`.
+   Fields and keys use 1–48 ASCII letters, digits or underscores. Each level permits
+   1–16 writable fields. Requests allow up to 32 rows and 65,536 bytes. Repeated
+   IDs, duplicate fields and undeclared names fail decoding.
+2. Validate the submitted strings before saving. The `integers` list also accepts
+   JSON numbers for those child fields. Attach one `NestedError` to each invalid
+   control using `form.path(row.key, "quantity")`. Render the same changes and errors
+   to preserve values, versions and focus, or return each error's `problem()` as
+   JSON with its field path and code.
+3. Pass the session actor and route's invoice ID to `vamp_server.save_nested`.
+   Implement `NestedStore` using the supplied transaction. Scope every lookup
+   to the actor and invoice, return `None` for inaccessible records, and guard
+   every update and delete with the submitted version. Insert new rows under
+   that invoice. Return false if a conditional write misses. A conflict or
+   database error rolls back all writes. Only explicit removals delete lines.
+
+Run `blood test --engine native test/nested_form_tests.blood` from `framework/`.
+The live browser case needs Chromium and ChromeDriver on PATH.

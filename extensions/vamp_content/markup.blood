@@ -1,0 +1,158 @@
+namespace vamp_content
+
+@derive(std.Json)
+pub struct Callout { pub title: str, pub text: str }
+
+@derive(std.Json)
+pub struct Photo { pub source: str, pub alt: str }
+
+@derive(std.Json)
+pub struct Gallery { pub caption: str, pub photos: Vec<Photo> }
+
+/// Application code chooses a view. A document can only select one of these
+/// variants. Image tags are generated from the active manifest, never URLs.
+pub enum Component { Callout(Callout), Gallery(Gallery, html.Html) }
+
+pub fn component(block: Component) -> html.Html {
+    match block {
+        .Callout(aside) => html"<aside><strong>${aside.title}</strong><p>${aside.text}</p></aside>",
+        .Gallery(album, images) => html"<figure>$images<figcaption>${album.caption}</figcaption></figure>",
+    }
+}
+
+priv fn properties(raw: str, names: [str]) -> bool {
+    let value = std.json.decode<std.json.Value>(raw) ?? return false
+    let .Object { keys, .. } = value else { return false }
+    if keys.len() != names.len() { return false }
+    for name in names {
+        let found = false
+        for i in 0..keys.len() { if name == keys[i] { found = true } }
+        if !found { return false }
+    }
+    true
+}
+
+priv fn directive(line: str, assets: [Asset], mut references: Vec<str>) -> Option<Component> {
+    let pair = line.split_once(" ") ?? return .None
+    if pair.before == "::callout" && properties(pair.after, ["title", "text"]) {
+        let aside = std.json.decode<Callout>(pair.after) ?? return .None
+        if aside.title.trim().is_empty() || aside.text.trim().is_empty() { return .None }
+        return .Some(.Callout(aside))
+    }
+    if pair.before != "::gallery" || !properties(pair.after, ["caption", "photos"]) { return .None }
+    let gallery = std.json.decode<Gallery>(pair.after) ?? return .None
+    if gallery.photos.is_empty() || gallery.photos.len() > 16 { return .None }
+    let images = Vec.new<html.Html>()
+    for photo in gallery.photos {
+        if photo.source.is_empty() || photo.alt.trim().is_empty() { return .None }
+        let image = vamp_image.Image.new(photo.source)
+        for asset in assets { image.add(asset.logical, asset.file) }
+        let tag = image.render(photo.alt) ?? return .None
+        if !references.contains(photo.source) { references.push(photo.source.clone()) }
+        images.push(tag)
+    }
+    .Some(.Gallery(gallery, html.Html.concat(images)))
+}
+
+priv fn heading(text: str, level: u8) -> Heading {
+    if (try text.split_once(" {#")) is .Ok(parts) && parts.after.ends_with("}") {
+        return Heading { title: parts.before.trim().clone(), id: parts.after.strip_suffix("}") ?? "", level }
+    }
+    let key = ""
+    let lower = std.text.lower(text)
+    let gap = false
+    for i in 0..lower.len() {
+        if !std.text.is_ascii_alnum(lower.byte(i)) { gap = true; continue }
+        if gap && !key.is_empty() { key.push("-") }
+        gap = false
+        key.push(lower[i..i + 1])
+    }
+    Heading { title: text.clone(), id: key, level }
+}
+
+/// Inspect only anchors the pinned renderer emitted. It escapes raw HTML
+/// and does not emit an anchor for an image, unsupported link or code span.
+priv fn markdown(source: str, page: Page, at: u64, mut links: Vec<Link>, mut issues: Issues) -> html.Html {
+    let fragment = vamp_markdown.render(source) ?? {
+        issues.add(page.origin, at, "unable to render Markdown")
+        return html.Html.empty()
+    }
+    collect_links(fragment.as_str(), page, at, mut links)
+    move fragment
+}
+
+priv fn collect_links(markup: str, page: Page, at: u64, mut links: Vec<Link>) {
+    let parts = markup.split("<a href=\"")
+    for i in 1..parts.len() {
+        let attr = parts[i].split_once("\"") ?? continue
+        let dest = attr.before
+        if !dest.starts_with("/") && !dest.starts_with("#") { continue }
+        let split = dest.split_once("#") ?? continue
+        let target = if split.before.is_empty() { "${page.path}$dest" } else { dest.clone() }
+        links.push(.{ path: page.origin.clone(), line: at, target })
+    }
+}
+
+priv fn fence(line: str) -> str {
+    let text = line.trim()
+    if !text.starts_with("```") && !text.starts_with("~~~") { return "" }
+    let stop = 3u64
+    while stop < text.len() && text.byte(stop) == text.byte(0) { stop += 1 }
+    text[0..stop].clone()
+}
+
+/// Reserve only top-level level-two and level-three headings and directives.
+/// Each intervening Markdown section is a separate GFM fragment.
+priv fn body(mut page: Page, lines: [str], start: u64, assets: [Asset], view: fn(Component) -> html.Html,
+             mut links: Vec<Link>, mut issues: Issues) {
+    let blocks = Vec.new<html.Html>()
+    let marker = ""
+    let from = start
+    let bytes = 0u64
+    for i in start..=lines.len() {
+        let last = i == lines.len()
+        let line = if last { "" } else { lines[i] }
+        if !last {
+            let run = fence(line)
+            if !marker.is_empty() {
+                if run.starts_with(marker) && line.trim() == run { marker = "" }
+                continue
+            }
+            if !run.is_empty() { marker = run; continue }
+            if line.contains("{{") || line.contains("$${") || line.contains("<%") {
+                issues.add(page.origin, i + 1, "executable expressions are not supported")
+            }
+            if !line.starts_with("## ") && !line.starts_with("### ") && !line.starts_with("::") { continue }
+        }
+        if i > from {
+            let source = ""
+            for j in from..i { source.push(lines[j]); source.push("\n") }
+            let chunk = markdown(source, page, from + 1, mut links, mut issues)
+            bytes += chunk.as_str().len()
+            blocks.push(chunk)
+        }
+        if last { break }
+        from = i + 1
+        let block = html.Html.empty()
+        if line.starts_with("::") {
+            if directive(line, assets, mut page.media) is .Some(props) {
+                block = view(props)
+            } else {
+                issues.add(page.origin, i + 1, "unknown component, invalid properties or missing image")
+            }
+        } else {
+            let small = line.starts_with("### ")
+            let name = line.split_once(" ") ?? continue
+            let item = heading(name.after.trim(), if small { 3u8 } else { 2u8 })
+            if !identifier(item.id) || item.title.is_empty() { issues.add(page.origin, i + 1, "invalid heading"); continue }
+            block = if small { html"<h3 id=\"${item.id}\">${item.title}</h3>" }
+                else { html"<h2 id=\"${item.id}\">${item.title}</h2>" }
+            page.headings.push(item)
+        }
+        bytes += block.as_str().len()
+        if bytes > vamp_markdown.MAX_HTML { break }
+        blocks.push(block)
+    }
+    if bytes > vamp_markdown.MAX_HTML { issues.add(page.origin, start, "rendered document too large"); return }
+    page.body = html.Html.concat(blocks)
+}

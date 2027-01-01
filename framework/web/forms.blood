@@ -50,3 +50,74 @@ pub fn checked_fields(pairs: [(str, str)], names: [str], checkboxes: [str] = [])
     if consumed != pairs.len() { fail .Invalid }
     values
 }
+
+/// One level of editable children. The application selects every writable
+/// field. A row key links inputs to their errors, never to a database row.
+pub struct NestedForm {
+    pub parent: Vec<str>
+    pub collection: str
+    pub fields: Vec<str>
+    pub integers: Vec<str> = []
+    pub limit: u64 = 32
+}
+
+priv fn input_key(key: str) -> bool {
+    if key.is_empty() || key.len() > 48 { return false }
+    for i in 0..key.len() {
+        if !std.text.is_ascii_alnum(key.byte(i)) && key.byte(i) != '_' { return false }
+    }
+    true
+}
+
+priv fn nested_names(names: [str]) -> bool {
+    if names.is_empty() || names.len() > 16 { return false }
+    let seen = Set.new<str>()
+    for name in names {
+        if !input_key(name) || !seen.insert(name.clone()) { return false }
+        for reserved in ["token", "_method", "id", "lock_version", "owner_id", "key", "remove"] {
+            if name == reserved { return false }
+        }
+    }
+    true
+}
+
+priv fn nested_form_valid(form: NestedForm) -> bool {
+    if form.limit == 0 || form.limit > 32 || !nested_names(form.parent) || !nested_names(form.fields)
+        || !nested_names([form.collection.clone()]) || form.parent.contains(form.collection) { return false }
+    for name in form.integers { if !form.fields.contains(name) { return false } }
+    true
+}
+
+pub fn NestedForm.path(form: NestedForm, key: str, field: str) -> str {
+    "${form.collection}[$key][$field]"
+}
+
+priv struct RowFields { key: str, pairs: Vec<(str, str)> = [] }
+
+/// Collect interleaved fields by first occurrence. No numeric index from
+/// the wire is ever used to allocate, resize or index a vector.
+priv fn split_nested_fields(form: NestedForm, pairs: [(str, str)], mut parent: Vec<(str, str)>)
+    -> Vec<RowFields> fails { FormError } {
+    if !nested_form_valid(form) { fail .Invalid }
+    if pairs.len() > 3 + form.parent.len() + form.limit * (3 + form.fields.len()) { fail .TooLarge }
+    let bytes = 0u64
+    let prefix = "${form.collection}["
+    let positions = Map.new<str, u8>()
+    let rows = Vec.new<RowFields>()
+    for pair in pairs {
+        bytes += pair.0.len() + pair.1.len()
+        if bytes > MAX_FORM_BYTES { fail .TooLarge }
+        let nested = pair.0.strip_prefix(prefix) ?? { parent.push(pair.clone()); continue }
+        let field = nested.split_once("][") ?? fail FormError.Invalid
+        let key = field.before
+        let name = field.after.strip_suffix("]") ?? fail FormError.Invalid
+        if !input_key(key) || !input_key(name) { fail .Invalid }
+        let index = positions.put(key.clone(), 0)
+        if index == rows.len() {
+            if index >= form.limit { fail .TooLarge }
+            rows.push(.{ key: key.clone() })
+        }
+        rows[index].pairs.push((name.clone(), pair.1.clone()))
+    }
+    rows
+}

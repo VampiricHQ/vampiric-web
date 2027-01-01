@@ -48,6 +48,8 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 
 ## X03 Turn local documents into typed content
 
+- [x] [Local content package](../extensions/vamp_content/README.md) and [Web integration](../framework/test/content_source_tests.blood) verified with Markdown, structured authors and responsive image references.
+
 **Requires** V08
 
 **Files** New `vamp_content`, existing `vamp_markdown`, [static publishing](../framework/web/STATIC.md), new `framework/test/content_source_tests.blood`.
@@ -60,6 +62,8 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 **Stop** Keep the simple Markdown renderer usable without collections or components.
 
 ## X04 Import incremental snapshots from a headless CMS
+
+- [x] [CMS adapter](../extensions/vamp_cms/README.md) and [collection trial](../framework/test/cms_source_tests.blood) verified with recorded pages and a fresh embedded Hemocortex app.
 
 **Requires** V08 A03
 
@@ -74,6 +78,8 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 
 ## X05 Publish feeds and localized discovery files
 
+- [x] [Feed package](../extensions/vamp_feeds/README.md) and [mounted Web publication](../framework/test/feed_tests.blood) verified locally in English and French.
+
 **Requires** V08 W06
 
 **Files** New `vamp_feeds`, extend `vamp_seo`, `framework/web/SEO.md`, new `framework/test/feed_tests.blood`.
@@ -86,6 +92,8 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 **Stop** Exclude private, draft and unlisted entries. Document that downloaded copies persist.
 
 ## X06 Search a static publication and a private directory
+
+- [x] [Search package](../extensions/vamp_search/README.md) and [browser trial](../framework/test/search_tests.blood) verified public and private search, Chromium activation and the ordinary HTML fallback.
 
 **Requires** V08 W06
 

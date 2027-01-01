@@ -1,0 +1,265 @@
+namespace vamp_cms
+
+/// One private cache per source and audience. A source has a single writer.
+/// Provider credentials belong to the caller's transport, never the snapshot.
+pub struct Channel {
+    pub directory: str
+    pub source: str
+    pub preview: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum Issue { Invalid, Limit, Conflict, Incomplete, MissingAuthor, Expired, Transport, Storage }
+
+/// The source adapter must assign strictly increasing revisions per stable ID.
+/// IDs are unique across stories and authors. Media values are asset IDs only.
+@derive(std.Json, Eq)
+pub struct Entry {
+    pub id: str
+    pub revision: u64
+    pub kind: str
+    pub title: str = ""
+    pub slug: str = ""
+    pub body: str = ""
+    pub author: str = ""
+    pub media: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct Page {
+    pub after: str
+    pub next: str
+    pub more: bool
+    pub rows: Vec<Entry>
+}
+
+@derive(std.Json, Eq)
+pub struct Edition {
+    pub source: str
+    pub preview: bool
+    pub cursor: str
+    pub rows: Vec<Entry>
+}
+
+pub service Source {
+    fn fetch(source: str, preview: bool, after: str) -> str fails { Issue }
+}
+
+priv fn key(value: str) -> bool {
+    if value.is_empty() || value.len() > 128 { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || std.text.is_ascii_digit(b) ||
+            b == '-' || b == '_') { return false }
+    }
+    true
+}
+
+priv fn Channel.path(feed: Channel) -> str fails { Issue } {
+    if !key(feed.source) || feed.directory.is_empty() { fail .Invalid }
+    let audience = if feed.preview { "preview" } else { "public" }
+    std.path.normalize("${feed.directory}/${feed.source}-$audience.json")
+}
+
+priv fn check_entry(row: Entry, preview: bool) fails { Issue } {
+    if !key(row.id) || row.revision == 0 { fail .Invalid }
+    if row.kind == "deleted" {
+        if row != (Entry { id: row.id.clone(), revision: row.revision, kind: "deleted" }) { fail .Invalid }
+        return
+    }
+    if row.title.trim().is_empty() || row.title.len() > 1024 { fail .Invalid }
+    if row.kind == "author" {
+        if !row.slug.is_empty() || !row.author.is_empty() || !row.media.is_empty() || !row.body.is_empty() { fail .Invalid }
+        return
+    }
+    if row.kind != "story" && !(row.kind == "draft" && preview) { fail .Invalid }
+    if !key(row.slug) || (!row.author.is_empty() && !key(row.author)) || row.media.len() > 32 { fail .Invalid }
+    for id in row.media { if !key(id) { fail .Invalid } }
+}
+
+priv fn validate(edition: Edition) fails { Issue } {
+    if !key(edition.cursor) || edition.rows.len() > 4096 { fail .Invalid }
+    let authors = Set.new<str>()
+    let slugs = Set.new<str>()
+    let previous = ""
+    for row in edition.rows {
+        check_entry(row, edition.preview)?
+        if row.id.cmp(previous) != .Greater { fail .Conflict }
+        previous = row.id.clone()
+        if row.kind == "author" { let _ = authors.insert(row.id.clone()) }
+        if !row.slug.is_empty() && !slugs.insert(row.slug.clone()) { fail .Conflict }
+    }
+    for row in edition.rows {
+        if !row.author.is_empty() && !authors.contains(row.author) { fail .MissingAuthor }
+    }
+}
+
+pub fn Channel.offline(feed: Channel) -> Edition needs { std.sys.Fs } fails { Issue } {
+    let path = feed.path()?
+    let saved = std.sys.Fs.read_text(path) ?? fail .Storage
+    if saved.len() > 8_388_608 { fail .Limit }
+    let edition = std.json.decode<Edition>(saved) ?? fail .Invalid
+    if edition.source != feed.source || edition.preview != feed.preview || std.json.encode(edition) != saved { fail .Invalid }
+    validate(edition)?
+    edition
+}
+
+priv fn Channel.start(feed: Channel, reset: bool) -> Edition needs { std.sys.Fs } fails { Issue } {
+    let path = feed.path()?
+    if !reset && (std.sys.Fs.exists(path) ?? fail .Storage) { return feed.offline()? }
+    Edition { source: feed.source.clone(), preview: feed.preview, cursor: "", rows: [] }
+}
+
+// A duplicate JSON field can change the interpretation of a cursor or a draft.
+priv fn decode_page(raw: str) -> Page fails { Issue } {
+    if raw.len() > 524288 { fail .Limit }
+    let doc = std.json.Doc.parse_bytes(std.bytes.of_str(raw)) ?? fail .Invalid
+    let root = doc.root()
+    let fields = root.fields()
+    let names = Set.new<str>()
+    while fields.next(root) is .Some(field) {
+        let name = std.bytes.to_str(field.key()) ?? fail .Invalid
+        if !names.insert(name.clone()) { fail .Invalid }
+        if name == "rows" {
+            let items = field.value.elems()
+            while items.next(field.value) is .Some(row) {
+                let columns = row.fields()
+                let seen = Set.new<str>()
+                while columns.next(row) is .Some(column) {
+                    let col = std.bytes.to_str(column.key()) ?? fail .Invalid
+                    if !seen.insert(col.clone()) { fail .Invalid }
+                }
+            }
+        }
+    }
+    let page = std.json.decode<Page>(raw) ?? fail .Invalid
+    if page.rows.len() > 128 { fail .Limit }
+    if !key(page.next) { fail .Invalid }
+    page
+}
+
+priv struct Import {
+    edition: Edition
+    positions: Map<str, u64> = Map.new()
+    cursors: Set<str> = Set.new()
+    bytes: u64 = 0
+}
+
+priv fn begin_import(move edition: Edition) -> Import {
+    let batch = Import { edition: move edition }
+    for i in 0..batch.edition.rows.len() { batch.positions.insert(batch.edition.rows[i].id.clone(), i) }
+    batch
+}
+
+priv fn Import.append(mut batch: Import, raw: str) -> bool fails { Issue } {
+    batch.bytes += raw.len()
+    if batch.bytes > 8388608 || batch.cursors.len() >= 64 { fail .Limit }
+    let page = decode_page(raw)?
+    if page.after != batch.edition.cursor || !batch.cursors.insert(page.after.clone()) { fail .Conflict }
+    if batch.cursors.contains(page.next) && (page.more || !page.rows.is_empty() || page.next != page.after) {
+        fail .Conflict
+    }
+    for row in page.rows {
+        check_entry(row, batch.edition.preview)?
+        if batch.positions.lookup(row.id) is .Some(i) {
+            let prior = batch.edition.rows[i]
+            if prior == row { continue }
+            if row.revision <= prior.revision { fail .Conflict }
+            batch.edition.rows[i] = row.clone()
+        } else {
+            if batch.edition.rows.len() >= 4096 { fail .Limit }
+            batch.positions.insert(row.id.clone(), batch.edition.rows.len())
+            batch.edition.rows.push(row.clone())
+        }
+    }
+    batch.edition.cursor = page.next.clone()
+    !page.more
+}
+
+priv fn Channel.commit(feed: Channel, move batch: Import) -> Edition needs { std.sys.Fs } fails { Issue } {
+    batch.edition.rows.sort_by { a, b => a.id.cmp(b.id) }
+    validate(batch.edition)?
+    let saved = std.json.encode(batch.edition)
+    if saved.len() > 8388608 { fail .Limit }
+    let path = feed.path()?
+    std.sys.Fs.write_atomic(path, saved) ?? fail .Storage
+    batch.edition
+}
+
+/// Replay recorded responses without a network provider.
+pub fn Channel.sync(feed: Channel, pages: [str], reset: bool = false) -> Edition needs { std.sys.Fs } fails { Issue } {
+    let batch = begin_import(feed.start(reset)?)
+    for i in 0..pages.len() {
+        if batch.append(pages[i])? {
+            if i + 1 != pages.len() { fail .Conflict }
+            return feed.commit(move batch)?
+        }
+    }
+    fail .Incomplete
+}
+
+/// Expiry starts one full snapshot. An interrupted replacement leaves the
+/// previous edition available in its entirety, including the last cursor.
+pub fn Channel.refresh(feed: Channel) -> Edition needs { std.sys.Fs, Source } fails { Issue } {
+    let batch = begin_import(feed.start(false)?)
+    let allow_reset = !batch.edition.cursor.is_empty()
+    loop {
+        let raw = match (try Source.fetch(feed.source, feed.preview, batch.edition.cursor)) {
+            .Ok(text) => text,
+            .Err(.Expired) if allow_reset => {
+                batch = begin_import(feed.start(true)?)
+                allow_reset = false
+                continue
+            },
+            .Err(issue) => fail issue,
+        }
+        if batch.append(raw)? { return feed.commit(move batch)? }
+    }
+}
+
+/// Input from a single read transaction over the generated Studio reader.
+/// Use only the rows returned by published_posts and their authorized media.
+@derive(std.Json)
+pub struct PublishedPost {
+    pub id: i64
+    pub slug: str
+    pub title: str
+    pub body: str
+    pub media: Vec<str> = []
+}
+
+/// Replace a complete Studio edition. Never combine a provider delta with a
+/// Studio source. The app owns the snapshot revision and the writer lock.
+pub fn Channel.studio(feed: Channel, revision: u64, posts: [PublishedPost]) -> Edition
+    needs { std.sys.Fs } fails { Issue } {
+    if feed.preview || revision == 0 { fail .Invalid }
+    if posts.len() > 4096 { fail .Limit }
+    let rows = Vec.new<Entry>()
+    let bytes = 0u64
+    for post in posts {
+        if post.id <= 0 || post.media.len() > 32 { fail .Invalid }
+        bytes += post.body.len() + post.title.len()
+        if bytes > 8388608 { fail .Limit }
+        rows.push(.{ id: "post-${post.id}", revision, kind: "story", slug: post.slug.clone(),
+            title: post.title.clone(), body: post.body.clone(), media: post.media.clone() })
+    }
+    let current = feed.start(false)?
+    if !current.cursor.is_empty() {
+        let old = current.cursor.parse_u64() ?? fail .Conflict
+        if revision <= old { fail .Conflict }
+    }
+    let candidate = Edition { source: feed.source.clone(), preview: false, cursor: "$revision", rows }
+    feed.commit(begin_import(candidate))?
+}
+
+/// Restrict the public projection at the package boundary, including when
+/// the caller accidentally selects a private preview snapshot.
+pub fn Edition.published(edition: Edition) -> Vec<Entry> fails { Issue } {
+    if edition.preview { fail .Invalid }
+    validate(edition)?
+    let stories = Vec.new<Entry>()
+    for row in edition.rows {
+        if row.kind == "story" { stories.push(row.clone()) }
+    }
+    stories
+}

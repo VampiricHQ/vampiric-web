@@ -1,0 +1,159 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct FinderDocument { title: str, heading: str, url: str, excerpt: str }
+@derive(std.Json)
+priv struct FinderPage { key: str, locale: str, listed: bool, document: FinderDocument }
+@derive(std.Json)
+priv struct FinderInput { locale: str, pages: Vec<FinderPage>, query: str }
+@derive(std.Json)
+priv struct FinderOutput { index: str, fragment: str, urls: Vec<str> }
+
+// The exporter's typed route supplies every destination. Private directory
+// records are never part of this build. The independently compiled package
+// tests exercise both the public finder and the scoped server operation.
+priv fn finder_trial() -> FinderOutput
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, vamp_web.RouteIssue } {
+    let locale = vamp_web.Locale.En
+    let route = vamp_web.named_route(38, .{ method: "GET", name: "guide", handler: "guides_show",
+        origin: "config/routes.blood", pattern: locale.mount("/guides/{slug}/") })
+    route.export = true
+    route.access = .Public
+    let notes = vamp_web.Collection<str> { name: "guides", origin: "guides.json", complete: true,
+        route: .Some(38), rows: ["garden", "bracken", "lake"] }
+    let snapshot = notes.snapshot(|slug| vamp_web.CollectionEntry { key: slug.clone(), revision: "1", keys: [.Slug(slug.clone())] })
+    let pages = Vec.new<FinderPage>()
+    for page in vamp_web.collection_pages([route], [snapshot])? {
+        let key = page.inputs[0].source.key
+        let (title, heading, excerpt) = match key {
+            "garden" => ("Garden", "Shade", "Growing ferns"),
+            "bracken" => ("Fern", "Bracken", "Forest walks"),
+            _ => ("Alpine", "Lake", "High hills"),
+        }
+        pages.push(.{ key: key.clone(), locale: locale.tag(), listed: true,
+            document: .{ title, heading, excerpt, url: page.output.path.clone() } })
+    }
+    pages.push(.{ key: "staff", locale: "en", listed: false,
+        document: .{ title: "Staff Fern", heading: "Review", url: "/preview/", excerpt: "unlisted" } })
+    let input = FinderInput { locale: locale.tag(), pages, query: "fern" }
+    let output = std.json.decode<FinderOutput>(extension_output("vamp_search", std.json.encode(input))?)?
+    assert output.urls == ["/en/guides/bracken/", "/en/guides/garden/"]
+    for bytes in [output.fragment.clone(), output.index.clone()] {
+        assert !bytes.contains("Staff") && !bytes.contains("unlisted") && !bytes.contains("/preview/")
+        assert bytes.contains("/en/guides/lake/")
+    }
+    output
+}
+
+priv fn build_finder(root: str, upstream: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let sources = std.sys.Env.var("VAMP_EXTENSION_SOURCES") ?? "../extensions"
+    let src = "$sources/vamp_search"
+    for dir in ["search", "dom", "browser", "public/assets"] { std.sys.Fs.make_dir_all("$root/$dir")? }
+    for file in ["package", "search", "views"] {
+        let _ = std.sys.Fs.copy_file("$src/$file.blood", "$root/search/$file.blood")?
+    }
+    for file in ["package", "main"] {
+        let _ = std.sys.Fs.copy_file("$src/browser/$file.blood.in", "$root/browser/$file.blood")?
+    }
+    for file in ["package", "frame"] {
+        let _ = std.sys.Fs.copy_file("probes/wasm/dom/$file.blood", "$root/dom/$file.blood")?
+    }
+    let _ = std.sys.Fs.copy_file("$src/package.lock", "$root/package.lock")?
+    std.sys.write_text("$root/workspace.blood", "Workspace { members: [\"search\", \"browser\", \"dom\"], toolchain: \"0.0.24\" }\n")?
+    let host = std.sys.Fs.read_regular_bounded_nofollow("$upstream/js/blood-dom.min.js", 65_536)?
+    assert std.enc.hex_str(std.crypto.sha256(host.view_of())) == vamp_web.ISLAND_HOST_DIGEST
+    std.sys.Fs.write("$root/public/assets/host.js", host.into_vec())?
+    let _ = compiler_ok(root, ["build", "search_island.bw_open_entry", "--frozen", "--target",
+        "wasm32-unknown-unknown", "--emit", "cdylib", "--opt", "z", "--lto", "full",
+        "-o", "$root/public/assets/search.wasm"])?
+}
+
+priv fn finder_journey(endpoint: str, browser: str, root: str, port: u16)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let base = "http://127.0.0.1:$port"
+    for mode in [vamp_browser.SessionMode.Html, vamp_browser.SessionMode.Scripts] {
+        let name = if mode == .Html { "plain" } else { "enhanced" }
+        let session = vamp_browser.open_session(endpoint, browser, "$root/$name", mode)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", session) }
+        story_visit(session, base, "/")?
+        story_text(session, "ul li:first-child a", "Alpine")?
+        story_text(session, "ul li:last-child a", "Garden")?
+        if mode == .Html {
+            let _ = vamp_browser.element(session, "[role=search][hidden]")?
+            continue
+        }
+        let _ = vamp_browser.element(session, "[data-bw-hydrated]")?
+        behavior_input_key(session, "input", "fern")?
+        story_text(session, "output", "Showing 2 of 2")?
+        story_text(session, "ol li:first-child a", "Fern · Bracken")?
+        let _ = vamp_browser.element(session, "ol li:nth-child(2) a[href='/en/guides/garden/']")?
+        behavior_input_key(session, "input", "x")?
+        story_text(session, "output", "Showing 0 of 0")?
+        let _ = vamp_browser.element(session, "ol li:first-child[hidden] a:not([href])")?
+    }
+}
+
+@timeout(ms: 900_000)
+test "X06 ranks only localized public routes and scopes private directory results before paging" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let output = finder_trial()?
+        assert output.fragment.contains("data-bw-state=")
+        assert output.fragment.contains("href=\"/en/guides/bracken/\"")
+        assert !output.index.contains("guides.json")
+    }
+}
+
+@timeout(ms: 1_500_000)
+test "X06 localized links work without scripts and the Wasm finder ranks public matches" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+              std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup, std.tasks.PoolTasks,
+              http.WorkerLane.None, http.Ticker.None, http.PipeLane.None, http.SseHub.None,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let upstream = std.sys.Env.var("VAMP_BLOOD_WEB") ?? ""
+        if upstream.is_empty() { std.r#test.skip("set VAMP_BLOOD_WEB for the pinned search host") }
+        let output = finder_trial()?
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? fail std.NotFound {}
+        let chrome = std.sys.which("chromedriver", .BinaryOnly) ?? fail std.NotFound {}
+        let temp = std.r#test.TempDir.new_in("/tmp", "search-proof")?
+        defer temp.close_quiet()
+        let root = temp.path()
+        build_finder(root, upstream)?
+        std.sys.write_text("$root/public/index.html", """
+            <!doctype html><html lang="en"><head><meta charset="utf-8"><title>Trail index</title>
+            <link rel="icon" href="data:,"><script type="module" src="/assets/host.js"></script></head>
+            <body><main><h1>Trails</h1>${output.fragment}</main></body></html>
+            """)?
+        let (driver, endpoint) = vamp_browser.start_driver(chrome, root)?
+        defer driver.abort()
+        let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
+        defer handle.release()
+        let port = handle.port()
+        let observed = provide { ReloadSite("$root/public") } {
+            scope {
+                let client = fork {
+                    defer handle.shutdown()
+                    try {
+                        finder_journey(endpoint, browser, root, port)?
+                        HostResult.Observed
+                    } catch {
+                        vamp_browser.BrowserError.Unexpected(reason) => HostResult.Failed(reason),
+                        vamp_browser.BrowserError.Request(reason) => HostResult.Failed(reason),
+                        vamp_browser.BrowserError.Startup => HostResult.Failed("Chromium startup failed"),
+                        err => HostResult.Failed("search browser journey failed: $err"),
+                    }
+                }
+                try { server.run()? } catch {
+                    err => {
+                        let _ = std.tasks.Task.join_ok(move client)
+                        fail err
+                    },
+                }
+                std.tasks.Task.join_ok(move client)
+            }
+        }
+        if observed is .Failed(reason) { std.r#test.fail_msg(reason) }
+    }
+}

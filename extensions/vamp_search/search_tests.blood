@@ -1,0 +1,140 @@
+namespace vamp_search
+
+priv fn guide(slug: str, title: str, heading: str, excerpt: str) -> Page {
+    Page { key: slug.clone(), locale: "en", listed: true,
+        document: .{ url: "/docs/en/$slug/", title: title.clone(), heading: heading.clone(), excerpt: excerpt.clone() } }
+}
+
+test "a new edition drops changed paths and withdrawn or unlisted pages and matches clean output" {
+    let fern = guide("fern", "Fern", "Shade", "Cool hills")
+    let lake = guide("lake", "Lake", "Stone", "Fern habitat")
+    let secret = guide("private", "Hidden name", "Secret heading", "Draft text")
+    secret.listed = false
+    let french = guide("lac", "Lac", "Pierre", "Fougère")
+    french.locale = "fr"
+    french.document.url = "/docs/fr/lac/"
+    let initial = publication("en", [lake.clone(), fern.clone(), secret.clone(), french.clone()], true)?
+    assert initial.find("FERN")?.len() == 2
+    assert initial.find("fern")?[0].document.title == "Fern"
+    assert initial.find("fern")?[1].document.title == "Lake"
+    assert initial.find("fern shade")?.len() == 1
+    let encoded = initial.encode()
+    assert !encoded.contains("Hidden") && !encoded.contains("Draft") && !encoded.contains("Lac")
+    assert read_public(encoded)?.find("fern")? == initial.find("fern")?
+    let html = initial.finder("/assets/search.wasm")?.as_str()
+    assert !html.contains("private") && !html.contains("Lac")
+    assert html.contains("href=\"/docs/en/fern/\"") && html.contains("href=\"/docs/en/lake/\"")
+    lake.document.url = "/docs/en/lagoons/"
+    lake.document.title = "Lagoons"
+    fern.listed = false
+    let edited = publication("en", [fern, lake.clone(), french.clone(), secret], true)?
+    let clean = publication("en", [lake], true)?
+    assert edited.encode() == clean.encode()
+    assert edited.find("fern")? == clean.find("fern")?
+    assert !edited.encode().contains("/fern/") && !edited.encode().contains("/lake/")
+    assert edited.find("fern")?[0].document.title == "Lagoons"
+    let other = publication("fr", [french], true)?
+    assert other.find("fougère")?[0].document.title == "Lac"
+}
+
+test "deterministic order, local destinations, escaped markup and bounded index inputs" {
+    let a = guide("a", "Fern", "<link>", "Wet & cool")
+    let b = guide("b", "fern", "Cool", "Wet")
+    let z = guide("z", "Beach <script>", "Fern", "Sand")
+    let first = publication("en", [b.clone(), a.clone(), z.clone()], true)?
+    let second = publication("en", [z.clone(), a.clone(), b.clone()], true)?
+    assert first.encode() == second.encode()
+    assert first.find("fern")?[0].document.url == "/docs/en/a/"
+    assert first.find("fern fern")? == first.find("fern")?
+    assert first.find("fern")?[2].document.url == "/docs/en/z/"
+    assert first.find("  ")?.is_empty()
+    assert (try first.find("a b c d e f g")) is .Err(.Query)
+    assert (try first.find("x".repeat(97))) is .Err(.Query)
+    let view = first.finder("/assets/search.wasm")?.as_str()
+    assert view.contains("Beach &lt;script&gt;") && !view.contains("<script>")
+    assert (try first.finder("//outside.test/search.wasm")) is .Err
+    assert (try publication("en", [], false)) is .Err(.Incomplete)
+    assert (try publication("de", [], true)) is .Err(.Locale)
+    assert (try publication("en", [b.clone(), b.clone()], true)) is .Err(.Duplicate)
+    let moved = a.clone()
+    moved.document.url = b.document.url.clone()
+    assert (try publication("en", [moved, b], true)) is .Err(.Duplicate)
+    for invalid in ["https://outside.test", "//outside.test", "/private?grant=test", "/a\nb"] {
+        let bad = a.clone()
+        bad.document.url = invalid.clone()
+        assert (try publication("en", [bad], true)) is .Err(.Document)
+    }
+    let many = Vec.new<Page>()
+    for i in 0..MAX_PAGES { many.push(guide("guide-$i", "Note", "A", "x".repeat(400))) }
+    assert (try publication("en", many, true)) is .Err(.Budget)
+    assert (try read_public("x".repeat(MAX_BYTES + 1))) is .Err(.Budget)
+    let tiny = Vec.new<Page>()
+    for i in 0..(MAX_PAGES + 1) { tiny.push(guide("guide-$i", "Note", "", "")) }
+    assert (try publication("en", tiny, true)) is .Err(.Budget)
+    assert (try read_public(first.encode().replace("/docs/en/a/", "//outside.test"))) is .Err(.Document)
+}
+
+@derive(Copy)
+priv struct Member { organization: u64, active: bool = true }
+priv struct Record { organization: u64, document: Document, available: bool = true }
+
+priv fn visible(member: Member, row: Record) -> Option<Document> {
+    if !member.active || member.organization != row.organization || !row.available { return .None }
+    .Some(row.document.clone())
+}
+
+test "a fresh directory scope precedes scoring, highlighting, totals and pagination" {
+    let rows: Vec<Record> = [
+        .{ organization: 2, document: .{ title: "Fern", url: "/people/1", heading: "Other team", excerpt: "Blue" } },
+        .{ organization: 1, document: .{ title: "Fern", url: "/people/1", heading: "Staff <lead>", excerpt: "Red" } },
+        .{ organization: 1, document: .{ title: "Guide", url: "/people/2", heading: "Site", excerpt: "Fern" } },
+        .{ organization: 1, document: .{ title: "Fern", url: "/withdrawn", heading: "Old", excerpt: "Hidden" }, available: false },
+    ]
+    let one = Member { organization: 1 }
+    let two = Member { organization: 2 }
+    let term = ("q[text_cont]", "fern")
+    let result = directory(one, rows, visible, [term.clone()], 1)?
+    assert result.total == 2 && result.hits.len() == 1 && result.links.next == .Some("2")
+    let view = result.render("/members")?.as_str()
+    assert view.contains("<mark>Fern</mark>") && view.contains("Staff &lt;lead&gt;")
+    assert !view.contains("Blue") && !view.contains("Hidden")
+    let page2 = directory(one, rows, visible, [term.clone(), ("page", "2")], 1)?
+    assert page2.hits[0].document.title == "Guide" && page2.links.next is .None
+    let other = directory(two, rows, visible, [term.clone()], 1)?
+    assert other.total == 1 && other.hits[0].document.excerpt == "Blue"
+    assert !other.render("/members")?.as_str().contains("Red")
+    assert (try directory(two, rows, visible, [term.clone(), ("page", "2")], 1)) is .Err(.Page)
+    assert directory(one, rows, visible, [])?.total == 0
+    assert directory(one, rows, visible, [("q[text_cont]", " ")])?.total == 0
+    assert (try directory(one, rows, visible, [("q[text_cont]", "x".repeat(97))])) is .Err(.Query)
+    assert (try directory(one, rows, visible, [term.clone(), term.clone()])) is .Err(.Query)
+    assert (try directory(one, rows, visible, [term.clone(), ("organization", "2")])) is .Err(.Query)
+    rows[1].available = false
+    rows[1].document.url = "unreachable"
+    assert directory(one, rows, visible, [term.clone()])?.total == 1
+    one.active = false
+    assert directory(one, rows, visible, [term])?.total == 0
+}
+
+@derive(std.Json)
+priv struct Trial { locale: str, pages: Vec<Page>, query: str }
+@derive(std.Json)
+priv struct Output { index: str, fragment: str, urls: Vec<str> }
+
+test "a Web publication provides current, localized paths to a standalone finder" {
+    provide { std.sys.SystemFs } {
+        let fixture = std.sys.Fs.exists("trial.json")?
+        let input = if fixture { std.json.decode<Trial>(std.sys.Fs.read_text("trial.json")?)? }
+            else { Trial { locale: "en", pages: [guide("moss", "Moss", "Fern", "Trail")], query: "fern" } }
+        let edition = publication(input.locale, input.pages, true)?
+        let index = edition.encode()
+        let fragment = "${edition.finder("/assets/search.wasm")?.as_str()}"
+        let urls = Vec.new<str>()
+        for hit in read_public(index)?.find(input.query)? {
+            assert fragment.contains(hit.document.url)
+            urls.push(hit.document.url.clone())
+        }
+        if fixture { std.sys.write_text("result.json", std.json.encode(Output { index, fragment, urls }))? }
+        else { assert urls == ["/docs/en/moss/"] }
+    }
+}

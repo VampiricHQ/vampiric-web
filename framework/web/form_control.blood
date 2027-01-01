@@ -78,3 +78,94 @@ pub fn select_input(name: str, choices: [(str, str)], current: str, required: bo
     })
     buffer.finish()
 }
+
+/// The same path is the browser's input name and the API's field name.
+pub struct NestedError { pub field: str, pub code: str, pub message: str }
+
+pub fn NestedError.problem(error: NestedError) -> ApiFieldProblem {
+    ApiFieldProblem { field: error.field.clone(), code: error.code.clone() }
+}
+
+priv struct NestedControl { id: str, name: str, label: str }
+
+priv fn NestedControl.feedback(control: NestedControl, errors: [NestedError], mut summary: Vec<html.Html>)
+    -> (html.Attrs, html.Html) fails { html.Error } {
+    for issue in errors {
+        if issue.field != control.name { continue }
+        let attrs = html.Attrs.new().set("aria-invalid", "true").set("aria-describedby", "${control.id}-error")
+            .flag("autofocus", summary.is_empty())
+        summary.push(error_summary(control.id, control.label, issue.message)?)
+        return (attrs, field_error(control.id, issue.message)?)
+    }
+    (html.Attrs.new(), html.Html.empty())
+}
+
+priv fn NestedControl.input(control: NestedControl, value: str, numeric: bool,
+                            errors: [NestedError], mut summary: Vec<html.Html>) -> html.Html fails { html.Error } {
+    let (attrs, detail) = control.feedback(errors, mut summary)?
+    if numeric { attrs = attrs.set("inputmode", "numeric") }
+    html.strict"""
+        <label for="${control.id}">${control.label}</label>
+        <input id="${control.id}" name="${control.name}" type="text" value="$value" $attrs>
+        $detail
+        """?
+}
+
+priv fn row_identity(form: NestedForm, row: NestedRow, errors: [NestedError], mut summary: Vec<html.Html>)
+    -> html.Html fails { html.Error } {
+    let (id, version) = row.operation.target() ?? return html.Html.empty()
+    let control = NestedControl { id: "${form.collection}-${row.key}-remove",
+        name: form.path(row.key, "remove"), label: "Remove ${row.key}" }
+    let (attrs, detail) = control.feedback(errors, mut summary)?
+    let check = attrs.flag("checked", row.operation is .Remove)
+    html.strict"""
+        <input type="hidden" name="${form.path(row.key, "id")}" value="$id">
+        <input type="hidden" name="${form.path(row.key, "lock_version")}" value="$version">
+        <label for="${control.id}">${control.label}</label>
+        <input id="${control.id}" name="${control.name}" type="checkbox" value="true" $check>
+        $detail
+        """?
+}
+
+/// Supply blank Add rows for new entries. Text controls preserve even an
+/// invalid numeric submission for correction without JavaScript.
+pub fn NestedForm.render(form: NestedForm, action: str, token: str, changes: NestedChanges, errors: [NestedError] = [])
+    -> html.Html fails { html.Error } {
+    let url = html.Url.parse_local(action)?
+    let invalid = html.Error.InvalidAttr { name: "name" }
+    if !nested_form_valid(form) || token.is_empty() || changes.version <= 0 ||
+       changes.values.len() != form.parent.len() || changes.rows.len() > form.limit { fail invalid }
+    let summary = Vec.new<html.Html>()
+    let controls = Vec.new<html.Html>()
+    for i in 0..form.parent.len() {
+        let name = form.parent[i]
+        let control = NestedControl { id: name.clone(), name: name.clone(), label: name.replace("_", " ") }
+        controls.push(control.input(changes.values[i], false, errors, mut summary)?)
+    }
+    let keys = Set.new<str>()
+    for row in changes.rows {
+        if !input_key(row.key) || !keys.insert(row.key.clone()) || row.values.len() != form.fields.len() { fail invalid }
+        let fields = Vec.new<html.Html>()
+        for i in 0..form.fields.len() {
+            let name = form.fields[i]
+            let control = NestedControl { id: "${form.collection}-${row.key}-$name",
+                name: form.path(row.key, name), label: "${row.key} ${name.replace("_", " ")}" }
+            fields.push(control.input(row.values[i], form.integers.contains(name), errors, mut summary)?)
+        }
+        let legend = if row.operation == .Add { "Add ${row.key}" } else { "Edit ${row.key}" }
+        let identity = row_identity(form, row, errors, mut summary)?
+        controls.push(html.strict"""
+            <fieldset><legend>$legend</legend>${html.Html.concat(fields)}$identity</fieldset>
+            """?)
+    }
+    if summary.len() != errors.len() { fail invalid }
+    html.strict"""
+        <form method="post" action="$url">
+        <input type="hidden" name="token" value="$token">
+        <input type="hidden" name="_method" value="PATCH">
+        <input type="hidden" name="lock_version" value="${changes.version}">
+        ${html.Html.concat(summary)}${html.Html.concat(controls)}
+        <button type="submit">Save</button>
+        </form>
+        """?
+}

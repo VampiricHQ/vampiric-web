@@ -1,0 +1,122 @@
+namespace vamp_test
+
+@derive(std.Json)
+priv struct ContentFile { origin: str, text: str }
+
+@derive(std.Json)
+priv struct ContentAsset { logical: str, file: str }
+
+@derive(std.Json)
+priv struct ContentTrial {
+    documents: Vec<ContentFile>
+    people: ContentFile
+    assets: Vec<ContentAsset>
+}
+
+@derive(std.Json, Eq)
+priv struct ContentArticle {
+    id: str
+    locale: str
+    slug: str
+    title: str
+    author: str
+    revision: str
+    media: Vec<str>
+    body: str
+}
+
+@derive(std.Json, Eq)
+priv struct ContentAuthor { id: str, name: str, revision: str }
+
+@derive(std.Json, Eq)
+priv struct ContentResult {
+    pages: Vec<ContentArticle>
+    authors: Vec<ContentAuthor>
+    navigation: str
+    locations: Vec<str>
+    errors: Vec<str>
+}
+
+priv fn guide_sources(result: ContentResult, assets: Vec<ContentAsset>) -> Vec<vamp_web.CollectionPage>
+    fails { vamp_web.RouteIssue } {
+    let route = vamp_web.named_route(17, .{ method: "GET", name: "guide", handler: "guides_show",
+        pattern: "/{locale}/{slug}/", origin: "config/routes.blood" })
+    route.export = true
+    route.access = .Public
+    let pages = vamp_web.Collection<ContentArticle> {
+        name: "guides", origin: "guide files", complete: result.errors.is_empty(), rows: result.pages.clone(), route: .Some(route.id),
+    }
+    let people = vamp_web.Collection<ContentAuthor> {
+        name: "authors", origin: "authors.json", complete: true, rows: result.authors.clone(),
+    }
+    let media = vamp_web.Collection<ContentAsset> {
+        name: "media", origin: "assets/manifest.json", complete: true, rows: assets.clone(),
+    }
+    let articles = pages.snapshot(|page| {
+        let references: Vec<vamp_web.CollectionRef> = [.{ collection: "authors", key: page.author.clone() }]
+        for source in page.media {
+            for asset in assets {
+                if asset.logical.starts_with("vamp-image/$source/") {
+                    references.push(.{ collection: "media", key: asset.logical.clone() })
+                }
+            }
+        }
+        vamp_web.CollectionEntry { key: page.id.clone(), revision: page.revision.clone(), references,
+            keys: [.Slug(page.locale.clone()), .Slug(page.slug.clone())] }
+    })
+    let contributors = people.snapshot(|row| vamp_web.CollectionEntry { key: row.id.clone(), revision: row.revision.clone() })
+    let variants = media.snapshot(|row| vamp_web.CollectionEntry { key: row.logical.clone(), revision: row.file.clone() })
+    vamp_web.collection_pages([route], [articles, contributors, variants])?
+}
+
+priv fn content_record(page: vamp_web.CollectionPage) -> str {
+    page.dependencies(.{ record: "doc", listing: "none", boundary: "public", layout: "1", locale: "en",
+        media: "manifest", assets: "none" }).record
+}
+
+@timeout(ms: 900000)
+test "X03 content sources retain stable keys through a move, heading edit, broken anchor and clean rebuild" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let fields = "locale: en\nauthor: alex\nrevision: r1\n---\n"
+        let fern = "---\nid: first\nslug: fern\ntitle: Fern\n$fields## Leaf shapes\n\n"
+        fern.push(r#"::gallery {"caption":"Fern","photos":[{"source":"fern.jpg","alt":"Curled fern"}]}"#)
+        let trail = "---\nid: second\nslug: trail\ntitle: Trail\n$fields[Read](/en/fern/#leaf-shapes)"
+        let trial = ContentTrial {
+            documents: [.{ origin: "docs/trail.md", text: trail }, .{ origin: "docs/fern.md", text: fern }],
+            people: .{ origin: "authors.json", text: r#"[{"id":"alex","name":"Alex","revision":"1"}]"# },
+            assets: [.{ logical: "vamp-image/fern.jpg/320-160.webp", file: "vamp-fern.webp" }],
+        }
+        let inputs = Vec.new<ContentTrial>()
+        inputs.push(trial.clone())
+        trial.documents[1].origin = "garden/plant.md"
+        inputs.push(trial.clone())
+        trial.documents[1].text = trial.documents[1].text.replace("Leaf shapes", "Fronds")
+        inputs.push(trial.clone())
+        trial.documents[0].text = trial.documents[0].text.replace("leaf-shapes", "fronds")
+        inputs.push(trial.clone())
+        trial.documents.reverse()
+        inputs.push(trial.clone())
+        let wire = extension_output("vamp_content", std.json.encode(inputs))?
+        let runs = std.json.decode<Vec<ContentResult>>(wire)?
+        assert runs.len() == 5
+        let baseline = guide_sources(runs[0], trial.assets)?
+        let moved = guide_sources(runs[1], trial.assets)?
+        assert baseline.len() == 2 && baseline[0].output.page.url == "/en/fern/"
+        assert runs[0].locations[0] == "docs/fern.md" && runs[1].locations[0] == "garden/plant.md"
+        assert runs[0].pages == runs[1].pages && runs[0].navigation == runs[1].navigation
+        assert content_record(baseline[0]) == content_record(moved[0])
+        assert runs[2].pages.is_empty() && runs[2].errors[0].contains("broken anchor /en/fern/#leaf-shapes")
+        assert (try guide_sources(runs[2], trial.assets)) is .Err
+        let fixed = guide_sources(runs[3], trial.assets)?
+        let clean = guide_sources(runs[4], trial.assets)?
+        assert runs[3] == runs[4] && runs[3].navigation == runs[0].navigation
+        assert runs[3].pages[0].body.contains("id=\"fronds\"") && runs[3].pages[1].body.contains("#fronds")
+        assert runs[3].pages[0].body.contains("/assets/vamp-fern.webp")
+        assert fixed[0].inputs.len() == 3 && fixed[0].inputs[1].source.key == "alex"
+        assert fixed[0].inputs[2].source.collection == "media" && fixed[1].inputs.len() == 2
+        for i in 0..fixed.len() {
+            assert fixed[i].inputs == clean[i].inputs && content_record(fixed[i]) == content_record(clean[i])
+            assert content_record(moved[i]) != content_record(fixed[i])
+        }
+    }
+}
