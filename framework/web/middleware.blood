@@ -78,3 +78,73 @@ pub fn finish(state: Entered, outcome: std.Result<u16, ActionFailure>) -> Comple
     }
     response
 }
+
+/// The browser's permission to read a response is separate from the
+/// controller's authorization of the caller. Each method must resolve
+/// to the same route registration, including an optional implicit HEAD.
+@derive(std.Json, Eq)
+pub struct CrossOrigin {
+    pub origins: Vec<str>
+    pub methods: Vec<str>
+    pub headers: Vec<str> = []
+    pub credentials: bool = false
+}
+
+pub struct ResponseRule {
+    pub route: u32
+    pub assets: Vec<AssetUse> = []
+    pub cors: Option<CrossOrigin> = .None
+}
+
+@derive(std.Json, Eq)
+pub struct ResponsePolicy {
+    pub route: u32
+    pub pattern: str
+    pub csp: str
+    pub cors: Option<CrossOrigin>
+}
+
+@derive(Eq, Show)
+pub struct ResponseIssue { pub route: u32, pub reason: str }
+
+priv fn allowed_header(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 || name.starts_with("access-control-") { return false }
+    for i in 0..name.len() {
+        if !std.text.is_ascii_alnum(name.byte(i)) && name.byte(i) != '-' { return false }
+    }
+    name != "origin" && name != "host" && name != "cookie" && name != "content-length"
+}
+
+pub fn CrossOrigin.valid(cors: CrossOrigin, profile: Profile) -> bool {
+    if cors.origins.is_empty() || cors.origins.len() > 32 || cors.headers.len() > 32 ||
+       cors.methods.is_empty() || cors.methods.len() > 6 { return false }
+    let origins = Set.new<str>()
+    for origin in cors.origins {
+        if !profile.browser_origin(origin) || !origins.insert(origin.clone()) { return false }
+    }
+    let methods = Set.new<str>()
+    for method in cors.methods {
+        if !methods.insert(method.clone()) { return false }
+    }
+    let headers = Set.new<str>()
+    for name in cors.headers {
+        let key = name.ascii_lower_str()
+        if !allowed_header(key) || !headers.insert(key.clone()) || (key == "authorization" && !cors.credentials) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn CrossOrigin.permits_headers(cors: CrossOrigin, requested: str) -> bool {
+    if requested.is_empty() { return true }
+    let seen = Set.new<str>()
+    for item in requested.split(",") {
+        let key = item.trim().ascii_lower_str()
+        if !seen.insert(key.clone()) { return false }
+        for name in cors.headers {
+            if name.eq_ignore_ascii_case(key) { break }
+        } else { return false }
+    }
+    true
+}

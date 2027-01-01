@@ -15,6 +15,100 @@ pub struct RequestKey {
     pub id: u64
 }
 
+/// Service events correlate to Completion.request_id. No payload, error text,
+/// model value, address, statement or storage key enters this interface.
+@derive(std.Json, Copy, Eq)
+pub struct ServiceTrace {
+    pub request_id: u64
+    pub job_id: i64 = 0
+    pub attempt: i64 = 0
+}
+
+@derive(std.Json, Copy, Eq)
+pub enum ServiceOperation { Query, Cache, Enqueue, Perform, Mail, Storage }
+
+@derive(std.Json, Copy, Eq)
+pub enum ServiceResult { Hit, Miss, Succeeded, Suppressed, Failed }
+
+@derive(std.Json, Copy, Eq)
+pub struct ServiceEvent {
+    pub trace: ServiceTrace
+    pub operation: ServiceOperation
+    pub result: ServiceResult
+    pub elapsed_ns: u64
+}
+
+@derive(std.Json, Copy, Eq)
+pub enum Severity { Warning, Error, Fatal }
+
+@derive(std.Json, Eq)
+pub struct ServiceFailure {
+    pub trace: ServiceTrace
+    pub operation: ServiceOperation
+    pub severity: Severity
+    pub handled: bool
+    pub source: str
+}
+
+pub shareable service ServiceEvents default ServiceEvents.Silent {
+    fn record(event: ServiceEvent)
+    fn report(failure: ServiceFailure)
+    fn missed_link()
+    fn dropped() -> u64
+}
+
+pub layer ServiceEvents.Silent: ServiceEvents {
+    fn record(_event: ServiceEvent) {}
+    fn report(_failure: ServiceFailure) {}
+    fn missed_link() {}
+    fn dropped() -> u64 { 0 }
+}
+
+priv fn forget_attempts(move seen: std.sync.Mutex<Vec<ServiceTrace>>) {
+    let _ = std.sync.Mutex.into_inner<Vec<ServiceTrace>>(move seen)
+}
+
+/// Consumers drain independently. A stopped consumer cannot delay delivery or
+/// convert a committed write into an application error. Keep one error per
+/// attempt in the most recent 256 failures, including handled errors.
+pub layer ServiceEvents.Recording(spans: std.sync.Channel<ServiceEvent>, reports: std.sync.Channel<ServiceFailure>): ServiceEvents {
+    let omitted: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let seen: std.sync.Mutex<Vec<ServiceTrace>> = std.sync.Mutex.new<Vec<ServiceTrace>>([])
+    defer forget_attempts(move seen)
+
+    fn record(event: ServiceEvent) {
+        if spans.try_send(event) is .Err(_) { let _ = omitted.fetch_add(1, .Relaxed) }
+    }
+
+    fn report(failure: ServiceFailure) {
+        if !error_source(failure.source, "app/") {
+            let _ = omitted.fetch_add(1, .Relaxed)
+            return
+        }
+        let fresh = std.sync.Mutex.with<Vec<ServiceTrace>, bool>(seen, |mut recent: Vec<ServiceTrace>| {
+            if recent.contains(failure.trace) { return false }
+            if recent.len() == 256 { let _ = recent.remove(0) ?? return false }
+            recent.push(failure.trace)
+            true
+        })
+        if fresh && reports.try_send(failure.clone()) is .Err(_) { let _ = omitted.fetch_add(1, .Relaxed) }
+    }
+    fn missed_link() { let _ = omitted.fetch_add(1, .Relaxed) }
+    fn dropped() -> u64 { omitted.load(.Relaxed) }
+}
+
+pub fn RequestKey.services(key: RequestKey) -> ServiceTrace { ServiceTrace { request_id: key.id } }
+
+pub fn ServiceTrace.span(trace: ServiceTrace, operation: ServiceOperation, result: ServiceResult, start: u64, end: u64)
+    needs { ServiceEvents } {
+    ServiceEvents.record(.{ trace, operation, result, elapsed_ns: elapsed(start, end) })
+}
+
+pub fn ServiceTrace.report(trace: ServiceTrace, operation: ServiceOperation, severity: Severity, handled: bool, source: str)
+    needs { ServiceEvents } {
+    ServiceEvents.report(.{ trace, operation, severity, handled, source: source.clone() })
+}
+
 @derive(std.Json, Eq)
 pub struct Span {
     pub operation: str

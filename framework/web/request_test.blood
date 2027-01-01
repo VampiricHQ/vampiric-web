@@ -6,3 +6,78 @@ pub fn assert_status(method: str, path: str, expected: u16, actual: u16) needs {
         std.r#test.fail_msg("VAMP_REQUEST_STATUS ${report.message()}")
     }
 }
+
+/// A single-origin jar for the framework's root-scoped session cookie. No
+/// general-purpose cookie parsing or cross-site navigation is implied.
+pub struct TestBrowser {
+    priv origin: str
+    priv cookie: str = ""
+    priv expires: i64 = 0
+}
+
+pub fn TestBrowser.new(origin: str) -> TestBrowser {
+    TestBrowser { origin: origin.clone() }
+}
+
+pub fn TestBrowser.receive(mut browser: TestBrowser, origin: str, headers: str, now: i64) fails { SessionError } {
+    if origin != browser.origin || now < 0 { fail .Denied }
+    let cookie: Option<str> = .None
+    let expires = now
+    for line in headers.lines() {
+        let header = line.split_once(":") ?? continue
+        if !header.before.eq_ignore_ascii_case("Set-Cookie") { continue }
+        let parts = header.after.trim().split(";")
+        if !parts[0].starts_with("vamp_session=") { continue }
+        if cookie is .Some { fail .Denied }
+        let lifetime: Option<i64> = .None
+        let root = false
+        for part in parts {
+            let attr = part.trim()
+            if attr == "Path=/" { root = true }
+            if attr == "Secure" && !origin.starts_with("https://") { fail .Denied }
+            if attr.starts_with("Domain=") { fail .Denied }
+            if (try attr.strip_prefix("Max-Age=")) is .Ok(value) {
+                if lifetime is .Some { fail .Denied }
+                lifetime = .Some(value.parse_i64() ?? fail SessionError.Denied)
+            }
+        }
+        let age = lifetime ?? fail SessionError.Denied
+        if !root || age < 0 || age > 9223372036854775807 - now { fail .Denied }
+        if age > 0 && session_handle(parts[0])? is .None { fail .Denied }
+        cookie = .Some(parts[0].clone())
+        expires = now + age
+    }
+    if cookie is .Some(value) {
+        browser.cookie = if expires == now { "" } else { value.clone() }
+        browser.expires = expires
+    }
+}
+
+pub fn TestBrowser.headers(browser: TestBrowser, origin: str, now: i64) -> str {
+    if origin != browser.origin || browser.cookie.is_empty() || now < 0 || now >= browser.expires { return "" }
+    "Cookie: ${browser.cookie}\r\n"
+}
+
+pub fn assert_redirect(status: u16, headers: str, expected: str) needs { std.r#test.Asserts } {
+    let locations: Vec<str> = []
+    for line in headers.lines() {
+        let header = line.split_once(":") ?? continue
+        if header.before.eq_ignore_ascii_case("Location") { locations.push(header.after.trim()) }
+    }
+    if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308) ||
+        locations.len() != 1 || locations[0] != expected {
+        std.r#test.fail_msg("Expected one redirect to $expected, got status $status")
+    }
+}
+
+pub fn assert_field_error(status: u16, page: str, id: str) needs { std.r#test.Asserts } {
+    let linked = false
+    for part in page.split("<") {
+        let tag = part.split_once(">") ?? continue
+        if tag.before.contains(" id=\"$id\"") && tag.before.contains(" aria-invalid=\"true\"") &&
+            tag.before.contains(" aria-describedby=\"$id-error\"") { linked = true }
+    }
+    if status != 422 || !linked || !page.contains(" id=\"$id-error\"") {
+        std.r#test.fail_msg("Expected a linked field error for $id, got status $status")
+    }
+}

@@ -117,3 +117,147 @@ pub layer PlannedApp(plan: vamp_web.RoutePlan): http.App needs { RouteHandlers }
         dispatch_plan(plan, req)
     }
 }
+
+/// Build once against the wrapped application's registered routes. Preflight
+/// uses this same router, including fixed paths ahead of route parameters.
+pub struct BrowserPlan {
+    priv site: str
+    priv router: http.Router
+    priv rules: Vec<vamp_web.ResponsePolicy>
+    priv index: Map<u32, u64>
+}
+
+pub fn BrowserPlan.policies(plan: BrowserPlan) -> [vamp_web.ResponsePolicy] { plan.rules }
+
+priv fn browser_method(method: str) -> Option<http.Method> {
+    match method {
+        "GET" => .Some(.Get), "HEAD" => .Some(.Head), "POST" => .Some(.Post),
+        "PUT" => .Some(.Put), "PATCH" => .Some(.Patch), "DELETE" => .Some(.Delete),
+        _ => .None,
+    }
+}
+
+priv fn browser_route(router: http.Router, method: str, path: str) -> Option<u32> {
+    let verb = browser_method(method) ?? return .None
+    let hit = http.Hit { index: 0, params: [], query: "" }
+    let .Some { index } = router.resolve(verb, path, "", mut hit) else { return .None }
+    .Some(index.to_u32())
+}
+
+pub fn browser_plan(profile: vamp_web.Profile, site: str, rules: [vamp_web.ResponseRule],
+                    hosts: vamp_web.BrowserHosts = .{}) -> BrowserPlan
+    needs { http.App } fails { http.RouteConflict, vamp_web.ResponseIssue } {
+    if !profile.browser_origin(site) {
+        fail vamp_web.ResponseIssue { route: 0, reason: "expected a canonical site origin" }
+    }
+    let builder = http.RouterBuilder.new()
+    http.App.routes(mut builder)?
+    let router = builder.compile()?
+    let policies = Vec.new<vamp_web.ResponsePolicy>()
+    let index = Map.new<u32, u64>()
+    for rule in rules {
+        let route = rule.route
+        let pattern = router.route_pattern(route) ?? fail vamp_web.ResponseIssue { route, reason: "unknown route" }
+        if index.lookup(route) is .Some { fail vamp_web.ResponseIssue { route, reason: "duplicate policy" } }
+        index.insert(route, policies.len())
+        let csp = try { vamp_web.page_policy(rule.assets, hosts)? } catch {
+            issue => fail vamp_web.ResponseIssue { route, reason: "asset requirement: $issue" },
+        }
+        if rule.cors is .Some(grant) {
+            if !grant.valid(profile) { fail vamp_web.ResponseIssue { route, reason: "invalid cross-origin grant" } }
+            for method in grant.methods {
+                if browser_route(router, method, pattern) != .Some(route) {
+                    fail vamp_web.ResponseIssue { route, reason: "unregistered method $method for $pattern" }
+                }
+            }
+        }
+        policies.push(.{ route, pattern: pattern.to_owned(), csp, cors: rule.cors.clone() })
+    }
+    BrowserPlan { site: site.clone(), router, rules: policies, index }
+}
+
+priv fn cors_config(grant: vamp_web.CrossOrigin) -> http.CorsConfig {
+    http.CorsConfig { allow_origins: grant.origins.clone(), allow_credentials: grant.credentials,
+        allow_methods: std.text.join(grant.methods, ", "), allow_headers: std.text.join(grant.headers, ", ") }
+}
+
+priv fn protect_page(move response: http.Response, csp: str) -> http.Response {
+    let policy = if response.status >= 400 {
+        response = response.with_header("Cache-Control", "private, no-store")
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    } else { csp.clone() }
+    // A second policy intersects with any stricter controller policy.
+    response.with_added_header("Content-Security-Policy", policy)
+        .with_header("X-Frame-Options", "DENY").with_header("Referrer-Policy", "same-origin")
+        .with_header("X-Content-Type-Options", "nosniff")
+}
+
+priv fn preflight(plan: BrowserPlan, req: http.Request) -> http.Response {
+    let denied = http.Response.status(403)
+    if !unambiguous(req) { return denied }
+    let origin = req.header("Origin") ?? return denied
+    let path = std.bytes.to_str(req.path()) ?? return denied
+    let method = combined_header(req, "Access-Control-Request-Method")
+    let route = browser_route(plan.router, method, path) ?? return denied
+    let rule = plan.rules[plan.index.lookup(route) ?? return denied]
+    let grant = rule.cors ?? return denied
+    if !grant.origins.contains(origin) || !grant.methods.contains(method) ||
+       !grant.permits_headers(combined_header(req, "Access-Control-Request-Headers")) { return denied }
+    req.cors_preflight(cors_config(grant)) ?? denied
+}
+
+/// This layer owns all access-control headers on opted-in routes. Merge
+/// every Vary line so an existing content negotiation dimension survives.
+priv fn origin_variant(move response: http.Response) -> http.Response {
+    let names = Vec.new<str>()
+    let vary = Set.new<str>()
+    let headers = ""
+    for line in response.headers.lines() {
+        let field = line.split_once(":") ?? continue
+        if field.before.eq_ignore_ascii_case("Vary") {
+            for item in field.after.split(",") {
+                let name = item.trim()
+                if !name.is_empty() && vary.insert(name.ascii_lower_str()) { names.push(name.clone()) }
+            }
+        } else if !field.before.ascii_lower_str().starts_with("access-control-") {
+            headers.push("$line\r\n")
+        }
+    }
+    response.headers = headers
+    if vary.contains("*") { return response.with_header("Vary", "*") }
+    if !vary.contains("origin") { names.push("Origin") }
+    response.with_header("Vary", std.text.join(names, ", "))
+}
+
+/// Install only around the application used to compile the plan. A grant
+/// never substitutes for the application's authorization or CSRF checks.
+pub layer BrowserResponses(plan: BrowserPlan): http.App needs { http.App } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut router)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.method() == .Options && req.header("Access-Control-Request-Method") is .Some {
+            let response = preflight(plan, req)
+                .with_header("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+                .with_header("Cache-Control", "private, no-store")
+            return protect_page(move response, "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+        }
+        let index = plan.index.lookup(req.route_id) ?? return http.App.handle(mut req)
+        let rule = plan.rules[index]
+        let grant = rule.cors ?? return protect_page(http.App.handle(mut req), rule.csp)
+        let origin = req.header("Origin") ?? ""
+        let foreign = !origin.is_empty() && origin != plan.site
+        let credentialed = req.header("Cookie") is .Some || req.header("Authorization") is .Some
+        if !unambiguous(req) || (foreign && (!grant.origins.contains(origin) ||
+           !grant.methods.contains(req.method().name()) || (credentialed && !grant.credentials))) {
+            return protect_page(origin_variant(http.Response.status(403)), rule.csp)
+        }
+        let response = origin_variant(http.App.handle(mut req))
+        if foreign { req.apply_cors(mut response, cors_config(grant)) }
+        if credentialed || grant.credentials || response.header("Set-Cookie") is .Some {
+            response = response.with_header("Cache-Control", "private, no-store")
+        }
+        protect_page(move response, rule.csp)
+    }
+}

@@ -72,6 +72,60 @@ and two test workers report the same injected failure. The [Git fixture](test/im
 checks that the focused and full test runs both detect a broken detail lookup.
 See [the CLI guide](https://vampiric.dev/docs/cli/#test) for focused test selection and CI output.
 
+## Check a versioned write client
+
+The [compatibility suite](test/api_compatibility_tests.blood) exercises the
+session-protected JSON scaffold. Run `blood test --frozen --engine native
+test/api_compatibility_tests.blood` here. To exercise the generated writer
+too, set `VAMP_CLI` to a matching source build and run the
+[owned scaffold test](test/crud_smoke_tests.blood).
+
+Decode the output of `vamp api schema` as `vamp_web.ApiSchema`. Store the
+JSON from `schema.write_contract()?` alongside the client at release time.
+The contract keeps the route version in each path, the body allowlist and
+required inputs in `params`, and the returned fields and failures separate.
+It contains header names only. Keep session material out of the file.
+
+```blood
+let client = std.json.decode<vamp_web.WriteContract>(frozen)?
+let proposed = schema.write_contract()?
+proposed.check_client(client)?
+```
+
+A break identifies the affected method, path and field. An older client can
+ignore an extra response property. To rename a required property, keep the old
+URL available and introduce a new version. The checker supports owned writes
+at `/api/vN/resource` and `/api/vN/resource/{id}`. Custom routes can still
+export the ordinary schema. Only the session fixture enables writes.
+
+The [transport](server/api.blood) makes a single call. Use a trusted HTTPS
+origin or local loopback. Treat `Uncertain` as a possible commit and check
+server state before deciding what to do. A stale revision requires a fresh
+read. The loopback tests use the HTTP router and framing in memory.
+
+## Test a scheduled announcement
+
+Run `blood test --frozen --engine native test/app_helper_tests.blood`
+with `VAMP_CLI` set to the matching local CLI executable. The [suite](test/app_helper_tests.blood)
+uses independent test clocks and cookie jars, generates an Announcement
+mailer and starts two copies of a disposable app on loopback. Chromium
+and ChromeDriver are needed for the keyboard check. The [browser
+fixture](test/fixtures/announcement/host.blood.in) is copied only into
+the temporary project. All recipients use reserved addresses.
+
+Start each example with its own `vamp_web.TestApp.new(unix_seconds)?`.
+Call `schedule` with the application's job registry, advance time explicitly,
+then `drain(queue, limit)` to take at most 100 eligible jobs in due-time and
+insertion order. The fixture holds up to 1,024 pending jobs. It deduplicates
+pending keys. The test owns each drained job and checks its outcome against
+the local recording mailbox. Exercise durable retries and lease expiry
+separately with the [real queue](web/JOBS.md).
+
+`TestBrowser` handles the framework's single root session cookie for one
+origin. Use `assert_redirect` with the raw response headers and
+`assert_field_error` with the generated form markup. These helpers check
+server responses. Use the keyboard journey for browser focus and refresh.
+
 ## Build Night Journal
 
 ```sh

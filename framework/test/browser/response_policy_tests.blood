@@ -1,0 +1,338 @@
+namespace vamp_test
+
+test "a page declares only the content sources its assets use" {
+    let plain = vamp_web.page_policy([], .{})?
+    assert plain.contains("default-src 'none'") && plain.contains("frame-ancestors 'none'")
+    assert !plain.contains("script-src") && !plain.contains("connect-src")
+    let styled = vamp_web.page_policy([.{ file: "site.css" }, .{ file: "cover.png" }, .{ file: "main.woff2" }], .{})?
+    for directive in ["style-src 'self'", "img-src 'self'", "font-src 'self'"] { assert styled.contains(directive) }
+    let dom = vamp_web.AssetUse { file: "assets/${vamp_web.island_host_file()}" }
+    let tap = vamp_web.AssetUse { file: "assets/${vamp_web.tap_file()}" }
+    let module = vamp_web.AssetUse { file: "assets/filter.wasm" }
+    assert (try vamp_web.page_policy([module.clone()], .{})) is .Err(.MissingDomHost)
+    assert (try vamp_web.page_policy([dom.clone()], .{})) is .Err(.MissingModule)
+    assert (try vamp_web.page_policy([tap.clone()], .{})) is .Err(.MissingTapHost)
+    assert (try vamp_web.page_policy([.{ file: "site.js" }], .{})) is .Err(.UnsupportedFile)
+    assert (try vamp_web.page_policy([.{ file: "../site.css" }], .{})) is .Err(.UnsupportedFile)
+    let taps = vamp_web.page_policy([tap], .{ tap_sha256: vamp_web.TAP_DIGEST })?
+    assert taps.contains("script-src 'self'") && !taps.contains("wasm") && !taps.contains("connect-src")
+    let islands = vamp_web.page_policy([dom, module], .{ dom_sha256: vamp_web.ISLAND_HOST_DIGEST })?
+    assert islands.contains("script-src 'self' 'wasm-unsafe-eval'") && islands.contains("connect-src 'self'")
+    assert !islands.contains("'unsafe-inline'") && !islands.contains("'unsafe-eval'")
+}
+
+test "release grants contain exact browser origins and explicit unambiguous headers" {
+    let release = vamp_web.configure_profile("release", true, [], [])?
+    let local = vamp_web.configure_profile("test", false, [], [])?
+    assert local.browser_origin("http://localhost:4000") && local.browser_origin("http://127.0.0.1:32100")
+    assert !local.browser_origin("http://app.example")
+    assert release.browser_origin("https://app.example") && release.browser_origin("https://client.example:8443")
+    for value in ["*", "null", "http://localhost:3000", "https://localhost", "https://127.0.0.1:8443",
+                  "http://client.example", "https://*.example", "https://client.example/", "https://client.example:443",
+                  "https://client.example/story", "https://user@client.example", "https://client.example?x=1",
+                  "https://app.example\r\nMore: invalid"] {
+        std.r#test.assert_eq(value, release.browser_origin(value), false)
+    }
+    let grant = vamp_web.CrossOrigin { origins: ["https://app.example"], methods: ["GET"], headers: ["X-Client"] }
+    assert grant.valid(release) && grant.permits_headers("x-client") && !grant.permits_headers("x-client, x-other")
+    grant.headers.push("x-client")
+    assert !grant.valid(release)
+    for name in ["*", "cookie", "Authorization", " X-Test", "X-Header, X-More", "A\r\nB"] {
+        grant.headers = [name.clone()]
+        assert !grant.valid(release)
+    }
+}
+
+priv fn release_grants(origin: str) -> Vec<vamp_web.ResponseRule> {
+    [
+        .{ route: 11 },
+        .{ route: 31, cors: .Some(.{ origins: [origin.clone()], methods: ["GET"], headers: ["X-Client"] }) },
+        .{ route: 32, cors: .Some(.{ origins: ["https://other.example"], methods: ["GET"] }) },
+        .{ route: 33, cors: .Some(.{ origins: [origin.clone()], methods: ["POST"],
+            headers: ["Content-Type", "X-CSRF-Token"], credentials: true }) },
+        .{ route: 34, cors: .Some(.{ origins: [origin.clone()], methods: ["GET"], credentials: true }) },
+    ]
+}
+
+priv layer ResponseFixture(authority: str, root: str): http.App needs { std.sys.Fs, vamp_web.Sessions } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Get, "/", 11)?
+        router.add(.Get, "/island", 12)?
+        router.add(.Get, "/assets/{name}", 13)?
+        router.add(.Get, "/reader", 14)?
+        router.add(.Get, "/api/items/closed", 32)?
+        router.add(.Get, "/api/items/{id}", 31)?
+        router.add(.Post, "/api/items/{id}", 33)?
+        router.add(.Get, "/api/account", 34)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        if req.route_id == 11 { return http.Response.ok("Hello") }
+        if req.route_id == 12 || req.route_id == 13 {
+            if root.is_empty() { return http.Response.status(503) }
+            let file = if req.route_id == 12 { "/index.html" } else { std.bytes.to_str(req.path()) ?? "" }
+            return http.serve_file(std.path.OsPath.from_str("$root/public"), file, req, .{ cache_control: .Some("no-store") })
+        }
+        if req.route_id == 14 {
+            let html = """
+                <!doctype html><title>Reader</title>
+                <link rel="icon" href="data:,">
+                <link rel="preload" as="fetch" href="http://$authority/api/items/1" crossorigin="anonymous">
+                <link rel="preload" as="fetch" href="http://$authority/api/items/closed" crossorigin="anonymous">
+                <form action="http://$authority/api/items/1" method="post">
+                  <input name="token" type="hidden" value="placeholder"><button>Save</button>
+                </form>
+                """
+            return http.Response.text(200, move html).with_content_type("text/html")
+        }
+        if req.route_id == 33 {
+            let request = vamp_server.mutation_input(req, authority, false, .Form) ?? return http.Response.status(403)
+            let _ = vamp_web.mutation_session(request, false) ?? return http.Response.text(403, "Session denied")
+            return http.Response.status(201)
+        }
+        if req.route_id == 34 && req.header("Cookie") != .Some("account=fixture") {
+            return http.Response.status(403)
+        }
+        http.Response.json(200, true).with_header("Cache-Control", "public, max-age=90")
+            .with_header("Vary", "Accept-Encoding").with_added_header("Vary", "Accept-Language")
+    }
+}
+
+test "a response plan checks host capability and registered routes before serving" {
+    provide { std.sys.SystemFs, vamp_web.Sessions.Disabled, ResponseFixture("api.example", "") } {
+        let release = vamp_web.configure_profile("release", true, [], [])?
+        let site = "https://api.example"
+        let rules = release_grants("https://reader.example")
+        let plan = vamp_server.browser_plan(release, site, rules)?
+        assert plan.policies().len() == rules.len()
+        assert plan.policies()[1].route == 31 && plan.policies()[1].pattern == "/api/items/{id}"
+        let dom: Vec<vamp_web.AssetUse> = [.{ file: "assets/${vamp_web.island_host_file()}" }, .{ file: "filter.wasm" }]
+        let reason = try {
+            let _ = vamp_server.browser_plan(release, site, [.{ route: 12, assets: dom }])?
+            ""
+        } catch {
+            vamp_web.ResponseIssue { route, reason } => "$route $reason",
+            err => fail err,
+        }
+        assert reason.contains("12") && reason.contains("MissingDomHost")
+        for declaration in [
+            vamp_web.ResponseRule { route: 99 },
+            vamp_web.ResponseRule { route: 31, cors: .Some(.{ origins: ["https://reader.example"], methods: ["POST"] }) },
+            vamp_web.ResponseRule { route: 31, cors: .Some(.{ origins: ["http://localhost:1234"], methods: ["GET"] }) },
+        ] {
+            let result: Option<vamp_server.BrowserPlan> = try vamp_server.browser_plan(release, site, [declaration.clone()])
+            assert result is .None
+        }
+        rules.push(.{ route: 11 })
+        let repeated: Option<vamp_server.BrowserPlan> = try vamp_server.browser_plan(release, site, rules)
+        assert repeated is .None
+    }
+}
+
+test "preflight follows the real route, including fixed paths and each requested header" {
+    provide { std.sys.SystemFs, vamp_web.Sessions.Disabled, ResponseFixture("api.example", "") } {
+        let profile = vamp_web.configure_profile("release", true, [], [])?
+        let origin = "https://reader.example"
+        let plan = vamp_server.browser_plan(profile, "https://api.example", release_grants(origin))?
+        provide { vamp_server.BrowserResponses(plan) } {
+            let ask = "Origin: $origin\r\nAccess-Control-Request-Method: GET\r\n"
+            let url = "/api/items/1"
+            let preflight = http.call(.Options, url, "${ask}Access-Control-Request-Headers: x-client\r\n")
+            assert preflight.status == 204 && preflight.body.is_empty()
+            assert preflight.header("Access-Control-Allow-Origin") == .Some(origin.clone())
+            assert preflight.header("Access-Control-Allow-Methods") == .Some("GET")
+            assert preflight.header("Access-Control-Allow-Headers") == .Some("X-Client")
+            assert preflight.header("Access-Control-Allow-Credentials") is .None
+            assert preflight.header("Vary") == .Some("Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+            for path in ["/", "/absent", "/api/items/closed"] {
+                assert http.call(.Options, path, ask).status == 403
+            }
+            for denied in [
+                ask.replace("GET", "DELETE"), ask.replace(origin, "https://foreign.example"),
+                "${ask}Origin: $origin\r\n", "${ask}Access-Control-Request-Method: GET\r\n",
+                "${ask}Access-Control-Request-Headers: x-client, x-other\r\n",
+                "${ask}Access-Control-Request-Headers: x-client\r\nAccess-Control-Request-Headers: x-other\r\n",
+            ] {
+                let reply = http.call(.Options, url, denied)
+                assert reply.status == 403 && reply.header("Access-Control-Allow-Origin") is .None
+            }
+            let post = http.call(.Options, url, ask.replace("GET", "POST"))
+            assert post.status == 204 && post.header("Access-Control-Allow-Credentials") == .Some("true")
+            assert post.header("Access-Control-Allow-Methods") == .Some("POST")
+        }
+    }
+}
+
+test "response variants preserve negotiated fields and credentials never waive authorization" {
+    provide { std.sys.SystemFs, vamp_web.Sessions.Disabled, ResponseFixture("api.example", "") } {
+        let profile = vamp_web.configure_profile("release", true, [], [])?
+        let origin = "https://reader.example"
+        let plan = vamp_server.browser_plan(profile, "https://api.example", release_grants(origin))?
+        provide { vamp_server.BrowserResponses(plan) } {
+            let url = "/api/items/1"
+            let reader = "Origin: $origin\r\n"
+            let basic = http.call(.Get, "/")
+            assert basic.header("Content-Security-Policy") == .Some(vamp_web.page_policy([], .{})?)
+            assert basic.header("X-Frame-Options") == .Some("DENY") && basic.header("Referrer-Policy") == .Some("same-origin")
+            assert basic.header("X-Content-Type-Options") == .Some("nosniff")
+            let allowed = http.call(.Get, url, reader)
+            assert allowed.status == 200 && allowed.header("Access-Control-Allow-Origin") == .Some(origin.clone())
+            assert allowed.header("Access-Control-Allow-Credentials") is .None
+            assert allowed.header("Cache-Control") == .Some("public, max-age=90")
+            let denied = http.call(.Get, url, "Origin: https://foreign.example\r\n")
+            assert denied.status == 403 && denied.header("Access-Control-Allow-Origin") is .None
+            assert denied.header("Cache-Control") == .Some("private, no-store")
+            let regular = http.call(.Get, url)
+            assert regular.status == 200 && regular.header("Access-Control-Allow-Origin") is .None
+            assert regular.header("Vary") == .Some("Accept-Encoding, Accept-Language, Origin")
+            assert regular.header("Vary") == allowed.header("Vary")
+            assert denied.header("Vary") == .Some("Origin")
+            assert http.call(.Get, url, "$reader$reader").status == 403
+            assert http.call(.Get, url, "${reader}Cookie: account=fixture\r\n").status == 403
+            assert http.call(.Head, url, reader).header("Access-Control-Allow-Origin") is .None
+            let account = http.call(.Get, "/api/account", "${reader}Cookie: account=fixture\r\n")
+            assert account.status == 200 && account.header("Access-Control-Allow-Credentials") == .Some("true")
+            assert account.header("Cache-Control") == .Some("private, no-store")
+            let rejected = http.call(.Get, "/api/account", reader)
+            assert rejected.status == 403 && rejected.header("Access-Control-Allow-Origin") == .Some(origin.clone())
+            assert rejected.header("Cache-Control") == .Some("private, no-store")
+            let headers = "${reader}Host: api.example\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+            let write = http.call(.Post, url, headers, "token=placeholder")
+            assert write.status == 403 && write.header("Access-Control-Allow-Origin") == .Some(origin.clone())
+            assert std.bytes.to_str(write.body.as_bytes())? == "Session denied"
+            let error_policy = rejected.header("Content-Security-Policy") ?? ""
+            assert error_policy.contains("frame-ancestors 'none'") && !error_policy.contains("script-src")
+        }
+    }
+}
+
+// Declarative fetch preloads exercise the browser's own CORS checks. No
+// driver script evaluates a fetch in the page or bypasses origin checks.
+priv fn browser_reads(session: str, api: str)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let started = std.sys.Clock.now()
+    let accepted = ""
+    let refused = ""
+    let readable = false
+    let blocked = false
+    while !readable || !blocked {
+        let events = vamp_browser.webdriver("POST", "$session/se/log", r#"{"type":"performance"}"#)?
+        for i in 0..events.len() {
+            let record = events.at(i) ?? continue
+            let payload = record.get("message") ?? continue
+            let envelope = std.json.Value.parse(payload.as_str() ?? "") ?? continue
+            let event = envelope.get("message") ?? continue
+            let method = event.get("method") ?? continue
+            let params = event.get("params") ?? continue
+            let id = (params.get("requestId") ?? continue).as_str() ?? continue
+            if method == .Str("Network.requestWillBeSent") {
+                let request = params.get("request") ?? continue
+                let url = request.get("url") ?? continue
+                if url == .Str("$api/api/items/1") { accepted = id.clone() }
+                if url == .Str("$api/api/items/closed") { refused = id.clone() }
+            }
+            if method == .Str("Network.loadingFinished") && id == accepted {
+                let result = island_cdp(session, "Network.getResponseBody", "{\"requestId\":${std.json.encode(id)}}")?
+                readable = (result.get("body") ?? .Null) == .Str("true")
+            }
+            if method == .Str("Network.loadingFailed") && id == refused {
+                blocked = (try params.get("corsErrorStatus")) is .Ok
+            }
+        }
+        if std.sys.Clock.now() - started > 8_000_000_000 {
+            fail vamp_browser.BrowserError.Unexpected("expected a readable JSON response and a CORS refusal, got $readable $blocked")
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+priv fn policy_journey(session: str, api: str, reader: str)
+    needs { http.Client, std.sys.Clock } fails { http.ClientError, vamp_browser.BrowserError } {
+    let check = try {
+        http.ClientRequest.new(.Options, "$api/api/items/1").with_header("Origin", reader)?
+            .with_header("Access-Control-Request-Method", "GET")?.with_header("Access-Control-Request-Headers", "x-client")?
+    } catch {
+        _ => fail vamp_browser.BrowserError.Unexpected("invalid preflight headers"),
+    }
+    let reply = http.Client.execute(check)?
+    if reply.status != 204 || reply.headers.get("Access-Control-Allow-Origin") != .Some(reader.clone()) {
+        fail vamp_browser.BrowserError.Unexpected("preflight failed with status ${reply.status}")
+    }
+    story_visit(session, reader, "/reader")?
+    browser_reads(session, api)?
+    story_click(session, "button")?
+    // A same-origin referrer policy may serialize the cross-site form
+    // Origin as null. Either gate must deny the write before any change.
+    let body = vamp_browser.element(session, "body")?
+    let denial = vamp_browser.webdriver("GET", "$session/element/$body/text")?
+    if denial != .Str("Forbidden") && denial != .Str("Session denied") {
+        fail vamp_browser.BrowserError.Unexpected("expected the cross-origin form to be denied")
+    }
+    story_visit(session, api, "/island")?
+    let _ = vamp_browser.element(session, "[data-bw-hydrated]")?
+    behavior_input_key(session, "input", "ice")?
+    story_text(session, "output", "Filter 3")?
+}
+
+@timeout(ms: 600_000)
+test "Chromium checks two origins and loads a pinned Blood island under the generated CSP" {
+    provide { PublicationTest, std.tasks.PoolTasks, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+              http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None, vamp_web.Sessions.Disabled } {
+        let upstream = std.sys.Env.var("VAMP_BLOOD_WEB") ?? ""
+        if upstream.is_empty() { std.r#test.skip("set VAMP_BLOOD_WEB to the pinned Blood Web checkout") }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.join("filter")?
+        reload_project(root, upstream)?
+        let files = "$root/public/assets"
+        let host = vamp_web.island_host_file()
+        let digest = std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("$files/$host")?))
+        let module = vamp_web.fingerprint(vamp_web.CLIENT_ASSET, std.sys.Fs.read("$files/filter.wasm")?)?
+        let driver_path = std.sys.which("chromedriver", .BinaryOnly) ?? ""
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? ""
+        assert !driver_path.is_empty() && !browser.is_empty()
+        let (driver, endpoint) = vamp_browser.start_driver(driver_path, temp.path())?
+        defer driver.abort()
+        let session = vamp_browser.open_session(endpoint, browser, temp.join("profile")?, .MeasureScripts)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", session) }
+        let profile = vamp_web.configure_profile("test", false, [], [])?
+        let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
+        defer handle.release()
+        let port = handle.port()
+        let reader = "http://localhost:$port"
+        let api = "http://127.0.0.1:$port"
+        let rules = release_grants(reader)
+        rules.push(.{ route: 12, assets: [
+            .{ file: "assets/$host" }, .{ file: "assets/${module.file}" }, .{ file: "assets/site.css" },
+        ] })
+        let error = provide { ResponseFixture("127.0.0.1:$port", root) } {
+            let plan = try { vamp_server.browser_plan(profile, api, rules, .{ dom_sha256: digest })? }
+                catch { err => { server.close(); fail err } }
+            provide { vamp_server.BrowserResponses(plan), http.Exchange.FromApp, vamp_server.Guarded(profile) } {
+                scope {
+                    let client = fork {
+                        defer handle.shutdown()
+                        try {
+                            policy_journey(session, api, reader)?
+                            ""
+                        } catch {
+                            vamp_browser.BrowserError.Startup => "Chromium startup failed",
+                            vamp_browser.BrowserError.Unexpected(reason) => reason,
+                            vamp_browser.BrowserError.Request(reason) => reason,
+                            err => "HTTP exchange failed $err",
+                        }
+                    }
+                    try { server.run()? } catch {
+                        err => {
+                            let _ = std.tasks.Task.join_ok(move client)
+                            fail err
+                        },
+                    }
+                    std.tasks.Task.join_ok(move client)
+                }
+            }
+        }
+        if !error.is_empty() { std.r#test.fail_msg(error) }
+    }
+}

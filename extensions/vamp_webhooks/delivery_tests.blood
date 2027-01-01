@@ -1,0 +1,139 @@
+namespace vamp_webhooks
+
+priv layer Managers: ReplayPolicy {
+    fn allowed(tx: sql.Tx, actor: i64, account: str, destination: str) -> bool fails { sql.Error } {
+        actor == 7 && account == "park" && destination == "reports"
+    }
+}
+
+priv layer Recorded(fail_job: bool): Queue needs { sql.Db } {
+    fn enqueue(tx: sql.Tx, receipt: i64) fails { sql.Error } {
+        let _ = tx.exec(sql"INSERT INTO jobs (receipt) VALUES ($receipt)")?
+        if fail_job { fail sql.Error.Transaction }
+    }
+}
+
+priv fn install() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([sql.Migration { version: 1, name: "hooks", up: schema(false) },
+        sql.Migration { version: 2, name: "queue", up: "CREATE TABLE jobs (receipt INTEGER PRIMARY KEY)" }])?
+}
+
+// Public example from the adapter's Svix interoperability test.
+priv fn ping(account: str, body: str = r#"{"event_type":"ping","data":{"success":true}}"#)
+    -> Receipt needs { sql.Db, Queue } fails { sql.Error, Issue } {
+    resend(account, "whsec_plJ3nmyCDGBKInavdOK15jsl",
+        .{ id: "msg_loFOjxBNrRLzqYUf", timestamp: "1731705121", signature: "v1,rAvfW3dJ/X/qxhsaXPOyyCGmRKsaKWcsNccKXlIktD0=" },
+        body, 1731705121)?
+}
+
+test "bad signatures and failed enqueue leave neither receipt nor job, then redelivery commits once per account" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "hooks")?
+        defer temp.close_quiet()
+        let path = temp.join("app.sqlite3")?
+        provide { sql.sqlite.Open(path, .{}) } {
+            install()?
+            provide { Recorded(true) } {
+                let unverified = try { let _ = ping("one", "{}")?; false } catch { Issue.Unverified => true, _ => ? }
+                assert unverified
+                let rolled_back = try { let _ = ping("one")?; false } catch { sql.Error.Transaction => true, _ => ? }
+                assert rolled_back
+            }
+            assert sql"SELECT COUNT(*) FROM webhook_inbox".scalar<i64>()? == 0
+            assert sql"SELECT COUNT(*) FROM jobs".scalar<i64>()? == 0
+            provide { Recorded(false) } {
+                let first = ping("one")?
+                let again = ping("one")?
+                let other = ping("two")?
+                assert first.created && other.created && !again.created
+                assert first.id == again.id && other.id != first.id
+                let changed = try { let _ = receive(.Resend, "one", "msg_loFOjxBNrRLzqYUf", "{}")?; false } catch { Issue.Conflict => true, _ => ? }
+                assert changed
+            }
+            assert sql"SELECT COUNT(*) FROM webhook_inbox".scalar<i64>()? == 2
+            assert sql"SELECT COUNT(*) FROM jobs".scalar<i64>()? == 2
+        }
+    }
+}
+
+priv fn destination(enabled: bool) needs { sql.Db } fails { sql.Error, Issue } {
+    sql.tx_write(|mut tx: sql.Tx| { register(tx, "park", "reports", enabled)? })?
+}
+
+priv fn send(value: str) -> i64 needs { sql.Db } fails { sql.Error, Issue } {
+    sql.tx_write(|mut tx: sql.Tx| -> i64 {
+        schedule(tx, "park", "reports", .{ event_id: "note-5", payload: value.clone() })?
+    })?
+}
+
+priv fn take(now: i64) -> Attempt needs { sql.Db } fails { sql.Error } {
+    claim("park", "reports", now)? ?? fail sql.Error.Transaction
+}
+
+test "an inactive destination cannot be queued or claimed, and repeated IDs cannot replace a payload" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "hooks")?
+        defer temp.close_quiet()
+        let path = temp.join("app.sqlite3")?
+        provide { sql.sqlite.Open(path, .{}) } {
+            install()?
+            let unknown = try { let _ = send("5")?; false } catch { Issue.Inactive => true, _ => ? }
+            assert unknown
+            destination(true)?
+            let id = send("5")?
+            assert send("5")? == id
+            let changed = try { let _ = send("6")?; false } catch { Issue.Conflict => true, _ => ? }
+            assert changed
+            destination(false)?
+            assert claim("park", "reports", 3)? is .None
+            assert sql"SELECT COUNT(*) FROM webhook_attempts".scalar<i64>()? == 0
+            destination(true)?
+            let lease = take(4)?
+            assert lease.event_id == "note-5" && lease.payload == "5"
+            assert finish(lease, .Accepted, 6)?
+            assert !finish(lease, .Accepted, 6)?
+            assert claim("park", "reports", 200)? is .None
+        }
+    }
+}
+
+test "retry delays and expired leases exhaust a bounded budget and only a scoped reviewer can replay" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "hooks")?
+        defer temp.close_quiet()
+        let path = temp.join("app.sqlite3")?
+        provide { sql.sqlite.Open(path, .{}), Managers } {
+            install()?
+            destination(true)?
+            let id = send("5")?
+            let one = take(0)?
+            assert finish(one, .Retry, 2)?
+            assert claim("park", "reports", 11)? is .None
+            let two = take(12)?
+            assert claim("park", "reports", 41)? is .None
+            let three = take(42)?
+            assert !finish(two, .Accepted, 42)?
+            assert three.attempt == 3 && three.event_id == one.event_id
+            assert claim("park", "reports", 72)? is .None
+            assert claim("park", "reports", 92)? is .None
+            assert sql"SELECT COUNT(*) FROM webhook_attempts WHERE outcome = 'expired'".scalar<i64>()? == 2
+            let forbidden = try { replay(8, "park", "reports", id)?; false } catch { Issue.Denied => true, _ => ? }
+            assert forbidden
+            let foreign = try { replay(7, "foreign", "reports", id)?; false } catch { Issue.Denied => true, _ => ? }
+            assert foreign
+            destination(false)?
+            let disabled = try { replay(7, "park", "reports", id)?; false } catch { Issue.Inactive => true, _ => ? }
+            assert disabled
+            destination(true)?
+            replay(7, "park", "reports", id)?
+            let stale = try { replay(7, "park", "reports", id)?; false } catch { Issue.Stale => true, _ => ? }
+            assert stale
+            let again = take(93)?
+            assert again.attempt == 4 && again.event_id == one.event_id
+            assert !finish(three, .Accepted, 94)?
+            assert finish(again, .Rejected, 94)?
+            assert claim("park", "reports", 200)? is .None
+            assert sql"SELECT COUNT(*) FROM webhook_attempts".scalar<i64>()? == 4
+        }
+    }
+}

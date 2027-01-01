@@ -32,6 +32,55 @@ The exchange sets `X-Frame-Options: DENY`, `Referrer-Policy: same-origin` and
 `X-Content-Type-Options: nosniff` on responses. Keep a separate upstream budget for
 multiple processes. Configuring host names does not change the loopback bind address.
 
+## Declare browser policy per route
+
+For a buffered `http.App`, build a response plan once inside the application's
+provider, before binding the listener. Use the same registered route IDs as the
+application. The example gives route 11 a plain page and lets a single origin
+read route 31.
+
+```blood
+let plan = vamp_server.browser_plan(profile, "https://api.example", [
+    .{ route: 11, assets: [.{ file: "assets/site.css" }] },
+    .{ route: 31, cors: .Some(.{
+        origins: ["https://reader.example"], methods: ["GET"], headers: ["X-Client"],
+        credentials: false,
+    }) },
+])?
+```
+
+Install `vamp_server.BrowserResponses(plan)` around that app, before
+`http.Exchange.FromApp` and `vamp_server.Guarded(profile)`. Inspect
+`plan.policies()` for each route pattern, content security policy and grant.
+Unlisted handlers keep their ordinary response behavior.
+
+Use the page's declared `AssetUse` list, including `IslandPage.references()`.
+Pass the SHA-256 digests of the staged host files in the optional fourth argument
+`vamp_web.BrowserHosts`. Missing or mismatched DOM and tap hosts fail the plan
+with the route ID. Only a declared host and module pair enables WebAssembly.
+The [WebAssembly CSP directive](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/script-src#unsafe_webassembly_execution)
+keeps general script evaluation disabled.
+CSS, images and fonts each require their own same-origin asset reference.
+The policy denies framing, preserves same-origin form submission and limits
+referrers to the same origin. Error responses lose script permissions and
+receive `private, no-store`.
+
+Use the application's trusted canonical origin. Release profiles require HTTPS.
+Only development and test profiles allow HTTP on `localhost` and `127.0.0.1`.
+The router resolves the requested method and path for preflight, including
+fixed routes ahead of parameters. Declare HEAD explicitly if you grant it.
+An allowed preflight grants no application permissions. Keep the controller's
+authorization, session, Origin and CSRF checks in place.
+
+[Cross-origin responses](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS)
+vary by Origin alongside existing negotiation headers.
+Preflight also varies by requested method and headers. Credentialed responses
+and preflights use `private, no-store`. See the
+[two-origin Chromium test](../test/browser/response_policy_tests.blood).
+Run `blood test --engine native test/browser/response_policy_tests.blood` from
+`framework/` with Chromium and ChromeDriver on PATH and `VAMP_BLOOD_WEB`
+pointing to the pinned Blood Web checkout at `6c5bf35`.
+
 ## Local virtual hosts
 
 For a development or test server that routes requests by host, set

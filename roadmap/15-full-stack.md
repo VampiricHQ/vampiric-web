@@ -126,6 +126,8 @@ These proposed tasks build on the [data](05-data.md), [web](06-web.md) and [serv
 
 ## W09 Declare browser access and response policies per route
 
+- [x] [Response policies](../framework/web/CONFIG.md#declare-browser-policy-per-route) passed the [two-origin Chromium trial](../framework/test/browser/response_policy_tests.blood), including a pinned Blood island.
+
 **Requires** W04 W03 A03 I03
 
 **Files** `framework/web/{middleware,assets,config}.blood`, `framework/server/routing.blood`, new `framework/test/browser/response_policy_tests.blood`.
@@ -195,6 +197,8 @@ These proposed tasks build on the [data](05-data.md), [web](06-web.md) and [serv
 
 ## P09 Trace work across services and report errors once
 
+- [x] [Three SQLite service trials](../framework/test/service_trace_tests.blood) passed with 21 regressions. See [event and error subscriptions](../framework/web/JOBS.md#follow-a-request-into-a-job).
+
 **Requires** P01 B05 B06 B10
 
 **Files** `framework/web/{instrumentation,mail,cache}.blood`, `framework/server/{job_worker,storage}.blood`, new `framework/test/service_trace_tests.blood`.
@@ -208,6 +212,8 @@ These proposed tasks build on the [data](05-data.md), [web](06-web.md) and [serv
 **Stop** Keep exporters optional. Subscriber failures must never change transaction outcomes.
 
 ## T07 Share application test helpers across generated projects
+
+- [x] [Four app helper cases](../framework/test/app_helper_tests.blood) passed, including a generated mailer, two separate servers and a [keyboard submission and reload](../framework/test/browser/announcement_tests.blood) in Chromium.
 
 **Requires** T05 D09 B05
 

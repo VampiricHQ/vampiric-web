@@ -50,6 +50,14 @@ pub struct MemoryFragments { priv entries: Vec<MemoryFragment> = [] }
 
 pub fn MemoryFragments.new() -> MemoryFragments { MemoryFragments {} }
 
+pub fn MemoryFragments.traced_get(mut cache: MemoryFragments, key: FragmentKey, now_ms: i64, trace: ServiceTrace)
+    -> Option<str> needs { ServiceEvents, std.sys.Clock } {
+    let start = std.sys.Clock.now()
+    let item = cache.get(key, now_ms)
+    trace.span(.Cache, if item is .Some { .Hit } else { .Miss }, start, std.sys.Clock.now())
+    item
+}
+
 pub fn MemoryFragments.get(mut cache: MemoryFragments, key: FragmentKey, now_ms: i64) -> Option<str> {
     cache.lookup(key, now_ms, .None)
 }

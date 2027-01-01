@@ -1,0 +1,120 @@
+namespace vamp_test
+
+priv fn observe_delivery(lease: vamp_server.JobLease, mut mailbox: vamp_web.RecordingMail, now: i64)
+    -> vamp_web.MailDelivery needs { sql.Db, std.sys.Clock, vamp_web.ServiceEvents } fails { sql.Error } {
+    let attempt = lease.service_trace()
+    let start = std.sys.Clock.now()
+    let address = sql"SELECT address FROM subscribers WHERE id = 1".scalar<str>()?
+    attempt.span(.Query, .Succeeded, start, std.sys.Clock.now())
+    let target = vamp_web.MailTarget { address: address.clone(), title: "private-sentinel", consent: true, visible: true }
+    let letter = vamp_web.MailEnvelope { sender: "sender@example.invalid", recipient: address, subject: "private-sentinel",
+        text: "api-key-sentinel", html: "<b>private-sentinel</b>" }
+    let result = mailbox.traced_delivery("job:${lease.id}", target, letter, attempt)
+    if result == .Retry {
+        attempt.report(.Mail, .Warning, true, "app/mailers/weekly.blood")
+    }
+    // A second observation at the job boundary must not duplicate the report.
+    let state: vamp_web.JobResult = if result == .Retry { .Retry } else { .Complete }
+    if !vamp_server.finish_traced(lease, state, now, start, "app/jobs/send_weekly.blood")? { fail sql.Error.Usage }
+    result
+}
+
+priv fn check_service_chain(capacity: u64) needs { std.sys.Clock, std.sys.Random, std.r#test.Asserts }
+    fails { sql.Error, vamp_web.JobIssue, vamp_web.StorageIssue } {
+    let spans = std.sync.Channel.new<vamp_web.ServiceEvent>(capacity)
+    defer spans.release()
+    let failures = std.sync.Channel.new<vamp_web.ServiceFailure>(1)
+    defer failures.release()
+    provide { sql.sqlite.Memory, vamp_server.BlobStorage.Memory, vamp_web.Events.Disabled,
+              vamp_web.ServiceEvents.Recording(spans, failures) } {
+        let _ = sql.migrate([
+            sql.Migration { version: 1, name: "queue", up: vamp_web.job_schema(false) },
+            sql.Migration { version: 2, name: "storage", up: vamp_web.storage_schema(false) },
+            sql.Migration { version: 3, name: "links", up: vamp_server.job_trace_schema() },
+        ])?
+        let _ = sql"CREATE TABLE subscribers (id INTEGER PRIMARY KEY, address TEXT)".exec()?
+        let _ = sql"INSERT INTO subscribers VALUES (1, 'private-sentinel@example.invalid')".exec()?
+        let request = vamp_web.RequestKey { id: 57, slot: 1 }
+        let trace = request.services()
+        let cache = vamp_web.MemoryFragments.new()
+        let key = vamp_web.FragmentKey { app: "example", environment: "test", generation: 1,
+            locale: "en", format: "html", template: "index", target: "private-sentinel", versions: ["1"] }
+        assert cache.traced_get(key, 100, trace) is .None
+        cache.put(key, 100, .{}, "private-sentinel")
+        assert cache.traced_get(key, 110, trace) is .Some
+        let upload = vamp_web.Upload { filename: "private-sentinel.txt", content_type: "text/plain", bytes: [102u8, 111, 111] }
+        let _ = vamp_server.stage_traced(upload, 100, trace)?
+        let kinds: Vec<vamp_web.JobKind> = [.{ name: "WeeklyMail" }]
+        let job = vamp_web.record_job("WeeklyMail", 1, key: .Some("api-key-sentinel"))
+        let id = vamp_server.enqueue_traced(kinds, job, trace)?
+        let mailbox = vamp_web.RecordingMail.new(1)
+        let initial = vamp_server.claim_job("default", 100)? ?? fail sql.Error.NotFound
+        assert initial.id == id && initial.attempts == 1
+        assert observe_delivery(initial, mut mailbox, 101)? == .Retry
+        assert vamp_server.claim_job("default", 105)? is .None
+        let retry = vamp_server.claim_job("default", 106)? ?? fail sql.Error.NotFound
+        assert retry.id == id && retry.attempts == 2
+        assert observe_delivery(retry, mut mailbox, 107)? == .Accepted
+        assert mailbox.messages().len() == 1 && vamp_server.claim_job("default", 200)? is .None
+        assert sql"SELECT state FROM vamp_jobs".scalar<str>()? == "done"
+        let .Ok(report) = failures.try_recv() else { fail sql.Error.NotFound }
+        assert report.source == "app/mailers/weekly.blood" && report.operation == .Mail && report.handled
+        assert report.trace.job_id == id && report.trace.request_id == 57 && report.trace.attempt == 1
+        assert report.severity == .Warning && failures.try_recv() is .Err(_)
+        assert !vamp_server.finish_traced(initial, .Retry, 110, 0, "app/jobs/send_weekly.blood")?
+        let wire = std.json.encode(report)
+        let events: Vec<vamp_web.ServiceEvent> = []
+        while spans.try_recv() is .Ok(event) {
+            assert event.trace.request_id == request.id
+            wire.push(std.json.encode(event))
+            events.push(event)
+        }
+        for secret in ["private-sentinel", "api-key-sentinel", "example.invalid", "SELECT", "subscribers"] {
+            assert !wire.contains(secret)
+        }
+        if capacity == 1 {
+            assert events.len() == 1 && vamp_web.ServiceEvents.dropped() == 9
+        } else {
+            assert events.len() == 10 && vamp_web.ServiceEvents.dropped() == 0
+            assert events[0].operation == .Cache && events[0].result == .Miss && events[1].result == .Hit
+            assert events[2].operation == .Storage && events[2].result == .Succeeded
+            assert events[3].operation == .Enqueue && events[3].trace.job_id == id && events[3].result == .Succeeded
+            for i in 4..10u64 {
+                assert events[i].trace.attempt == (if i < 7 { 1 } else { 2 }) && events[i].trace.job_id == id
+            }
+            assert events[4].operation == .Query && events[5].operation == .Mail && events[6].operation == .Perform
+            assert events[5].result == .Failed && events[8].result == .Succeeded
+        }
+    }
+}
+
+test "a request links both job attempts and reports a delivery failure once" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live } { check_service_chain(16)? }
+}
+
+test "an undrained event subscriber cannot prevent the retry committing" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live } { check_service_chain(1)? }
+}
+
+test "an absent trace store and full error channel leave the queue usable" {
+    let spans = std.sync.Channel.new<vamp_web.ServiceEvent>(1)
+    defer spans.release()
+    let failures = std.sync.Channel.new<vamp_web.ServiceFailure>(1)
+    defer failures.release()
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled,
+              vamp_web.ServiceEvents.Recording(spans, failures) } {
+        let _ = sql.migrate([sql.Migration { version: 1, name: "jobs", up: vamp_web.job_schema(false) }])?
+        let trace = vamp_web.ServiceTrace { request_id: 7 }
+        let id = vamp_server.enqueue_traced([.{ name: "Sample" }], vamp_web.record_job("Sample", 1), trace)?
+        let lease = vamp_server.claim_job("default", 100)? ?? fail sql.Error.NotFound
+        let attempt = lease.service_trace()
+        assert attempt.request_id == 0 && attempt.job_id == id && attempt.attempt == 1
+        attempt.report(.Perform, .Fatal, false, "app/jobs/sample.blood")
+        trace.report(.Storage, .Error, true, "app/../address@example.invalid")
+        trace.report(.Query, .Warning, true, "app/data/item.blood")
+        assert vamp_web.ServiceEvents.dropped() == 3
+        let .Ok(row) = failures.try_recv() else { fail sql.Error.NotFound }
+        assert row.severity == .Fatal && !row.handled && row.trace == attempt
+        assert vamp_server.finish_job(lease, .Complete, 101)?
+    }
+}

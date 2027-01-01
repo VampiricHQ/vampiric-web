@@ -1,0 +1,116 @@
+namespace relay
+
+priv layer Jobs(rollback: bool): vamp_webhooks.Queue needs { sql.Db } {
+    fn enqueue(tx: sql.Tx, receipt: i64) fails { sql.Error } {
+        let pending = vamp_web.PendingChanges {}
+        let job = vamp_web.record_job("ApplyReceipt", receipt, .{ key: .Some("receipt-$receipt") })
+        let _ = vamp_server.enqueue_in(tx, [.{ name: "ApplyReceipt" }], job, mut pending) ?? fail sql.Error.Transaction
+        if rollback { fail sql.Error.Transaction }
+    }
+}
+
+priv fn accept(account: str) -> vamp_webhooks.Receipt
+    needs { sql.Db, vamp_webhooks.Queue } fails { sql.Error, vamp_webhooks.Issue } {
+    // Public Svix example, verified by the pinned Resend adapter.
+    vamp_webhooks.resend(account, "whsec_plJ3nmyCDGBKInavdOK15jsl", .{ id: "msg_loFOjxBNrRLzqYUf",
+        timestamp: "1731705121", signature: "v1,rAvfW3dJ/X/qxhsaXPOyyCGmRKsaKWcsNccKXlIktD0=" },
+        r#"{"event_type":"ping","data":{"success":true}}"#, 1731705121)?
+}
+
+priv fn checkout(account: str) -> vamp_webhooks.Receipt
+    needs { sql.Db, vamp_webhooks.Queue } fails { sql.Error, vamp_webhooks.Issue } {
+    // Recorded Connect test event from the Stripe adapter's offline test.
+    let body = r#"{"id":"evt_23","object":"event","type":"checkout.session.completed","livemode":false,"account":"acct_abc","data":{"object":{"id":"cs_test_12"}}}"#
+    vamp_webhooks.stripe(account, .Connect, false, "whsec_example",
+        "t=1700000000,v1=e057f54be06b5b5551d1eab178a877ad27ddbebf9eee3ade9cd7db15c1a7b9f1", body, 1700000000)?
+}
+
+priv fn install() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([
+        sql.Migration { version: 1, name: "jobs", up: vamp_web.job_schema(false) },
+        sql.Migration { version: 2, name: "webhooks", up: vamp_webhooks.schema(false) },
+        sql.Migration { version: 3, name: "local receiver", up: "CREATE TABLE received (
+            account TEXT NOT NULL, event_id TEXT NOT NULL, PRIMARY KEY (account, event_id));
+            CREATE TABLE catalog (account TEXT PRIMARY KEY, revision INTEGER NOT NULL);
+            INSERT INTO catalog VALUES ('north', 0)" }
+    ])?
+}
+
+test "provider verification precedes transactional enqueue, rollback and retry" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "provider")?
+        defer temp.close_quiet()
+        let path = temp.join("app.sqlite3")?
+        provide { sql.sqlite.Open(path, .{}), Jobs(true) } {
+            install()?
+            let failed: Option<vamp_webhooks.Receipt> = try accept("north")
+            assert failed is .None
+            assert sql"SELECT COUNT(*) FROM webhook_inbox".scalar<i64>()? == 0
+            assert sql"SELECT COUNT(*) FROM vamp_jobs".scalar<i64>()? == 0
+        }
+        provide { sql.sqlite.Open(path, .{}), Jobs(false) } {
+            let wrong: Option<vamp_webhooks.Receipt> = try checkout("acct_other")
+            assert wrong is .None
+            let stripe = checkout("acct_abc")?
+            let one = accept("north")?
+            let two = accept("south")?
+            assert stripe.created && one.created && two.created && one.id != two.id
+        }
+        provide { sql.sqlite.Open(path, .{}), Jobs(false) } {
+            assert !accept("north")?.created
+            assert !checkout("acct_abc")?.created
+            assert sql"SELECT COUNT(*) FROM webhook_inbox".scalar<i64>()? == 3
+            assert sql"SELECT COUNT(*) FROM vamp_jobs".scalar<i64>()? == 3
+            for id in [1i64, 2i64, 3i64] {
+                let data = std.json.encode(vamp_web.RecordJob { record_id: id })
+                assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE payload = $data".scalar<i64>()? == 1
+            }
+        }
+    }
+}
+
+// An at-least-once receiver owns both deduplication and the domain rule:
+// a new delivery can still carry an earlier catalog revision.
+priv fn apply(row: vamp_webhooks.Attempt) -> bool needs { sql.Db } fails { sql.Error } {
+    let revision = row.payload.parse_i64() ?? fail sql.Error.Usage
+    sql.tx_write(|mut tx: sql.Tx| -> bool {
+        if tx.exec(sql"INSERT INTO received (account, event_id) VALUES (${row.account}, ${row.event_id})
+            ON CONFLICT (account, event_id) DO NOTHING")? != 1 { return false }
+        tx.exec(sql"UPDATE catalog SET revision = $revision WHERE account = ${row.account} AND revision < $revision")? == 1
+    })?
+}
+
+test "an acknowledgement loss does not repeat the receiver effect or roll back a newer revision" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let temp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "receiver")?
+        defer temp.close_quiet()
+        let path = temp.join("receiver.sqlite3")?
+        provide { sql.sqlite.Open(path, .{}) } {
+            install()?
+            sql.tx_write(|mut tx: sql.Tx| {
+                vamp_webhooks.register(tx, "north", "catalog", true)?
+                for revision in [3i64, 2i64] {
+                    let _ = vamp_webhooks.schedule(tx, "north", "catalog", .{ event_id: "event-$revision", payload: "$revision" })?
+                }
+            })?
+            let first = vamp_webhooks.claim("north", "catalog", 1)? ?? fail sql.Error.Transaction
+            assert first.event_id == "event-3" && apply(first)?
+            // Lose the first response and deliver an older revision in the meantime.
+            let old = vamp_webhooks.claim("north", "catalog", 2)? ?? fail sql.Error.Transaction
+            assert old.event_id == "event-2" && !apply(old)?
+            assert vamp_webhooks.finish(old, .Accepted, 3)?
+            sql.tx_write(|mut tx: sql.Tx| { vamp_webhooks.register(tx, "north", "catalog", false)? })?
+        }
+        provide { sql.sqlite.Open(path, .{}) } {
+            assert vamp_webhooks.claim("north", "catalog", 35)? is .None
+            sql.tx_write(|mut tx: sql.Tx| { vamp_webhooks.register(tx, "north", "catalog", true)? })?
+            let retried = vamp_webhooks.claim("north", "catalog", 36)? ?? fail sql.Error.Transaction
+            assert retried.event_id == "event-3" && retried.attempt == 2 && !apply(retried)?
+            assert vamp_webhooks.finish(retried, .Accepted, 37)?
+            assert sql"SELECT COUNT(*) FROM received".scalar<i64>()? == 2
+            assert sql"SELECT revision FROM catalog WHERE account = 'north'".scalar<i64>()? == 3
+            assert sql"SELECT COUNT(*) FROM webhook_attempts WHERE outcome = 'expired'".scalar<i64>()? == 1
+            assert sql"SELECT COUNT(*) FROM webhook_attempts WHERE outcome = 'accepted'".scalar<i64>()? == 2
+        }
+    }
+}

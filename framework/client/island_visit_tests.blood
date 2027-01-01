@@ -1,5 +1,79 @@
 namespace vamp_client
 
+test "oversized previews, stale revisions and unsolicited confirmations never replace a note" {
+    let reads = VisitReads.new(note_reply(1, 5, "Current"), 128) ?? fail std.NotFound {}
+    let next = ReadLink { path: "/notes/2", record: 2, policy: .PublicRead, max_bytes: 20 }
+    let preview = reads.begin(next, .Prefetch) ?? fail std.NotFound {}
+    assert reads.finish(preview.request, 200, note_reply(2, 3, "Too long")) == .Ignore
+    assert reads.reserved() == 20
+    next.max_bytes = 109
+    assert reads.begin(next, .Prefetch) is .None && reads.reserved() == 20
+    let current = ReadLink { path: "/notes/1", record: 1, policy: .ViewerRead }
+    let update = reads.begin(current) ?? fail std.NotFound {}
+    assert reads.finish(update.request, 200, note_reply(1, 4, "Older")) == .Clear
+    let check = reads.begin(next) ?? fail std.NotFound {}
+    assert check.revision == 0 && reads.finish(check.request, 304, "") == .Clear
+    assert reads.record() is .None
+    next.max_bytes = 108
+    let latest = reads.begin(next, .Prefetch) ?? fail std.NotFound {}
+    assert reads.finish(latest.request, 200, note_reply(2, 5, "Candidate")) == .Cached
+    let fresh = reads.begin(next) ?? fail std.NotFound {}
+    assert fresh.revision == 5 && reads.finish(fresh.request, 200, note_reply(2, 6, "Changed")) == .Render
+    assert (reads.record() ?? fail std.NotFound {}).title == "Changed"
+}
+
+test "public previews reserve bytes once and require a fresh decision before display" {
+    let reads = VisitReads.new(note_reply(1, 1, "Initial"), 96) ?? fail std.NotFound {}
+    let link = ReadLink { path: "/notes/2", record: 2, policy: .PublicRead, max_bytes: 96 }
+    let blocked = link.clone()
+    blocked.policy = .ViewerRead
+    assert reads.begin(blocked, .Prefetch) is .None
+    blocked.policy = .Write
+    assert reads.begin(blocked) is .None && reads.begin(blocked, .Prefetch) is .None
+    blocked.policy = .PublicRead
+    blocked.path = "//outside.example"
+    assert reads.begin(blocked) is .None
+    assert reads.begin(link, .Modified) is .None
+    assert reads.reserved() == 0
+    let warm = reads.begin(link, .Prefetch) ?? fail std.NotFound {}
+    assert reads.reserved() == 96 && reads.begin(link, .Prefetch) is .None
+    assert reads.finish(warm.request, 200, note_reply(2, 8, "Preview")) == .Cached
+    assert (reads.record() ?? fail std.NotFound {}).title == "Initial"
+    assert reads.begin(link, .Prefetch) is .None
+    let check = reads.begin(link) ?? fail std.NotFound {}
+    assert check.revision == 8 && reads.record() is .None
+    assert reads.finish(check.request, 304, "") == .Render
+    assert (reads.record() ?? fail std.NotFound {}).title == "Preview"
+}
+
+test "navigation drops obsolete and mismatched data on withdrawal, account switch and late completion" {
+    let reads = VisitReads.new(note_reply(1, 1, "Initial"), 192) ?? fail std.NotFound {}
+    let link = ReadLink { path: "/notes/2", record: 2, policy: .PublicRead, max_bytes: 96 }
+    let later = ReadLink { path: "/notes/3", record: 3, policy: .ViewerRead }
+    let warm = reads.begin(link, .Prefetch) ?? fail std.NotFound {}
+    assert reads.finish(warm.request, 200, note_reply(2, 1, "Withdrawn")) == .Cached
+    let check = reads.begin(link) ?? fail std.NotFound {}
+    assert check.revision == 1 && reads.finish(check.request, 404, "") == .Clear
+    assert reads.record() is .None
+    let a = reads.begin(link) ?? fail std.NotFound {}
+    let b = reads.begin(later) ?? fail std.NotFound {}
+    assert a.revision == 0 && b.cancel == a.request
+    assert reads.finish(b.request, 200, note_reply(3, 2, "New")) == .Render
+    assert reads.finish(a.request, 200, note_reply(2, 3, "Old")) == .Ignore
+    assert (reads.record() ?? fail std.NotFound {}).title == "New"
+    let stale = reads.begin(link, .Prefetch) ?? fail std.NotFound {}
+    assert reads.finish(stale.request, 200, note_reply(2, 5, "Stale")) == .Cached
+    let pending = reads.begin(link) ?? fail std.NotFound {}
+    assert reads.reset() == pending.request && reads.record() is .None
+    assert reads.finish(pending.request, 304, "") == .Ignore
+    let after = reads.begin(link) ?? fail std.NotFound {}
+    assert after.revision == 0 && reads.finish(after.request, 200, note_reply(3, 1, "Wrong id")) == .Clear
+    assert reads.record() is .None
+    let extra = reads.begin(later) ?? fail std.NotFound {}
+    let body = r#"{"id":3,"title":"New","body":"Text","lock_version":2,"owner":9}"#
+    assert reads.finish(extra.request, 200, body) == .Clear
+}
+
 test "a dialog only owns its exact task URL and traps keys while open" {
     for path in ["/team", "//outside.example", "/../tasks/42", "https://outside.example/", "/tasks/42#edit"] {
         assert DialogVisit.new("/team", path) is .None

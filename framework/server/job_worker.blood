@@ -89,6 +89,23 @@ pub fn finish_job(lease: JobLease, result: vamp_web.JobResult, now: i64) -> bool
         WHERE id = ${lease.id} AND state = 'running' AND lease_token = ${lease.token} AND lease_expires_at > $now".exec()? == 1
 }
 
+/// Observe an attempt only after ownership and the state transition have
+/// been checked. Keep application error details at the original call site.
+pub fn finish_traced(lease: JobLease, result: vamp_web.JobResult, now: i64, start: u64, source: str) -> bool
+    needs { sql.Db, std.sys.Clock, vamp_web.ServiceEvents } fails { sql.Error } {
+    let trace = lease.service_trace()
+    if !finish_job(lease, result, now)? { return false }
+    let outcome: vamp_web.ServiceResult = match result {
+        .Complete => .Succeeded, .Missing => .Suppressed, .Retry | .Unconfigured => .Failed,
+    }
+    trace.span(.Perform, outcome, start, std.sys.Clock.now())
+    if outcome == .Failed {
+        let retrying = result == .Retry && lease.attempts < lease.policy.attempts
+        trace.report(.Perform, if retrying { .Warning } else { .Error }, retrying, source)
+    }
+    true
+}
+
 pub fn retry_job(id: i64, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
     checked_time(now)?
     sql"UPDATE vamp_jobs SET state = 'ready', due_at = $now, attempts = 0,

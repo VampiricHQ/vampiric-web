@@ -1,0 +1,18 @@
+namespace vamp_test
+
+priv fn announcement_form(session: str, port: u16)
+    needs { http.Client, std.sys.Clock, std.r#test.Asserts } fails { http.ClientError, vamp_browser.BrowserError } {
+    demo_open(session, port, "/")?
+    let empty = vamp_browser.element(session, "#title")?
+    vamp_browser.navigate(session, "$session/element/$empty/value", r#"{"text":"\uE007"}"#)?
+    let title = vamp_browser.element(session, "#title[aria-describedby=title-error]")?
+    assert vamp_browser.element_id(vamp_browser.webdriver("GET", "$session/element/active")?)? == title
+    let _ = vamp_browser.element(session, "#title-error")?
+    vamp_browser.navigate(session, "$session/element/$title/value", r#"{"text":"Snow\uE007"}"#)?
+    story_text(session, "#result", "Pending 1")?
+    let advance = vamp_browser.element(session, "#advance")?
+    vamp_browser.navigate(session, "$session/element/$advance/value", r#"{"text":"\uE007"}"#)?
+    story_text(session, "#result", "Sent 1 to lea@example.invalid")?
+    vamp_browser.navigate(session, "$session/refresh")?
+    story_text(session, "#result", "Sent 1 to lea@example.invalid")?
+}

@@ -1,0 +1,15 @@
+namespace http_bench.browser
+
+pub struct Assets { pub host: Vec<u8>, pub wasm: Vec<u8> }
+
+pub fn assets() -> Assets needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 2 { fail std.sys.io(.Invalid, "expected host and module") }
+    let host = std.sys.Fs.read_regular_bounded_nofollow(args[0], 65_536)?
+    if std.enc.hex_str(std.crypto.sha256(host.view_of())) != vamp_web.ISLAND_HOST_DIGEST {
+        fail std.sys.io(.Invalid, "unexpected Blood Web DOM host")
+    }
+    let wasm = std.sys.Fs.read_regular_bounded_nofollow(args[1], vamp_web.MAX_ASSET_BYTES)?
+    let _ = vamp_web.fingerprint(vamp_web.CLIENT_ASSET, wasm.view_of()) ?? fail std.sys.io(.Invalid, "expected Wasm")
+    Assets { host: host.into_vec(), wasm: wasm.into_vec() }
+}

@@ -1,0 +1,148 @@
+namespace vamp_test
+
+test "the fixture clock drains only due jobs for the requested queue in order" {
+    let app = vamp_web.TestApp.new(90)?
+    let kinds: Vec<vamp_web.JobKind> = [.{ name: "AnnouncementMail" }]
+    for id in [3i64, 2, 1] {
+        app.schedule(kinds, vamp_web.record_job("AnnouncementMail", id, queue: "mail", due_at: 100 + id))?
+    }
+    app.schedule(kinds, vamp_web.record_job("AnnouncementMail", 4))?
+    assert (try app.schedule(kinds, vamp_web.record_job("Unknown", 9))) is .Err(.Unknown)
+    assert (try app.advance(-1)) is .Err(.Time)
+    assert (try app.drain("mail", 0)) is .Err(_)
+    assert app.drain("mail", 1)?.is_empty() && app.pending() == 4
+    app.advance(12)?
+    let first = app.drain("mail", 1)?
+    assert first.len() == 1 && vamp_web.validate_job(kinds, first[0])?.record_id == 1
+    let next = app.drain("mail", 3)?
+    assert next.len() == 1 && vamp_web.validate_job(kinds, next[0])?.record_id == 2
+    assert app.drain("mail", 1)?.is_empty() && app.pending() == 2
+    assert app.drain("default", 1)?.len() == 1 && app.pending() == 1
+    assert app.now() == 102
+    assert (try app.advance(9223372036854775807)) is .Err(.Time)
+    assert app.now() == 102
+}
+
+test "test browsers retain their own root session until logout or expiry" {
+    let host = "https://example.test"
+    let a = vamp_web.TestBrowser.new(host)
+    let b = vamp_web.TestBrowser.new(host)
+    let lee = std.text.repeat("L", 40)
+    let sam = std.text.repeat("S", 40)
+    let policy = vamp_web.SessionPolicy { absolute_ms: 5000 }
+    let first = vamp_web.session_cookie(lee, policy)?
+    let second = vamp_web.session_cookie(sam, policy)?
+    a.receive(host, "Content-Type: text/plain\r\nSet-Cookie: $first\r\n", 10)?
+    b.receive(host, "Set-Cookie: $second\r\n", 11)?
+    assert a.headers(host, 14) == "Cookie: vamp_session=$lee\r\n"
+    assert b.headers(host, 14) == "Cookie: vamp_session=$sam\r\n"
+    assert a.headers("https://foreign.test", 12).is_empty()
+    assert (try a.receive(host, "Set-Cookie: $second\r\nSet-Cookie: $first\r\n", 12)) is .Err(.Denied)
+    assert a.headers(host, 14) == "Cookie: vamp_session=$lee\r\n"
+    assert a.headers(host, 15).is_empty() && !b.headers(host, 15).is_empty()
+    let remove = vamp_web.clear_session_cookie(policy)
+    b.receive(host, "Set-Cookie: $remove\r\n", 15)?
+    assert b.headers(host, 15).is_empty()
+}
+
+priv fn announcement_trial(gate: std.sync.Barrier, label: str, start: i64) -> str {
+    let app = vamp_web.TestApp.new(start) ?? return "clock"
+    let kinds: Vec<vamp_web.JobKind> = [.{ name: "AnnouncementMail" }]
+    let due = vamp_web.record_job("AnnouncementMail", 1, queue: "mail", due_at: start + 1, key: .Some("announce"))
+    let later = vamp_web.record_job("AnnouncementMail", 2, queue: "mail", due_at: start + 2)
+    let _ = gate.wait()
+    app.schedule(kinds, due) ?? return "enqueue"
+    app.schedule(kinds, later) ?? return "later"
+    app.schedule(kinds, due) ?? return "duplicate"
+    let address = "$label@example.invalid"
+    let current = vamp_web.MailTarget { address: address.clone(), title: label.clone(), consent: true, visible: true }
+    app.advance(1) ?? return "advance"
+    let ready = app.drain("mail", 2) ?? return "drain"
+    if ready.len() != 1 || app.pending() != 1 { return "count" }
+    let key = ready[0].key ?? return "wrong job"
+    let letter = vamp_web.MailEnvelope { sender: "news@example.invalid", recipient: address.clone(),
+        subject: "Announcement", text: label.clone(), html: vamp_web.mail_heading(label) ?? return "heading" }
+    if app.mailbox.deliver(key, current, letter) != .Accepted { return "failed" }
+    if app.mailbox.deliver(key, current, letter) != .Accepted { return "retry" }
+    let sent = app.mailbox.messages()
+    if sent.len() != 1 { return "mail count" }
+    "${app.now()}:${sent[0].recipient}:${sent[0].text}"
+}
+
+@timeout(ms: 30000)
+test "two parallel apps have independent fixture clocks, jobs and mail" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let gate = std.sync.Barrier.new(2)
+        scope {
+            let left = fork { announcement_trial(gate, "west", 500) }
+            let right = fork { announcement_trial(gate, "east", 1000) }
+            let first = std.tasks.Task.join_ok(move left)
+            let second = std.tasks.Task.join_ok(move right)
+            assert first == "501:west@example.invalid:west"
+            assert second == "1001:east@example.invalid:east"
+        }
+    }
+}
+
+priv fn announcement_server(exe: str) -> std.sys.IoChild
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(exe)
+    std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+}
+
+priv fn announcement_post(port: u16, path: str, body: str) -> http.ClientResponse
+    needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let origin = "http://127.0.0.1:$port"
+    let req = http.ClientRequest.post("$origin$path").with_timeout(.{ total_ms: 3000 })
+        .with_text_body(body).with_header("Origin", origin)?
+        .with_header("Content-Type", "application/x-www-form-urlencoded")?
+    http.Client.execute(req)?
+}
+
+@timeout(ms: 2400000)
+test "the generated announcement handles invalid forms, due work and a keyboard refresh" {
+    provide { PublicationTest, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("vamp")?
+        stage_cli(bin)?
+        let web = std.sys.Fs.resolve("web")?
+        let _ = scaffold_ok(bin, temp.path(), ["new", "bulletin", "--full-stack", "--no-wasm", "--no-seo", "--local", web])?
+        let root = temp.join("bulletin")?
+        let _ = scaffold_ok(bin, root, ["generate", "mailer", "Announcement"])?
+        let mailer = std.sys.Fs.read_text("$root/test/announcement_mailer_tests.blood")?
+        assert mailer.contains("vamp_web.TestApp.new(")
+        let _ = compiler_ok(root, ["test", "--frozen", "--engine", "native", "test/announcement_mailer_tests.blood"])?
+        // Add the loopback-only entry point after testing the untouched app.
+        std.sys.write_text("$root/config/trial.blood", std.sys.Fs.read_text("test/fixtures/announcement/host.blood.in")?)?
+        std.sys.write_text("$root/config/trial_main.blood", std.sys.Fs.read_text("test/fixtures/announcement/main.blood.in")?)?
+        let exe = temp.join("trial")?
+        let _ = compiler_ok(root, ["build", "bulletin.trial.main", "--slot", "trial", "--dev", "--opt", "0", "--frozen", "-o", exe.clone()])?
+        let a = announcement_server(exe)?
+        defer a.abort()
+        let b = announcement_server(exe)?
+        defer b.abort()
+        let first = ready_port(mut a)?
+        let second = ready_port(mut b)?
+        let bad = announcement_post(first, "/schedule", "title=")?
+        vamp_web.assert_field_error(bad.status, bad.text()?, "title")
+        for (path, data) in [("/schedule", "title=Snow"), ("/advance", ""), ("/advance", "")] {
+            let result = announcement_post(first, path, data)?
+            let location = result.headers.get("Location") ?? ""
+            vamp_web.assert_redirect(result.status, "Location: $location\r\n", "/")
+            let expected = if path == "/schedule" { "Pending 1" } else { "Sent 1 to lea@example.invalid" }
+            assert fetch(first, "/", 200)?.contains(expected)
+            assert fetch(second, "/", 200)?.contains("Pending 0")
+        }
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? ""
+        let driver_path = std.sys.which("chromedriver", .BinaryOnly) ?? ""
+        if browser.is_empty() || driver_path.is_empty() { std.r#test.skip("keyboard refresh requires Chromium and ChromeDriver") }
+        let (driver, endpoint) = vamp_browser.start_driver(driver_path, temp.path())?
+        defer driver.abort()
+        let session = vamp_browser.open_session(endpoint, browser, temp.join("browser")?, .Html)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", session) }
+        announcement_form(session, second)?
+        stop(mut b)?
+        stop(mut a)?
+    }
+}

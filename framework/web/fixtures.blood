@@ -70,3 +70,54 @@ pub fn fixture_directory(root: str, directory: str) -> bool needs { std.sys.Fs }
     if (std.sys.Fs.lstat(parent) ?? return false).kind != .Dir || (std.sys.Fs.lstat(directory) ?? return false).kind != .Dir { return false }
     (std.sys.Fs.list(directory) ?? return false).is_empty()
 }
+
+/// An isolated clock, in-memory queue and recording outbox. Construct one per
+/// test app. A drain hands work to the test once, without running a worker.
+pub struct TestApp {
+    priv time: i64
+    priv jobs: Vec<Job> = []
+    pub mailbox: RecordingMail
+}
+
+pub fn TestApp.new(now: i64) -> TestApp fails { JobIssue } {
+    if now < 0 { fail .Time }
+    TestApp { time: now, mailbox: RecordingMail.new() }
+}
+
+pub fn TestApp.now(app: TestApp) -> i64 { app.time }
+pub fn TestApp.pending(app: TestApp) -> u64 { app.jobs.len() }
+
+pub fn TestApp.advance(mut app: TestApp, seconds: i64) fails { JobIssue } {
+    if seconds < 0 || seconds > 9223372036854775807 - app.time { fail .Time }
+    app.time += seconds
+}
+
+pub fn TestApp.schedule(mut app: TestApp, kinds: [JobKind], job: Job) fails { JobIssue } {
+    let _ = validate_job(kinds, job)?
+    if app.jobs.len() >= 1024 { fail .Size }
+    if job.key is .Some(key) {
+        for prior in app.jobs {
+            if prior.kind != job.kind || prior.key != .Some(key.clone()) { continue }
+            if prior.payload != job.payload || prior.version != job.version ||
+                prior.due_at != job.due_at || prior.queue != job.queue { fail .Conflict }
+            return
+        }
+    }
+    app.jobs.push(job.clone())
+}
+
+pub fn TestApp.drain(mut app: TestApp, queue: str, limit: u64) -> Vec<Job> fails { JobIssue } {
+    if !job_name(queue) { fail .Queue }
+    if limit == 0 || limit > 100 { fail .Size }
+    let ready: Vec<Job> = []
+    while ready.len() < limit {
+        let first = app.jobs.len()
+        for i in 0..app.jobs.len() {
+            if app.jobs[i].queue != queue || app.jobs[i].due_at > app.time { continue }
+            if first == app.jobs.len() || app.jobs[i].due_at < app.jobs[first].due_at { first = i }
+        }
+        if first == app.jobs.len() { break }
+        ready.push(app.jobs.remove(first) ?? fail JobIssue.Queue)
+    }
+    ready
+}

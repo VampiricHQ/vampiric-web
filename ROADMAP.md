@@ -2,7 +2,7 @@
 
 **Goal** — Make Vampiric the first choice for a full-stack Blood app, whether it publishes static files, serves requests or does both. Keep the familiar [Rails workflows](https://guides.rubyonrails.org/) and one predictable place to edit a rule. A maintainer or coding agent should be able to find it, change it and prove the result without reading the entire app.
 
-**Today** — **129 of 172 tasks are verified.** See the [remaining work](#work-remaining) and [local checks](roadmap/PROGRESS.md). The verified work includes checks for [Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) and [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
+**Today** — **134 of 172 tasks are verified.** See the [remaining work](#work-remaining) and [local checks](roadmap/PROGRESS.md). The verified work includes checks for [Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) and [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
 
 **Start here** — Try the [mixed publication guide](framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview) or the [opt-in island starter](framework/web/ISLANDS.md). See the [feature comparison](roadmap/BLOOD-WEB.md) and [paired benchmarks](BENCHMARKS.md#blood-web-comparison) for tradeoffs.
 
@@ -38,7 +38,7 @@ The expanded roadmap covers **24 framework features**, **24 extension projects**
 | --- | --- | --- |
 | [Rails](https://guides.rubyonrails.org/) | Models, schema rollout, scoped reports, reservation retries, jobs, mail and tenant isolation | [Full-stack workflows](roadmap/15-full-stack.md) including account recovery, queue controls and cross-process updates |
 | [Gatsby](https://www.gatsbyjs.com/docs/content-and-data/) | Static routes, [typed collections](roadmap/16-modern-web.md#v08-build-pages-from-typed-content-collections), images, incremental rebuilds, SEO, [Markdown, feeds and search](extensions/README.md#local-source-packages) | [Headless publishing](roadmap/18-applications.md) and shared themes |
-| [Next.js](https://nextjs.org/docs/app/getting-started/layouts-and-pages) | Mixed releases, [on-demand regeneration](roadmap/16-modern-web.md#v10-generate-public-pages-on-demand-and-refresh-them), revision previews, streamed panels and dialogs | [Shared reads](roadmap/16-modern-web.md#i08-share-typed-reads-across-rendering-and-navigation), client workspaces and offline access |
+| [Next.js](https://nextjs.org/docs/app/getting-started/layouts-and-pages) | Mixed releases, [on-demand regeneration](roadmap/16-modern-web.md#v10-generate-public-pages-on-demand-and-refresh-them), revision previews, streamed panels, dialogs and [shared reads](framework/web/ISLANDS.md#share-a-read-across-a-layout-and-two-islands) | [Client workspaces](roadmap/16-modern-web.md#i09-run-a-client-rendered-workspace-behind-ordinary-links) and offline access |
 | [Nuxt](https://nuxt.com/docs/4.x/guide/concepts/rendering) | Shared views, [route rules](roadmap/16-modern-web.md#v09-resolve-delivery-rules-for-each-named-route), server endpoints and localized pages | [Theme layers](roadmap/17-extensions.md#x02-share-a-theme-between-independently-editable-sites) and deployment adapters |
 
 **First builds** — For the [marketing site](roadmap/18-applications.md#e01-launch-two-marketing-sites-from-one-portfolio), start with X02 on the verified V09 route plan. For the [partner API](roadmap/18-applications.md#e08-integrate-a-partner-through-an-api-only-service), start W08 and X10 in parallel, then add X09 once W08 passes. These two trials exercise static pages, live forms and an API-only service with few new prerequisites. V08 supports the publishing extensions, A05 supports the multi-tenant apps and X01 covers shared extension maintenance.
@@ -108,6 +108,10 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 
 ## Verified work
 
+- [x] [X10 · Verified webhook receipts, transactional enqueue and bounded delivery](extensions/vamp_webhooks/README.md)
+- [x] [W09 · Declare browser access and response policies per route](roadmap/15-full-stack.md#w09-declare-browser-access-and-response-policies-per-route)
+- [x] [P09 · Trace work across services and report errors once](roadmap/15-full-stack.md#p09-trace-work-across-services-and-report-errors-once)
+- [x] [T07 · Share application test helpers across generated projects](roadmap/15-full-stack.md#t07-share-application-test-helpers-across-generated-projects)
 - [x] [X22 · Answers and citations from authorized source revisions](extensions/vamp_retrieval/README.md)
 - [x] [X23 · Nearby listings with accessible links and map fallback](extensions/vamp_maps/README.md)
 - [x] [X21 · Request-scoped rollouts and consent-based analytics](framework/test/rollout_tests.blood)
@@ -234,6 +238,7 @@ The helper reads Markdown only. `--ready` takes **all** accepted IDs, separated 
 - [x] [I05 · Revision-checked inline editing against a generated Note controller](framework/web/ISLANDS.md#edit-a-record)
 - [x] [I06 · Chromium visits, fresh reads and teardown in a two-page reader](framework/probes/connected/README.md#visits-validation-and-read-only-refresh)
 - [x] [I07 · Loopback development reload for a compatible archive filter in Chromium](framework/test/browser/island_reload_tests.blood)
+- [x] [I08 · Share a request-local read and revalidate budgeted public previews in Chromium](framework/web/ISLANDS.md#share-a-read-across-a-layout-and-two-islands)
 - [x] [R01 · Authorized story windows and bounded replay on loopback](framework/probes/connected/README.md)
 - [x] [R02 · Two ordinary Chromium readers reconcile authorized windows in memory](framework/test/browser/connected_tests.blood)
 - [x] [R03 · Two native SQLite replicas, a worker export and the in-memory browser fallback](framework/probes/replica/README.md)

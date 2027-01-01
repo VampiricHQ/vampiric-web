@@ -1,0 +1,114 @@
+namespace vamp_test
+
+priv fn data_tab(session: str, selector: str)
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, vamp_browser.BrowserError } {
+    let actions = """
+        {"actions":[{"type":"key","id":"keyboard","actions":[
+          {"type":"keyDown","value":"\\uE004"},{"type":"keyUp","value":"\\uE004"}]}]}
+        """
+    let _ = vamp_browser.webdriver("POST", "$session/actions", actions)?
+    dom_focus(session, selector)?
+}
+
+priv fn data_counts(port: u16, expected: str)
+    needs { http.Client, std.sys.Clock, std.r#test.Asserts } fails { http.ClientError } {
+    let until = http.read_deadline(std.sys.Clock.now(), 2500)
+    loop {
+        let counts = fetch(port, "/fixture/stats", 200)?
+        if counts == expected { return }
+        if std.sys.Clock.now() >= until { std.r#test.fail_msg("expected $expected got $counts") }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+@timeout(ms: 1_300_000)
+test "two islands resume without refetch and public previews revalidate within budget before navigation" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+              std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup,
+              http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let source = std.sys.Env.var("VAMP_BLOOD_WEB") ?? ""
+        if source.is_empty() { std.r#test.skip("set VAMP_BLOOD_WEB to the pinned Blood Web checkout") }
+        let browser = std.sys.which("chromium", .BinaryOnly) ?? ""
+        let driver = std.sys.which("chromedriver", .BinaryOnly) ?? ""
+        assert !browser.is_empty() && !driver.is_empty()
+        let temp = std.r#test.TempDir.new_in("/tmp", "navigation-proof")?
+        defer temp.close_quiet()
+        let child = dom_fixture(source, temp.join("server")?, temp.join("notes.wasm")?, "navigation", "navigation_data", "i08")?
+        defer child.abort()
+        let port = ready_port(mut child)?
+        let base = "http://127.0.0.1:$port"
+        let (service, endpoint) = vamp_browser.start_driver(driver, temp.path())?
+        defer service.abort()
+        let session = vamp_browser.open_session(endpoint, browser, temp.join("profile")?, .Scripts)?
+        defer { let _: Option<std.json.Value> = try vamp_browser.webdriver("DELETE", session) }
+        story_visit(session, base, "/fixture/login")?
+        story_text(session, "h1", "Amber desk")?
+        story_text(session, "#state", "Activated 1")?
+        story_text(session, "#badge[data-bw-hydrated] #revision", "Revision 1")?
+        assert island_attribute(session, "#reader", "data-bw-state")?.is_empty()
+        assert island_attribute(session, "#badge", "data-bw-state")?.is_empty()
+        let root = vamp_browser.element(session, "html")?
+        data_tab(session, "#private")?
+        data_counts(port, "queries=1 reads=0 previews=0 bytes=0 private=0 checked=0 waiting=0 cancelled=0 switches=0")?
+        std.sys.Stdio.write_out("Activated both islands ${fetch(port, "/fixture/stats", 200)?}\n")?
+        data_tab(session, "#public")?
+        story_text(session, "#state", "Reserved 128")?
+        story_text(session, "h1", "Amber desk")?
+        data_tab(session, "#slow")?
+        data_tab(session, "#other")?
+        warm_click(session, "#public")?
+        story_text(session, "#state", "Checked 304")?
+        story_text(session, "h1", "Aurora")?
+        story_text(session, "#revision", "Revision 2")?
+        data_counts(port, "queries=1 reads=1 previews=1 bytes=67 private=0 checked=1 waiting=0 cancelled=0 switches=0")?
+        warm_click(session, "#slow")?
+        story_text(session, "h1", "Loading")?
+        data_counts(port, "queries=1 reads=2 previews=1 bytes=67 private=0 checked=1 waiting=1 cancelled=0 switches=0")?
+        warm_click(session, "#other")?
+        story_text(session, "h1", "River")?
+        story_text(session, "#revision", "Revision 4")?
+        data_counts(port, "queries=1 reads=3 previews=1 bytes=67 private=0 checked=1 waiting=0 cancelled=1 switches=0")?
+        assert vamp_browser.element(session, "html")? == root
+        assert vamp_browser.webdriver("GET", "$session/url")? == .Str("$base/notes/4")
+        std.sys.Stdio.write_out("Reversed visits ${fetch(port, "/fixture/stats", 200)?}\n")?
+        story_visit(session, base, "/notes/1")?
+        story_text(session, "#state", "Activated 1")?
+        data_tab(session, "#private")?
+        data_tab(session, "#public")?
+        story_text(session, "#state", "Reserved 128")?
+        assert http.Client.execute(http.ClientRequest.post("$base/fixture/withdraw"))?.status == 204
+        warm_click(session, "#public")?
+        story_text(session, "h1", "Unavailable")?
+        story_text(session, "#body", "")?
+        story_text(session, "#revision", "")?
+        data_counts(port, "queries=2 reads=4 previews=2 bytes=134 private=0 checked=2 waiting=0 cancelled=1 switches=0")?
+        warm_click(session, "#slow")?
+        data_counts(port, "queries=2 reads=5 previews=2 bytes=134 private=0 checked=2 waiting=1 cancelled=1 switches=0")?
+        story_click(session, "#switch")?
+        story_text(session, "#state", "Activated 1")?
+        story_text(session, "h1", "Slate desk")?
+        story_text(session, "#revision", "Revision 9")?
+        assert http.Client.execute(http.ClientRequest.post("$base/fixture/release"))?.status == 204
+        warm_click(session, "#private")?
+        story_text(session, "h1", "Unavailable")?
+        data_counts(port, "queries=3 reads=6 previews=2 bytes=134 private=0 checked=2 waiting=0 cancelled=2 switches=1")?
+        let html = vamp_browser.webdriver("GET", "$session/source")?.as_str() ?? ""
+        assert !html.contains("Sunroom draft") && !html.contains("Aurora") && !html.contains("Late result")
+        std.sys.Stdio.write_out("After withdrawal and account switch ${fetch(port, "/fixture/stats", 200)?}\n")?
+        block_story_requests(session, ["*/navigation.wasm"])?
+        vamp_browser.navigate(session, "$session/refresh")?
+        story_text(session, "#state", "Ready")?
+        story_click(session, "#other")?
+        story_text(session, "h1", "River")?
+        story_text(session, "#state", "Ready")?
+        let req = http.ClientRequest.get("$base/notes/1").with_header("Cookie", "desk=amber")?
+        let body = http.Client.execute(req)?.text()?
+        assert !body.contains("fixture-audit-only") && !body.contains("viewer") && !body.contains("desk=amber")
+        assert body.count("lock_version") == 2
+        let private = req.with_header("Vamp-Read", "preview")?
+        assert http.Client.execute(private)?.status == 403
+        assert !fetch(port, "/notes/4", 403)?.contains("River")
+        stop(mut child)?
+    }
+}

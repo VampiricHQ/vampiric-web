@@ -144,3 +144,42 @@ pub fn AssetManifest.advance(manifest: AssetManifest, move entries: Vec<AssetEnt
     if std.json.encode(result).len() > MAX_MANIFEST_BYTES { fail .Limit }
     result
 }
+
+/// Digests of the host bytes actually staged for this build.
+pub struct BrowserHosts { pub dom_sha256: str = "", pub tap_sha256: str = "" }
+
+@derive(Copy, Eq, Show)
+pub enum PageAssetIssue { UnsupportedFile, MissingDomHost, MissingModule, MissingTapHost }
+
+/// Use the same file references as the page budget and IslandPage collector.
+/// The default denies scripts, connections, embedding and foreign form posts.
+pub fn page_policy(assets: [AssetUse], hosts: BrowserHosts) -> str fails { PageAssetIssue } {
+    let dom = false
+    let tap = false
+    let wasm = false
+    let images = false
+    let styles = false
+    let fonts = false
+    for asset in assets {
+        let file = asset.file
+        if !public_file(file) { fail .UnsupportedFile }
+        if file == "assets/${island_host_file()}" { dom = true; continue }
+        if file == "assets/${tap_file()}" { tap = true; continue }
+        let media = asset_type(file) ?? fail PageAssetIssue.UnsupportedFile
+        if media == "application/wasm" { wasm = true }
+        else if media.starts_with("image/") { images = true }
+        else if media.starts_with("font/") { fonts = true }
+        else if media.starts_with("text/css") { styles = true }
+        else { fail .UnsupportedFile }
+    }
+    if wasm && (!dom || hosts.dom_sha256 != ISLAND_HOST_DIGEST) { fail .MissingDomHost }
+    if dom && !wasm { fail .MissingModule }
+    if tap && hosts.tap_sha256 != TAP_DIGEST { fail .MissingTapHost }
+    let csp = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+    if styles { csp.push("; style-src 'self'") }
+    if fonts { csp.push("; font-src 'self'") }
+    if images { csp.push("; img-src 'self'") }
+    if dom { csp.push("; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'") }
+    else if tap { csp.push("; script-src 'self'") }
+    csp
+}

@@ -1,0 +1,209 @@
+namespace http_bench.navigation
+
+// Two isolated fixture memberships. Nothing here authenticates an application.
+priv const HOST: u32 = 6
+priv const MODULE: u32 = 7
+priv const LOGIN: u32 = 8
+priv const SWITCH: u32 = 9
+priv const STATS: u32 = 10
+priv const WITHDRAW: u32 = 11
+priv const RELEASE: u32 = 12
+
+@derive(Copy, Eq)
+priv struct NoteArgs { id: i64 }
+
+priv struct Row {
+    title: str
+    body: str
+    revision: i64
+    internal: str = "fixture-audit-only"
+}
+
+@derive(std.Json)
+priv struct Note {
+    id: i64
+    title: str
+    body: str
+    lock_version: i64
+}
+
+priv fn query(move key: vamp_web.ReadKey<NoteArgs>) -> Option<Note> {
+    let id = key.args.id
+    let row = match id {
+        1 => if key.viewer == 41 { Row { title: "Amber desk", body: "Sunroom draft", revision: 1 } }
+            else { Row { title: "Slate desk", body: "Evening draft", revision: 9 } },
+        2 => Row { title: "Aurora", body: "The north trail", revision: 2 },
+        3 => Row { title: "Late result", body: "Earlier route", revision: 3 },
+        4 => Row { title: "River", body: "The bridge", revision: 4 },
+        5 => if key.viewer == 41 { Row { title: "Archive", body: "Amber archive", revision: 5 } } else { return .None },
+        _ => return .None,
+    }
+    .Some(Note { id, title: row.title.clone(), body: row.body.clone(), lock_version: row.revision })
+}
+
+priv fn render(key: vamp_web.ReadKey<NoteArgs>) -> (http.Response, u64) {
+    let reads = vamp_web.RequestLoader.new<NoteArgs, Note>(query)
+    let layout = reads.load(key) ?? return (http.Response.status(404), reads.queries())
+    let first = reads.load(key) ?? return (http.Response.status(404), reads.queries())
+    let second = reads.load(key) ?? return (http.Response.status(404), reads.queries())
+    let main = std.json.encode(first)
+    let badge = std.json.encode(second)
+    let page = html"""
+        <!doctype html><html lang="en"><head><title>${layout.title}</title>
+        <link rel="icon" href="data:,"><script type="module" src="/dom.js"></script></head>
+        <body><main>
+          <article id="reader" data-bw-island="reader" data-bw-entry="reader" data-bw-on="load"
+                   data-bw-src="/navigation.wasm" data-bw-state="$main">
+            <h1 data-b="1">${first.title}</h1><p id="body" data-b="2">${first.body}</p>
+            <output data-b="3" id="state">Ready</output>
+            <nav><a data-b="7" id="private" href="/notes/5">Private</a>
+              <a data-b="4" id="public" href="/notes/2">North</a>
+              <a data-b="5" id="slow" href="/notes/3">Previous</a>
+              <a data-b="6" id="other" href="/notes/4">South</a>
+              <a data-b="9" id="home" href="/notes/1">Home</a>
+            </nav>
+            <form action="/fixture/switch" method="post"><button data-b="8" id="switch" type="submit">Switch account</button></form>
+          </article>
+          <aside id="badge" data-bw-island="badge" data-bw-entry="badge" data-bw-on="load"
+                 data-bw-src="/navigation.wasm" data-bw-state="$badge">
+            <output id="revision" data-b="1">Revision ${second.lock_version}</output>
+          </aside>
+        </main></body></html>
+        """
+    (http.Response.html(200, move page).with_header("Cache-Control", "no-store"), reads.queries())
+}
+
+priv fn redirect(viewer: str) -> http.Response {
+    http.Response.empty(303).with_header("Location", "/notes/1")
+        .with_header("Set-Cookie", "desk=$viewer; HttpOnly; Path=/; SameSite=Strict")
+}
+
+priv struct Pending { owner: Option<u64> = .None, body: str = "" }
+
+priv fn close_pending(move entry: std.sync.Mutex<Pending>) {
+    let _ = std.sync.Mutex.into_inner<Pending>(move entry)
+}
+
+priv layer Notes(files: http_bench.browser.Assets, handle: http.ServerHandle): http.Exchange {
+    let withdrawn: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+    let held: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(true)
+    let queries: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let reads: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let previews: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let bytes: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let private_previews: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let checked: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let pending: std.sync.Mutex<Pending> = std.sync.Mutex.new(Pending {})
+    defer close_pending(move pending)
+    let cancelled: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let switches: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        for id in 1u32..6u32 { router.add(.Get, "/notes/$id", id)? }
+        router.add(.Get, "/dom.js", HOST)?
+        router.add(.Get, "/navigation.wasm", MODULE)?
+        router.add(.Get, "/fixture/login", LOGIN)?
+        router.add(.Post, "/fixture/switch", SWITCH)?
+        router.add(.Get, "/fixture/stats", STATS)?
+        router.add(.Post, "/fixture/withdraw", WITHDRAW)?
+        router.add(.Post, "/fixture/release", RELEASE)?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(error) { return .Reply(error) }
+        let id = meta.route_id
+        if id == HOST { return .Reply(http.Response.bytes(200, files.host.clone()).with_content_type("text/javascript")) }
+        if id == MODULE { return .Reply(http.Response.bytes(200, files.wasm.clone()).with_content_type("application/wasm")) }
+        if id == LOGIN { return .Reply(redirect("amber")) }
+        if id == STATS {
+            let counts = "queries=${queries.load(.Acquire)} reads=${reads.load(.Acquire)} previews=${previews.load(.Acquire)}"
+            counts.push(" bytes=${bytes.load(.Acquire)} private=${private_previews.load(.Acquire)} checked=${checked.load(.Acquire)}")
+            let waiting = pending.with(|mut item: Pending| -> u64 { if item.owner is .Some { 1 } else { 0 } })
+            counts.push(" waiting=$waiting cancelled=${cancelled.load(.Acquire)} switches=${switches.load(.Acquire)}")
+            return .Reply(http.Response.text(200, counts))
+        }
+        if id == WITHDRAW { withdrawn.store(true, .Release); return .Reply(http.Response.empty(204)) }
+        if id == RELEASE { held.store(false, .Release); handle.wake(); return .Reply(http.Response.empty(204)) }
+        let cookie = req.header("Cookie") ?? ""
+        let viewer = if cookie == "desk=amber" { 41i64 } else if cookie == "desk=slate" { 72i64 }
+            else { return .Reply(http.Response.status(403)) }
+        if id == SWITCH {
+            let _ = switches.fetch_add(1, .AcqRel)
+            return .Reply(redirect(if viewer == 41 { "slate" } else { "amber" }))
+        }
+        let purpose = req.header("Vamp-Read") ?? ""
+        let public = id == 2 || id == 4
+        if purpose == "preview" {
+            if !public {
+                let _ = private_previews.fetch_add(1, .AcqRel)
+                return .Reply(http.Response.status(403))
+            }
+            let _ = previews.fetch_add(1, .AcqRel)
+        } else if purpose == "visit" {
+            let _ = reads.fetch_add(1, .AcqRel)
+            if req.header("If-None-Match") is .Some { let _ = checked.fetch_add(1, .AcqRel) }
+        } else if !purpose.is_empty() { return .Reply(http.Response.status(400)) }
+        if id == 2 && withdrawn.load(.Acquire) { return .Reply(http.Response.status(404)) }
+        let key = vamp_web.ReadKey { args: NoteArgs { id: id.to_i64() }, viewer, locale: .En }
+        if purpose.is_empty() {
+            let (page, count) = render(key)
+            let _ = queries.fetch_add(count, .AcqRel)
+            return .Reply(page)
+        }
+        let note = query(move key) ?? return .Reply(http.Response.status(403))
+        if id == 3 && held.load(.Acquire) {
+            let head = http.ResponseHead.ok().with_header("Content-Type", "application/json")
+                ?? return .Reply(http.Response.status(500))
+            let accepted = pending.with(|mut item: Pending| -> bool {
+                if item.owner is .Some { return false }
+                item.owner = .Some(meta.conn_id.raw())
+                item.body = std.json.encode(note)
+                true
+            })
+            if !accepted { return .Reply(http.Response.status(503)) }
+            return .Pull { head, flight: http.FlightId.new(meta.conn_id.raw()) }
+        }
+        let tag = "\"note-$id-${note.lock_version}\""
+        if public && purpose == "visit" && req.header("If-None-Match") == .Some(tag.clone()) {
+            return .Reply(http.Response.empty(304).with_header("ETag", tag))
+        }
+        let wire = std.json.encode(note)
+        if purpose == "preview" {
+            if wire.len() > 128 { return .Reply(http.Response.empty(413)) }
+            let _ = bytes.fetch_add(wire.len(), .AcqRel)
+        }
+        .Reply(http.Response.text(200, wire).with_content_type("application/json").with_header("Cache-Control", "no-store"))
+    }
+
+    fn pull(meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        if meta.conn_id.raw() != flight.raw() { return .Abort }
+        if held.load(.Acquire) { return .Wait }
+        pending.with(|mut item: Pending| -> http.PullStep {
+            if item.owner != .Some(meta.conn_id.raw()) { return .Abort }
+            out.push_str(item.body)
+            .Done
+        })
+    }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        pending.with(|mut item: Pending| {
+            if item.owner != .Some(meta.conn_id.raw()) { return }
+            item.owner = .None
+            item.body = ""
+            if held.load(.Acquire) { let _ = cancelled.fetch_add(1, .AcqRel) }
+        })
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.tasks.PoolTasks, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+        let files = http_bench.browser.assets()?
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer { let _ = try signals.close() }
+        let (server, handle) = vamp_server.bind(.{ drain_ms: 200 })?
+        defer handle.release()
+        provide { Notes(files, handle) } { vamp_server.serve(move server, signals)? }
+    }
+    0
+}

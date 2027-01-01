@@ -35,6 +35,8 @@ The [Markdown importer](vamp_content/README.md), [CMS adapter](vamp_cms/README.m
 
 Other local packages cover [feature flags](vamp_flags/README.md), [consent-based analytics](vamp_analytics/README.md), [document retrieval](vamp_retrieval/README.md) and [map directories](vamp_maps/README.md). The examples use in-process state, recorded responses or fictional data. See each package for its limits.
 
+The [webhook package](vamp_webhooks/README.md) uses SQLite to persist receipts and delivery attempts. Its [application trial](../framework/test/webhook_tests.blood) binds the Web job queue and uses recorded provider requests.
+
 Run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen` and `blood test --frozen --engine native` inside the package. To exercise the Web consumers, run the corresponding [integration tests](../roadmap/17-extensions.md) from `framework/` with Blood 0.0.24. The tests copy sources from `../extensions` into temporary directories. In a combined CLI workspace set `VAMP_EXTENSION_SOURCES` to the absolute path of this directory.
 
 ## Extension catalog

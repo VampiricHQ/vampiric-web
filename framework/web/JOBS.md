@@ -78,6 +78,39 @@ With the [PostgreSQL fixture tools](../README.md#database-adapter-checks)
 on PATH, run `VAMP_TEST_PG=1 blood test --engine native test/reservation_tests.blood`
 from `framework/` to exercise both adapters.
 
+## Follow a request into a job
+
+An app can opt into [typed service events](instrumentation.blood) for
+queries, cache lookups, storage, enqueue, execution and mail. The default
+provider is silent. Give `ServiceEvents.Recording` two bounded channels, one
+for `ServiceEvent` spans and one for `ServiceFailure` reports. Drain them in
+an independent consumer. The producer never waits for channel space. Use
+`ServiceEvents.dropped()` to count overflow, invalid sources and missed
+links. Retain the channels until producers and consumers have stopped.
+
+Use `request_key.services()` to start with the same numeric request ID as
+the HTTP completion. Assign IDs uniquely within the period being observed.
+Pass the trace explicitly to `traced_get`, `stage_traced` or `enqueue_traced`.
+For a query, call `trace.span(.Query, .Succeeded, start, end)` with the
+monotonic clock readings. Report failures with the operation, severity,
+handled flag and a fixed application source path. Never build a source
+path from user data. The events omit SQL, recipients, bodies and keys.
+
+For [job correlation](../server/service_trace.blood), freeze
+`vamp_server.job_trace_schema()` in an application migration after the queue
+migration. The link is best effort. The queue commits first and wakes
+workers after the link attempt. If the process exits between writes, a
+worker polls early or the table is unavailable, the worker reports request
+ID zero. Duplicate enqueues preserve the original recorded link.
+
+Workers use `lease.service_trace()` for each attempt and
+`vamp_server.finish_traced` for the conditional completion. Only the first
+report per request, job and attempt is kept in a rolling window of 256
+failures per recording provider. Manual retries reset the queue's attempt
+counter. This local window cannot guarantee deduplication across restarts,
+manual retries or several processes. The [tests](../test/service_trace_tests.blood)
+exercise retry, a full channel, an absent link store and redaction.
+
 ## Generate a background job
 
 From an application created with this version of `vamp`, run

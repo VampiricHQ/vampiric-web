@@ -1,5 +1,31 @@
 namespace vamp_web
 
+@derive(Copy, Eq)
+priv struct Topic { number: i64, featured: bool }
+
+priv fn load_topic(move key: ReadKey<Topic>) -> Option<str> {
+    if key.viewer == 0 { return .None }
+    .Some("${key.locale.tag()}:${key.viewer}:${key.args.number}:${key.args.featured}")
+}
+
+test "one request coalesces a typed read, including a denied result, without crossing viewers or locales" {
+    let reads = RequestLoader.new<Topic, str>(load_topic)
+    let key = ReadKey { args: Topic { number: 2, featured: true }, viewer: 11, locale: .En }
+    for _ in 0..3 { assert reads.load(key) == .Some("en:11:2:true") }
+    assert reads.queries() == 1
+    key.locale = .Fr
+    assert reads.load(key) == .Some("fr:11:2:true")
+    key.viewer = 22
+    assert reads.load(key) == .Some("fr:22:2:true")
+    key.args.featured = false
+    assert reads.load(key) == .Some("fr:22:2:false")
+    key.viewer = 0
+    assert reads.load(key) is .None && reads.load(key) is .None
+    assert reads.queries() == 5
+    let other = RequestLoader.new<Topic, str>(load_topic)
+    assert other.queries() == 0 && other.load(key) is .None && other.queries() == 1
+}
+
 priv fn archive_filter_island() -> IslandBinding {
     IslandBinding {
         name: "archive_filter", module: "archive", owner_view: "app/pages/posts.blood",

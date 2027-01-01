@@ -86,6 +86,8 @@ See [verified work](../ROADMAP.md#verified-work) for completed trials. Use Blood
 
 ## I08 Share typed reads across rendering and navigation
 
+- [x] [Request-local reads](../framework/web/ISLANDS.md#share-a-read-across-a-layout-and-two-islands) and [Chromium navigation](../framework/test/browser/navigation_data_tests.blood) verified with two islands and budgeted previews.
+
 **Requires** I04 I05 I06
 
 **Files** `framework/web/island.blood`, `framework/client/{island_action,island_visit}.blood` and new `framework/test/browser/navigation_data_tests.blood`.

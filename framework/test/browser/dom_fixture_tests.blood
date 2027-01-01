@@ -1,0 +1,28 @@
+namespace vamp_test
+
+priv fn dom_focus(session: str, selector: str)
+    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, vamp_browser.BrowserError } {
+    let id = vamp_browser.element(session, selector)?
+    let active = vamp_browser.element_id(vamp_browser.webdriver("GET", "$session/element/active")?)?
+    std.r#test.assert_eq("focus on $selector", active, id)
+}
+
+/// Build both sides of a loopback DOM fixture with the workspace pin.
+priv fn dom_fixture(source: str, bin: str, module: str, app: str, island: str, slot: str) -> std.sys.IoChild
+    needs { std.sys.Process, std.sys.Env, std.r#test.Asserts } fails { std.sys.IoError } {
+    let server = fixture_command("blood")
+    server.args = ["build", "http_bench.$app.main", "--dev", "--frozen", "--slot", "$slot-server", "-o", bin.clone()]
+    server.timeout_ns = 600_000_000_000
+    let compiled = std.sys.Process.run_status(server)?
+    std.r#test.assert_eq(compiled.stderr, compiled.status, .Code(0))
+    let wasm = fixture_command("blood")
+    wasm.args = ["build", "$island.bw_open_entry", "--slot", "$slot-wasm", "--frozen",
+        "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--opt", "z", "--lto", "full", "-o", module.clone()]
+    wasm.timeout_ns = 600_000_000_000
+    let built = std.sys.Process.run_status(wasm)?
+    std.r#test.assert_eq(built.stderr, built.status, .Code(0))
+    let cmd = std.sys.command(bin)
+    cmd.args = ["$source/js/blood-dom.min.js", module.clone()]
+    cmd.timeout_ns = 90_000_000_000
+    std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+}

@@ -86,6 +86,17 @@ pub fn RecordingMail.new(transient_failures: u64 = 0) -> RecordingMail {
 
 pub fn RecordingMail.messages(recorder: RecordingMail) -> Vec<MailEnvelope> { recorder.letters.clone() }
 
+pub fn RecordingMail.traced_delivery(mut recorder: RecordingMail, key: str, current: MailTarget,
+    letter: MailEnvelope, trace: ServiceTrace) -> MailDelivery needs { ServiceEvents, std.sys.Clock } {
+    let start = std.sys.Clock.now()
+    let delivery = recorder.deliver(key, current, letter)
+    let result: ServiceResult = match delivery {
+        .Accepted => .Succeeded, .Suppressed => .Suppressed, .Retry | .Rejected => .Failed,
+    }
+    trace.span(.Mail, result, start, std.sys.Clock.now())
+    delivery
+}
+
 pub fn RecordingMail.deliver(mut recorder: RecordingMail, key: str, current: MailTarget, letter: MailEnvelope) -> MailDelivery {
     if !current.consent || !current.visible || current.address != letter.recipient { return .Suppressed }
     if key.is_empty() || key.len() > 192 || (try validate_mail(letter)) is .Err(_) { return .Rejected }

@@ -171,6 +171,50 @@ blood test client/island_action_tests.blood
 VAMP_CLI=/absolute/path/to/vamp VAMP_BLOOD_WEB=/absolute/path/to/blood-web BLOOD_NO_VERDICT_CACHE=1 blood test --engine native test/browser/island_action_tests.blood
 ```
 
+## Share a read across a layout and two islands
+
+The [navigation fixture](../probes/http_bench/navigation.blood) constructs
+one [RequestLoader](island.blood) inside each render. The layout, reader
+and revision badge ask for the same typed note ID, viewer and locale.
+The first lookup runs the query. A repeated lookup in that response
+returns its projection or the same denial. Obtain the viewer from the
+authenticated request and keep the loader local to that response.
+
+The query picks the ID, title, body and lock version from the authorized
+row. Only these four fields go into each escaped `data-bw-state` attribute.
+The [Blood module](../probes/wasm/navigation/main.blood) validates the
+projection, removes the consumed attributes and activates both roots
+without another read. The badge retains only the revision.
+
+The [reader](../client/island_visit.blood) can prefetch one public note
+on keyboard focus. The route declares a maximum response size. Reserve
+that many bytes from the page budget before issuing a GET and enforce the
+same limit on the server. The fixture reserves 128 bytes and sends a
+67-byte JSON body. The budget covers representation bytes and excludes
+transport headers, scripts and user-initiated navigation. The server
+checks the public route allowlist independently.
+
+On use, send a new GET with the candidate revision in `If-None-Match`.
+Recheck access and publication before comparing the revision. A 304
+confirms the candidate. A 200 supplies a fresh projection. A denial or
+invalid reply clears the reader. Superseding a read aborts its fetch,
+and obsolete request numbers cannot install a late response. Changing
+accounts clears the reader and badge before the browser submits the
+ordinary form once. No navigation operation replays a mutation.
+
+To run the [browser test](../test/browser/navigation_data_tests.blood)
+from `framework/`, use matching Chromium and ChromeDriver and set
+`VAMP_BLOOD_WEB` to the [pinned checkout](#build-the-island-examples).
+
+```sh
+blood test --frozen --engine native web/island_tests.blood client/island_action_tests.blood client/island_visit_tests.blood
+BLOOD_NO_VERDICT_CACHE=1 blood test --frozen --engine native --show-output test/browser/navigation_data_tests.blood
+```
+
+The fixture uses loopback-only test memberships and deterministic data.
+Its controls and counters stay out of generated applications. With the
+module blocked, the same links and form work through ordinary HTML.
+
 ## Reproduce
 
 Run from `framework/`. The native tests use a disposable generated

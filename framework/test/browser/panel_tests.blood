@@ -19,20 +19,13 @@ priv fn panel_state(port: u16, expected: str)
     }
 }
 
-priv fn panel_focus(session: str, selector: str)
-    needs { http.Client, std.r#test.Asserts } fails { http.ClientError, vamp_browser.BrowserError } {
-    let id = vamp_browser.element(session, selector)?
-    let active = vamp_browser.element_id(vamp_browser.webdriver("GET", "$session/element/active")?)?
-    std.r#test.assert_eq("focus on $selector", active, id)
-}
-
 priv fn task_dialog(session: str, base: str)
     needs { http.Client, std.sys.Clock, std.r#test.Asserts } fails { http.ClientError, vamp_browser.BrowserError } {
     let task = vamp_browser.element(session, "#task")?
     let _ = vamp_browser.webdriver("POST", "$session/element/$task/value", r#"{"text":"\uE007"}"#)?
     story_text(session, "#detail:not([hidden]) h2", "Task 42")?
     let _ = vamp_browser.element(session, "#panels[inert]")?
-    panel_focus(session, "#close")?
+    dom_focus(session, "#close")?
     assert vamp_browser.webdriver("GET", "$session/url")? == .Str("$base/tasks/42")
 }
 
@@ -41,20 +34,20 @@ priv fn check_dialog(session: str, base: str)
     task_dialog(session, base)?
     let close = vamp_browser.element(session, "#close")?
     let _ = vamp_browser.webdriver("POST", "$session/element/$close/value", r#"{"text":"\uE004"}"#)?
-    panel_focus(session, "#close")?
+    dom_focus(session, "#close")?
     let _ = vamp_browser.webdriver("POST", "$session/back")?
     let _ = vamp_browser.element(session, "#detail[hidden]")?
-    panel_focus(session, "#task")?
+    dom_focus(session, "#task")?
     assert vamp_browser.webdriver("GET", "$session/url")? == .Str("$base/team")
     let _ = vamp_browser.webdriver("POST", "$session/forward")?
     story_text(session, "#detail:not([hidden]) h2", "Task 42")?
-    panel_focus(session, "#close")?
+    dom_focus(session, "#close")?
     let _ = vamp_browser.webdriver("POST", "$session/element/$close/value", r#"{"text":"\uE00C"}"#)?
     let _ = vamp_browser.element(session, "#detail[hidden]")?
-    panel_focus(session, "#task")?
+    dom_focus(session, "#task")?
     task_dialog(session, base)?
     warm_click(session, "#close")?
-    panel_focus(session, "#task")?
+    dom_focus(session, "#task")?
 }
 
 @timeout(ms: 1_200_000)
@@ -72,21 +65,7 @@ test "authorized panels stream independently, preserve sibling edits on retry, a
         defer temp.close_quiet()
         let module = temp.join("panels.wasm")?
         let bin = temp.join("panels")?
-        let server = fixture_command("blood")
-        server.args = ["build", "http_bench.panels.main", "--dev", "--frozen", "--slot", "v12-server", "-o", bin.clone()]
-        server.timeout_ns = 600_000_000_000
-        let compiled = std.sys.Process.run_status(server)?
-        std.r#test.assert_eq(compiled.stderr, compiled.status, .Code(0))
-        let wasm = fixture_command("blood")
-        wasm.args = ["build", "panel_visits.bw_open_entry", "--slot", "v12-wasm", "--frozen",
-            "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--opt", "z", "--lto", "full", "-o", module.clone()]
-        wasm.timeout_ns = 600_000_000_000
-        let built = std.sys.Process.run_status(wasm)?
-        std.r#test.assert_eq(built.stderr, built.status, .Code(0))
-        let cmd = std.sys.command(bin)
-        cmd.args = ["$source/js/blood-dom.min.js", module.clone()]
-        cmd.timeout_ns = 90_000_000_000
-        let child = std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+        let child = dom_fixture(source, bin, module, "panels", "panel_visits", "v12")?
         defer child.abort()
         let port = ready_port(mut child)?
         let base = "http://127.0.0.1:$port"
@@ -120,7 +99,7 @@ test "authorized panels stream independently, preserve sibling edits on retry, a
         let _ = vamp_browser.element(session, "[data-bw-entry='team'][data-bw-hydrated]")?
         warm_click(session, "#status-retry")?
         story_text(session, "#status-message", "Three reviews complete")?
-        panel_focus(session, "#status-message")?
+        dom_focus(session, "#status-message")?
         check_dialog(session, base)?
         assert vamp_browser.element(session, "#note")? == note
         assert vamp_browser.webdriver("GET", "$session/element/$note/property/value")? == .Str("Keep this")

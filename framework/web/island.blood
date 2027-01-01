@@ -1,5 +1,40 @@
 namespace vamp_web
 
+/// Construct the key from trusted request context and typed application
+/// arguments. Never take a viewer identifier from an island payload.
+@derive(Copy)
+pub struct ReadKey<K> {
+    pub args: K
+    pub viewer: i64
+    pub locale: Locale
+}
+
+/// One loader belongs to one render. The application query returns an
+/// allowlisted projection, including its revision, or None for a missing
+/// or unauthorized result. Neither the key nor the loader is serializable.
+pub struct RequestLoader<K, V> {
+    priv query: fn(move ReadKey<K>) -> Option<V>
+    priv entries: Vec<(ReadKey<K>, Option<V>)>
+}
+
+pub fn RequestLoader.new<K, V>(query: fn(move ReadKey<K>) -> Option<V>) -> RequestLoader<K, V> {
+    RequestLoader { query, entries: [] }
+}
+
+pub fn RequestLoader.queries<K, V>(loader: RequestLoader<K, V>) -> u64 { loader.entries.len() }
+
+pub fn RequestLoader.load<K: std.Eq + std.Clone, V: std.Clone>(mut loader: RequestLoader<K, V>, move key: ReadKey<K>) -> Option<V> {
+    for (prior, value) in loader.entries {
+        if prior.viewer == key.viewer && prior.locale == key.locale && prior.args == key.args {
+            return value.clone()
+        }
+    }
+    let query = loader.query
+    let value = query(key.clone())
+    loader.entries.push((move key, value.clone()))
+    value
+}
+
 /// Application registrations live beside existing editor behaviors. Each v1
 /// root owns one local control and one live output. Neither uses document IDs.
 @derive(std.Json, Copy, Eq)

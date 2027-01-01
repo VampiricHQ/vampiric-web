@@ -42,3 +42,32 @@ priv fn extension_output(name: str, input: str) -> str
     std.r#test.assert_eq(result, passed_trial(result), true)
     std.sys.Fs.read_text("$root/result.json") ?? fail std.sys.io(.Invalid, "$name missing or invalid result.json")
 }
+
+// Exercise an app which imports both Web and a local extension. Use the
+// framework's production dependencies, without the test package itself.
+priv fn extension_consumer(name: str, fixture: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let temp = std.r#test.TempDir.new()?
+    defer temp.close_quiet()
+    let root = temp.path()
+    let sources = std.sys.Env.var("VAMP_EXTENSION_SOURCES") ?? "../extensions"
+    copy_workspace_sources("$sources/$name", "$root/extension")?
+    let _ = std.sys.Fs.copy_file("$sources/$name/package.lock", "$root/package.lock")?
+    for member in ["web", "server"] {
+        copy_workspace_sources(member, "$root/$member")?
+        let manifest = "$root/$member/package.blood"
+        let text = std.sys.Fs.read_text(manifest) ?? fail std.sys.io(.Invalid, manifest)
+        let prefix = text.split_once("// vamp:begin workspace tests") ?? continue
+        let suffix = prefix.after.split_once("// vamp:end workspace tests") ?? fail std.sys.io(.Invalid, manifest)
+        std.sys.write_text(manifest, "${prefix.before}${suffix.after}")?
+    }
+    let input = "test/fixtures/$fixture"
+    std.sys.Fs.make_dir_all("$root/consumer")?
+    let _ = std.sys.Fs.copy_file("$input/workspace.blood.in", "$root/workspace.blood")?
+    for file in ["package.blood", "consumer_tests.blood"] {
+        let _ = std.sys.Fs.copy_file("$input/$file.in", "$root/consumer/$file")?
+    }
+    let _ = compiler_ok(root, ["pkg", "lock", "--offline"])?
+    let result = compiler_ok(root, ["test", "--frozen", "--engine", "native", "--json", "consumer/consumer_tests.blood"])?
+    std.r#test.assert_eq(result, passed_trial(result), true)
+}

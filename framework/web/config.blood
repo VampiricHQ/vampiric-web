@@ -213,3 +213,17 @@ pub fn missing_secrets(names: [str]) -> Vec<str> needs { Secrets } fails { Confi
     }
     missing
 }
+
+/// Require the canonical serialized origin that a browser sends. HTTP
+/// is a local development and test allowance only.
+pub fn Profile.browser_origin(profile: Profile, origin: str) -> bool {
+    if origin.len() > 270 { return false }
+    let url = std.url.parse(origin) ?? return false
+    if url.text != "$origin/" || !url.userinfo.is_empty() || url.path != "/" ||
+       url.query is .Some || url.fragment is .Some || !valid_host_name(url.host) { return false }
+    let local = url.host == "localhost" || url.host == "127.0.0.1"
+    if profile.environment == .Release {
+        return url.scheme == "https" && !local && !url.host.ends_with(".localhost") && !url.host.starts_with("127.")
+    }
+    url.scheme == "https" || (url.scheme == "http" && local)
+}

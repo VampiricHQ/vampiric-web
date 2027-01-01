@@ -39,9 +39,12 @@ pub struct IslandEditor {
     priv review: bool = false
 }
 
-priv fn decode_note(wire: str) -> Option<EditableNote> {
+/// Activation, navigation and edit responses share this field allowlist.
+/// Supply an expected id when a request, rather than the page, chose it.
+pub fn EditableNote.decode(wire: str, expected: i64 = 0) -> Option<EditableNote> {
     if wire.len() > 65536 { return .None }
     let value = std.json.decode<EditableNote>(wire) ?? return .None
+    if expected != 0 && value.id != expected { return .None }
     if value.id <= 0 || value.lock_version <= 0 || value.title.trim().is_empty() ||
         value.body.trim().is_empty() || value.title.len() > 4096 || value.body.len() > 49152 { return .None }
     .Some(value)
@@ -53,7 +56,7 @@ pub fn IslandEditor.record(editor: IslandEditor) -> Option<EditableNote> { edito
 /// A root can be seeded exactly once. After changing identity, read afresh.
 pub fn IslandEditor.seed(mut editor: IslandEditor, wire: str) -> bool {
     if !editor.initial { return false }
-    let value = decode_note(wire) ?? return false
+    let value = EditableNote.decode(wire) ?? return false
     editor.initial = false
     editor.revision = value.lock_version
     editor.target = value.id
@@ -112,7 +115,7 @@ pub fn IslandEditor.finish(mut editor: IslandEditor, request: u32, status: u16, 
         return .Denied
     }
     if save && status == 422 { return .Invalid }
-    if status == 200 && decode_note(wire) is .Some(row) && row.id == editor.target {
+    if status == 200 && EditableNote.decode(wire, editor.target) is .Some(row) {
         // Retain the revision floor even when a failed read cleared the
         // projection. An old representation cannot authorize another save.
         let newer = if save {

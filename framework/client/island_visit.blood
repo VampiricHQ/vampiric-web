@@ -1,5 +1,107 @@
 namespace vamp_client
 
+/// Application route metadata, independent of any user-supplied URL.
+@derive(Copy, Eq)
+pub enum ReadPolicy { PublicRead, ViewerRead, Write }
+
+@derive(Copy, Eq)
+pub enum ReadIntent { Visit, Prefetch, Modified }
+
+pub struct ReadLink {
+    pub path: str
+    pub record: i64
+    pub policy: ReadPolicy
+    pub max_bytes: u64 = 0
+}
+
+pub struct VisitRead {
+    pub request: u32
+    pub cancel: u32
+    pub link: ReadLink
+    pub prefetch: bool
+    pub revision: i64
+    priv floor: i64
+}
+
+@derive(Copy, Eq)
+pub enum ReadChange { Ignore, Cached, Render, Clear }
+
+/// A mounted reader has one in-flight GET and at most one unused public
+/// projection. A speculative result can never replace the displayed record.
+pub struct VisitReads {
+    priv budget: u64
+    priv used: u64 = 0
+    priv sequence: u32 = 0
+    priv pending: Option<VisitRead> = .None
+    priv current: Option<EditableNote>
+    priv cached: Option<(str, EditableNote)> = .None
+}
+
+pub fn VisitReads.new(wire: str, budget: u64) -> Option<VisitReads> {
+    let row = EditableNote.decode(wire) ?? return .None
+    .Some(VisitReads { budget, current: .Some(row) })
+}
+
+pub fn VisitReads.record(reads: VisitReads) -> Option<EditableNote> { reads.current.clone() }
+pub fn VisitReads.reserved(reads: VisitReads) -> u64 { reads.used }
+
+/// Drop all viewer state before switching accounts. Keep sequence numbers
+/// and the page's reservation total so old callbacks and budgets stay spent.
+pub fn VisitReads.reset(mut reads: VisitReads) -> u32 {
+    let cancel = if reads.pending is .Some(call) { call.request } else { 0u32 }
+    reads.current = .None
+    reads.cached = .None
+    reads.pending = .None
+    cancel
+}
+
+/// Reserve the server's maximum response size before issuing a prefetch.
+/// A refused call leaves the link and any outstanding read untouched.
+pub fn VisitReads.begin(mut reads: VisitReads, link: ReadLink, intent: ReadIntent = .Visit) -> Option<VisitRead> {
+    if intent == .Modified || link.policy == .Write || !visit_path(link.path) || link.record <= 0 ||
+        reads.sequence == 4294967295u32 { return .None }
+    let prefetch = intent == .Prefetch
+    let revision = 0i64
+    if link.policy == .PublicRead && reads.cached is .Some((path, note)) &&
+        path == link.path && note.id == link.record { revision = note.lock_version }
+    let floor = revision
+    if reads.current is .Some(row) && row.id == link.record && row.lock_version > floor { floor = row.lock_version }
+    if prefetch {
+        if link.policy != .PublicRead || reads.pending is .Some || revision > 0 || link.max_bytes == 0 ||
+            link.max_bytes > 65_536 || link.max_bytes > reads.budget - reads.used { return .None }
+        reads.used += link.max_bytes
+    } else { reads.current = .None }
+    let cancel = if reads.pending is .Some(old) { old.request } else { 0u32 }
+    reads.sequence += 1
+    let call = VisitRead { request: reads.sequence, cancel, link: link.clone(), prefetch, revision, floor }
+    reads.pending = .Some(call.clone())
+    .Some(call)
+}
+
+pub fn VisitReads.finish(mut reads: VisitReads, request: u32, status: u16, wire: str) -> ReadChange {
+    let call = reads.pending.clone() ?? return .Ignore
+    if call.request != request { return .Ignore }
+    reads.pending = .None
+    if call.prefetch {
+        if status != 200 || wire.len() > call.link.max_bytes { return .Ignore }
+        let note = EditableNote.decode(wire, call.link.record) ?? return .Ignore
+        if note.lock_version < call.floor { return .Ignore }
+        reads.cached = .Some((call.link.path.clone(), note))
+        return .Cached
+    }
+    let fresh: Option<EditableNote> = if status == 200 { EditableNote.decode(wire, call.link.record) }
+    else if status == 304 && wire.is_empty() && call.revision > 0 && reads.cached is .Some((_, row)) {
+        .Some(row.clone())
+    } else { .None }
+    reads.cached = .None
+    if fresh is .Some(note) && note.lock_version >= call.floor {
+        reads.current = .Some(note.clone())
+        return .Render
+    }
+    reads.current = .None
+    .Clear
+}
+
 /// A preauthorized dialog stays in its owning document. Only unmodified
 /// local links matching its exact URL can create a history entry.
 @derive(Copy, Eq)

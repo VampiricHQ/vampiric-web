@@ -1,0 +1,143 @@
+namespace navigation_data
+
+priv const BUDGET: u64 = 128
+
+priv struct Reader {
+    reads: vamp_client.VisitReads
+    badge: bool
+    mounted: bool = false
+    path: str = ""
+    push: bool = false
+}
+
+priv fn destination(slot: u32) -> Option<vamp_client.ReadLink> {
+    let id = match slot { 4 => 2i64, 5 => 3, 6 => 4, 7 => 5, 9 => 1, _ => return .None }
+    let public = id == 2 || id == 4
+    .Some(vamp_client.ReadLink {
+        path: "/notes/$id", record: id, policy: if public { .PublicRead } else { .ViewerRead },
+        max_bytes: if public { BUDGET } else { 0 },
+    })
+}
+
+@export("bw_open_entry")
+pub fn bw_open_entry(entry: [u8], state: [u8]) -> u64 {
+    let name = std.bytes.to_str(entry) ?? return 0
+    if name != "reader" && name != "badge" { return 0 }
+    let reads = vamp_client.VisitReads.new(std.bytes.to_str(state) ?? return 0, BUDGET) ?? return 0
+    std.hot.box_new(Reader { reads, badge: name == "badge" })
+}
+
+@export("bw_mount")
+pub fn bw_mount(handle: u64, mut out: [u8]) -> u32 {
+    let view = std.hot.try_box_take<Reader>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move view) }
+    if view.mounted { return 0 }
+    view.mounted = true
+    let row = view.reads.record() ?? return 0
+    let f = island_dom.Frame.new()
+    if view.badge {
+        f.ops.push_bytes([13, 1])
+        f.text(1, "Revision ${row.lock_version}")
+        let _ = view.reads.reset()
+        f.command(34, 0, "#badge\ndata-bw-state")
+    } else {
+        for id in 1u8..10u8 { f.ops.push_bytes([13, id]) }
+        for id in [4u8, 5, 6, 7, 9] { f.ops.push_bytes([9, id, 1, id, 9, id, 6, id + 10]) }
+        f.ops.push_bytes([9, 8, 1, 8])
+        f.command(22, 0, "popstate")
+        f.command(34, 0, "#reader\ndata-bw-state")
+        f.text(3, "Activated ${row.id}")
+    }
+    f.write(mut out)
+}
+
+@export("bw_resume")
+pub fn bw_resume(handle: u64, mut out: [u8]) -> u32 { bw_mount(handle, mut out) }
+
+priv fn clear(mut f: island_dom.Frame, message: str) {
+    f.text(1, message)
+    f.text(2, "")
+    f.text(3, "")
+    f.command(14, 0, message)
+    f.command(16, 0, "revision:")
+}
+
+priv fn cancel(mut f: island_dom.Frame, request: u32) {
+    if request != 0 { f.command(29, request, "") }
+}
+
+priv fn request(mut view: Reader, mut f: island_dom.Frame, link: vamp_client.ReadLink, preview: bool, push: bool) {
+    let call = view.reads.begin(link, if preview { .Prefetch } else { .Visit }) ?? return
+    cancel(mut f, call.cancel)
+    let purpose = if preview { "preview" } else { "visit" }
+    let headers = "Vamp-Read: $purpose\n"
+    if call.revision > 0 { headers.push("If-None-Match: \"note-${link.record}-${call.revision}\"\n") }
+    if !preview {
+        if push { f.ops.push_byte(25) }
+        clear(mut f, "Loading")
+        view.path = link.path.clone()
+        view.push = push
+    }
+    f.command(28, call.request, "GET\n${link.path}\n$headers\n")
+}
+
+@export("bw_event")
+pub fn bw_event(handle: u64, slot: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let view = std.hot.try_box_take<Reader>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move view) }
+    if view.badge { return 0 }
+    let f = island_dom.Frame.new()
+    if slot == 8 {
+        // A single native form submission changes accounts. Never replay it.
+        cancel(mut f, view.reads.reset())
+        clear(mut f, "Changing account")
+    } else {
+        let preview = slot >= 10
+        if !preview && (std.bytes.to_str(payload) ?? "") != "0,0" { return 0 }
+        let link = destination(if preview { slot - 10 } else { slot }) ?? return 0
+        request(mut view, mut f, link, preview, true)
+    }
+    f.write(mut out)
+}
+
+@export("bw_notify")
+pub fn bw_notify(handle: u64, kind: u32, token: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let view = std.hot.try_box_take<Reader>(handle) ?? return 0
+    defer { let _ = std.hot.try_box_put(handle, move view) }
+    let text = if payload.len() <= 65_540 { std.bytes.to_str(payload) ?? "" } else { "" }
+    let f = island_dom.Frame.new()
+    if view.badge {
+        if kind != 15 { return 0 }
+        let value = text.strip_prefix("revision:") ?? return 0
+        if value.is_empty() { f.text(1, "") }
+        else { let rev = value.parse_u64() ?? return 0; f.text(1, "Revision $rev") }
+    } else if kind == 9 {
+        for id in [4u32, 5, 6, 7, 9] {
+            let link = destination(id) ?? continue
+            if link.path == text { request(mut view, mut f, link, false, false); break }
+        }
+    } else if kind == 3 || kind == 4 {
+        let status = 0u16
+        let body = ""
+        if kind == 3 && (try text.split_once("\n")) is .Ok(parts) {
+            status = (parts.before.parse_u64() ?? 0).to_u16()
+            body = parts.after.clone()
+        }
+        let change = view.reads.finish(token, status, body)
+        if change == .Cached {
+            f.text(3, "Reserved ${view.reads.reserved()}")
+        } else if change == .Render {
+            let row = view.reads.record() ?? return 0
+            f.text(1, row.title)
+            f.text(2, row.body)
+            f.text(3, "Checked $status")
+            f.command(16, 0, "revision:${row.lock_version}")
+            f.command(14, 0, row.title)
+            if view.push { f.command(4, 0, view.path) }
+        } else if change == .Clear { clear(mut f, "Unavailable") }
+    }
+    f.write(mut out)
+}
+
+@export("bw_close")
+pub fn bw_close(handle: u64) { std.hot.box_drop<Reader>(handle) }

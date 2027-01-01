@@ -1,0 +1,52 @@
+namespace vamp_server
+
+/// Optional companion table. Apply it in the app's own migration. Links hold
+/// no execution data and may be discarded with the corresponding job.
+pub fn job_trace_schema() -> str {
+    "CREATE TABLE vamp_job_traces (job_id BIGINT PRIMARY KEY REFERENCES vamp_jobs(id) ON DELETE CASCADE,
+        request_id BIGINT NOT NULL)"
+}
+
+/// A failed or absent trace store must not affect the enqueue transaction.
+/// Write the link before waking a worker. A worker polling concurrently may
+/// get there first and will report an unlinked attempt (request_id zero).
+pub fn enqueue_traced(kinds: [vamp_web.JobKind], job: vamp_web.Job, trace: vamp_web.ServiceTrace)
+    -> i64 needs { sql.Db, vamp_web.Events, vamp_web.ServiceEvents, std.sys.Clock }
+    fails { sql.Error, vamp_web.JobIssue } {
+    let start = std.sys.Clock.now()
+    let result: vamp_web.ServiceResult = .Failed
+    let link = trace
+    defer link.span(.Enqueue, result, start, std.sys.Clock.now())
+    let (id, changes) = sql.tx_write(|mut tx: sql.Tx| -> (i64, vamp_web.PendingChanges) {
+        let pending = vamp_web.PendingChanges {}
+        let id = enqueue_in(tx, kinds, job, mut pending)?
+        (id, pending)
+    })?
+    if trace.request_id > 0 && trace.request_id <= 9223372036854775807 {
+        let request = trace.request_id.to_i64()
+        let linked = try sql"INSERT INTO vamp_job_traces(job_id, request_id) VALUES ($id, $request)
+            ON CONFLICT (job_id) DO NOTHING".exec()
+        if linked is .Err(_) { vamp_web.ServiceEvents.missed_link() }
+    } else { vamp_web.ServiceEvents.missed_link() }
+    link.job_id = id
+    result = .Succeeded
+    changes.dispatch()
+    id
+}
+
+pub fn JobLease.service_trace(lease: JobLease) -> vamp_web.ServiceTrace needs { sql.Db } {
+    let request = sql"SELECT request_id FROM vamp_job_traces WHERE job_id = ${lease.id}".scalar<i64>() ?? 0
+    vamp_web.ServiceTrace { request_id: if request > 0 { request.to_u64() } else { 0 },
+        job_id: lease.id, attempt: lease.attempts }
+}
+
+pub fn stage_traced(file: vamp_web.Upload, now: i64, trace: vamp_web.ServiceTrace) -> StagedBlob
+    needs { sql.Db, std.sys.Random, BlobStorage, std.sys.Clock, vamp_web.ServiceEvents }
+    fails { sql.Error, vamp_web.StorageIssue } {
+    let start = std.sys.Clock.now()
+    let result: vamp_web.ServiceResult = .Failed
+    defer trace.span(.Storage, result, start, std.sys.Clock.now())
+    let blob = stage_blob(file, now)?
+    result = .Succeeded
+    blob
+}

@@ -1,0 +1,109 @@
+namespace vamp_webhooks
+
+/// The app resolves this registered name to a transport, never an event-supplied URL.
+pub fn register(tx: sql.Tx, account: str, destination: str, enabled: bool)
+    needs { sql.Db } fails { sql.Error, Issue } {
+    if !key(account) || !key(destination) { fail .Invalid }
+    let value = if enabled { 1i64 } else { 0i64 }
+    let _ = tx.exec(sql"INSERT INTO webhook_destinations (account, destination, enabled)
+        VALUES ($account, $destination, $value) ON CONFLICT (account, destination)
+        DO UPDATE SET enabled = $value")?
+}
+
+priv fn active(tx: sql.Tx, account: str, destination: str) -> bool needs { sql.Db } fails { sql.Error } {
+    tx.scalar<i64>(sql"SELECT COUNT(*) FROM webhook_destinations
+        WHERE account = $account AND destination = $destination AND enabled = 1")? == 1
+}
+
+pub struct Notification { pub event_id: str, pub payload: str }
+
+/// Call in the transaction which changes the resource. Send the public projection only.
+pub fn schedule(tx: sql.Tx, account: str, destination: str, notification: Notification)
+    -> i64 needs { sql.Db } fails { sql.Error, Issue } {
+    let event = notification.event_id
+    let payload = notification.payload
+    if !key(event) || payload.is_empty() || payload.len() > 65_536 { fail .Invalid }
+    if !active(tx, account, destination)? { fail .Inactive }
+    let inserted = tx.returning_opt<Id>(sql"INSERT INTO webhook_outbox (account, destination, event_id, payload)
+        VALUES ($account, $destination, $event, $payload)
+        ON CONFLICT (account, destination, event_id) DO NOTHING RETURNING id")?
+    if inserted is .Some(row) { return row.id }
+    let old = tx.query_one<Stored>(sql"SELECT id, payload FROM webhook_outbox
+        WHERE account = $account AND destination = $destination AND event_id = $event")?
+    if old.payload != payload { fail .Conflict }
+    old.id
+}
+
+pub service ReplayPolicy {
+    fn allowed(tx: sql.Tx, actor: i64, account: str, destination: str) -> bool fails { sql.Error }
+}
+
+pub fn replay(actor: i64, account: str, destination: str, id: i64)
+    needs { sql.Db, ReplayPolicy } fails { sql.Error, Issue } {
+    sql.tx_write(|mut tx: sql.Tx| {
+        if !ReplayPolicy.allowed(tx, actor, account, destination)? { fail Issue.Denied }
+        if !active(tx, account, destination)? { fail Issue.Inactive }
+        if tx.exec(sql"UPDATE webhook_outbox SET state = 'ready', retries = 0, due = 0
+            WHERE id = $id AND account = $account AND destination = $destination AND state = 'parked'")? != 1 {
+            fail Issue.Stale
+        }
+    })?
+}
+
+@derive(sql.Row)
+pub struct Attempt {
+    pub id: i64
+    pub account: str
+    pub destination: str
+    pub event_id: str
+    pub payload: str
+    pub attempt: i64
+}
+
+@derive(Copy, Eq)
+pub enum Result { Accepted, Retry, Rejected }
+
+/// A lease expires after thirty seconds. Record expiry before retrying.
+/// Monotonic attempt numbers fence late replies, including across replays.
+pub fn claim(account: str, destination: str, now: i64) -> Option<Attempt>
+    needs { sql.Db } fails { sql.Error } {
+    if now < 0 || now > 9223372036854775700 { fail .Usage }
+    sql.tx_write(|mut tx: sql.Tx| -> Option<Attempt> {
+        if !active(tx, account, destination)? { return .None }
+        let ready = sql"account = $account AND destination = $destination
+            AND state IN ('ready', 'sending') AND due <= $now"
+        let id = tx.scalar_opt<i64>(sql"SELECT id FROM webhook_outbox WHERE $ready ORDER BY due, id LIMIT 1")? ?? return .None
+        let expires = now + 30
+        let row = tx.returning_opt<Attempt>(sql"UPDATE webhook_outbox SET
+            state = CASE WHEN retries >= 3 THEN 'parked' ELSE 'sending' END,
+            attempt = attempt + CASE WHEN retries >= 3 THEN 0 ELSE 1 END,
+            retries = retries + 1, due = $expires WHERE id = $id AND $ready
+            RETURNING id, account, destination, event_id, payload, attempt")? ?? return .None
+        let _ = tx.exec(sql"UPDATE webhook_attempts SET outcome = 'expired'
+            WHERE delivery = $id AND outcome = 'sending'")?
+        if tx.scalar<i64>(sql"SELECT retries FROM webhook_outbox WHERE id = $id")? > 3 { return .None }
+        let _ = tx.exec(sql"INSERT INTO webhook_attempts (delivery, attempt, started, outcome)
+            VALUES ($id, ${row.attempt}, $now, 'sending')")?
+        .Some(row)
+    })?
+}
+
+pub fn finish(row: Attempt, result: Result, now: i64) -> bool
+    needs { sql.Db } fails { sql.Error } {
+    if now < 0 || now > 9223372036854775700 { fail .Usage }
+    let status = match result { .Accepted => "accepted", .Retry => "retry", .Rejected => "rejected" }
+    let next = now + 10
+    sql.tx_write(|mut tx: sql.Tx| -> bool {
+        let updated = tx.exec(sql"UPDATE webhook_outbox SET state =
+            CASE WHEN $status = 'accepted' THEN 'sent' WHEN $status = 'retry' AND retries < 3 THEN 'ready'
+            ELSE 'parked' END, due = $next
+            WHERE id = ${row.id} AND account = ${row.account} AND destination = ${row.destination}
+            AND attempt = ${row.attempt} AND state = 'sending' AND due > $now")?
+        if updated == 0 { return false }
+        if tx.exec(sql"UPDATE webhook_attempts SET outcome = $status
+            WHERE delivery = ${row.id} AND attempt = ${row.attempt} AND outcome = 'sending' AND started <= $now")? != 1 {
+            fail sql.Error.Transaction
+        }
+        true
+    })?
+}
