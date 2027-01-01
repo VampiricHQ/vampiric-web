@@ -26,7 +26,7 @@ Routes in `config/routes.blood` connect URLs to actions in `app/actions/`. An ac
 
 [Website](https://vampiric.dev/) · [Documentation](https://vampiric.dev/docs/) · [Install Vamp CLI](https://vampiric.dev/cli/#install) · [Try Night Journal](https://vampiric.dev/demo/) · [Website source](https://github.com/VampiricHQ/vampiric.dev/tree/main/site)
 
-The 0.0.18 development sources add [mixed static and server releases](framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview), [optional Wasm islands](framework/web/ISLANDS.md) and [gzip negotiation](framework/server/ENCODING.md). See the [roadmap](ROADMAP.md#work-remaining) for verified scope and the [Blood Web comparison](BENCHMARKS.md#blood-web-comparison) for paired measurements. [Subscriptions, SQLite sync and mobile delivery](roadmap/12-connected-apps.md) remain experimental. Blood itself is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.24). Use fictional data locally and keep the [recorded support boundaries](roadmap/PROGRESS.md) in mind.
+[Vampiric Web 0.0.18](https://github.com/VampiricHQ/web/releases/tag/v0.0.18) adds [mixed static and server releases](framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview), [optional Wasm islands](framework/web/ISLANDS.md) and [gzip negotiation](framework/server/ENCODING.md). See the [roadmap](ROADMAP.md#work-remaining) for verified scope and the [Blood Web comparison](BENCHMARKS.md#blood-web-comparison) for paired measurements. [Subscriptions, SQLite sync and mobile delivery](roadmap/12-connected-apps.md) remain experimental. Blood itself is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.24). Use fictional data locally and keep the [recorded support boundaries](roadmap/PROGRESS.md) in mind.
 
 ## Create a Web app
 
@@ -38,7 +38,7 @@ On Linux x86-64, install [Blood 0.0.24](https://github.com/anomalyco/blood/relea
 curl -fsSL https://vampiric.dev/cli/install.sh | bash
 ```
 
-If the installer updates your PATH, open a new terminal. These examples use Vamp CLI 0.0.17. Check `vamp version` and start the wizard.
+If the installer updates your PATH, open a new terminal. These examples use Vamp CLI 0.0.18. Check `vamp version` and start the wizard.
 
 ```sh
 vamp new journal

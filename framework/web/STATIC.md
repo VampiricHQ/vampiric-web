@@ -7,7 +7,7 @@ The deployed site only needs a static file host.
 
 ## Start a blog with Hemocortex Studio
 
-With [Vamp CLI 0.0.17](https://github.com/VampiricHQ/cli/releases/tag/v0.0.17),
+With [Vamp CLI 0.0.18](https://github.com/VampiricHQ/cli/releases/tag/v0.0.18),
 Blood 0.0.24 and access to the pinned Hemocortex Git packages, run
 
 ```sh
@@ -28,7 +28,7 @@ for comparison, run `VAMP_STATIC_CACHE=0 vamp build --release`. See the
 [benchmark guide](STATIC_BENCHMARK.md#measuring-the-first-build-in-another-checkout)
 for running with a cold compiler as well.
 
-The static blog starter also supports [a local JSON feed](https://github.com/VampiricHQ/cli/blob/v0.0.17/STATIC.md#build-from-a-local-json-feed).
+The static blog starter also supports [a local JSON feed](https://github.com/VampiricHQ/cli/blob/v0.0.18/STATIC.md#build-from-a-local-json-feed).
 Run `vamp build --release --feed stories.json` from the project root.
 The native feed entry compiles the views without the database engine.
 
@@ -88,7 +88,7 @@ flag from an explicit `--static` command for HTML and CSS alone.
 
 ## A runnable directory exporter
 
-Use Blood 0.0.24, [Vamp CLI 0.0.17](https://github.com/VampiricHQ/cli/releases/tag/v0.0.17)
+Use Blood 0.0.24, [Vamp CLI 0.0.18](https://github.com/VampiricHQ/cli/releases/tag/v0.0.18)
 and a fresh directory. From the root of this Web checkout, create a site
 with the local library.
 
@@ -254,7 +254,7 @@ published reference.
 
 ## Deploy a directory exporter below the domain root
 
-The development CLI accepts a private version 1 publication plan. See
+Vamp CLI 0.0.18 accepts a private version 1 publication plan. See
 [the complete directory exporter](../test/fixtures/publication/static.blood.in)
 and [the browser test](../test/static_publish_tests.blood). In a directory
 exporter the first argument is the public staging directory. Use the same

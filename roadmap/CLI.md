@@ -20,9 +20,9 @@ vamp server --editor
 
 A new scaffold denies reader access by default. Use the returned model location to write the reader rule and explicit publish action. Confirm the behavior through both URLs. A default value is a storage choice, never permission to publish.
 
-## Development commands for 0.0.18
+## Commands in 0.0.18
 
-Use the [matching CLI and Web sources](https://github.com/VampiricHQ/cli#build-from-source) with Blood 0.0.24. The public 0.0.17 installer predates these additions.
+Use [Vamp CLI 0.0.18](https://github.com/VampiricHQ/cli/releases/tag/v0.0.18) with Blood 0.0.24. Its Linux x64 bundle includes Web and Server 0.0.18.
 
 | Run from the indicated location | What it exercises |
 | --- | --- |

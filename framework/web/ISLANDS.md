@@ -1,7 +1,7 @@
 # Wasm islands in fixed pages
 
-The island starter is opt-in in the development builds of Vamp CLI and
-Vampiric Web. Use Blood 0.0.24, an installed Wasm linker and WABT's
+The island starter is opt-in in Vamp CLI and Vampiric Web
+0.0.18. Use Blood 0.0.24, an installed Wasm linker and WABT's
 `wasm-validate`. Set `VAMP_BLOOD_WEB` to an absolute path to a local
 [Blood Web checkout at 6c5bf35](https://github.com/anomalyco/blood-web/tree/6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa).
 The builder verifies the SHA-256 of the unmodified
@@ -10,12 +10,11 @@ and [MIT license](https://github.com/anomalyco/blood-web/blob/6c5bf35a295272aa86
 It ships both files. Keep the license with redistributions. All application
 logic, generated declarations and tests are Blood.
 
-From a checkout with the matching development CLI on `PATH`, try the
-same application in both modes.
+With Vamp CLI 0.0.18 on `PATH`, try the same application in both modes.
 
 ```sh
 export VAMP_BLOOD_WEB=/absolute/path/to/blood-web
-vamp new soundings --static --islands --local /absolute/path/to/framework/web
+vamp new soundings --static --islands
 cd soundings
 blood test test/archive_filter_tests.blood test/compact_tests.blood
 vamp build --release
@@ -121,7 +120,7 @@ the displayed revision. Only a new **Save** sends another write. Lost
 access clears the projection. A rejected title stays in the input and
 receives focus. If Wasm fails to load, the original form still submits.
 
-From `framework/` with the local development CLI and the pinned host, run
+From `framework/` with Vamp CLI 0.0.18 and the pinned host, run
 
 ```sh
 blood test client/island_action_tests.blood
