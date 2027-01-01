@@ -1,0 +1,49 @@
+namespace memberships
+
+priv layer MembershipClock: vamp_web.SessionClock needs { std.sys.Clock } {
+    fn now_ms() -> u64 { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+}
+
+priv fn team_request(req: http.Request, action: str) -> http.Response
+    needs { sql.Db, std.sys.Clock, vamp_web.Events } fails { sql.Error } {
+    let tenant = vamp_web.positive_id(req.param(0) ?? "") ?? return http.Response.status(404)
+    let handle = (req.header("Cookie") ?? "").strip_prefix("member=") ?? return http.Response.status(403)
+    let (visit, _) = provide { MembershipClock } {
+        vamp_server.account_devices(handle, .{ secure: false }) ?? return http.Response.status(403)
+    }
+    let actor = (visit.actor ?? return http.Response.status(403)).to_i64()
+    if action == "workspace" {
+        let usage = membership(tenant, actor)? ?? return http.Response.status(404)
+        return team_page(usage, workspace_links(tenant, actor, usage)?)
+    }
+    let host = req.header("Host") ?? ""
+    let form = vamp_server.mutation_input(req, host, false, .Form) ?? return http.Response.status(403)
+    if !host.starts_with("127.0.0.1:") || form.origin != .Some(form.site.clone()) ||
+        form.form_token != .Some(visit.form_token.clone()) || form.method_override is .Some { return http.Response.status(403) }
+    let input = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? return http.Response.status(400)
+    let pairs = http.parse_query_pairs(input) ?? return http.Response.status(400)
+    if pairs.len() != 2 { return http.Response.status(400) }
+    let field = if pairs[0].0 == "token" { pairs[1] } else { pairs[0] }
+    if field.0 != "invitation" { return http.Response.status(400) }
+    let id = vamp_web.positive_id(field.1) ?? return http.Response.status(400)
+    if action == "remove_member" {
+        return http.Response.status(if remove_teammate(tenant, actor, id)? { 204 } else { 403 })
+    }
+    if action != "join_team" { return http.Response.status(404) }
+    provide { Invite } {
+        try {
+            let accepted = vamp_server.mutate_once(.{ tenant, actor, operation: "join", key: "join-$id", intent: "$id" })?
+            http.Response.text(200, "Accepted $accepted")
+        } catch {
+            vamp_web.MutationIssue.Denied => http.Response.status(403),
+            vamp_web.MutationIssue.Unavailable => http.Response.status(409),
+            _ => fail sql.Error.Transaction,
+        }
+    }
+}
+
+priv fn workspace_handle(req: http.Request, action: str, _config: AppConfig) -> http.Response
+    needs { sql.Db, std.sys.Clock, vamp_web.Events } {
+    let response = team_request(req, action) ?? http.Response.status(500)
+    response.with_header("Cache-Control", "private, no-store")
+}

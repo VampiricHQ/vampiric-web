@@ -2,7 +2,7 @@
 
 **Goal** — Make Vampiric the first choice for a full-stack Blood app, whether it publishes static files, serves requests or does both. Keep the familiar [Rails workflows](https://guides.rubyonrails.org/) and one predictable place to edit a rule. A maintainer or coding agent should be able to find it, change it and prove the result without reading the entire app.
 
-**Today** — **168 of 172 tasks are verified.** See the [remaining work](#work-remaining) and [local checks](roadmap/PROGRESS.md). The verified work includes checks for [Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) and [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
+**Today** — **169 of 172 tasks are verified.** See the [remaining work](#work-remaining) and [local checks](roadmap/PROGRESS.md). The verified work includes checks for [Web 0.0.19](https://github.com/VampiricHQ/web/releases/tag/v0.0.19) and [Vamp CLI 0.0.19](https://github.com/VampiricHQ/cli/releases/tag/v0.0.19). A checked experiment establishes its stated test result only. Released installers have their own [version history](https://github.com/VampiricHQ/cli/releases).
 
 **Start here** — Try the [mixed publication guide](framework/APPLICATIONS.md#keep-the-archive-static-and-add-a-private-preview) or the [opt-in island starter](framework/web/ISLANDS.md). See the [feature comparison](roadmap/BLOOD-WEB.md) and [paired benchmarks](BENCHMARKS.md#blood-web-comparison) for tradeoffs.
 
@@ -57,6 +57,8 @@ Completed briefs preserve the original build steps and file paths. For a path li
 
 ## Choose an application
 
+Open the [example index](examples/README.md) for each project's setup, dependencies and runnable trial. The table below links to the corresponding briefs.
+
 Run `blood run tools/roadmap/main.blood -- --path E06` for the storefront, or replace E06 with another row's ID. The path includes verified prerequisites. Use `--next` to find open work you can start now. Each verified [application brief](roadmap/18-applications.md) links to a fresh project and its checks. A passing example can become a reusable CLI recipe.
 
 | App trial | Delivery | What must work end to end |
@@ -108,6 +110,7 @@ When a trial passes, add a checked note under its task heading and a row under *
 
 ## Verified work
 
+- [x] [E05 · Sell memberships to independent organizations](roadmap/18-applications.md#e05-sell-memberships-to-independent-organizations)
 - [x] [E04 · Operate an internal staff back office](roadmap/18-applications.md#e04-operate-an-internal-staff-back-office)
 - [x] [B14 · Edit a formatted document in an ordinary browser](roadmap/15-full-stack.md#b14-edit-a-formatted-document-in-an-ordinary-browser)
 - [x] [E06 · Confirm a revised price and recover a paid order](examples/storefront/README.md)

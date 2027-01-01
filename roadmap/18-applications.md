@@ -70,6 +70,8 @@ Set `VAMP_CLI` to the absolute CLI executable path. E02, E09 and E11 read browse
 
 ## E05 Sell memberships to independent organizations
 
+- [x] The [workspace exercise](../examples/memberships/README.md#race-for-a-seat-in-two-workspaces) and [membership release trial](../framework/test/membership_service_tests.blood) passed with a sandbox subscription and two simultaneous invitations.
+
 **Requires** A04 D11 X11 X07
 
 **Files** Extend the [membership example](../examples/memberships/README.md). Add `framework/test/membership_service_tests.blood`.

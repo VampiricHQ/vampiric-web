@@ -66,6 +66,10 @@ Each link opens the setup instructions in a separate public repository. With Git
 - [Coven](https://github.com/VampiricHQ/coven#run-locally) lets you switch between friends and see which posts each person can read.
 - [Fangmates](https://github.com/VampiricHQ/fangmates#run-locally) lets you play both sides of a match and exchange private notes.
 
+## Try an application workflow
+
+The [application examples](examples/README.md) pair each project with a runnable trial. Start with a [multilingual handbook](examples/handbook/README.md), a [storefront](examples/storefront/README.md), a [partner API](examples/dispatch/README.md) or a [collaborative board](examples/project_board/README.md). Each guide lists its local setup and explains which services the trial simulates.
+
 ## Work on the framework
 
 This repository contains the [framework library](framework/web/), server, browser code, example apps and tests. Use Blood 0.0.24 and Clang 16 or later. From the checkout root, check the [implementation roadmap](ROADMAP.md) or build the [Night Journal server](framework/README.md#run-night-journal-on-loopback) directly.

@@ -1,0 +1,38 @@
+namespace memberships
+
+test "workspace navigation drops an expired trial without losing the paid workspace" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        for query in seed_app() { let _ = query.exec()? }
+        let _ = sql"INSERT INTO vamp_accounts VALUES(7,'active',2,1)".exec()?
+        let _ = sql"UPDATE plans SET day=7 WHERE tenant=20".exec()?
+        let usage = membership(10, 7)? ?? fail std.NotFound {}
+        let page = team_page(usage, workspace_links(10, 7, usage)?)
+        let body = std.bytes.to_str(page.body.as_bytes())?
+        assert body.contains("Orchard") && !body.contains("Meadow")
+        assert !body.contains("/workspaces/20")
+    }
+}
+
+test "a plan cannot grant a seat to an unactivated identity or use a live snapshot" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        for query in seed_app() { let _ = query.exec()? }
+        assert membership(10, 7)? is .None
+        let _ = sql"INSERT INTO vamp_accounts VALUES(7,'active',2,1)".exec()?
+        let first = membership(10, 7)? ?? fail std.NotFound {}
+        assert first.used == 1 && first.limit == 2 && first.plan == "Paid"
+        let snapshot = demo_snapshot(20, .Trial, 7)
+        snapshot.live = true
+        let _ = sql"UPDATE plans SET snapshot=${std.json.encode(snapshot)} WHERE tenant=20".exec()?
+        assert (try membership(20, 7)) is .Err(.Transaction)
+        let links = workspace_links(10, 7, first)?
+        assert links.len() == 1 && links[0].tenant == 10
+        snapshot.live = false
+        snapshot.terms.customer = "wrong_customer"
+        let _ = sql"UPDATE plans SET snapshot=${std.json.encode(snapshot)} WHERE tenant=20".exec()?
+        assert (try membership(20, 7)) is .Err(.Transaction)
+        assert sql"SELECT COUNT(*) FROM billing_history WHERE tenant=20".scalar<i64>()? == 0
+        assert membership(10, 7)? is .Some(_)
+    }
+}

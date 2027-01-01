@@ -1,0 +1,53 @@
+namespace memberships
+
+priv layer Removal(invitation: i64): vamp_audit.Store needs { sql.Db } {
+    fn action(operation: str) -> Option<vamp_audit.Action> {
+        if operation != "remove" { return .None }
+        .Some(.{ resource: "membership", operation: "remove", saved_filter: "teammate",
+            field: "state", from_value: "active", to_value: "removed" })
+    }
+
+    fn rules(tx: sql.Tx, tenant: i64, actor: i64) -> Vec<vamp_permissions.Rule> fails { sql.Error } {
+        if !access(tx, tenant, actor, true)? { return [] }
+        [.Allow("remove", "membership", .Owned), .Allow("audit", "membership", .Owned)]
+    }
+
+    fn select_rows(tx: sql.Tx, _action: vamp_audit.Action, scope: vamp_permissions.Scope)
+        -> Vec<vamp_audit.Target> fails { sql.Error } {
+        let .Only(owner) = scope.ownership else { return [] }
+        tx.query_as<vamp_audit.Target>(sql"SELECT id,tenant AS tenant_id,owner AS owner_id,revision AS lock_version
+            FROM invitations WHERE id=$invitation AND tenant=${scope.tenant.to_i64()} AND owner=${owner.to_i64()}
+            AND state='active'")?
+    }
+
+    fn current(tx: sql.Tx, _action: vamp_audit.Action, scope: vamp_permissions.Scope, id: i64)
+        -> Option<vamp_audit.Target> fails { sql.Error } {
+        let .Only(owner) = scope.ownership else { return .None }
+        tx.query_opt<vamp_audit.Target>(sql"SELECT id,tenant AS tenant_id,owner AS owner_id,revision AS lock_version
+            FROM invitations WHERE id=$id AND tenant=${scope.tenant.to_i64()} AND owner=${owner.to_i64()}")?
+    }
+
+    fn write(tx: sql.Tx, _action: vamp_audit.Action, actor: i64, target: vamp_audit.Target)
+        -> bool fails { sql.Error } {
+        tx.exec(sql"UPDATE invitations SET state='removed', revision=revision+1 WHERE owner=$actor
+            AND id=${target.id} AND tenant=${target.tenant_id} AND state='active' AND revision=${target.lock_version}")? == 1
+    }
+}
+
+priv fn remove_teammate(tenant: i64, actor: i64, invitation: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    provide { Removal(invitation) } {
+        sql.tx_write(|mut tx: sql.Tx| -> bool {
+            if !access(tx, tenant, actor, true)? || subscription(tx, tenant)? is .None { return false }
+            if tx.scalar<i64>(sql"SELECT COUNT(*) FROM invitations WHERE id=$invitation AND owner=$actor
+                AND tenant=$tenant AND state IN ('active','removed')")? != 1 { return false }
+            if tx.scalar<i64>(sql"SELECT COUNT(*) FROM vamp_audit_runs WHERE id=$invitation")? == 0 {
+                let _ = vamp_audit.prepare(tx, invitation, tenant, actor, "remove")?
+                vamp_audit.approve(tx, invitation, tenant, actor)?
+                let _ = vamp_audit.process(tx, invitation, 0, 1)?
+            }
+            let log = vamp_audit.history(tx, invitation, tenant, actor)?
+            if log.applied != 1 || log.entries[0].record_id != invitation { fail sql.Error.Transaction }
+            true
+        })?
+    }
+}

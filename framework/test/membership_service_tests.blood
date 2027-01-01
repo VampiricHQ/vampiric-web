@@ -1,0 +1,132 @@
+namespace vamp_test
+
+// Only the harness enrolls test accounts. Membership and billing never
+// supply authentication proof to the released application.
+priv layer SandboxMembers: vamp_web.AccountProvider, vamp_web.SessionClock, vamp_web.SessionTokens, vamp_web.Attempts
+    needs { std.sys.Clock, std.sys.Random } {
+    fn now_ms() -> u64 { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+    fn issue() -> str fails { vamp_web.SessionError } {
+        std.enc.hex_str(std.sys.Random.bytes(32) ?? fail vamp_web.SessionError.Unavailable)
+    }
+    fn matches(stored: str, supplied: str) -> bool { stored == supplied }
+    fn claim() -> bool { true }
+    fn identity(subject: str) -> Option<vamp_web.AccountIdentity> {
+        let id = vamp_web.positive_id(subject) ?? return .None
+        if id < 7 || id > 9 { return .None }
+        .Some(.{ actor: id, address: "person$id@example.test" })
+    }
+    fn verify(_identity: vamp_web.AccountIdentity, purpose: vamp_web.AccountPurpose, proof: str) -> Option<vamp_web.ProofLevel> {
+        if proof == "recorded" && purpose != .Recover { .Some(.WithFactor) } else { .None }
+    }
+}
+
+priv struct WorkspaceVisitor { cookie: str, form: str, invitation: i64 }
+
+priv fn enrolled(subject: str, invitation: i64) -> WorkspaceVisitor
+    needs { sql.Db, vamp_web.AccountProvider, vamp_web.SessionClock, vamp_web.SessionTokens, vamp_web.Attempts, std.r#test.Asserts }
+    fails { sql.Error, vamp_web.SessionError } {
+    assert vamp_server.enroll_account(subject)?
+    assert vamp_server.activate_account(subject, "recorded")?
+    let visit = vamp_server.sign_in_device(subject, "recorded", .{ secure: false })?
+    WorkspaceVisitor { cookie: "member=${visit.handle}", form: "token=${visit.form_token}&invitation=", invitation }
+}
+
+priv fn join_workspace(port: u16, user: WorkspaceVisitor, gate: std.sync.Barrier) -> u16 needs { http.Client } {
+    let _ = gate.wait()
+    let result = trial_request(port, "/workspaces/10/join", user.cookie, "${user.form}${user.invitation}") ?? return 0
+    result.status
+}
+
+@timeout(ms: 4200000)
+test "membership seats race in one workspace while the other trial expires independently across restart" {
+    provide { PublicationTest, std.tasks.PoolTasks, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let app = fresh_trial(temp.path(), "memberships", ["vamp_audit", "vamp_billing"],
+            r#"        Dep { name: "vamp_audit", caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "vamp_billing", caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "vamp_permissions", source: .Git { url: "https://github.com/VampiricHQ/vamp_permissions.git", tag: "v0.0.1" } },"#, "memberships/workspaces")?
+        register_trial(app, "Workspace", "workspace", "create_workspaces_001()", "workspace_seed()")?
+        ship_trial(app, "workspaces")?
+        let (owner, left, right) = provide { sql.sqlite.Open(app.db, .{}), SandboxMembers } {
+            (enrolled("7", 0)?, enrolled("8", 3)?, enrolled("9", 4)?)
+        }
+        let server = start_trial(app)?
+        defer server.abort()
+        let port = ready_port(mut server)?
+        let paid = "/workspaces/10"
+        let trial = "/workspaces/20"
+        let first = trial_request(port, paid, owner.cookie)?
+        assert first.status == 200 && first.private && first.body.contains("Paid · 1 of 2 seats")
+        assert first.body.contains("href=\"/workspaces/20\"") && first.body.contains("Orchard")
+        let second = trial_request(port, trial, owner.cookie)?
+        assert second.status == 200 && second.private && second.body.contains("Trial · 1 of 4 seats")
+        assert second.body.contains("href=\"/workspaces/10\"") && second.body.contains("Meadow")
+        assert trial_request(port, paid, left.cookie)?.status == 404
+        assert trial_request(port, "$paid/join", left.cookie, "${left.form}4")?.status == 403
+        assert trial_request(port, "$paid/join", left.cookie, "token=bad&invitation=3")?.status == 403
+        let gate = std.sync.Barrier.new(2)
+        let (a, b) = scope {
+            let one = fork { join_workspace(port, left, gate) }
+            let two = fork { join_workspace(port, right, gate) }
+            (std.tasks.Task.join_ok(move one), std.tasks.Task.join_ok(move two))
+        }
+        std.r#test.assert_eq("invitation responses $a $b", (a == 200 && b == 409) || (a == 409 && b == 200), true)
+        let winner = if a == 200 { left.clone() } else { right.clone() }
+        let loser = if a == 200 { right.clone() } else { left.clone() }
+        let accepted_actor = if a == 200 { 8i64 } else { 9i64 }
+        let waiting_actor = if a == 200 { 9i64 } else { 8i64 }
+        let id = winner.invitation
+        let replay = trial_request(port, "$paid/join", winner.cookie, "${winner.form}$id")?
+        assert replay.status == 200 && replay.body == "Accepted $id"
+        let joined = trial_request(port, paid, winner.cookie)?
+        assert joined.status == 200 && joined.private && joined.body.contains("2 of 2 seats")
+        assert !joined.body.contains("Meadow") && !joined.body.contains("/workspaces/20")
+        assert trial_request(port, trial, winner.cookie)?.status == 404
+        let denied = trial_request(port, paid, loser.cookie)?
+        assert denied.status == 404 && denied.private && !denied.body.contains("Orchard")
+        provide { sql.sqlite.Open(app.db, .{}) } {
+            assert sql"SELECT COUNT(*) FROM vamp_mutation_receipts".scalar<i64>()? == 1
+            assert sql"SELECT COUNT(*) FROM vamp_mutation_receipts WHERE tenant_id=10 AND actor_id=$accepted_actor
+                AND operation='join' AND result_id=$id".scalar<i64>()? == 1
+            assert sql"SELECT COUNT(*) FROM invitations WHERE state='active'".scalar<i64>()? == 1
+            assert sql"SELECT COUNT(*) FROM invitations WHERE id=$id AND actor=$accepted_actor AND tenant=10
+                AND state='active' AND revision=2".scalar<i64>()? == 1
+            assert sql"SELECT COUNT(*) FROM invitations WHERE id=${loser.invitation} AND actor=$waiting_actor AND tenant=10
+                AND state='invited' AND revision=1".scalar<i64>()? == 1
+            assert sql"SELECT COUNT(*) FROM billing_history".scalar<i64>()? == 2
+            assert sql"UPDATE plans SET day=7 WHERE tenant=20".exec()? == 1
+        }
+        assert trial_request(port, trial, owner.cookie)?.status == 404
+        let remaining = trial_request(port, paid, owner.cookie)?
+        assert remaining.status == 200 && remaining.body.contains("Paid · 2 of 2 seats")
+        assert remaining.body.contains("href=\"/workspaces/10\"")
+        assert !remaining.body.contains("Meadow") && !remaining.body.contains("/workspaces/20")
+        assert trial_request(port, "$paid/remove", winner.cookie, "${winner.form}$id")?.status == 403
+        for _ in 0..2u64 {
+            assert trial_request(port, "$paid/remove", owner.cookie, "${owner.form}$id")?.status == 204
+        }
+        assert trial_request(port, paid, winner.cookie)?.status == 404
+        assert trial_request(port, "$paid/join", winner.cookie, "${winner.form}$id")?.status == 403
+        stop(mut server)?
+        let again = start_trial(app)?
+        defer again.abort()
+        let next = ready_port(mut again)?
+        assert trial_request(next, paid, winner.cookie)?.status == 404
+        assert trial_request(next, paid, loser.cookie)?.status == 404
+        assert trial_request(next, trial, owner.cookie)?.status == 404
+        let restored = trial_request(next, paid, owner.cookie)?
+        assert restored.status == 200 && restored.body.contains("Paid · 1 of 2 seats")
+        assert !restored.body.contains("Meadow") && !restored.body.contains("/workspaces/20")
+        provide { sql.sqlite.Open(app.db, .{}) } {
+            assert sql"SELECT COUNT(*) FROM vamp_devices".scalar<i64>()? == 3
+            assert sql"SELECT COUNT(*) FROM vamp_audit_targets WHERE outcome='applied' AND record_id=$id".scalar<i64>()? == 1
+            assert sql"SELECT COUNT(*) FROM invitations WHERE state='removed'".scalar<i64>()? == 1
+            assert sql"SELECT COUNT(*) FROM invitations WHERE id=$id AND tenant=10 AND actor=$accepted_actor
+                AND state='removed' AND revision=3".scalar<i64>()? == 1
+            assert sql"SELECT COUNT(*) FROM invitations WHERE id=${loser.invitation} AND actor=$waiting_actor
+                AND tenant=10 AND state='invited' AND revision=1".scalar<i64>()? == 1
+        }
+        stop(mut again)?
+    }
+}

@@ -235,6 +235,6 @@ For browser trials install matching Chromium and ChromeDriver binaries. For W09 
 2. Record queued jobs and mail per test. Advance time, drain only eligible work under a fixed limit and assert recipient, count and delivery outcome without network access.
 3. Generate a scheduled announcement example. Reuse the request scenario in a keyboard journey through the existing browser harness. Report browser prerequisites separately.
 
-**Verify** Run `blood test --engine native test/app_helper_tests.blood`. Two parallel apps see separate clocks and records. Only the due announcement sends once. With Chromium installed, verify the visible result after refresh.
+**Verify** Use a matching development CLI as described in the [announcement test guide](../framework/README.md#test-a-scheduled-announcement). Run `blood test --engine native test/app_helper_tests.blood`. Two parallel apps see separate clocks and records. Only the due announcement sends once. With Chromium installed, verify the visible result after refresh.
 
 **Stop** Keep helpers out of release builds. Never count a skipped browser run as passing.

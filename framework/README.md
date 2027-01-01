@@ -34,6 +34,8 @@ The browser, Wasm and PostgreSQL checks need extra tools. The [keyboard test](te
 
 ## Check generated applications
 
+The [application examples](../examples/README.md) pair each project with its trial. Check the guide for the required CLI build, cached dependencies and browser flags. In particular, the [Image lifecycle trial](../extensions/README.md#upgrade-or-remove-image) needs a development CLI with `extension upgrade`. The trial skips with the published 0.0.19 CLI.
+
 Run these native suites from the framework root. They use the installed
 `vamp` on `PATH`. To test a particular build, set
 `VAMP_CLI=/absolute/path/to/vamp`. Each suite removes the app it creates.

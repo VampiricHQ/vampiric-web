@@ -1,0 +1,87 @@
+namespace memberships
+
+@derive(sql.Row)
+priv struct PlanRow { title: str, seats: i64, snapshot: str, day: i64 }
+
+priv struct SeatUsage { title: str, plan: str, used: i64, limit: i64 }
+
+@derive(sql.Row, Copy)
+priv struct OwnedWorkspace { tenant: i64 }
+
+priv struct WorkspaceLink { tenant: i64, title: str }
+
+/// The private fixture contains independently recorded sandbox snapshots.
+priv fn subscription(tx: sql.Tx, tenant: i64) -> Option<SeatUsage> needs { sql.Db } fails { sql.Error } {
+    let plan = tx.query_opt<PlanRow>(sql"SELECT title,seats,snapshot,day FROM plans WHERE tenant=$tenant")? ?? return .None
+    let data = std.json.decode<SandboxReview>(plan.snapshot) ?? fail sql.Error.Transaction
+    let recorded = vamp_billing.Snapshot { terms: data.terms.clone(), period: data.period, live: data.live }
+    let order = match tenant {
+        10 => demo_snapshot(10, .Paid, 31),
+        20 => demo_snapshot(20, .Trial, 7),
+        _ => return .None,
+    }
+    vamp_billing.expect(tx, tenant, tenant, order.terms) ?? fail sql.Error.Transaction
+    let _ = vamp_billing.reconcile(tx, tenant, tenant, recorded, plan.day) ?? fail sql.Error.Transaction
+    let period = vamp_billing.as_of(tx, tenant, tenant, plan.day)? ?? return .None
+    if plan.day >= period.through { return .None }
+    let label = match period.phase { .Paid => "Paid", .Trial => "Trial", _ => return .None }
+    let seats = tx.scalar<i64>(sql"SELECT COUNT(*) FROM invitations WHERE tenant=$tenant AND state IN ('active','owner')")?
+    .Some(.{ title: plan.title.clone(), plan: label, used: seats, limit: plan.seats })
+}
+
+priv fn access(tx: sql.Tx, tenant: i64, actor: i64, owner: bool = false) -> bool needs { sql.Db } fails { sql.Error } {
+    let role = tx.scalar_opt<str>(sql"SELECT i.state FROM invitations i JOIN vamp_accounts a ON a.actor=i.actor
+        WHERE i.tenant=$tenant AND i.actor=$actor AND a.state='active'")? ?? return false
+    role == "owner" || (!owner && role == "active")
+}
+
+priv fn membership(tenant: i64, actor: i64) -> Option<SeatUsage> needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> Option<SeatUsage> {
+        if !access(tx, tenant, actor)? { return .None }
+        subscription(tx, tenant)?
+    })?
+}
+
+// Each workspace has its own subscription transaction. An expired or
+// invalid sibling plan must not prevent reading the current workspace.
+priv fn workspace_links(tenant: i64, actor: i64, current: SeatUsage) -> Vec<WorkspaceLink>
+    needs { sql.Db } fails { sql.Error } {
+    let owned = sql"SELECT tenant FROM invitations WHERE actor=$actor AND state='owner' ORDER BY tenant".query_as<OwnedWorkspace>()?
+    let links = Vec.new<WorkspaceLink>()
+    let owner = false
+    for item in owned { if item.tenant == tenant { owner = true } }
+    if !owner { return links }
+    for item in owned {
+        if item.tenant == tenant {
+            links.push(.{ tenant, title: current.title.clone() })
+        } else {
+            let other = membership(item.tenant, actor) ?? continue
+            if other is .Some(usage) { links.push(.{ tenant: item.tenant, title: usage.title.clone() }) }
+        }
+    }
+    links
+}
+
+priv layer Invite: vamp_server.MutationHandler needs { sql.Db } {
+    fn allowed(tx: sql.Tx, request: vamp_web.MutationRequest, result: Option<i64>) -> bool fails { sql.Error } {
+        let invitation = vamp_web.positive_id(request.intent) ?? return false
+        if request.operation != "join" || (result is .Some(id) && id != invitation) { return false }
+        let expected = if result is .None { "invited" } else { "active" }
+        if tx.scalar<i64>(sql"SELECT COUNT(*) FROM invitations i JOIN vamp_accounts a ON a.actor=i.actor
+            WHERE i.id=$invitation AND i.tenant=${request.tenant} AND i.actor=${request.actor}
+            AND i.state=$expected AND a.state='active'")? != 1 { return false }
+        subscription(tx, request.tenant)? is .Some(_)
+    }
+
+    fn apply(tx: sql.Tx, request: vamp_web.MutationRequest, mut _pending: vamp_web.PendingChanges)
+        -> i64 fails { sql.Error, vamp_web.MutationIssue, vamp_web.JobIssue } {
+        let id = vamp_web.positive_id(request.intent) ?? fail vamp_web.MutationIssue.Invalid
+        let usage = subscription(tx, request.tenant)? ?? fail vamp_web.MutationIssue.Denied
+        if usage.used >= usage.limit { fail vamp_web.MutationIssue.Unavailable }
+        if tx.exec(sql"UPDATE invitations SET state='active',revision=revision+1 WHERE id=$id
+            AND actor=${request.actor} AND tenant=${request.tenant} AND state='invited'")? != 1 {
+            fail vamp_web.MutationIssue.Denied
+        }
+        id
+    }
+}

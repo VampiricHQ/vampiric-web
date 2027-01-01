@@ -1,0 +1,32 @@
+namespace memberships
+
+priv fn create_workspaces_001() -> sql.Migration {
+    sql.Migration { version: 1, name: "create_workspaces", up: "${vamp_server.account_schema()};
+        ${vamp_web.mutation_schema()};${vamp_billing.schema()};${vamp_audit.schema()};
+        CREATE TABLE plans (tenant INTEGER PRIMARY KEY, title TEXT NOT NULL, seats INTEGER NOT NULL CHECK(seats>0),
+            snapshot TEXT NOT NULL, day INTEGER NOT NULL);
+        CREATE TABLE invitations (id INTEGER PRIMARY KEY, tenant INTEGER NOT NULL REFERENCES plans(tenant),
+            actor INTEGER NOT NULL, owner INTEGER NOT NULL, state TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1,
+            UNIQUE(tenant,actor), CHECK(state IN ('owner','invited','active','removed')))" }
+}
+
+@derive(std.Json)
+priv struct SandboxReview { terms: vamp_billing.Terms, period: vamp_billing.Period, live: bool }
+
+priv fn demo_snapshot(tenant: i64, phase: vamp_billing.Phase, through: i64) -> SandboxReview {
+    SandboxReview {
+        terms: .{ account: "acct_$tenant", customer: "cus_$tenant", checkout: "cs_$tenant", reference: "org_$tenant",
+            subscription: "sub_$tenant", currency: "cad", amount: if phase == .Paid { 1200 } else { 0 } },
+        period: .{ revision: 1, effective: 1, through, phase }, live: false
+    }
+}
+
+priv fn workspace_seed() -> Vec<sql.Query> {
+    let paid = std.json.encode(demo_snapshot(10, .Paid, 31))
+    let trial = std.json.encode(demo_snapshot(20, .Trial, 7))
+    [
+        sql"INSERT OR IGNORE INTO plans VALUES(10,'Orchard',2,$paid,5),(20,'Meadow',4,$trial,5)",
+        sql"INSERT OR IGNORE INTO invitations(id,tenant,actor,owner,state) VALUES
+            (1,10,7,7,'owner'),(2,20,7,7,'owner'),(3,10,8,7,'invited'),(4,10,9,7,'invited')",
+    ]
+}

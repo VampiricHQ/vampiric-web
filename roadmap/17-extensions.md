@@ -1,10 +1,10 @@
 # Extension roadmap
 
-Start with the [reviewed catalog](../extensions/README.md#extension-catalog) and [ecosystem comparison](../extensions/ECOSYSTEM.md). **New** names below are candidates, unavailable for installation until reviewed and released. **Extend** means build on an existing package. An [app trial](18-applications.md) can use an existing package today without waiting for every proposed improvement.
+Start with the [reviewed catalog](../extensions/README.md#extension-catalog) for `vamp add` or the [local source packages](../extensions/README.md#local-source-packages) to try an adapter in a disposable app. A checked brief records the tested scope. Only reviewed releases appear in the installation catalog. See the [ecosystem comparison](../extensions/ECOSYSTEM.md) for familiar equivalents.
 
 Use the [Rails engine](https://guides.rubyonrails.org/engines.html), [Gatsby plugin](https://www.gatsbyjs.com/docs/plugins/) and [Nuxt module](https://nuxt.com/modules) ecosystems to find useful workflows. Keep optional capabilities independently pinned. Web owns shared contracts and the integration tests below. Each runtime package owns its Blood API, adapters, fixtures and [setup declaration](../CONTRIBUTING.md#extension-setup). [Vamp CLI](https://github.com/VampiricHQ/cli) owns reviewed setup, grants and starters. Vampiric.dev lists verified revisions. Apps own business rules and database changes.
 
-| App need | Planned work | Further candidates |
+| App need | Extension trials | Further candidates |
 | --- | --- | --- |
 | Project maintenance | [X01 upgrades and removal](#x01-upgrade-and-remove-extensions-without-losing-app-edits), [X02 themes](#x02-share-a-theme-between-independently-editable-sites) | Component previews, accessible field groups, icon sets and local font subsets |
 | Publishing | [X03 local documents](#x03-turn-local-documents-into-typed-content), [X04 CMS sources](#x04-import-incremental-snapshots-from-a-headless-cms), [X05 feeds](#x05-publish-feeds-and-localized-discovery-files), [X06 search](#x06-search-a-static-publication-and-a-private-directory) | WordPress, Contentful, Sanity and Strapi adapters, syntax highlighting, translation catalogs and social image cards |
@@ -133,7 +133,7 @@ Browser trials need matching Chromium and ChromeDriver binaries. For X06 and X18
 
 **Requires** A04 A05
 
-**Files** Extend `vamp_auth` and `vamp_oidc`, proposed `vamp_passkeys`, [identity contract](../framework/web/IDENTITIES.md), new `framework/test/identity_adapter_tests.blood`.
+**Files** [`vamp_signin`](../extensions/vamp_signin/README.md) combines `vamp_auth` and `vamp_oidc`. See the [identity contract](../framework/web/IDENTITIES.md) and `framework/test/identity_adapter_tests.blood`. The separate `vamp_passkeys` adapter remains a candidate.
 
 1. Exercise an organization-approved issuer alongside local accounts. Bind provider identity to an explicit account after confirmation. Test issuer changes, factor loss, unlinking and user deactivation.
 2. Probe a maintained WebAuthn provider with a local authenticator fixture and a Blood-compatible browser host. Reuse account enrollment, recovery and revocation. Report missing platform capabilities explicitly.

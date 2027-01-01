@@ -110,3 +110,17 @@ The optional [reminder example](calendar/reminders.blood) uses the [recurrence p
 * Only test-mode Connect snapshot events for `checkout.session.completed` enter this workflow. The example stores identifiers and leaves full provider payloads out of jobs and logs. Keep receipts for the replay period. The idempotency constraint is scoped to connected account and event ID.
 * Outbound Checkout is demonstrated in a test. A real application must persist the authorized order and its account/session mapping, arrange reconciliation of early deliveries and verify currency, totals, payment status and refunds before granting access. No public purchase endpoint, live worker transport or production account is configured.
 * The package tests also demonstrate a ZIP archive, a guide and a rate-limited mail stub. The public download serves only the selected event. See the [extension catalog](../../extensions/README.md) for available integrations.
+
+## Race for a seat in two workspaces
+
+The [workspace exercise](workspaces/) uses its own fresh app so account activation, changing a subscription and accepting an invitation can be tested separately. Use Blood 0.0.24, cached packages and an absolute `VAMP_CLI` path to the matching local development build. From `framework/` run
+
+```sh
+blood test --frozen --engine native test/membership_service_tests.blood
+```
+
+The [recipe and acceptance test](../../framework/test/membership_service_tests.blood) generate `memberships` with `--no-seo --local /absolute/path/to/web/framework/web`. They register the [routes](workspaces/config/routes/workspaces.blood), the Workspace handler, migration `create_workspaces_001()` and `workspace_seed()`. The local Audit and Billing 0.0.1 packages each receive Clock, Fs and Stdio. Permissions uses the 0.0.1 Git pin. The signed checkout exercise above stays independent.
+
+One enrolled owner can switch between Orchard and Meadow with the same device. The [seat policy](workspaces/app/data/workspace.blood) checks membership on each read and replay. It compares test provider terms with the order for that workspace and checks the end of its trial or paid period. Opening the second workspace cannot extend the first plan. Two invitees race for Orchard's last seat. [Removal](workspaces/app/admin/membership.blood) must leave one audited change, even on retry. The teammate's account and device stay active while the workspace denies further reads.
+
+The private fixture supplies the test clock and fictional provider snapshots. Account enrollment and invitation delivery are supplied by the harness. No live charges, authentication service or outbound email are configured.
