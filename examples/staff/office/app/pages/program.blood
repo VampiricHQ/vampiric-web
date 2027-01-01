@@ -1,0 +1,63 @@
+namespace staff
+
+priv fn program_page(actor: Clerk, csv: bool) -> http.Response
+    needs { sql.Db, vamp_audit.Store } fails { sql.Error, vamp_reports.Error } {
+    let rows = upcoming(actor)?
+    let changed = Set.new<i64>()
+    if !csv && actor.role == "reviewer" {
+        let log = try { program_log(actor)? } catch {
+            sql.Error.NotFound => vamp_audit.History {},
+            err => fail err,
+        }
+        for entry in log.entries { let _ = changed.insert(entry.record_id) }
+    }
+    let file = vamp_reports.Csv.new(["Event", "Status", "Minutes"])?
+    let items = Vec.new<html.Html>()
+    let published = 0i64
+    let minutes = 0i64
+    for row in rows {
+        file.append([row.title.clone(), row.status.clone(), "${row.minutes}"])?
+        let link = html.Html.empty()
+        if row.status == "published" {
+            published += 1
+            if changed.contains(row.id) {
+                link = html"""
+                    <a href="/office/history/${row.id}">History</a>
+                    """
+            }
+        } else if actor.role == "coordinator" {
+            link = html"""
+                <a href="/office/events/${row.id}">Edit</a>
+                """
+        }
+        minutes += row.minutes
+        items.push(html"<li>${row.title} · ${row.status} · ${row.minutes} minutes $link</li>")
+    }
+    if csv {
+        return http.Response.text(200, file.text()).with_header("Content-Type", "text/csv; charset=utf-8")
+            .with_header("Content-Disposition", "attachment; filename=upcoming.csv")
+    }
+    let controls = if actor.role == "coordinator" {
+        html"""
+            <form method="post" action="/office/review"><input type="hidden" name="token" value="${actor.csrf}">
+            <button type="submit">Review upcoming drafts</button></form>
+            """
+    } else {
+        html"""
+            <form method="post" action="/office/batch"><input type="hidden" name="token" value="${actor.csrf}">
+            <button type="submit">Process next approved event</button></form>
+            """
+    }
+    http.Response.html(200, html"""
+        <main><h1>Upcoming events</h1>
+        <p>${rows.len()} events · $published published · $minutes minutes</p>
+        <ul>${html.Html.concat(items)}</ul>
+        <a href="/office/upcoming.csv">Download CSV</a>$controls</main>
+        """)
+}
+
+priv fn program_editor(actor: Clerk, id: i64, code: u16, input: vamp_web.NestedChanges, errors: [vamp_web.NestedError])
+    -> http.Response {
+    let form = program_form().render("/office/events/$id", actor.csrf, input, errors) ?? return http.Response.status(500)
+    http.Response.html(code, html"<main><h1>Edit schedule</h1>$form</main>")
+}

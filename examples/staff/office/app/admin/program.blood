@@ -1,0 +1,54 @@
+namespace staff
+
+/// Match the staff example's tenant and ownership predicates before lookup.
+priv fn event_filter(scope: vamp_permissions.Scope) -> sql.Query {
+    let owner = match scope.ownership {
+        .Any => sql"owner_id > 0",
+        .Only(id) => sql"owner_id = ${id.to_i64()}",
+        .Except(id) => sql"owner_id > 0 AND owner_id <> ${id.to_i64()}",
+    }
+    sql"tenant_id = ${scope.tenant.to_i64()} AND $owner"
+}
+
+priv layer Program: vamp_audit.Store needs { sql.Db } {
+    fn action(operation: str) -> Option<vamp_audit.Action> {
+        if operation != "publish" { return .None }
+        .Some(.{ resource: "event", operation: "publish", saved_filter: "upcoming",
+            field: "status", from_value: "draft", to_value: "published" })
+    }
+
+    fn rules(tx: sql.Tx, tenant: i64, actor: i64) -> Vec<vamp_permissions.Rule> fails { sql.Error } {
+        let role = tx.scalar_opt<str>(sql"SELECT role FROM staff_roles WHERE tenant_id = $tenant
+            AND identity_id = $actor AND active = 1")? ?? return []
+        match role {
+            "coordinator" => [.Allow("publish", "event", .Tenant)],
+            "reviewer" => [.Allow("audit", "event", .Tenant)],
+            "owner" => [.Allow("audit", "event", .Owned)],
+            _ => [],
+        }
+    }
+
+    fn select_rows(tx: sql.Tx, action: vamp_audit.Action, scope: vamp_permissions.Scope)
+        -> Vec<vamp_audit.Target> fails { sql.Error } {
+        let filter = event_filter(scope)
+        tx.query_as<vamp_audit.Target>(sql"SELECT id, tenant_id, owner_id, lock_version FROM events
+            WHERE $filter AND upcoming = 1 AND status = ${action.from_value} ORDER BY id LIMIT 1001")?
+    }
+
+    fn current(tx: sql.Tx, _action: vamp_audit.Action, scope: vamp_permissions.Scope, id: i64)
+        -> Option<vamp_audit.Target> fails { sql.Error } {
+        let filter = event_filter(scope)
+        tx.query_opt<vamp_audit.Target>(sql"SELECT id, tenant_id, owner_id, lock_version FROM events
+            WHERE $filter AND id = $id")?
+    }
+
+    fn write(tx: sql.Tx, action: vamp_audit.Action, actor: i64, target: vamp_audit.Target)
+        -> bool fails { sql.Error } {
+        let changed = tx.exec(sql"UPDATE events SET status = ${action.to_value}, lock_version = lock_version + 1
+            WHERE id = ${target.id} AND tenant_id = ${target.tenant_id} AND owner_id = ${target.owner_id}
+            AND upcoming = 1 AND lock_version = ${target.lock_version} AND status = ${action.from_value}
+            AND EXISTS (SELECT 1 FROM staff_roles WHERE identity_id = $actor AND tenant_id = ${target.tenant_id}
+                AND active = 1 AND role = 'coordinator')")?
+        changed == 1
+    }
+}

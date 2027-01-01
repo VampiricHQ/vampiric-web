@@ -52,3 +52,17 @@ The [migration](database/changes/002_create_events.blood) models one staff role 
 The example renders up to 50 rows in ID order. It registers no create or delete route. A real application should supply its own membership selection, pagination, audit and disclosure rules.
 
 The HTTP tests use the authentication generator's deterministic session fixtures. The MFA test also calls the installed auth adapter with a fictional bcrypt digest and a public TOTP test vector. An atomic conditional update accepts the counter once. The shareable account provider opens worker-local connections to a temporary SQLite database. The test supplies the matching grant to the request layer. In an app, retrieve the grant from protected server storage for the exact session on each request. The normal server returns 503 for staff routes until an application configures reviewed session and identity providers and a trusted authority shared with the session controller. Never enable test providers in a live server.
+
+## Run the staff office exercise
+
+The [office version](office/) is a separate recipe for a fresh `staff` project. The original four admin routes and authentication exercise above remain independent. Use Blood 0.0.24 with the local Web and CLI sources and a populated package cache. Set `VAMP_CLI` to the absolute development executable, then run this from `framework/`.
+
+```sh
+blood test --frozen --engine native test/staff_office_tests.blood
+```
+
+The [trial](../../framework/test/staff_office_tests.blood) starts with `vamp new staff --no-seo --local /absolute/path/to/web/framework/web`. It copies the office files, adds [Audit](../../extensions/vamp_audit/) and [Reports](../../extensions/vamp_reports/) from this checkout and pins Permissions 0.0.1. Audit receives Clock, Fs and Stdio. It registers `office_routes()`, dispatches Program to `office_handle`, installs `create_program_001()` and seeds the two fictional teams with `program_seed()`.
+
+Use [the schedule](office/app/data/program.blood) to adjust a draft and its existing sessions in one transaction. Review an application's saved upcoming filter before approving the batch. A reviewer advances [one approved event](office/app/admin/batches.blood) at a time. Access is checked again for the original coordinator on each item. The [report](office/app/pages/program.blood) and its saved CSV link read the same upcoming rows and reload the viewer's active role. Only published items link to a committed change.
+
+This is one publication run per organization on loopback. The harness provisions temporary session and form values after moving the release. The seed contains no login credentials. A deployed application would use its own session provider and job scheduler.

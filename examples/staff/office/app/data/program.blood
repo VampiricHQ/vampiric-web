@@ -1,0 +1,80 @@
+namespace staff
+
+@derive(sql.Row)
+priv struct Clerk { identity_id: i64, tenant_id: i64, role: str, csrf: str }
+
+@derive(sql.Row)
+priv struct ProgramRow { id: i64, title: str, status: str, lock_version: i64, minutes: i64 }
+
+@derive(sql.Row)
+priv struct SessionRow { id: i64, name: str, minutes: i64, lock_version: i64 }
+
+priv fn upcoming(actor: Clerk) -> Vec<ProgramRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT e.id, e.title, e.status, e.lock_version, COALESCE(SUM(s.minutes),0) AS minutes
+        FROM events e LEFT JOIN sessions s ON s.event_id=e.id
+        JOIN staff_roles r ON r.tenant_id=e.tenant_id
+        WHERE e.upcoming=1 AND r.active=1 AND r.identity_id=${actor.identity_id} AND r.tenant_id=${actor.tenant_id}
+        GROUP BY e.id, e.title, e.status, e.lock_version ORDER BY e.id".query_as<ProgramRow>()?
+}
+
+priv fn program_form() -> vamp_web.NestedForm {
+    vamp_web.NestedForm { parent: ["title"], collection: "sessions", fields: ["name", "minutes"],
+        integers: ["minutes"], limit: 8 }
+}
+
+priv fn edit_program(actor: Clerk, event: i64) -> vamp_web.NestedChanges needs { sql.Db } fails { sql.Error } {
+    for item in upcoming(actor)? {
+        if item.id != event || item.status != "draft" { continue }
+        let rows = Vec.new<vamp_web.NestedRow>()
+        for entry in sql"SELECT id, name, minutes, lock_version FROM sessions WHERE event_id=$event ORDER BY id".query_as<SessionRow>()? {
+            rows.push(.{ key: "s${entry.id}", operation: .Edit { id: entry.id, version: entry.lock_version },
+                values: [entry.name.clone(), "${entry.minutes}"] })
+        }
+        return vamp_web.NestedChanges { version: item.lock_version, values: [item.title.clone()], rows }
+    }
+    fail .NotFound
+}
+
+priv layer Schedule: vamp_server.NestedStore needs { sql.Db } {
+    fn revision(tx: sql.Tx, target: vamp_server.NestedTarget, child: Option<i64>) -> Option<i64> fails { sql.Error } {
+        let version = tx.scalar_opt<i64>(sql"SELECT e.lock_version FROM events e JOIN staff_roles r ON e.tenant_id=r.tenant_id
+            WHERE e.id=${target.parent} AND e.upcoming=1 AND e.status='draft'
+            AND r.active=1 AND r.role='coordinator' AND r.identity_id=${target.actor}")?
+        if version is .None { return .None }
+        let id = child ?? return version
+        tx.scalar_opt<i64>(sql"SELECT lock_version FROM sessions WHERE event_id=${target.parent} AND id=$id")?
+    }
+
+    fn update_parent(tx: sql.Tx, target: vamp_server.NestedTarget, version: i64, values: [str]) -> bool fails { sql.Error } {
+        tx.exec(sql"UPDATE events SET title=${values[0]}, lock_version=lock_version+1
+            WHERE id=${target.parent} AND lock_version=$version AND status='draft'")? == 1
+    }
+
+    fn update_child(tx: sql.Tx, target: vamp_server.NestedTarget, row: vamp_web.NestedRow) -> bool fails { sql.Error } {
+        if row.operation is .Remove { id, version } {
+            return tx.exec(sql"DELETE FROM sessions WHERE id=$id AND event_id=${target.parent} AND lock_version=$version")? == 1
+        }
+        let minutes = row.values[1].parse_i64() ?? fail sql.Error.Transaction
+        let .Edit { id, version } = row.operation else { return false }
+        tx.exec(sql"UPDATE sessions SET name=${row.values[0]}, minutes=$minutes, lock_version=lock_version+1
+            WHERE id=$id AND event_id=${target.parent} AND lock_version=$version")? == 1
+    }
+}
+
+priv fn program_errors(changes: vamp_web.NestedChanges) -> Vec<vamp_web.NestedError> {
+    let invalid = Vec.new<vamp_web.NestedError>()
+    if changes.values[0].trim().is_empty() {
+        invalid.push(.{ field: "title", code: "blank", message: "Name this event." })
+    }
+    for row in changes.rows {
+        if row.operation is .Remove { continue }
+        if row.values[0].trim().is_empty() {
+            invalid.push(.{ field: program_form().path(row.key, "name"), code: "blank", message: "Name this session." })
+        }
+        let value = row.values[1].parse_i64() ?? 0
+        if value < 5 || value > 180 || "$value" != row.values[1] {
+            invalid.push(.{ field: program_form().path(row.key, "minutes"), code: "minutes", message: "Enter 5 to 180 minutes." })
+        }
+    }
+    invalid
+}

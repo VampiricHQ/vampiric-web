@@ -1,0 +1,44 @@
+namespace staff
+
+test "already published events count toward totals without a link to an unrelated history" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Program } {
+        let _ = sql.migrate(migrations())?
+        for query in seed_app() { let _ = query.exec()? }
+        let _ = sql"UPDATE events SET status='published' WHERE id=2".exec()?
+        let reviewer = Clerk { identity_id: 8, tenant_id: 10, role: "reviewer", csrf: "form" }
+        let page = program_page(reviewer, false)?
+        let body = std.bytes.to_str(page.body.as_bytes())?
+        assert body.contains("Print club · published · 60 minutes")
+        assert !body.contains("/office/history/2")
+    }
+}
+
+priv fn hidden(changes: vamp_web.NestedChanges) -> bool needs { sql.Db, vamp_server.NestedStore }
+    fails { sql.Error, vamp_web.ApiError, vamp_server.NestedConflict } {
+    try {
+        vamp_server.save_nested(.{ actor: 7, parent: 1 }, changes)?
+        false
+    } catch {
+        vamp_web.ApiError.Missing => true,
+        _ => ?,
+    }
+}
+
+test "a schedule never accepts a session from a different event" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Schedule } {
+        let _ = sql.migrate(migrations())?
+        for item in seed_app() { let _ = item.exec()? }
+        let actor = Clerk { identity_id: 7, tenant_id: 10, role: "coordinator", csrf: "form" }
+        let draft = edit_program(actor, 1)?
+        assert draft.rows.len() == 2
+        draft.values[0] = "Edited"
+        draft.rows[0].operation = .Edit { id: 41, version: 1 }
+        assert hidden(draft)?
+        assert sql"SELECT title FROM events WHERE id=1".scalar<str>()? == "Spring fair"
+        assert sql"SELECT minutes FROM sessions WHERE id=41".scalar<i64>()? == 90
+        draft.rows[0].operation = .Edit { id: 11, version: 1 }
+        let _ = sql"UPDATE staff_roles SET active=0 WHERE identity_id=7".exec()?
+        assert hidden(draft)?
+        assert sql"SELECT lock_version FROM events WHERE id=1".scalar<i64>()? == 1
+    }
+}

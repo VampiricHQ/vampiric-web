@@ -55,6 +55,8 @@ Set `VAMP_CLI` to the absolute CLI executable path. E02, E09 and E11 read browse
 
 ## E04 Operate an internal staff back office
 
+- [x] The [staff exercise](../examples/staff/README.md#run-the-staff-office-exercise) and its [packaged trial](../framework/test/staff_office_tests.blood) passed with two organizations and one reviewed publication run.
+
 **Requires** X07 X17 W07
 
 **Files** Extend [staff events](../examples/staff/README.md). Add `framework/test/staff_office_tests.blood`.

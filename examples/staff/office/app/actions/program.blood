@@ -1,0 +1,60 @@
+namespace staff
+
+priv fn update_program(actor: Clerk, id: i64, pairs: [(str, str)]) -> http.Response
+    needs { sql.Db } fails { sql.Error, vamp_web.ApiError } {
+    let changes = program_form().decode_form(pairs) ?? return http.Response.status(400)
+    let errors = program_errors(changes)
+    if !errors.is_empty() { return program_editor(actor, id, 422, changes, errors) }
+    provide { Schedule } {
+        try { vamp_server.save_nested(.{ actor: actor.identity_id, parent: id }, changes)? }
+        catch {
+            vamp_server.NestedConflict { .. } => return http.Response.status(409),
+            vamp_web.ApiError.Missing => return http.Response.status(404),
+            vamp_web.ApiError.Fields => return http.Response.status(400),
+            _ => ?,
+        }
+    }
+    http.Response.status(303).with_header("Location", "/office/upcoming")
+}
+
+priv fn dispatch_office(req: http.Request, action: str) -> http.Response
+    needs { sql.Db, vamp_audit.Store } fails { sql.Error } {
+    let key = (req.header("Cookie") ?? "").strip_prefix("office=") ?? return http.Response.status(403)
+    if key.len() != 64 { return http.Response.status(403) }
+    let digest = std.enc.hex_str(std.crypto.sha256(key))
+    let actor = sql"SELECT identity_id,tenant_id,role,csrf FROM staff_roles
+        WHERE digest=$digest AND active=1 AND role IN ('coordinator','reviewer')".query_opt<Clerk>()? ?? return http.Response.status(403)
+    if action == "upcoming" || action == "download" {
+        return program_page(actor, action == "download") ?? http.Response.status(500)
+    }
+    let id = vamp_web.positive_id(req.param(0) ?? "") ?? 0
+    if action == "history" { return program_history(actor, id)? }
+    if action == "edit_event" || action == "review_event" || action == "save_event" {
+        if actor.role != "coordinator" { return http.Response.status(403) }
+        let draft = edit_program(actor, id)?
+        if action != "save_event" { return program_editor(actor, id, 200, draft, []) }
+    }
+    let host = req.header("Host") ?? ""
+    if !host.starts_with("127.0.0.1:") || req.header("Origin") != .Some("http://$host") { return http.Response.status(403) }
+    let body = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? return http.Response.status(400)
+    let pairs = http.parse_query_pairs(body) ?? return http.Response.status(400)
+    let tokens = 0u64
+    for pair in pairs {
+        if pair.0 == "token" && pair.1 == actor.csrf { tokens += 1 }
+    }
+    if tokens != 1 { return http.Response.status(403) }
+    if action == "save_event" { return update_program(actor, id, pairs) ?? http.Response.status(500) }
+    if pairs.len() != 1 { return http.Response.status(400) }
+    program_batch(actor, action)?
+}
+
+priv fn office_handle(req: http.Request, action: str, _config: AppConfig) -> http.Response needs { sql.Db } {
+    let result = provide { Program } { try dispatch_office(req, action) }
+    let response = match result {
+        .Ok(reply) => reply.clone(),
+        .Err(.NotFound) => http.Response.status(404),
+        .Err(.Transaction) => http.Response.status(409),
+        .Err(_) => http.Response.status(500),
+    }
+    response.with_header("Cache-Control", "private, no-store")
+}

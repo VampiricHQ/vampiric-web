@@ -1,0 +1,64 @@
+namespace staff
+
+/// This exercise has one approved publication run per organization. Its queue
+/// entry and the audit cursor advance under the same SQLite write lock.
+priv fn program_batch(actor: Clerk, action: str) -> http.Response
+    needs { sql.Db, vamp_audit.Store } fails { sql.Error } {
+    let tenant = actor.tenant_id
+    let clerk = actor.identity_id
+    let run = tenant
+    if action == "batch" {
+        if actor.role != "reviewer" { return http.Response.status(403) }
+        return sql.tx_write(|mut tx: sql.Tx| -> http.Response {
+            let cursor = tx.scalar_opt<i64>(sql"SELECT cursor FROM office_jobs WHERE tenant_id=$tenant AND done=0
+                AND EXISTS (SELECT 1 FROM staff_roles WHERE identity_id=$clerk AND tenant_id=$tenant
+                    AND active=1 AND role='reviewer')")? ?? return http.Response.status(404)
+            let result = vamp_audit.process(tx, run, cursor, 1)?
+            let done = if result.done { 1i64 } else { 0i64 }
+            if tx.exec(sql"UPDATE office_jobs SET cursor=cursor+${result.processed}, done=$done
+                WHERE run_id=$run AND cursor=$cursor")? != 1 { fail sql.Error.Transaction }
+            http.Response.text(200, if result.done { "Complete" } else { "More events" })
+        })?
+    }
+    if actor.role != "coordinator" { return http.Response.status(403) }
+    if action == "review" {
+        let table = sql.tx_write(|mut tx: sql.Tx| -> html.Html {
+            if tx.scalar<i64>(sql"SELECT COUNT(*) FROM vamp_audit_runs WHERE id=$run")? == 0 {
+                let _ = vamp_audit.prepare(tx, run, tenant, clerk, "publish")?
+            }
+            vamp_audit.review(tx, run, tenant, clerk)?
+        })?
+        return http.Response.html(200, html"""
+            <main><h1>Review upcoming drafts</h1>$table
+            <form method="post" action="/office/confirm"><input type="hidden" name="token" value="${actor.csrf}">
+            <button type="submit">Approve publication</button></form></main>
+            """)
+    }
+    if action != "confirm" { return http.Response.status(404) }
+    sql.tx_write(|mut tx: sql.Tx| {
+        vamp_audit.approve(tx, run, tenant, clerk)?
+        let _ = tx.exec(sql"INSERT INTO office_jobs(tenant_id,run_id) VALUES ($tenant,$run)")?
+    })?
+    http.Response.status(202)
+}
+
+priv fn program_log(actor: Clerk) -> vamp_audit.History
+    needs { sql.Db, vamp_audit.Store } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> vamp_audit.History {
+        vamp_audit.history(tx, actor.tenant_id, actor.tenant_id, actor.identity_id)?
+    })?
+}
+
+priv fn program_history(actor: Clerk, event: i64) -> http.Response
+    needs { sql.Db, vamp_audit.Store } fails { sql.Error } {
+    let report = program_log(actor)?
+    for entry in report.entries {
+        if entry.record_id == event {
+            return http.Response.html(200, html"""
+                <main><h1>Event $event</h1><p>Staff ${entry.actor_id} · ${entry.field} · ${entry.from_value} to ${entry.to_value}</p>
+                <p>${report.applied} applied · ${report.skipped} skipped · ${report.conflicted} conflicted</p></main>
+                """)
+        }
+    }
+    http.Response.status(404)
+}
