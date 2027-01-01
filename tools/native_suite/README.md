@@ -17,8 +17,10 @@ The target smoke case requires `llvm-readobj`. Keep optional test gates
 such as `VAMP_TEST_PG` and their tools on `PATH` as in a direct run.
 `BLOOD_JOBS` controls the compiler worker budget. Use `BLOOD_TEST_PROFILE=1`
 to inspect runner phases or `BLOOD_NO_VERDICT_CACHE=1` to force test execution.
-The launcher forwards the caller's environment and streams the native
-runner's output. Prebuild durations go to stderr. A failed build stops
+The launcher pins both child processes to Blood 0.0.24 with automatic
+installation disabled. It runs the build and tests with `--frozen`. It
+preserves optional test gates and streams the native runner's output.
+Prebuild durations go to stderr. A failed build stops
 the run. A failing runner returns its exit status.
 
 ## Scope

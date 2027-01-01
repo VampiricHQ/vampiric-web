@@ -1,5 +1,33 @@
 namespace vamp_test
 
+// A test binary can be launched without the environment used to compile
+// it. Bind only the workspace compiler. Leave apps and other tools alone.
+priv fn fixture_command(program: str) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = std.sys.command(program)
+    if program == "blood" {
+        let env: Vec<str> = ["BLOOD_TOOLCHAIN=0.0.24", "BLOOD_TOOLCHAIN_AUTO=0"]
+        for (key, value) in std.sys.Env.vars() {
+            if key != "BLOOD_TOOLCHAIN" && key != "BLOOD_TOOLCHAIN_AUTO" {
+                env.push("$key=$value")
+            }
+        }
+        cmd.env = .Some(env)
+    }
+    cmd
+}
+
+test "fixture compiler uses the workspace pin without changing the environment of other tools" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "0.0.28")
+        std.sys.Env.Test.set("BLOOD_TOOLCHAIN_AUTO", "1")
+        std.sys.Env.Test.set("BLOOD_JOBS", "2")
+        let env = fixture_command("blood").env ?? fail std.NotFound {}
+        assert env == ["BLOOD_TOOLCHAIN=0.0.24", "BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_JOBS=2"]
+        assert fixture_command("vamp").env is .None
+        assert fixture_command("wasm-validate").env is .None
+    }
+}
+
 // Integration tests consume a published CLI or an explicitly selected local
 // build. Keep a private copy so no test can overwrite the installed binary.
 priv fn stage_cli(path: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
@@ -44,8 +72,8 @@ priv fn copy_example(run: Option<str>, entry: str, path: str) -> bool
 priv fn build_example(entry: str, path: str, slot: str, timeout_ns: u64 = 600_000_000_000)
     needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError } {
     if copy_example(std.sys.Env.var("VAMP_TEST_EXAMPLES"), entry, path)? { return }
-    let cmd = std.sys.command("blood")
-    cmd.args = ["build", entry.clone(), "--slot", slot.clone(), "-o", path.clone()]
+    let cmd = fixture_command("blood")
+    cmd.args = ["build", entry.clone(), "--frozen", "--slot", slot.clone(), "-o", path.clone()]
     cmd.timeout_ns = timeout_ns
     let build = std.sys.Process.run_status(cmd)?
     std.r#test.assert_eq(build.stderr, build.status, .Code(0))

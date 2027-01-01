@@ -19,6 +19,12 @@ Use Night Journal as the shared application. Build the app, benchmark harness an
 
 ### Blood Web comparison
 
+The [0.0.19 development run](bench/blood_web/README.md#web-0019-development-check)
+repeated the 252-page static export with 48 alternating pairs. Both
+programs passed the page, asset and visibility checks. Vampiric had a
+lower median in all four cases on a busy shared machine. The results
+below cover 0.0.18, including the separate SQLite server comparison.
+
 **December 31, 2026.** We measured [Web b7dc248](https://github.com/VampiricHQ/web/commit/b7dc248fe42cfadc5c7f5873be63ee2a8cf82c19) and [CLI 1fc98fa](https://github.com/VampiricHQ/cli/commit/1fc98fa5c354d2ce2b6c6ef67aa46f479725ffef) against [Blood Web 6c5bf35](https://github.com/anomalyco/blood-web/tree/6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa). The full [252-page export](bench/blood_web/README.md) and the [SQLite reader](bench/blood_web/server/README.md) each ran 48 alternating pairs per comparison. The shared Linux host was also running development builds. Compare the two applications within a row. Their compilers (Blood 0.0.24 and 0.0.28 respectively), image checks and HTML wrappers differ.
 
 | Median per trial | Vampiric 0.0.18 development | Blood Web v4 |

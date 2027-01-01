@@ -399,8 +399,22 @@ priv fn exercise(config: ChildConfig, check_lock: bool) -> str
     output
 }
 
-priv fn metadata(binary: str, args: Vec<str>) -> str needs { std.sys.Process } {
+// Report the same compiler the child actually used, even when a newer
+// global launcher is ahead of this workspace on PATH.
+priv fn probe_command(binary: str) -> std.sys.Command needs { std.sys.Env } {
     let cmd = std.sys.command(binary)
+    if binary == "blood" {
+        let env: Vec<str> = ["BLOOD_TOOLCHAIN=0.0.24", "BLOOD_TOOLCHAIN_AUTO=0"]
+        for (key, value) in std.sys.Env.vars() {
+            if key != "BLOOD_TOOLCHAIN" && key != "BLOOD_TOOLCHAIN_AUTO" { env.push("$key=$value") }
+        }
+        cmd.env = .Some(env)
+    }
+    cmd
+}
+
+priv fn metadata(binary: str, args: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } {
+    let cmd = probe_command(binary)
     cmd.args = args.clone()
     cmd.timeout_ns = 5_000_000_000
     let output = std.sys.Process.run_status(cmd) ?? return "unavailable"
@@ -428,12 +442,13 @@ priv fn run(check_lock: bool) -> str
     defer temp.close_quiet()
     let binary = temp.join("journal")?
     let root = std.sys.Fs.resolve("../../framework")?
-    let build = std.sys.command("blood")
+    let build = probe_command("blood")
     build.cwd = root.clone()
-    build.args = ["build", "journal.main", "--slot", "t05-release", "--release", "-o", binary.clone()]
+    build.args = ["build", "journal.main", "--frozen", "--slot", "t05-release", "--release", "-o", binary.clone()]
     build.timeout_ns = 600_000_000_000
     if std.sys.Process.run_status(build)?.status != .Code(0) { fail .Build }
     let compiler = metadata("blood", ["--version"])
+    if !compiler.starts_with("blood 0.0.24 ") { fail .Build }
     let revision = std.sys.Env.var("VAMP_BENCH_REVISION") ?? metadata("git", ["rev-parse", "HEAD"])
     let output = "probe_version=1 max_workers=$capacity admission=4 parallel_clients=2 warmup=4 batches=3 requests_per_batch=24\n"
     output.push("app=journal revision=${std.json.encode(revision)} compiler=${std.json.encode(compiler)} settings=--release database=sqlite host=shared\n")

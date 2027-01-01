@@ -189,6 +189,31 @@ fn next_queue(tasks: Vec<Task>, log: str) -> str fails { Problem } {
     if queue.is_empty() { header } else { "$header\n$queue" }
 }
 
+// The review spans both completed work and experiments. A new brief needs
+// an owner and a way to exercise its contract even before it can be checked off.
+fn check_ownership(tasks: Vec<Task>, guide: str) fails { Problem } {
+    let seen: Vec<str> = []
+    let inside = false
+    for line in guide.lines() {
+        if line.starts_with("| Tasks |") { inside = true; continue }
+        if !line.starts_with("| ") { inside = false; continue }
+        if !inside || line.starts_with("| ---") { continue }
+        let row = line.split("|")
+        if row.len() != 5 || row[1].trim().is_empty() || row[2].trim().is_empty() ||
+            row[3].trim().is_empty() || !row[4].trim().is_empty() {
+            fail Problem { message: "Expected tasks, owner and checks in ARCHITECTURE.md: $line" }
+        }
+        for id in row[1].split_whitespace() {
+            let _ = lookup(tasks, id)?
+            if seen.contains(id) { fail Problem { message: "Duplicate owner for $id" } }
+            seen.push(id.clone())
+        }
+    }
+    for task in tasks {
+        if !seen.contains(task.id) { fail Problem { message: "Missing owner for ${task.id} in ARCHITECTURE.md" } }
+    }
+}
+
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     try {
         let args = std.os.args()
@@ -197,6 +222,11 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             let log = std.sys.Fs.read_text("ROADMAP.md") ?? fail Problem { message: "Run from the repository root" }
             next_queue(tasks, log)?
         } else { render(tasks, args)? }
+        if args == ["--check"] {
+            let guide = std.sys.Fs.read_text("roadmap/ARCHITECTURE.md") ??
+                fail Problem { message: "Cannot read roadmap/ARCHITECTURE.md" }
+            check_ownership(tasks, guide)?
+        }
         if !result.is_empty() { std.sys.Stdio.write_out("$result\n")? }
         0
     } catch {

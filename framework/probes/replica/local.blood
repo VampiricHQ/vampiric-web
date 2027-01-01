@@ -50,31 +50,15 @@ priv fn insert_story(row: story_wire.Story) needs { sql.Db } fails { sql.Error }
 // A repeated prefix may precede new deltas. Within one response, however,
 // every cursor is consecutive and the last must match the advertised end.
 priv fn valid_batch(transfer: Transfer) -> bool {
-    if transfer.cursor < 0 || transfer.batch.deltas.len() > 3 { return false }
+    if transfer.cursor < 0 || !transfer.batch.valid() { return false }
     if transfer.batch.snapshot is .Some(fresh) {
-        if !transfer.batch.deltas.is_empty() || fresh.cursor != transfer.cursor || fresh.rows.len() > 2 { return false }
-        return fresh.rows.len() < 2 || fresh.rows[0].id > fresh.rows[1].id
+        return fresh.cursor == transfer.cursor
     }
     let expected = transfer.cursor - transfer.batch.deltas.len().to_i64()
     if expected < 0 { return false }
     for delta in transfer.batch.deltas {
         expected += 1
-        if delta.cursor != expected || delta.changed.len() + delta.removed.len() > 2 ||
-           delta.changed.len() + delta.added.len() > 2 { return false }
-        let ids: Vec<i64> = []
-        for id in delta.removed {
-            if id <= 0 || ids.contains(id) { return false }
-            ids.push(id)
-        }
-        for row in delta.changed {
-            if !story_wire.displayable(row) || ids.contains(row.id) { return false }
-            ids.push(row.id)
-        }
-        for row in delta.added {
-            if !story_wire.displayable(row) || ids.contains(row.id) { return false }
-            ids.push(row.id)
-        }
-        if ids.is_empty() { return false }
+        if delta.cursor != expected { return false }
     }
     true
 }

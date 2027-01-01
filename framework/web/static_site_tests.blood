@@ -111,6 +111,25 @@ test "only named public GET routes with positive unique IDs can be exported" {
     assert (try static_pages([next])) is .Err
 }
 
+test "fixed pages honor declared access and output while preserving legacy public GETs" {
+    let home = public_page(1, "/")
+    let page = public_page(2, "/news")
+    let legacy = static_pages([home.clone(), page.clone()])?
+    page.info.output = "html"
+    page.access = .Public
+    assert static_pages([home.clone(), page.clone()])? == legacy
+    for access in [PageAccess.Authenticated, PageAccess.PerViewer] {
+        page.access = access
+        assert (try static_pages([home.clone(), page.clone()])) is .Err(RouteIssue {
+            first: "page_2.blood", second: "page_2.blood", index: 1, .. })
+    }
+    page.info.output = "json"
+    for access in [PageAccess.Public, PageAccess.Unspecified] {
+        page.access = access
+        assert (try static_pages([page.clone()])) is .Err
+    }
+}
+
 test "static aliases report both declarations before any file can be written" {
     for (a, b) in [("/", "/index.html"), ("/docs", "/docs/"), ("/docs/index.html", "/docs"), ("/docs", "/docs")] {
         let conflict = try static_pages([public_page(2, a), public_page(5, b)])

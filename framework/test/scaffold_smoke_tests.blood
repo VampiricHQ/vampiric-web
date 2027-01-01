@@ -6,7 +6,15 @@ priv fn scaffold_fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.
 
 priv fn scaffold_ok(bin: str, root: str, args: [str]) -> str
     needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
-    let out = app_invoke(bin, root, args)?
+    checked_fixture(app_invoke(bin, root, args)?, args)
+}
+
+priv fn compiler_ok(root: str, args: [str]) -> str
+    needs { std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    checked_fixture(run_fixture(fixture_command("blood"), root, args)?, args)
+}
+
+priv fn checked_fixture(move out: std.sys.Output, args: [str]) -> str needs { std.r#test.Asserts } {
     std.r#test.assert_eq("${std.text.join(args.to_vec(), " ")}\n${out.stdout}\n${out.stderr}", out.status, .Code(0))
     out.stdout
 }

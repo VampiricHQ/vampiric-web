@@ -50,3 +50,30 @@ test "invalid prefixes, helper aliases, repeated mounts and ambiguous paths fail
     page.info.pattern = "/../private"
     assert (try mount.routes([], [page.clone()])) is .Err(_)
 }
+
+test "mounted API schemas enforce route precedence and keep endpoint metadata intact" {
+    let mount = reports_mount()
+    let detail = ApiEndpoint { method: "GET", path: "/items/{id}", operation: "detail",
+        params: [.{ name: "id", source: "path", kind: "i64", required: true }],
+        status: 200, response: "Item", fields: [.{ name: "id", kind: "integer" }] }
+    let alias = detail.clone()
+    alias.operation = "item"
+    alias.path = "/items/{item_id}"
+    alias.params[0].name = "item_id"
+    assert (try mount.api(.{ endpoints: [detail.clone(), alias.clone()] })) is .Err
+    let fixed = ApiEndpoint { method: "GET", path: "/items/recent", operation: "recent",
+        params: [], status: 200, response: "Vec<Item>", fields: detail.fields.clone() }
+    assert (try mount.api(.{ endpoints: [detail.clone(), fixed.clone()] })) is .Err
+    let schema = ApiSchema { endpoints: [fixed.clone(), detail.clone()] }
+    let api = mount.api(schema)?
+    assert api.endpoints[0].path == "/reports/items/recent"
+    assert api.endpoints[1].path == "/reports/items/{id}"
+    assert api.endpoints[1].params == detail.params && api.endpoints[1].fields == detail.fields
+    assert schema.endpoints[1] == detail
+    alias.method = "PATCH"
+    assert (try mount.api(.{ endpoints: [detail.clone(), alias.clone()] })) is .Ok
+    alias.operation = "detail"
+    assert (try mount.api(.{ endpoints: [detail.clone(), alias.clone()] })) is .Err
+    schema.version = 2
+    assert (try mount.api(schema)) is .Err
+}

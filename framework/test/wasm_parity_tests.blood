@@ -1,12 +1,17 @@
 namespace vamp_test
 
 priv fn wasm_command(tool: str, args: [str]) -> str
+    needs { std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    run_wasm_command(fixture_command(tool), args)?
+}
+
+priv fn run_wasm_command(command: std.sys.Command, args: [str]) -> str
     needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
-    let cmd = std.sys.command(tool)
+    let cmd = command.clone()
     cmd.args = args.to_vec()
     cmd.timeout_ns = 90_000_000_000
     let output = std.sys.Process.run_status(cmd)?
-    std.r#test.assert_eq("$tool failed ${output.stderr}", output.status, .Code(0))
+    std.r#test.assert_eq("${cmd.program} failed ${output.stderr}", output.status, .Code(0))
     output.stdout.trim()
 }
 
@@ -29,7 +34,7 @@ priv fn wasm_invoke(module: str, name: str, args: [str]) -> str
         "--invoke", name.clone(), module.clone(),
     ]
     for arg in args { argv.push(arg.clone()) }
-    wasm_command("wasmtime", argv)?
+    run_wasm_command(std.sys.command("wasmtime"), argv)?
 }
 
 @timeout(ms: 180_000)
@@ -50,7 +55,7 @@ test "the linked Wasm module agrees with every native journal title example" {
         defer temp.close_quiet()
         let module = temp.join("journal.wasm")?
         let _ = wasm_command("blood", [
-            "build", "journal_wasm.root", "--slot", "wasm-parity",
+            "build", "journal_wasm.root", "--slot", "wasm-parity", "--frozen",
             "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", module.clone(),
         ])?
         check_module(wasm_command("wasm-objdump", ["-x", module.clone()])?)

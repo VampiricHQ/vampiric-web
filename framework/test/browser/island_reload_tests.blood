@@ -48,9 +48,9 @@ priv layer ReloadSite(public: str): http.Exchange needs { std.sys.Fs } {
     }
 }
 
-priv fn reload_module(root: str, name: str, valid: bool)
+priv fn reload_module(compiler: std.sys.Command, root: str, name: str, valid: bool)
     needs { std.sys.Process } fails { std.sys.IoError, vamp_browser.BrowserError } {
-    let cmd = std.sys.command("blood")
+    let cmd = compiler.clone()
     cmd.cwd = root.clone()
     cmd.args = ["build", "filter_demo.bw_open_entry", "--frozen", "--target", "wasm32-unknown-unknown",
         "--emit", "cdylib", "--opt", "z", "--lto", "full", "-o", "$root/public/assets/$name.wasm"]
@@ -62,7 +62,7 @@ priv fn reload_module(root: str, name: str, valid: bool)
 }
 
 priv fn reload_project(root: str, upstream: str)
-    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts }
     fails { std.sys.IoError, vamp_browser.BrowserError } {
     std.sys.Fs.make_dir_all("$root/public/assets")?
     std.sys.Fs.create_dir("$root/dom")?
@@ -85,9 +85,9 @@ priv fn reload_project(root: str, upstream: str)
         }
         """)?
     let _ = std.sys.Fs.copy_file("test/fixtures/publication/filter_reload.blood.in", "$root/filter/filter.blood")?
-    let locked = app_invoke("blood", root, ["pkg", "lock", "--offline"])?
+    let locked = run_fixture(fixture_command("blood"), root, ["pkg", "lock", "--offline"])?
     std.r#test.assert_eq(locked.stderr, locked.status, .Code(0))
-    reload_module(root, "filter", true)?
+    reload_module(fixture_command("blood"), root, "filter", true)?
     std.sys.write_text("$root/public/assets/site.css", "input{font-size:14px}")?
     std.sys.write_text("$root/public/index.html", filter_page(root, "site", "filter", "Filter")?)?
 }
@@ -96,7 +96,7 @@ priv fn reload_assert(ok: bool, message: str) fails { vamp_browser.BrowserError 
     if !ok { fail vamp_browser.BrowserError.Unexpected(message.clone()) }
 }
 
-priv fn reload_journey(root: str, session: str, port: u16)
+priv fn reload_journey(compiler: std.sys.Command, root: str, session: str, port: u16)
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, http.Client }
     fails { std.sys.IoError, std.Malformed, http.ClientError, vamp_browser.BrowserError } {
     let origin = "http://127.0.0.1:$port"
@@ -118,12 +118,12 @@ priv fn reload_journey(root: str, session: str, port: u16)
     let file = "$root/filter/filter.blood"
     let source = std.sys.Fs.read_text(file)?
     std.sys.write_text(file, "$source\ninvalid source\n")?
-    reload_module(root, "broken", false)?
+    reload_module(compiler, root, "broken", false)?
     behavior_input_key(session, "input", "d")?
     live_text(session, "output", "Filter 4")?
     let started = std.sys.Clock.now()
     std.sys.write_text(file, source.replace("Filter $", "Find $"))?
-    reload_module(root, "repaired", true)?
+    reload_module(compiler, root, "repaired", true)?
     let page = filter_page(root, "after", "repaired", "Find")?
     std.sys.write_text("$root/public/index.html", page)?
     let edit = vamp_browser.DevEdit.Interaction("filter")
@@ -168,12 +168,13 @@ test "loopback development applies CSS, survives a compiler failure and replaces
         let (server, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port: 0, drain_ms: 500 })?
         defer handle.release()
         let port = handle.port()
+        let compiler = fixture_command("blood")
         let observed = provide { ReloadSite("$root/public") } {
             scope {
                 let client = fork {
                     defer handle.shutdown()
                     try {
-                        reload_journey(root, session, port)?
+                        reload_journey(compiler, root, session, port)?
                         HostResult.Observed
                     } catch {
                         vamp_browser.BrowserError.Unexpected(reason) => HostResult.Failed(reason),

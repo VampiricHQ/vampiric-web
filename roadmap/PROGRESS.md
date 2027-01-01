@@ -2,6 +2,26 @@
 
 The [verified checklist](../ROADMAP.md#verified-work) covers **111 of 112 tasks**. The [remaining work](../ROADMAP.md#work-remaining) lists partial results and blockers. Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
 
+## Web and CLI 0.0.19 checkpoints
+
+### December 31, 2026 · Default browser behavior
+
+- **Merged** — [Web #317](https://github.com/VampiricHQ/web/pull/317) and [CLI #3](https://github.com/VampiricHQ/cli/pull/3) add automatic per-page enhancement to the wizard, `--yes`, static sites and full-stack apps. A conventional Blood interaction opts its page into Wasm. The pinned hosts and license ship with the CLI source. Explicit HTML, Preact, Wasm and API modes remain available.
+- **Verified** — Chromium exercised the default Hemocortex blog with scripting enabled and disabled. Home and article pages requested no script. The archive loaded one 2,155-byte tap script. The explicit islands starter loaded the DOM host and the selected module. Checks covered static and server builds, all five activation schedules, keyboard focus and input before hydration.
+- **Verified** — The generated SQLite and Hemocortex servers ran from their release directories without a working developer `PATH` or `HOME`. Health, readiness and reader requests succeeded and the editor stayed unavailable. The separate Journal executable handled schema, migration and static export without the CLI. A private record stayed out of the export.
+- **Merged** — [Nightwire #2](https://github.com/VampiricHQ/nightwire/pull/2), [Coven #2](https://github.com/VampiricHQ/coven/pull/2) and [Fangmates #2](https://github.com/VampiricHQ/fangmates/pull/2) updated their vendored runtime. The CLI installed all three pinned example archives and checked repeat installs, local data and conflicting paths.
+
+### December 31, 2026 · Runtime and compatibility review
+
+- **Implemented** — [Web #318](https://github.com/VampiricHQ/web/pull/318) aligns mounted schemas and static route checks with the router. The [ownership map](ARCHITECTURE.md) covers all 112 numbered briefs. The roadmap checker rejects unknown, duplicated and missing IDs in the map. Its ten tests passed on both engines.
+- **Native suite** — Frozen workspace check and lint passed. The Web, Server, Journal, Client, Live, Browser and connected reader selection passed 461 tests with SQLite sessions enabled. All five initially skipped cases then passed with PostgreSQL 18.7 on loopback, covering both Web adapters and three Journal cases. That accounts for all 466 tests in this selection.
+- **Verified** — All 32 focused route and publication checks passed. All 16 connected reader and SQLite checks passed with session support. A bad replay tail or mixed snapshot and delta reply hides the affected source and leaves its last committed cursor available for recovery. The linked browser module passed Wasm validation.
+- **Verified** — A launcher defaulting to 0.0.28 reproduced the wrong compiler selection. The suite, worker probe and Wasm builds selected the 0.0.24 pin. Seven fixture and Wasmtime tests and five worker tests passed. The local MCP client matched the CLI's JSON docs, checked refusal of an unsupported operation and handled disconnects.
+- **Verified** — After a timeout under concurrent builds, a fresh `vamp new book --yes` with the updated local runtime passed both CLI factory tests. The runtime digest changed and the dependency lock stayed identical. A customized SEO source fell back to compilation as intended.
+- **Measured** — Both [static export runs](../bench/blood_web/README.md#web-0019-development-check) passed the output checks. Vampiric finished first in 33, 34, 38 and 32 of the 48 pairs for first export, repeat, edit and withdrawal. These measurements exclude compilation, databases and browser work. The earlier HTTP results remain specific to 0.0.18.
+- **Verified locally** — The guide site passed 47 tests on each engine and exported 65 pages with Vamp 0.0.18. The company overview passed six native tests and exported five pages with its 0.0.8 deployment pin. Both sites use Blood 0.0.24.
+- **Open** — Package and installer publication, deployment of the revised guides and end-to-end Cloud verification are separate checkpoints. The installer still serves 0.0.18. Installed mobile support remains deferred under R04.
+
 ## December 31, 2026 · Publication stability and speed
 
 - **Complete** — The generated Hemocortex starter and the CLI renderer reuse typed layout fragments within each export. Fresh files use exclusive creation and checked writes and closes. A failed image check preserved the prior site. All 255 files in the public fixture matched the previous renderer byte for byte.

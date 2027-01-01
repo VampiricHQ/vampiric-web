@@ -7,6 +7,30 @@ asset, visibility check, process exit or expected change count fails.
 
 ## Results on 31 December 2026
 
+### Web 0.0.19 development check
+
+We generated a fresh `field_notes` with [CLI dfa1c14](https://github.com/VampiricHQ/cli/commit/dfa1c14eb61418b1fe87e80c17555a3ebbece9e9)
+and the [Web runtime at b8e19a4](https://github.com/VampiricHQ/web/commit/b8e19a40fe34ab66414c5eb314ec03e581c5cca0).
+We used the same `--static --hemocortex --no-wasm --no-seo` options, fixtures,
+paired driver and [Blood Web 6c5bf35](https://github.com/anomalyco/blood-web/tree/6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa)
+adapter as the earlier run. Each pair checks all output before recording
+a time. The table shows milliseconds and the number of paired trials in
+which Vampiric finished first.
+
+| [48 alternating pairs](development-0.0.19.csv) | Vampiric median | Blood Web median | Files changed | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| First export | 8.07 | 9.77 | 255 | 33/48 |
+| Unchanged | 11.53 | 12.02 | 0 | 34/48 |
+| One body edit | 10.62 | 13.45 | 1 | 38/48 |
+| Withdraw newest | 11.86 | 12.09 | 3 | 32/48 |
+
+The machine was compiling other projects. One Vampiric edit took 216.63 ms
+and one Blood Web withdrawal took 103.60 ms. In the separate
+[initial 12 pairs](development-0.0.19-initial.csv), the first-export
+medians were 10.50 and 10.52 ms. Compare each pair within a run.
+These results cover the precompiled feed exporters. Browser loading,
+database work and the cost of compiling the app are outside the timer.
+
 ### [Shared layout and direct stage writes](optimized.csv)
 
 We generated a new static Hemocortex starter from [Web b7dc248](https://github.com/VampiricHQ/web/commit/b7dc248fe42cfadc5c7f5873be63ee2a8cf82c19) and [CLI 1fc98fa](https://github.com/VampiricHQ/cli/commit/1fc98fa5c354d2ce2b6c6ef67aa46f479725ffef).
@@ -150,6 +174,8 @@ cd field_notes
 BLOOD_JOBS=2 blood build --release --frozen field_notes.site.feed.main -o "$case_dir/publish"
 cd "$case_dir"
 taskset -c 0-3 ./paired-export "$case_dir" 48 > observed.csv
+./paired-export --summary "$root/bench/blood_web/development-0.0.19.csv"
+./paired-export --summary "$root/bench/blood_web/development-0.0.19-initial.csv"
 ./paired-export --summary "$root/bench/blood_web/optimized.csv"
 ./paired-export --summary observed.csv
 ./paired-export --summary "$root/bench/blood_web/confirmation.csv"
