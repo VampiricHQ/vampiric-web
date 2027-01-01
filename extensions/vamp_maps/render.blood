@@ -1,0 +1,77 @@
+namespace vamp_maps
+
+/// The app chooses the localized route and labels. Optional map artwork
+/// never changes either the rows or their directions to the detail page.
+pub struct Labels {
+    pub results: str = "Nearby venues"
+    pub empty: str = "No nearby venues."
+    pub nav: vamp_pagination.Labels = .{}
+}
+
+priv fn link(page: Directory, path: str, id: i64) -> html.Url fails { Issue } {
+    let url = "$path$id?page=${page.page}"
+    for pair in page.keep {
+        url.push("&")
+        std.url.encode_component(mut url, pair.0)
+        url.push("=")
+        std.url.encode_component(mut url, pair.1)
+    }
+    html.Url.parse_local(url) ?? fail .Path
+}
+
+priv fn label(metres_away: i64, unit: Unit) -> str {
+    let scale = if unit == .Km { 1000000i64 } else { 1609344i64 }
+    let tenths = (metres_away * 10000 + scale / 2) / scale
+    let suffix = if unit == .Km { "km" } else { "mi" }
+    "${tenths / 10}.${tenths % 10} $suffix"
+}
+
+pub fn Directory.list(page: Directory, path: str, labels: Labels = .{}) -> html.Html fails { Issue } {
+    if !path.ends_with("/") || path.contains("?") || path.contains("#") { fail .Path }
+    let _ = html.Url.parse_local(path) ?? fail .Path
+    if page.rows.is_empty() { return html"<p>${labels.empty}</p>" }
+    let rows = Vec.new<html.Html>()
+    for row in page.rows {
+        let venue = row.venue
+        let dest = link(page, path, venue.id)?
+        let text = label(row.distance, page.distance.unit)
+        rows.push(html"""
+            <li data-venue="${venue.id}"><a href="$dest">${venue.label}</a> ($text)</li>
+            """)
+    }
+    let controls = vamp_pagination.navigation(page.links, path, page.keep, labels.nav) ?? fail .Path
+    let items = html.Html.concat(rows)
+    html"""
+        <ol aria-label="${labels.results}">$items</ol>
+        $controls
+        """
+}
+
+/// Draw one numbered marker per visible row on an app-provided image.
+/// Mark the visual duplicate decorative. The list remains the full interface.
+pub fn Directory.map(page: Directory) -> html.Html fails { Issue } {
+    let path = page.location.tile ?? return html.Html.empty()
+    if page.rows.is_empty() { return html.Html.empty() }
+    let _ = html.Url.parse_local(path) ?? return html.Html.empty()
+    let box = page.location.bounds
+    let span = width(box)?
+    let buffer = html.Buffer.new()
+    buffer.element_with("svg", |mut tag: html.Tag| -> () {
+        tag.attr("viewBox", "-20 -20 1040 540")
+        tag.attr("aria-hidden", "true")
+        tag.attr("focusable", "false")
+    }, |mut body: html.Buffer| -> () {
+        body.element("image", [("href", path.clone()), ("width", "1000"), ("height", "500"),
+            ("preserveAspectRatio", "none")], "")
+        for i in 0..page.rows.len() {
+            let row = page.rows[i].venue
+            let x = 1000 * eastward(box.west, row.point.lon) / span
+            let y = 500 * (box.north - row.point.lat) / (box.north - box.south)
+            body.element("circle", [("data-pin", "${row.id}"), ("cx", "$x"), ("cy", "$y"),
+                ("r", "18"), ("fill", "#222"), ("stroke", "white")], "")
+            body.element("text", [("x", "$x"), ("y", "$y"), ("dy", "5"),
+                ("text-anchor", "middle"), ("fill", "white")], "${i + 1}")
+        }
+    })
+    buffer.finish_strict() ?? fail .Path
+}

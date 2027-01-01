@@ -1,0 +1,142 @@
+namespace vamp_retrieval
+
+priv layer Empty: Reader {
+    fn read(_viewer: Viewer, _id: u64) -> Option<Passage> { .None }
+}
+
+test "a stale or empty retrieval does not call a model" {
+    provide { Empty, http.Client.Stub(.{}) } {
+        let viewer = Viewer { tenant: 10, actor: 7 }
+        assert (try prepare(viewer, "guide", [])) is .Err(.NoEvidence)
+        assert (try prepare(viewer, "guide", [.{ id: 1, revision: 2 }])) is .Err(.NoEvidence)
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+@derive(std.Json)
+priv struct Document { title: str, heading: str, url: str, excerpt: str }
+@derive(std.Json)
+priv struct Record { owner: Viewer, source: Source, document: Document, visible: bool = true }
+
+priv layer Library(rows: Vec<Record>): Reader {
+    fn read(viewer: Viewer, id: u64) -> Option<Passage> {
+        for row in rows {
+            if row.owner == viewer && row.source.id == id && row.visible {
+                return .Some(.{ source: row.source, title: row.document.title.clone(),
+                    excerpt: row.document.excerpt.clone(), url: row.document.url.clone() })
+            }
+        }
+        .None
+    }
+}
+
+priv fn member() -> Viewer { .{ tenant: 10, actor: 7 } }
+priv fn ref_id() -> Source { .{ id: 4, revision: 5 } }
+priv fn procedure() -> Record {
+    .{ owner: member(), source: ref_id(), document: .{ title: "Check-in", heading: "Visitor",
+        url: "/procedures/4/5", excerpt: "Use the west door." } }
+}
+
+priv const READ: str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"source","arguments":{"id":4}}}"#
+
+test "only a registered read can retrieve a current source in the same organization and account" {
+    provide { Library([procedure()]) } {
+        let user = member()
+        let turn = prepare(user, "Check-in", [ref_id()])?
+        assert (try turn.tool(user, READ)) is .Err(.ToolDisabled)
+        let enabled = prepare(user, "Check-in", [ref_id()], true)?
+        assert (enabled.tool(user, READ)? ?? "").contains("west door")
+        let hidden = enabled.tool(user, READ.replace("\"id\":4", "\"id\":3"))? ?? ""
+        assert hidden.contains("Unavailable") && !hidden.contains("west door")
+        let write = enabled.tool(user, READ.replace("source", "delete"))? ?? ""
+        assert write.contains("-32602") && !write.contains("west door")
+        let other = Viewer { tenant: user.tenant, actor: 8 }
+        assert (try enabled.tool(other, READ)) is .Err(.Revoked)
+        assert (try enabled.tool(user, READ)) is .Err(.Revoked)
+    }
+}
+
+priv fn waiting() -> Answer needs { Reader } fails { Issue } {
+    let turn = prepare(member(), "Check-in", [ref_id()], true)?
+    let _ = turn.messages(member())?
+    turn
+}
+
+priv fn recorded(body: str) -> vamp_llm.Message { .{ role: .Assistant, content: body.clone() } }
+
+test "access loss before a response, during streaming and before citations retires the entire answer" {
+    let viewer = member()
+    let held = provide { Library([procedure()]) } { waiting()? }
+    provide { Empty } {
+        assert (try held.accept(viewer, recorded("Delayed"))) is .Err(.Revoked)
+    }
+    let stream = provide { Library([procedure()]) } {
+        let answer = waiting()?
+        answer.accept(viewer, recorded("${"x".repeat(63)}écho"))?
+        assert answer.next(viewer)? == .Some(.Text("x".repeat(63)))
+        answer
+    }
+    provide { Empty } {
+        assert (try stream.next(viewer)) is .Err(.Revoked)
+        assert (try stream.tool(viewer, READ)) is .Err(.Revoked)
+    }
+    let last = provide { Library([procedure()]) } {
+        assert (try stream.next(viewer)) is .Err(.Revoked)
+        let answer = waiting()?
+        answer.accept(viewer, recorded("First"))?
+        assert answer.next(viewer)? == .Some(.Text("First"))
+        answer
+    }
+    let updated = procedure()
+    updated.source.revision += 1
+    provide { Library([updated]) } { assert (try last.next(viewer)) is .Err(.Revoked) }
+}
+
+test "explicit cancellation stops subsequent reads and late replies" {
+    provide { Library([procedure()]) } {
+        let answer = waiting()?
+        answer.accept(member(), recorded("ab".repeat(90)))?
+        assert answer.next(member())? == .Some(.Text("ab".repeat(32)))
+        answer.cancel()
+        assert (try answer.next(member())) is .Err(.Cancelled)
+        assert (try answer.tool(member(), READ)) is .Err(.Cancelled)
+        let pending = waiting()?
+        pending.cancel()
+        assert (try pending.accept(member(), recorded("Delayed"))) is .Err(.Cancelled)
+        let early = prepare(member(), "Check-in", [ref_id()])?
+        early.cancel()
+        assert (try early.messages(member())) is .Err(.Cancelled)
+    }
+}
+
+test "budget includes encoded messages and duplicate or stale references do not enlarge the answer" {
+    let rows = Vec.new<Record>()
+    let refs = Vec.new<Source>()
+    for i in 1..6 {
+        let row = procedure()
+        row.source.id = i
+        row.document.url = "/docs/$i"
+        row.document.excerpt = "x".repeat(1000)
+        refs.push(row.source)
+        rows.push(row)
+    }
+    provide { Library(rows.clone()) } {
+        assert (try prepare(member(), "check-in", refs)) is .Err(.Budget)
+        assert (try prepare(member(), "x".repeat(513), refs)) is .Err(.Budget)
+        assert (try prepare(member(), "check-in", [.{ id: 4, revision: 3 }])) is .Err(.NoEvidence)
+    }
+    provide { Library([procedure()]) } {
+        let turn = prepare(member(), "Check-in", [ref_id(), ref_id()])?
+        let messages = turn.messages(member())?
+        assert messages[1].content.count("west door") == 1
+        assert (try turn.messages(member())) is .Err(.Order)
+        assert (try turn.accept(member(), recorded("x".repeat(ANSWER_BYTES + 1)))) is .Err(.Budget)
+        turn.accept(member(), recorded("<a href='/invented'>claimed citation</a>"))?
+        let frame = turn.next(member())? ?? fail std.NotFound {}
+        assert !frame.render()?.as_str().contains("<a href")
+        let citations = turn.next(member())? ?? fail std.NotFound {}
+        let html = citations.render()?.as_str()
+        assert html.contains("href=\"/procedures/4/5\"") && !html.contains("invented")
+        assert turn.next(member())? is .None
+    }
+}

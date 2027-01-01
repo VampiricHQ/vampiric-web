@@ -1,0 +1,30 @@
+namespace vamp_retrieval
+
+// The sole registered handler has no write or network effects and can
+// inspect only the current answer's revalidated evidence.
+priv layer SourceRead(rows: Vec<Passage>): vamp_mcp.Handler {
+    fn call(name: str, args: std.json.Value) -> vamp_mcp.Outcome {
+        if name != "source" { return .Error("Unavailable") }
+        let id = args.get("id") ?? return .Error("Unavailable")
+        for row in rows {
+            if id.as_i64() == .Some(row.source.id.to_i64()) {
+                return .Text(std.json.encode(row))
+            }
+        }
+        .Error("Unavailable")
+    }
+}
+
+pub fn Answer.tool(mut answer: Answer, viewer: Viewer, rpc: str) -> Option<str>
+    needs { Reader } fails { Issue } {
+    authorize(mut answer, viewer)?
+    if !answer.source_read { fail .ToolDisabled }
+    let server = vamp_mcp.Server {
+        name: "knowledge", version: "0.0.1",
+        tools: [.{ name: "source", description: "Read one cited source", read_only: true,
+            inputs: [.{ name: "id", kind: .Integer }] }],
+    }
+    provide { SourceRead(answer.passages.clone()) } {
+        vamp_mcp.dispatch(server, rpc)
+    }
+}

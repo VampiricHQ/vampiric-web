@@ -1,0 +1,133 @@
+namespace vamp_maps
+
+test "a crossing viewport orders points on both sides of the date line" {
+    let box = Bounds { south: -1000, north: 1000, west: 179000, east: -179000 }
+    let a = Point { lat: 0, lon: 179900 }
+    let b = Point { lat: 0, lon: -179900 }
+    assert box.contains(a)? && box.contains(b)?
+    assert !box.contains(.{ lat: 0, lon: 0 })?
+    assert metres(a, b)? == 22239
+}
+
+@derive(std.Json)
+priv struct Candidate { id: i64, label: str, lat: i64, lon: i64, visible: bool }
+
+priv fn permitted(row: Candidate) -> Option<Venue> {
+    if !row.visible { return .None }
+    .Some(.{ id: row.id, label: row.label.clone(), point: .{ lat: row.lat, lon: row.lon } })
+}
+
+priv fn geocoder() -> Location {
+    Location { name: "Bay & Pier", center: .{ lat: 0, lon: 180000 },
+        bounds: .{ south: -1000, north: 1000, west: 179000, east: -179000 },
+        tile: .Some("/assets/bay.svg") }
+}
+
+priv fn venues() -> Vec<Candidate> {
+    [
+        .{ id: 9, label: "West", lat: 0, lon: 179900, visible: true },
+        .{ id: 2, label: "East & <Pier>", lat: 0, lon: -179900, visible: true },
+        .{ id: 9, label: "DENIED", lat: 100000, lon: 180000, visible: false },
+        .{ id: 1, label: "Another coast", lat: 0, lon: 10, visible: true },
+        .{ id: 5, label: "North", lat: 200, lon: 180000, visible: true },
+    ]
+}
+
+test "filters and page state survive links, map pins and a lost tile" {
+    let places = [geocoder()]
+    let params: Vec<(str, str)> = [("q[place_eq]", "Bay & Pier"), ("q[radius_lteq]", "25"), ("q[unit_eq]", "km")]
+    let page = nearby(venues(), permitted, places, params, 2)?
+    assert page.total == 3 && page.rows.len() == 2
+    assert page.rows[0].venue.id == 2 && page.rows[1].venue.id == 9
+    assert page.rows[0].distance == 11119 && page.rows[1].distance == 11119
+    let first = page.list("/venues/")?.into_str()
+    let map = page.map()?.into_str()
+    assert !first.contains("DENIED") && !first.contains("<Pier>") && first.contains("East &amp; &lt;Pier&gt;")
+    assert first.contains("/venues/2?page=1") && first.contains("rel=\"next\"")
+    assert first.count("q%5Bplace_eq%5D=Bay%20%26%20Pier") == 3
+    assert first.count("q%5Bunit_eq%5D=km") == 3 && first.count("q%5Bradius_lteq%5D=25") == 3
+    assert first.count("data-venue=") == 2 && map.count("data-pin=") == 2
+    assert map.contains("data-pin=\"2\"") && map.contains("data-pin=\"9\"")
+    assert map.contains("cx=\"550\"") && map.contains("cx=\"450\"")
+    assert map.contains("/assets/bay.svg")
+    places[0].tile = .None
+    let offline = nearby(venues(), permitted, places, params, 2)?
+    assert offline.map()?.is_empty() && offline.list("/venues/")?.as_str() == first
+    params.push(("page", "2"))
+    let second = nearby(venues(), permitted, places, params, 2)?
+    let list = second.list("/venues/")?.into_str()
+    assert second.rows.len() == 1 && second.rows[0].venue.id == 5
+    assert list.contains("rel=\"prev\"") && list.contains("/venues/5?page=2")
+}
+
+test "distance input, units, service area, uniqueness and authorization are explicit" {
+    let place = ("q[place_eq]", "Bay & Pier")
+    let km = nearby(venues(), permitted, [geocoder()], [place.clone(), ("q[radius_lteq]", "10")])?
+    assert km.total == 0 && km.map()?.is_empty() && km.list("/venues/")?.as_str().contains("No nearby")
+    let miles = nearby(venues(), permitted, [geocoder()], [place.clone(), ("q[radius_lteq]", "10"), ("q[unit_eq]", "mi")])?
+    assert miles.total == 2 && miles.list("/venues/")?.as_str().contains("6.9 mi")
+    assert (try miles.list("//bad.example/")) is .Err(.Path)
+    assert (try nearby(venues(), permitted, [geocoder()], [place.clone(), ("q[unit_eq]", "yards")])) is .Err(.Unit)
+    assert (try nearby(venues(), permitted, [geocoder()], [place.clone(), ("q[radius_lteq]", "0")])) is .Err(.Radius)
+    assert (try nearby(venues(), permitted, [geocoder()], [place.clone(), ("page", "2")])) is .Err(.Page)
+    assert (try nearby(venues(), permitted, [geocoder()], [place.clone(), place.clone()])) is .Err(.Query)
+    assert (try nearby(venues(), permitted, [geocoder()], [("q[place_eq]", "unknown")])) is .Err(.Place)
+    let rows = venues()
+    rows[1].id = 9
+    assert (try nearby(rows, permitted, [geocoder()], [place.clone()])) is .Err(.Record)
+    rows[0].visible = false
+    assert nearby(rows, permitted, [geocoder()], [place])?.total == 2
+}
+
+test "a static directory supports ordinary and full-world bounds and rejects impossible values" {
+    let area = Bounds { south: -400, north: 500, west: -500, east: 500 }
+    assert area.contains(.{ lat: -400, lon: -500 })?
+    assert !area.contains(.{ lat: 0, lon: 900 })?
+    assert (try area.contains(.{ lat: 90001, lon: 0 })) is .Err(.Coordinate)
+    assert (try area.contains(.{ lat: 0, lon: -180001 })) is .Err(.Coordinate)
+    area.north = area.south
+    assert (try area.contains(.{ lat: 0, lon: 0 })) is .Err(.Bounds)
+    let world = Bounds { south: -90000, north: 90000, west: -180000, east: 180000 }
+    assert world.contains(.{ lat: 90000, lon: 180000 })?
+    assert metres(.{ lat: 0, lon: 0 }, .{ lat: 0, lon: 180000 })? == 20015087
+    assert metres(.{ lat: 25, lon: -180000 }, .{ lat: 25, lon: 180000 })? == 0
+}
+
+@derive(std.Json)
+priv struct DirectoryRequest {
+    rows: Vec<Candidate>
+    path: str
+    page: str
+    french: bool
+    offline: bool
+}
+
+@derive(std.Json)
+priv struct DirectoryReply { count: u64, list: str, map: str }
+
+test "the same recorded geocoder supports a localized directory" {
+    provide { std.sys.SystemFs } {
+        let local: Vec<DirectoryRequest> = [.{ rows: venues(), path: "/fr/lieux/", page: "1", french: true, offline: false }]
+        let input = std.sys.Fs.exists("trial.json")?
+        let requests = if input {
+            std.json.decode<Vec<DirectoryRequest>>(std.sys.Fs.read_text("trial.json")?)?
+        } else { local }
+        let output = Vec.new<DirectoryReply>()
+        for request in requests {
+            let tile = geocoder()
+            if request.offline { tile.tile = .None }
+            let query = [("q[place_eq]", "Bay & Pier"), ("q[radius_lteq]", "25"), ("page", request.page.clone())]
+            let page = nearby(request.rows, permitted, [tile], query, 2)?
+            let labels = Labels {}
+            if request.french {
+                labels.results = "Lieux proches"
+                labels.empty = "Aucun résultat."
+                labels.nav.previous = "Précédent"
+                labels.nav.next = "Suivant"
+            }
+            output.push(.{ count: page.total, list: page.list(request.path, labels)?.into_str(), map: page.map()?.into_str() })
+        }
+        if input { std.sys.write_text("result.json", std.json.encode(output))? }
+        else { assert output[0].list.contains("Lieux proches") && output[0].list.contains("Suivant") }
+    }
+}

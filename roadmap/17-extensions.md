@@ -290,6 +290,8 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 
 ## X21 Roll out a feature and measure voluntary usage
 
+- [x] [Flags](../extensions/vamp_flags/README.md), [analytics](../extensions/vamp_analytics/README.md) and [Web trial](../framework/test/rollout_tests.blood) verified with separate tenant, cache and consent checks.
+
 **Requires** A05 B11
 
 **Files** New `vamp_flags` and `vamp_analytics`, `framework/web/conditional.blood`, new `framework/test/rollout_tests.blood`.
@@ -303,6 +305,8 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 
 ## X22 Answer questions from permitted documents
 
+- [x] [Retrieval package](../extensions/vamp_retrieval/README.md) and [two-tenant trial](../framework/test/retrieval_tests.blood) verified with recorded replies and read-only MCP dispatch.
+
 **Requires** X06 A05
 
 **Files** New `vamp_retrieval`, extend `vamp_llm`, existing `vamp_mcp`, [offline chat fixture](../extensions/README.md#try-chat-offline), new `framework/test/retrieval_tests.blood`.
@@ -315,6 +319,8 @@ Use Blood 0.0.24. Test each package in isolation, then with a disposable consume
 **Stop** Use a local stub. Documents cannot authorize actions or select a model endpoint. Previously delivered text cannot be recalled.
 
 ## X23 Find nearby listings with an accessible list fallback
+
+- [x] [Maps package](../extensions/vamp_maps/README.md) and [Web trial](../framework/test/map_directory_tests.blood) verified with a recorded geocoder, paging and missing tiles.
 
 **Requires** D10 W06
 

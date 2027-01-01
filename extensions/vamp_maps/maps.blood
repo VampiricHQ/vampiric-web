@@ -1,0 +1,138 @@
+namespace vamp_maps
+
+@derive(Copy, Eq, Show)
+pub enum Issue { Coordinate, Bounds, Place, Unit, Radius, Query, Size, Record, Page, Path }
+
+/// Public approximate coordinates in thousandths of a degree.
+@derive(std.Json, Copy, Eq)
+pub struct Point { pub lat: i64, pub lon: i64 }
+
+@derive(std.Json, Copy, Eq)
+pub struct Bounds { pub south: i64, pub north: i64, pub west: i64, pub east: i64 }
+
+priv fn validate(p: Point) fails { Issue } {
+    if p.lat < -90000 || p.lat > 90000 || p.lon < -180000 || p.lon > 180000 { fail .Coordinate }
+}
+
+// West greater than east denotes a window straddling the date line.
+priv fn width(box: Bounds) -> i64 fails { Issue } {
+    validate(.{ lat: box.south, lon: box.west })?
+    validate(.{ lat: box.north, lon: box.east })?
+    if box.south >= box.north { fail .Bounds }
+    let span = box.east - box.west
+    if span == 0 || span == -360000 { fail .Bounds }
+    if span > 0 { span } else { span + 360000 }
+}
+
+priv fn eastward(west: i64, lon: i64) -> i64 { (lon - west + 360000) % 360000 }
+
+pub fn Bounds.contains(box: Bounds, point: Point) -> bool fails { Issue } {
+    let span = width(box)?
+    validate(point)?
+    point.lat >= box.south && point.lat <= box.north && eastward(box.west, point.lon) <= span
+}
+
+/// Great-circle distance on a sphere of radius 6,371 km, rounded to metres.
+pub fn metres(a: Point, b: Point) -> i64 fails { Issue } {
+    validate(a)?
+    validate(b)?
+    let factor = std.f64.PI / 180000.0
+    let latitude = std.f64.sin((b.lat - a.lat).to_f64() * factor / 2.0)
+    let lon = eastward(a.lon, b.lon)
+    let shortest = if lon > 180000 { 360000 - lon } else { lon }
+    let longitude = std.f64.sin(shortest.to_f64() * factor / 2.0)
+    let h = latitude * latitude + std.f64.cos(a.lat.to_f64() * factor) *
+        std.f64.cos(b.lat.to_f64() * factor) * longitude * longitude
+    let clamped = if h > 1.0 { 1.0 } else if h < 0.0 { 0.0 } else { h }
+    std.f64.round(12742000.0 * std.f64.asin(std.f64.sqrt(clamped))).to_i64()
+}
+
+@derive(std.Json)
+pub struct Location {
+    pub name: str
+    pub center: Point
+    pub bounds: Bounds
+    /// Optional local, equirectangular map covering the exact bounds.
+    pub tile: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct Venue {
+    pub id: i64
+    pub label: str
+    pub point: Point
+}
+
+@derive(Copy, Eq)
+pub enum Unit { Km, Mi }
+
+@derive(Copy, Eq)
+pub struct Distance { pub radius: i64, pub unit: Unit }
+
+pub struct Hit {
+    pub venue: Venue
+    pub distance: i64
+}
+
+pub struct Directory {
+    pub total: u64
+    pub rows: Vec<Hit>
+    pub distance: Distance
+    pub location: Location
+    pub page: i64
+    priv links: vamp_pagination.Links
+    priv keep: Vec<(str, str)>
+}
+
+priv fn distance(filters: vamp_filters.Filters) -> Distance fails { Issue } {
+    let radius = filters.at_most("radius") ?? 25
+    if radius <= 0 || radius > 20000 { fail .Radius }
+    let unit = match filters.equal("unit") ?? "km" {
+        "km" => Unit.Km,
+        "mi" => Unit.Mi,
+        _ => fail .Unit,
+    }
+    Distance { radius, unit }
+}
+
+priv fn geocode(places: [Location], name: str) -> Location fails { Issue } {
+    let output: Option<Location> = .None
+    for place in places {
+        if place.name != name { continue }
+        if output is .Some || name.trim().is_empty() { fail .Place }
+        if !place.bounds.contains(place.center)? { fail .Bounds }
+        output = .Some(place.clone())
+    }
+    output ?? fail .Place
+}
+
+/// Project each record through the application's read policy first. Only
+/// returned public coordinates can affect ordering, counts or rendered pins.
+pub fn nearby<T>(source: [T], project: T -> Option<Venue>, places: [Location],
+                 pairs: [(str, str)], limit: i64 = 20) -> Directory fails { Issue } {
+    let filters = vamp_filters.parse(pairs, [.Equal("place"), .Equal("unit"), .AtMost("radius")],
+        extras: ["page"]) ?? fail .Query
+    let location = geocode(places, filters.equal("place") ?? fail Issue.Place)?
+    let range = distance(filters)?
+    let cutoff = match range.unit { .Km => range.radius * 1000, .Mi => range.radius * 1609344 / 1000 }
+    let hits = Vec.new<Hit>()
+    let ids = Set.new<i64>()
+    for row in source {
+        let venue = project(row) ?? continue
+        if !location.bounds.contains(venue.point)? { continue }
+        let value = metres(location.center, venue.point)?
+        if value > cutoff { continue }
+        if hits.len() >= 10000 { fail .Size }
+        if venue.id < 1 || venue.label.trim().is_empty() || venue.label.len() > 512 || !ids.insert(venue.id) { fail .Record }
+        hits.push(.{ venue, distance: value })
+    }
+    hits.sort_by { a, b =>
+        if a.distance == b.distance { a.venue.id.cmp(b.venue.id) } else { a.distance.cmp(b.distance) }
+    }
+    let window = vamp_pagination.offset(pairs, hits.len().to_i64(), limit: limit) ?? fail .Page
+    let start = window.offset.to_u64()
+    let end = start + window.limit.to_u64()
+    let stop = if end > hits.len() { hits.len() } else { end }
+    Directory { total: hits.len(), rows: hits.slice(start, stop), distance: range, location,
+        page: window.page, links: window.links, keep: filters.pairs() }
+}

@@ -124,7 +124,12 @@ priv struct Output { index: str, fragment: str, urls: Vec<str> }
 test "a Web publication provides current, localized paths to a standalone finder" {
     provide { std.sys.SystemFs } {
         let fixture = std.sys.Fs.exists("trial.json")?
-        let input = if fixture { std.json.decode<Trial>(std.sys.Fs.read_text("trial.json")?)? }
+        let wire = if fixture { std.sys.Fs.read_text("trial.json")? } else { "" }
+        if fixture && (try std.json.decode<KnowledgeTrial>(wire)) is .Ok(request) {
+            std.sys.write_text("result.json", knowledge_result(request)?)?
+            return
+        }
+        let input = if fixture { std.json.decode<Trial>(wire)? }
             else { Trial { locale: "en", pages: [guide("moss", "Moss", "Fern", "Trail")], query: "fern" } }
         let edition = publication(input.locale, input.pages, true)?
         let index = edition.encode()

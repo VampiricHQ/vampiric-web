@@ -1,0 +1,73 @@
+namespace vamp_test
+
+@derive(sql.Row)
+priv struct NearbyPlace { id: i64, label: str, lat: i64, lon: i64 }
+
+@derive(std.Json)
+priv struct PublicVenue { id: i64, label: str, lat: i64, lon: i64, visible: bool = true }
+
+@derive(std.Json)
+priv struct VenueRequest {
+    rows: Vec<PublicVenue>
+    path: str
+    page: str
+    french: bool
+    offline: bool
+}
+
+@derive(std.Json)
+priv struct VenueReply { count: u64, list: str, map: str }
+
+// One authorized projection per request. The package never receives a
+// street address, private coordinate or another tenant's row.
+priv fn nearby_places(tenant: i64, viewer: i64) -> Vec<PublicVenue> needs { sql.Db } fails { sql.Error } {
+    let visible = sql"SELECT id, label, lat, lon FROM venues
+        WHERE tenant=$tenant AND viewer=$viewer AND listed=1 ORDER BY id DESC LIMIT 100".query_as<NearbyPlace>()?
+    let out = Vec.new<PublicVenue>()
+    for row in visible { out.push(.{ id: row.id, label: row.label.clone(), lat: row.lat, lon: row.lon }) }
+    out
+}
+
+@timeout(ms: 900_000)
+test "scoped local listings have equally ordered pins, accessible links and a tile-free fallback" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemFs, std.sys.Clock.Live, sql.sqlite.Memory } {
+        let _ = sql"CREATE TABLE venues (tenant INTEGER, viewer INTEGER, id INTEGER, label TEXT,
+            lat INTEGER, lon INTEGER, address TEXT, listed INTEGER, PRIMARY KEY(tenant,id))".exec()?
+        let _ = sql"INSERT INTO venues VALUES
+            (1,7,9,'West',0,179900,'PRIVATE street',1),
+            (1,7,2,'East',0,-179900,'PRIVATE avenue',1),
+            (1,7,5,'North',200,-180000,'PRIVATE lane',1),
+            (1,7,4,'Distant',0,0,'PRIVATE way',1),
+            (1,7,8,'UNLISTED',0,180000,'PRIVATE gate',0),
+            (1,9,1,'DENIED',0,180000,'PRIVATE road',1),
+            (2,7,9,'FOREIGN',0,180000,'PRIVATE grove',1)".exec()?
+        let offers = provide { sql.QueryBudget(1) } { nearby_places(1, 7)? }
+        let revoked = provide { sql.QueryBudget(1) } { nearby_places(1, 8)? }
+        let french = vamp_web.request_locale(.None, .Some("fr-CA"))?
+        let path = french.mount("/venues/")
+        let requests: Vec<VenueRequest> = [
+            .{ rows: offers.clone(), path: path.clone(), page: "1", french: true, offline: false },
+            .{ rows: offers.clone(), path: path.clone(), page: "2", french: true, offline: false },
+            .{ rows: offers, path: path.clone(), page: "1", french: true, offline: true },
+            .{ rows: revoked, path: vamp_web.Locale.En.mount("/venues/"), page: "1", french: false, offline: false },
+        ]
+        let input = std.json.encode(requests)
+        let output = extension_output("vamp_maps", input)?
+        for text in ["PRIVATE", "DENIED", "FOREIGN", "UNLISTED"] {
+            assert !input.contains(text) && !output.contains(text)
+        }
+        let pages = std.json.decode<Vec<VenueReply>>(output)?
+        assert pages.len() == 4 && pages[0].count == 3 && pages[1].count == 3
+        let first = pages[0]
+        assert first.list.contains("Lieux proches") && first.list.contains("Suivant")
+        assert first.list.contains("/fr/venues/2?page=1") && first.list.contains("/fr/venues/?page=2")
+        assert first.list.count("q%5Bplace_eq%5D=Bay%20%26%20Pier") == 3
+        assert first.list.count("data-venue=") == 2 && first.map.count("data-pin=") == 2
+        assert first.list.split_once("data-venue=\"2\"")?.after.contains("data-venue=\"9\"")
+        assert first.map.split_once("data-pin=\"2\"")?.after.contains("data-pin=\"9\"")
+        assert pages[1].list.contains("/fr/venues/5?page=2") && pages[1].list.contains("Précédent")
+        assert pages[1].map.count("data-pin=") == 1 && pages[1].map.contains("data-pin=\"5\"")
+        assert pages[2].map.is_empty() && pages[2].list == first.list
+        assert pages[3].count == 0 && pages[3].map.is_empty() && pages[3].list.contains("No nearby venues.")
+    }
+}

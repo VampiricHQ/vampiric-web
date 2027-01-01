@@ -1,0 +1,131 @@
+namespace vamp_test
+
+// Both package trials use identities obtained on the server. Neither app
+// parameters nor cookies may select a percentage, grant or revision.
+priv layer RolloutSessions: vamp_web.Sessions needs { vamp_web.Sessions } {
+    fn actor(handle: str) -> Option<u64> fails { vamp_web.SessionError } {
+        match handle { "original" => .Some(71), "replacement" => .Some(82), _ => .None }
+    }
+    ..
+}
+
+priv layer RolloutUsers: vamp_web.Identities needs { vamp_web.Identities } {
+    fn active(actor: u64) -> bool { actor == 71 || actor == 82 }
+    ..
+}
+
+priv layer RolloutOwnership: vamp_web.AccessPolicy {
+    fn allows(actor: u64, owner: u64, operation: vamp_web.Access) -> bool {
+        actor == owner && operation == .Read
+    }
+}
+
+priv layer RolloutAccess: vamp_web.TenantPolicy {
+    fn allows(scope: vamp_web.TenantScope, operation: vamp_web.Access) -> bool {
+        scope.tenant == 32 && operation == .Read
+    }
+}
+
+@derive(std.Json)
+priv struct RolloutInput {
+    app: str
+    tenant: u64
+    actor: u64
+    next_actor: u64
+    before: u64
+    after: u64
+}
+
+@derive(std.Json)
+priv struct RolloutResult {
+    first: bool
+    second: bool
+    switched: bool
+    fresh: bool
+    stopped: bool
+    version: u64
+    cache_control: str
+}
+
+@derive(std.Json, Copy)
+priv struct UsageCounts {
+    before: u64
+    permitted: u64
+    switched: u64
+    withdrawn: u64
+    expired: u64
+}
+
+@derive(std.Json, Copy)
+priv struct Summary { enabled: bool, version: u64 }
+
+priv layer SummaryApp(scope: vamp_web.TenantScope, held: vamp_web.TenantScope, result: RolloutResult): http.App
+    needs { vamp_web.Identities, vamp_web.AccessPolicy, vamp_web.TenantPolicy } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Get, "/summary", 1)?
+        router.add(.Get, "/api/summary", 2)?
+        router.add(.Get, "/public", 3)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(response) { return response }
+        if req.route_id == 3 {
+            let page = http.Response.text(200, "<p>Summary</p>").with_header("Content-Type", vamp_web.HTML_CONTENT_TYPE)
+            return vamp_server.public_html_response(req, move page)
+        }
+        if scope != held || !scope.allowed(.Read) {
+            return http.Response.status(404).with_header("Cache-Control", "private, no-store")
+        }
+        if req.route_id == 2 {
+            return http.Response.json(200, Summary { enabled: result.second, version: result.version })
+                .with_header("Cache-Control", result.cache_control)
+        }
+        let title = if result.first { "Summary" } else { "List" }
+        let html = http.Response.text(200, "<p>$title</p>").with_header("Content-Type", vamp_web.HTML_CONTENT_TYPE)
+            .with_header("Cache-Control", result.cache_control)
+        // The public helper must respect the app's explicit private policy
+        // even if a matching public validator arrives after an account switch.
+        vamp_server.public_html_response(req, move html)
+    }
+}
+
+@timeout(ms: 900000)
+test "X21 isolate a held rollout decision from policy changes, account switches and opt-in usage" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, vamp_web.Sessions.Disabled, RolloutSessions,
+              vamp_web.Identities.Disabled, RolloutUsers, RolloutOwnership, RolloutAccess } {
+        let one = vamp_web.tenant_scope("original", 32, .Read) ?? fail std.NotFound {}
+        let two = vamp_web.tenant_scope("replacement", 32, .Read) ?? fail std.NotFound {}
+        assert one.actor != two.actor
+        assert vamp_web.tenant_scope("original", 33, .Read) is .None
+        let input = RolloutInput { app: "desk", tenant: one.tenant, actor: one.actor, next_actor: two.actor,
+            before: 10000, after: 0 }
+        let wire = std.json.encode(input)
+        let flags = std.json.decode<RolloutResult>(extension_output("vamp_flags", wire)?)?
+        assert flags.first && flags.second && !flags.fresh && !flags.switched && !flags.stopped
+        assert flags.version == 1 && flags.cache_control == "private, no-store"
+        let tag = vamp_web.PublicValidators.from_html("en", "<p>Summary</p>")
+        let check = "If-None-Match: ${tag.etag}\r\n"
+        provide { SummaryApp(one, one, flags.clone()) } {
+            assert http.call(.Get, "/public", check).status == 304
+            let page = http.call(.Get, "/summary", check)
+            let api = http.call(.Get, "/api/summary", "If-None-Match: *\r\n")
+            assert page.status == 200 && api.status == 200
+            assert page.header("ETag") is .None && api.header("ETag") is .None
+            assert page.header("Cache-Control") == .Some("private, no-store")
+            assert api.header("Cache-Control") == page.header("Cache-Control")
+            let json = std.json.decode_bytes<Summary>(api.body.as_bytes())?
+            assert json.version == 1 && json.enabled && std.bytes.to_str(page.body.as_bytes())? == "<p>Summary</p>"
+        }
+        provide { SummaryApp(two, one, flags.clone()) } {
+            assert http.call(.Get, "/summary", check).status == 404
+            assert http.call(.Get, "/api/summary", check).status == 404
+        }
+        provide { vamp_web.TenantPolicy.Deny, SummaryApp(one, one, flags) } {
+            assert http.call(.Get, "/summary", check).status == 404
+            assert http.call(.Get, "/api/summary", check).status == 404
+        }
+        let counts = std.json.decode<UsageCounts>(extension_output("vamp_analytics", wire)?)?
+        assert counts.before == 0 && counts.permitted == 1 && counts.switched == 1
+        assert counts.withdrawn == 0 && counts.expired == 1
+    }
+}

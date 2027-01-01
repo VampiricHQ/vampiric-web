@@ -1,0 +1,50 @@
+namespace vamp_analytics
+
+@derive(std.Json)
+priv struct Example { app: str, tenant: u64, actor: u64, next_actor: u64 }
+
+@derive(std.Json, Copy)
+priv struct Counts {
+    before: u64
+    permitted: u64
+    switched: u64
+    withdrawn: u64
+    expired: u64
+}
+
+priv fn measure(input: Example) -> Counts fails { Invalid } {
+    let one = Subject { app: input.app.clone(), tenant: input.tenant, actor: input.actor }
+    let two = Subject { app: input.app.clone(), tenant: input.tenant, actor: input.next_actor }
+    let store = Store.new(input.app, input.tenant, [.Opened], 30)?
+    let _ = store.record(one, store.permit(one), .Opened, 1)
+    let before = store.count(.Opened, 1)
+    store.opt_in(one)?
+    let grant = store.permit(one)
+    let _ = store.record(one, grant, .Opened, 2)
+    let permitted = store.count(.Opened, 2)
+    let _ = store.record(two, grant, .Opened, 3)
+    let switched = store.count(.Opened, 3)
+    store.withdraw(one)
+    let _ = store.record(one, grant, .Opened, 4)
+    let withdrawn = store.count(.Opened, 4)
+    store.opt_in(two)?
+    let _ = store.record(two, store.permit(two), .Opened, 5)
+    let expired = store.purge(35)
+    Counts { before, permitted, switched, withdrawn, expired }
+}
+
+test "aggregate a local Web consumption scenario without exposing raw event data" {
+    provide { std.sys.SystemFs } {
+        if std.sys.Fs.exists("trial.json")? {
+            let input = std.sys.Fs.read_regular_bounded_nofollow("trial.json", 4096)?
+            let result = measure(std.json.decode_bytes<Example>(input.view_of())?)?
+            let output = std.sys.Fs.open("result.json", .CreateNew)?
+            defer std.sys.Fs.close_quiet(move output)
+            std.sys.Fs.write_all(output, std.json.encode(result))?
+        } else {
+            let counts = measure(.{ app: "desk", tenant: 12, actor: 71, next_actor: 82 })?
+            assert counts.before == 0 && counts.permitted == 1 && counts.switched == 1
+            assert counts.withdrawn == 0 && counts.expired == 1
+        }
+    }
+}

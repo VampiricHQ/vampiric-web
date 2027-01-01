@@ -1,0 +1,73 @@
+namespace vamp_flags
+
+/// Resolve these values from the app and its authorized account membership.
+@derive(Eq)
+pub struct Viewer { pub app: str, pub tenant: u64, pub actor: u64 }
+
+@derive(Copy, Eq)
+pub enum Invalid { Binding, Stale, Percentage }
+
+/// One feature, app and tenant per binding. A new binding starts off.
+pub struct Flag {
+    priv app: str
+    priv tenant: u64
+    priv name: str
+    priv version: u64 = 0
+    priv basis_points: u64 = 0
+    priv stopped_at: u64 = 0
+}
+
+pub struct Decision {
+    priv viewer: Viewer
+    priv feature: str
+    priv version: u64
+    priv included: bool
+}
+
+pub fn Flag.new(app: str, tenant: u64, name: str) -> Flag fails { Invalid } {
+    if tenant == 0 || app.trim().is_empty() || name.trim().is_empty() ||
+        app.len() > 128 || name.len() > 128 { fail .Binding }
+    Flag { app: app.clone(), tenant, name: name.clone() }
+}
+
+pub fn Flag.update(mut flag: Flag, version: u64, basis_points: u64) fails { Invalid } {
+    if version <= flag.version { fail .Stale }
+    if basis_points > 10_000 { fail .Percentage }
+    flag.basis_points = basis_points
+    flag.version = version
+}
+
+/// Zero percent affects new requests. An emergency stop invalidates even
+/// in-flight decisions, including after a subsequent re-enable.
+pub fn Flag.disable(mut flag: Flag, version: u64) fails { Invalid } {
+    flag.update(version, 0)?
+    flag.stopped_at = version
+}
+
+/// The version is excluded from the cohort so increasing the rollout
+/// retains earlier members. This bucket is never a permission check.
+priv fn bucket(flag: Flag, viewer: Viewer) -> u64 {
+    let seed = "${flag.app.len()}:${flag.app}:${flag.tenant}:${flag.name.len()}:${flag.name}:${viewer.actor}"
+    let bytes = std.crypto.sha256(seed)
+    let value = 0u64
+    for i in 0..4 { value = value * 256 + bytes[i].to_u64() }
+    value % 10_000
+}
+
+pub fn Flag.resolve(flag: Flag, viewer: Viewer) -> Decision {
+    let included = viewer.app == flag.app && viewer.tenant == flag.tenant && viewer.actor > 0 &&
+        flag.basis_points > 0 && bucket(flag, viewer) < flag.basis_points
+    Decision { viewer: viewer.clone(), feature: flag.name.clone(), version: flag.version, included }
+}
+
+pub fn Decision.version(decision: Decision) -> u64 { decision.version }
+
+/// Call with the current binding and current authorized viewer for each use.
+/// Do not retain a decision beyond this request.
+pub fn Flag.enabled(flag: Flag, decision: Decision, current: Viewer) -> bool {
+    decision.included && decision.viewer == current && decision.feature == flag.name &&
+        current.app == flag.app && current.tenant == flag.tenant &&
+        decision.version <= flag.version && decision.version > flag.stopped_at
+}
+
+pub const CACHE_CONTROL: str = "private, no-store"

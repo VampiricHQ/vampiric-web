@@ -1,0 +1,76 @@
+namespace vamp_analytics
+
+priv fn reader() -> Subject { Subject { app: "desk", tenant: 12, actor: 99 } }
+
+test "a delayed event requires the same opt-in and an allowed event type" {
+    let store = Store.new("desk", 12, [.Opened], 60)?
+    let actor = reader()
+    let before = store.permit(actor)
+    assert !store.record(actor, before, .Opened, 10)
+    store.opt_in(actor)?
+    let ticket = store.permit(actor)
+    assert !store.record(actor, ticket, .Exported, 11)
+    assert store.record(actor, ticket, .Opened, 12)
+    assert store.count(.Opened, 13) == 1
+    store.withdraw(actor)
+    assert !store.record(actor, ticket, .Opened, 14)
+    assert store.count(.Opened, 15) == 0
+    store.opt_in(actor)?
+    assert !store.record(actor, ticket, .Opened, 16)
+    assert store.record(actor, store.permit(actor), .Opened, 17)
+}
+
+test "the cutoff is exclusive and stale clock readings cannot revive expired events" {
+    let store = Store.new("desk", 12, [.Opened, .Completed], 30)?
+    let actor = reader()
+    store.opt_in(actor)?
+    let grant = store.permit(actor)
+    assert store.record(actor, grant, .Opened, 12)
+    assert store.record(actor, grant, .Completed, 18)
+    assert store.count(.Opened, 41) == 1
+    assert store.purge(42) == 1
+    assert store.count(.Completed, 42) == 1
+    assert store.count(.Opened, 12) == 0
+    assert !store.record(actor, grant, .Opened, 12)
+    assert store.count(.Completed, 48) == 0
+    assert store.purge(48) == 0
+}
+
+test "only the bound app, tenant and current actor may supply or withdraw consent" {
+    let a = Store.new("desk", 12, [.Opened], 30)?
+    let b = Store.new("desk", 13, [.Opened], 30)?
+    let one = reader()
+    let two = Subject { app: "desk", tenant: 12, actor: 100 }
+    let guest = Subject { app: "desk", tenant: 13, actor: 99 }
+    let foreign = Subject { app: "app", tenant: 12, actor: 99 }
+    assert (try a.opt_in(guest)) is .Err(.Scope)
+    assert (try a.opt_in(foreign)) is .Err(.Scope)
+    a.opt_in(one)?
+    let first = a.permit(one)
+    a.opt_in(one)?
+    a.opt_in(two)?
+    b.opt_in(guest)?
+    let second = a.permit(two)
+    let other = b.permit(guest)
+    assert !a.record(two, first, .Opened, 4)
+    assert !b.record(guest, first, .Opened, 4)
+    assert !a.record(one, other, .Opened, 4)
+    assert a.record(one, first, .Opened, 5)
+    assert a.record(two, second, .Opened, 6)
+    assert b.record(guest, other, .Opened, 8)
+    a.withdraw(foreign)
+    a.withdraw(guest)
+    assert a.count(.Opened, 8) == 2
+    a.withdraw(one)
+    a.withdraw(one)
+    assert a.count(.Opened, 8) == 1 && b.count(.Opened, 8) == 1
+}
+
+test "the event allowlist and retention must be configured explicitly" {
+    assert (try Store.new("desk", 12, [], 30)) is .Err(.Configuration)
+    assert (try Store.new("desk", 12, [.Opened, .Opened], 30)) is .Err(.Configuration)
+    assert (try Store.new("desk", 12, [.Opened], 0)) is .Err(.Configuration)
+    assert (try Store.new("desk", 0, [.Opened], 30)) is .Err(.Configuration)
+    let bound = Store.new("desk", 12, [.Opened], 30)?
+    assert (try bound.opt_in(.{ app: "desk", tenant: 12, actor: 0 })) is .Err(.Scope)
+}

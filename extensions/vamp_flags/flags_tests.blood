@@ -1,0 +1,72 @@
+namespace vamp_flags
+
+priv fn coworker() -> Viewer { Viewer { app: "desk", tenant: 12, actor: 99 } }
+
+test "a request keeps its rollout while the next request uses the updated revision" {
+    let flag = Flag.new("desk", 12, "summary")?
+    let viewer = coworker()
+    assert !flag.enabled(flag.resolve(viewer), viewer)
+    flag.update(1, 10000)?
+    let decision = flag.resolve(viewer)
+    assert decision.version() == 1 && flag.enabled(decision, viewer)
+    flag.update(2, 0)?
+    assert flag.enabled(decision, viewer)
+    assert !flag.enabled(flag.resolve(viewer), viewer)
+    flag.disable(3)?
+    assert !flag.enabled(decision, viewer)
+    flag.update(4, 10000)?
+    assert !flag.enabled(decision, viewer)
+    assert flag.enabled(flag.resolve(viewer), viewer)
+}
+
+test "unknown bindings and invalid updates start closed or preserve the accepted rule" {
+    assert (try Flag.new("", 1, "list")) is .Err(.Binding)
+    assert (try Flag.new("desk", 0, "list")) is .Err(.Binding)
+    let flag = Flag.new("desk", 12, "list")?
+    assert (try flag.update(0, 10000)) is .Err(.Stale)
+    assert (try flag.update(1, 10001)) is .Err(.Percentage)
+    let viewer = coworker()
+    assert !flag.enabled(flag.resolve(viewer), viewer)
+    flag.update(4, 10000)?
+    assert (try flag.update(4, 0)) is .Err(.Stale)
+    assert (try flag.disable(3)) is .Err(.Stale)
+    assert flag.enabled(flag.resolve(viewer), viewer)
+}
+
+test "a previous account, tenant, feature or app cannot supply a decision" {
+    let viewer = coworker()
+    let flag = Flag.new("desk", 12, "list")?
+    flag.update(1, 10000)?
+    let decision = flag.resolve(viewer)
+    let other = Flag.new("desk", 12, "chat")?
+    other.update(1, 10000)?
+    assert !other.enabled(decision, viewer)
+    let strangers: Vec<Viewer> = [
+        .{ app: "desk", tenant: 22, actor: 99 }, .{ app: "desk", tenant: 12, actor: 0 },
+        .{ app: "mail", tenant: 12, actor: 99 },
+    ]
+    for stranger in strangers {
+        assert !flag.enabled(decision, stranger)
+        assert !flag.enabled(flag.resolve(stranger), stranger)
+    }
+    let next = Viewer { app: "desk", tenant: 12, actor: 23 }
+    assert !flag.enabled(decision, next) && flag.enabled(flag.resolve(next), next)
+}
+
+test "a gradual rollout has repeatable cohorts and expansion keeps earlier members" {
+    let small = Flag.new("desk", 12, "summary")?
+    small.update(1, 2500)?
+    let wide = small.clone()
+    wide.update(2, 5000)?
+    let count = 0u64
+    for i in 1..101 {
+        let user = Viewer { app: "desk", tenant: 12, actor: i }
+        let on = small.enabled(small.resolve(user), user)
+        assert on == small.enabled(small.resolve(user), user)
+        if on {
+            count += 1
+            assert wide.enabled(wide.resolve(user), user)
+        }
+    }
+    assert count > 0 && count < 100
+}

@@ -1,0 +1,110 @@
+namespace vamp_analytics
+
+/// Use a verified local account reference, never visitor-supplied identity.
+@derive(Eq)
+pub struct Subject { pub app: str, pub tenant: u64, pub actor: u64 }
+
+@derive(Copy, Eq)
+pub enum Event { Opened, Completed, Exported }
+
+@derive(Copy, Eq)
+pub enum Invalid { Configuration, Scope, Full }
+
+/// An opaque, in-memory observation ticket. A later opt-in after withdrawal
+/// creates a new generation. Old observations can never use the new grant.
+pub struct Permit {
+    priv subject: Subject
+    priv generation: u64
+}
+
+@derive(Copy)
+priv struct Grant { actor: u64, generation: u64 }
+@derive(Copy)
+priv struct Observation { generation: u64, at: u64, event: Event }
+
+/// One in-process owner per app and tenant. Only counts are exposed. No raw
+/// payload, URL, address, query, account label or transport is accepted.
+pub struct Store {
+    priv app: str
+    priv tenant: u64
+    priv allowed: Vec<Event>
+    priv retention: u64
+    priv generation: u64 = 0
+    priv clock: u64 = 0
+    priv grants: Vec<Grant> = []
+    priv observations: Vec<Observation> = []
+}
+
+pub fn Store.new(app: str, tenant: u64, allowed: [Event], retention_seconds: u64) -> Store fails { Invalid } {
+    if app.trim().is_empty() || app.len() > 128 || tenant == 0 || allowed.is_empty() || retention_seconds == 0 {
+        fail .Configuration
+    }
+    let list = Vec.new<Event>()
+    for event in allowed {
+        if list.contains(event) { fail .Configuration }
+        list.push(event)
+    }
+    Store { app: app.clone(), tenant, allowed: list, retention: retention_seconds }
+}
+
+priv fn belongs(store: Store, subject: Subject) -> bool {
+    store.app == subject.app && store.tenant == subject.tenant && subject.actor != 0
+}
+
+priv fn generation(store: Store, subject: Subject) -> u64 {
+    if belongs(store, subject) {
+        for grant in store.grants {
+            if grant.actor == subject.actor { return grant.generation }
+        }
+    }
+    0
+}
+
+pub fn Store.opt_in(mut store: Store, subject: Subject) fails { Invalid } {
+    if !belongs(store, subject) { fail .Scope }
+    if generation(store, subject) != 0 { return }
+    if store.grants.len() >= 1024 || store.generation == 18_446_744_073_709_551_615 { fail .Full }
+    store.generation += 1
+    store.grants.push(.{ actor: subject.actor, generation: store.generation })
+}
+
+/// Safe to repeat. Revocation immediately removes this subject's counts.
+pub fn Store.withdraw(mut store: Store, subject: Subject) {
+    let id = generation(store, subject)
+    if id == 0 { return }
+    store.grants.retain(|entry| entry.generation != id)
+    store.observations.retain(|entry| entry.generation != id)
+}
+
+pub fn Store.permit(store: Store, subject: Subject) -> Permit {
+    Permit { subject: subject.clone(), generation: generation(store, subject) }
+}
+
+/// The application's monotone clock is in seconds. Prune on reads, writes
+/// and an explicit maintenance tick, including while the site is idle.
+pub fn Store.purge(mut store: Store, now: u64) -> u64 {
+    if now < store.clock { return 0 }
+    store.clock = now
+    let before = store.observations.len()
+    let horizon = store.retention
+    store.observations.retain(|row| now - row.at < horizon)
+    before - store.observations.len()
+}
+
+/// Call at the point of use. Returning false drops a non-consenting,
+/// unrecognized, stale or excess observation without affecting the feature.
+pub fn Store.record(mut store: Store, current: Subject, permit: Permit, event: Event, now: u64) -> bool {
+    if now < store.clock || !store.allowed.contains(event) || permit.generation == 0 ||
+            current != permit.subject || generation(store, current) != permit.generation { return false }
+    let _ = store.purge(now)
+    if store.observations.len() >= 4096 { return false }
+    store.observations.push(.{ generation: permit.generation, at: now, event })
+    true
+}
+
+pub fn Store.count(mut store: Store, event: Event, now: u64) -> u64 {
+    let _ = store.purge(now)
+    let total = 0u64
+    for row in store.observations { if row.event == event { total += 1 } }
+    total
+}

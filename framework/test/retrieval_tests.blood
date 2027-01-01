@@ -1,0 +1,67 @@
+namespace vamp_test
+
+@derive(std.Json, Copy)
+priv struct KnowledgeViewer { actor: u64, tenant: u64 }
+@derive(std.Json, Copy, Eq)
+priv struct KnowledgeSource { id: u64, revision: u64 }
+@derive(std.Json)
+priv struct KnowledgeRecord { owner: KnowledgeViewer, source: KnowledgeSource, document: FinderDocument, visible: bool }
+@derive(std.Json)
+priv struct KnowledgeQuery { viewer: KnowledgeViewer, question: str }
+@derive(std.Json)
+priv struct KnowledgeDirectory { records: Vec<KnowledgeRecord>, questions: Vec<KnowledgeQuery> }
+@derive(std.Json)
+priv struct KnowledgeSelection { viewer: KnowledgeViewer, question: str, ranked: Vec<KnowledgeSource> }
+@derive(std.Json)
+priv struct KnowledgeInput { records: Vec<KnowledgeRecord>, searches: Vec<KnowledgeSelection> }
+@derive(std.Json)
+priv struct KnowledgeLink { source: KnowledgeSource, title: str, url: str }
+@derive(std.Json)
+priv struct KnowledgeCapture { request: str, answer: str, links: Vec<KnowledgeLink> }
+
+priv fn knowledge_query(workspace: u64, question: str) -> KnowledgeQuery
+    needs { vamp_web.Sessions, vamp_web.Identities, vamp_web.AccessPolicy, vamp_web.TenantPolicy }
+    fails { std.NotFound } {
+    let scope = vamp_web.tenant_scope("member", workspace, .Read) ?? fail std.NotFound {}
+    KnowledgeQuery { viewer: .{ actor: scope.actor, tenant: scope.tenant }, question: question.clone() }
+}
+
+@timeout(ms: 1_500_000)
+test "X22 rechecks tenant search candidates before prompting and streaming a recorded answer" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Fixed, sql.sqlite.Memory,
+              vamp_web.Sessions.Disabled, ArticleSessions, vamp_web.Identities.Disabled, ArticleUsers,
+              ArticleOwners, vamp_web.Events.Disabled, ArticleAccess } {
+        article_schema()?
+        let west = knowledge_query(10, "Arrival")?
+        let east = knowledge_query(20, "Arrival")?
+        let missing = knowledge_query(20, "Unlisted")?
+        assert (try knowledge_query(30, "Arrival")) is .Err
+        let records: Vec<KnowledgeRecord> = [
+            .{ owner: west.viewer, source: .{ id: 1, revision: 3 }, visible: true,
+                document: .{ title: "Arrival", heading: "Welcome", excerpt: "Cedar gate", url: "/west/1/3" } },
+            .{ owner: east.viewer, source: .{ id: 1, revision: 7 }, visible: true,
+                document: .{ title: "Arrival", heading: "Welcome", excerpt: "Birch gate", url: "/east/1/7" } },
+            .{ owner: east.viewer, source: .{ id: 2, revision: 8 }, visible: false,
+                document: .{ title: "Unlisted", heading: "Arrival", excerpt: "Retired gate", url: "/old/2/8" } },
+        ]
+        let directory = KnowledgeDirectory { records: records.clone(), questions: [west, east, missing] }
+        let result = extension_output("vamp_search", std.json.encode(directory))?
+        let searches = std.json.decode<Vec<KnowledgeSelection>>(result)?
+        assert searches.len() == 3 && searches[2].ranked.is_empty()
+        assert searches[0].ranked == [records[0].source] && searches[1].ranked == [records[1].source]
+        assert !result.contains("gate") && !result.contains("/west/")
+        let trial = KnowledgeInput { records: records.clone(), searches }
+        let raw = extension_output("vamp_retrieval", std.json.encode(trial))?
+        let captures = std.json.decode<Vec<KnowledgeCapture>>(raw)?
+        assert captures.len() == 3 && !raw.contains("Retired gate") && !raw.contains("/old/")
+        for i in 0..2 {
+            let reply = captures[i]
+            assert reply.request.contains(records[i].document.excerpt)
+            assert !reply.request.contains(records[1 - i].document.excerpt)
+            assert reply.answer.contains("Follow the sign")
+            assert reply.links.len() == 1 && reply.links[0].source == records[i].source
+            assert reply.links[0].url == records[i].document.url
+        }
+        assert captures[2].request.is_empty() && captures[2].answer.is_empty() && captures[2].links.is_empty()
+    }
+}

@@ -1,0 +1,38 @@
+namespace vamp_search
+
+// Optional integration input from X22. The server passes only scoped
+// references into the next step. The reader must reload current passages.
+@derive(std.Json, Copy, Eq)
+priv struct Identity { tenant: u64, actor: u64 }
+@derive(std.Json, Copy)
+priv struct Reference { id: u64, revision: u64 }
+@derive(std.Json)
+priv struct Procedure { owner: Identity, source: Reference, document: Document, visible: bool }
+@derive(std.Json)
+priv struct Question { viewer: Identity, question: str }
+@derive(std.Json)
+priv struct KnowledgeTrial { records: Vec<Procedure>, questions: Vec<Question> }
+@derive(std.Json)
+priv struct Candidates { viewer: Identity, question: str, ranked: Vec<Reference> }
+
+priv fn procedure(viewer: Identity, row: Procedure) -> Option<Document> {
+    if row.owner != viewer || !row.visible { return .None }
+    .Some(row.document.clone())
+}
+
+priv fn knowledge_result(request: KnowledgeTrial) -> str fails { Issue } {
+    let output = Vec.new<Candidates>()
+    for q in request.questions {
+        let result = directory(q.viewer, request.records, procedure, [("q[text_cont]", q.question.clone())], 4)?
+        let ranked = Vec.new<Reference>()
+        for hit in result.hits {
+            for row in request.records {
+                if row.owner == q.viewer && row.visible && row.document.url == hit.document.url {
+                    ranked.push(row.source)
+                }
+            }
+        }
+        output.push(.{ viewer: q.viewer, question: q.question.clone(), ranked })
+    }
+    std.json.encode(output)
+}

@@ -1,0 +1,54 @@
+namespace vamp_flags
+
+@derive(std.Json)
+priv struct Example {
+    app: str
+    tenant: u64
+    actor: u64
+    next_actor: u64
+    before: u64
+    after: u64
+}
+
+@derive(std.Json)
+priv struct Result {
+    first: bool
+    second: bool
+    switched: bool
+    fresh: bool
+    stopped: bool
+    cache_control: str
+    version: u64
+}
+
+priv fn exercise(input: Example) -> Result fails { Invalid } {
+    let user = Viewer { app: input.app.clone(), tenant: input.tenant, actor: input.actor }
+    let next = Viewer { app: input.app.clone(), tenant: input.tenant, actor: input.next_actor }
+    let flag = Flag.new(input.app, input.tenant, "new_summary")?
+    flag.update(1, input.before)?
+    let held = flag.resolve(user)
+    let first = flag.enabled(held, user)
+    flag.update(2, input.after)?
+    let second = flag.enabled(held, user)
+    let switched = flag.enabled(held, next)
+    let fresh = flag.enabled(flag.resolve(user), user)
+    flag.disable(3)?
+    Result { first, second, switched, fresh, stopped: flag.enabled(held, user),
+        version: held.version(), cache_control: CACHE_CONTROL.clone() }
+}
+
+test "provide request-scoped decisions for disposable Web consumers" {
+    provide { std.sys.SystemFs } {
+        if std.sys.Fs.exists("trial.json")? {
+            let input = std.sys.Fs.read_regular_bounded_nofollow("trial.json", 4096)?
+            let result = exercise(std.json.decode_bytes<Example>(input.view_of())?)?
+            let output = std.sys.Fs.open("result.json", .CreateNew)?
+            defer std.sys.Fs.close_quiet(move output)
+            std.sys.Fs.write_all(output, std.json.encode(result))?
+        } else {
+            let trial = exercise(.{ app: "desk", tenant: 12, actor: 71, next_actor: 82, before: 0, after: 10000 })?
+            assert !trial.first && !trial.second && trial.fresh
+            assert trial.cache_control == "private, no-store"
+        }
+    }
+}

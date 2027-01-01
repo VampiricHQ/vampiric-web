@@ -1,10 +1,15 @@
 # Progress and completion notes
 
-The [verified checklist](../ROADMAP.md#verified-work) covers **126 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
+The [verified checklist](../ROADMAP.md#verified-work) covers **129 of 172 tasks**. See [remaining work](../ROADMAP.md#work-remaining). Run `blood run tools/roadmap/main.blood -- --next` and `blood run tools/roadmap/main.blood -- --check` at the repository root. Replace `--next` with an ID to print that brief.
 
 ## January 1, 2027 · Local extension trials
 
 The source packages under [extensions](../extensions/README.md) have independent manifests and locks. These checks used Blood 0.0.24 and temporary consumers. No package was published or added to the CLI registry.
+
+- **X22** — Six package tests passed on each engine. The [Web trial](../framework/test/retrieval_tests.blood) captured local chat requests for two tenants and checked source revisions, per-chunk revocation, cancellation and scoped tool reads. Delivery pulls bounded chunks from a completed reply. Provider token streaming remains untested.
+- **X23** — Five package tests passed on each engine. The [directory trial](../framework/test/map_directory_tests.blood) checked one scoped SQLite query, two languages, paging, date-line results, matching map and link IDs, denied rows and revocation. The map uses local artwork and a fictional geocoder.
+
+- **X21** — Both packages passed five tests each on both engines. The [rollout trial](../framework/test/rollout_tests.blood) passed in an isolated workspace and in Web. HTML and JSON held one decision through a policy change. Switching accounts and revoking access prevented reuse. Consent withdrawal and expiry removed usage records. Storage is in-process. No external service received data.
 
 - **X04** — Seven package tests passed on each engine. Both [collection cases](../framework/test/cms_source_tests.blood) passed, including a fresh CLI 0.0.19 app using embedded Hemocortex. The tests compared published posts with recorded API pages, interrupted a sync, invalidated an author link and retried an expired cursor. Draft and public editions stayed separate. Hosted providers and media transfer remain untested.
 

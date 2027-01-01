@@ -1,0 +1,70 @@
+namespace vamp_retrieval
+
+@derive(std.Json)
+priv struct Candidate { viewer: Viewer, question: str, ranked: Vec<Source> }
+@derive(std.Json)
+priv struct Trial { records: Vec<Record>, searches: Vec<Candidate> }
+@derive(std.Json)
+priv struct Capture { request: str = "", answer: str = "", links: Vec<Citation> = [] }
+
+priv const REPLY: str = r#"{"choices":[{"message":{"role":"assistant","content":"Follow the sign beside the entrance. Check the map before walking through."},"finish_reason":"stop"}]}"#
+
+// A complete response is recorded once via the actual chat adapter. The
+// consumer controls backpressure by pulling one frame at a time.
+priv fn ask(q: Candidate) -> Capture needs { Reader, std.r#test.Asserts }
+    fails { Issue, vamp_llm.ChatError } {
+    provide { http.Client.Stub(.{}) } {
+        let output = Capture {}
+        let answer = try { prepare(q.viewer, q.question, q.ranked)? } catch {
+            Issue.NoEvidence => {
+                assert http.ClientStubCtrl.request_count() == 0
+                return output
+            },
+            error => fail error,
+        }
+        let messages = answer.messages(q.viewer)?
+        let model = vamp_llm.Provider { protocol: .OpenAI, endpoint: "https://example.invalid/chat", model: "offline" }
+        http.ClientStubCtrl.on_post("/chat", 200, REPLY)
+        let reply = vamp_llm.chat_with(model, "test-only", messages)?
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 1 && requests[0].url == model.endpoint
+        let .Json { data } = requests[0].body else { fail Issue.Invalid }
+        output.request = data.clone()
+        answer.accept(q.viewer, reply)?
+        let chunks = 0u64
+        loop {
+            let frame = answer.next(q.viewer)? ?? break
+            match frame {
+                .Text(text) => {
+                    assert text.len() <= CHUNK_BYTES
+                    chunks += 1
+                    output.answer.push(text)
+                },
+                .Citations(items) => output.links = items.clone(),
+            }
+        }
+        assert chunks == 2 && output.answer == reply.content
+        assert http.ClientStubCtrl.request_count() == 1
+        output
+    }
+}
+
+test "recorded provider receives the scoped prompt once and nothing for a missing document" {
+    provide { std.sys.SystemFs } {
+        let staged = std.sys.Fs.exists("trial.json")?
+        let input = if staged { std.json.decode<Trial>(std.sys.Fs.read_text("trial.json")?)? }
+            else { Trial { records: [procedure()], searches: [
+                .{ viewer: member(), question: "Check-in", ranked: [ref_id()] },
+                .{ viewer: member(), question: "Elsewhere", ranked: [] }] } }
+        let captures = Vec.new<Capture>()
+        provide { Library(input.records.clone()) } {
+            for q in input.searches { captures.push(ask(q)?) }
+        }
+        if staged { std.sys.write_text("result.json", std.json.encode(captures))? }
+        else {
+            assert captures[0].request.contains("west door")
+            assert captures[0].links.len() == 1 && captures[0].links[0].source == ref_id()
+            assert captures[1].request.is_empty() && captures[1].answer.is_empty()
+        }
+    }
+}
