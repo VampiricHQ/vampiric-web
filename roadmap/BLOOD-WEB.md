@@ -1,8 +1,8 @@
 # Choosing Vampiric for a static site or a server
 
-## Web 0.0.19 in development
+## Web 0.0.19
 
-Blood Web and the Blood team inspired the [automatic enhancement](../framework/web/ISLANDS.md) in the next Vampiric starter. Vampiric uses their pinned tap and DOM hosts directly. One page can use a toggle, a Blood component or both. The CLI discovers components by the app's file conventions and keeps the focused test beside the existing test suite. The default Hemocortex blog uses only tap on its archive. The comparisons below still describe the measured 0.0.18 builds.
+Blood Web and the Blood team inspired the [automatic enhancement](../framework/web/ISLANDS.md) in the 0.0.19 starter. Vampiric uses their pinned tap and DOM hosts directly. One page can use a toggle, a Blood component or both. The CLI discovers components by the app's file conventions and keeps the focused test beside the existing test suite. The default Hemocortex blog uses only tap on its archive. The [0.0.19 static export comparison](../bench/blood_web/README.md#web-0019-development-check) records both runs, including timing outliers. The server results below use 0.0.18.
 
 ## Web 0.0.18
 

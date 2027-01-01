@@ -4,7 +4,7 @@
 
 Use Blood 0.0.24 and Clang 16 or later. Work from this directory. You can [build Night Journal](#build-night-journal) directly with Blood. The workspace pin and package lock travel with the checkout.
 
-This checkout targets Web and Vamp CLI **0.0.19**. For integration tests, set `VAMP_CLI` to the absolute executable path of a matching [local CLI build](https://github.com/VampiricHQ/cli#build-from-source). Verify it with `"$VAMP_CLI" version`. To follow the released examples with the [0.0.18 installer](https://github.com/VampiricHQ/cli/releases/tag/v0.0.18), use the [matching Web checkout](https://github.com/VampiricHQ/web/tree/v0.0.18/framework). See the [ownership guide](../roadmap/ARCHITECTURE.md) for cross-repository checks.
+Use [Vamp CLI 0.0.19](https://vampiric.dev/cli/#install) with this checkout. For integration tests, set `VAMP_CLI` to the absolute path of a matching [local build](https://github.com/VampiricHQ/cli#build-from-source). Verify it with `"$VAMP_CLI" version`. See the [ownership guide](../roadmap/ARCHITECTURE.md) for cross-repository checks.
 
 Coming from Rails? Start with `vamp docs rails` and the generated app's README.
 Use `vamp add permissions --dry-run` to preview an extension. See the
@@ -27,8 +27,8 @@ Run `blood check`, `blood lint`, `blood test --list` and `blood test`. Use `bloo
 
 Several integration cases compile fresh applications. On a shared host use
 `BLOOD_JOBS=2 blood test` to limit simultaneous test work. The CLI also passes
-a positive `BLOOD_JOBS` to Blood. Cold native builds and test runs have a ten-minute deadline.
-App commands, checks and test listings retain the two-minute limit. Frozen CI steps have at least five minutes.
+a positive `BLOOD_JOBS` to Blood. Cold checks, lint, native builds and test runs have a ten-minute deadline.
+App commands and test listings retain the two-minute limit. Frozen CI steps have at least five minutes.
 
 The browser, Wasm and PostgreSQL checks need extra tools. The [keyboard test](test/browser/README.md) drives Chromium with scripts disabled. The [Wasm probe](probes/wasm/README.md) compares the shared title rule in native Blood and Wasmtime. The ordinary suite reports each disabled check as skipped.
 

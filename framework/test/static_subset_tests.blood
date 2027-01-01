@@ -1,0 +1,18 @@
+namespace vamp_test
+
+// A static site can vendor just these files. The full workspace would mask
+// an accidental dependency on the mixed delivery or server packages.
+@timeout(ms: 240_000)
+test "the fixed page planner checks in the standalone static Web subset" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let root = temp.path()
+        std.sys.write_text("$root/package.blood",
+            "Package { name: \"vamp_web\", version: \"0.0.1\", toolchain: \"0.0.24\", caps: [] }\n")?
+        for name in ["locale", "metadata", "response", "routing", "static_site"] {
+            let _ = std.sys.Fs.copy_file("web/$name.blood", "$root/$name.blood")?
+        }
+        let _ = compiler_ok(root, ["check", "--frozen"])?
+    }
+}

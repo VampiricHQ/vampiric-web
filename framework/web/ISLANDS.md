@@ -2,7 +2,7 @@
 
 ## New projects with Web and CLI 0.0.19
 
-Use [matching source builds](https://github.com/VampiricHQ/cli#build-from-source)
+Use [Vamp CLI 0.0.19](https://vampiric.dev/cli/#install)
 and Blood 0.0.24. Choose **Automatic** in the wizard, accept the defaults
 with `vamp new journal --yes`, or omit the frontend flag on `--static` or
 `--full-stack`. JSON APIs have no browser layer. Existing projects keep
@@ -164,7 +164,7 @@ the displayed revision. Only a new **Save** sends another write. Lost
 access clears the projection. A rejected title stays in the input and
 receives focus. If Wasm fails to load, the original form still submits.
 
-From `framework/` with Vamp CLI 0.0.18 and the pinned host, run
+The standalone browser test reads the pinned host checkout directly. From `framework/` with Vamp CLI 0.0.19, run
 
 ```sh
 blood test client/island_action_tests.blood
