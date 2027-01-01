@@ -1,9 +1,23 @@
 namespace native_suite
 
-priv fn compile_command(root: str, run: str, id: u64) -> std.sys.Command {
+// The executable may outlive the launcher that selected its compiler.
+// Pin both children and drop a stale test handoff even on a direct run.
+priv fn suite_env(run: Option<str>) -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = ["BLOOD_TOOLCHAIN=0.0.24", "BLOOD_TOOLCHAIN_AUTO=0"]
+    for (key, value) in std.sys.Env.vars() {
+        if key != "VAMP_TEST_EXAMPLES" && key != "BLOOD_TOOLCHAIN" && key != "BLOOD_TOOLCHAIN_AUTO" {
+            env.push("$key=$value")
+        }
+    }
+    if run is .Some(dir) { env.push("VAMP_TEST_EXAMPLES=$dir") }
+    env
+}
+
+priv fn compile_command(root: str, run: str, id: u64) -> std.sys.Command needs { std.sys.Env } {
     let cmd = std.sys.command("blood")
     cmd.cwd = root.clone()
     cmd.args = ["build", "journal.main", "--frozen", "--slot", "native-$id-journal", "-o", "$run/journal"]
+    cmd.env = .Some(suite_env(.None))
     cmd.timeout_ns = 600_000_000_000
     cmd
 }
@@ -11,15 +25,9 @@ priv fn compile_command(root: str, run: str, id: u64) -> std.sys.Command {
 priv fn test_command(root: str, run: str, args: [str], id: u64) -> std.sys.Command needs { std.sys.Env } {
     let cmd = std.sys.command("blood")
     cmd.cwd = root.clone()
-    cmd.args = ["test", "--engine", "native", "--slot", "native-$id-test"]
+    cmd.args = ["test", "--frozen", "--engine", "native", "--slot", "native-$id-test"]
     for argument in args { cmd.args.push(argument.clone()) }
-    // Keep the caller's optional database, browser and other test gates.
-    let env: Vec<str> = []
-    for (key, value) in std.sys.Env.vars() {
-        if key != "VAMP_TEST_EXAMPLES" { env.push("$key=$value") }
-    }
-    env.push("VAMP_TEST_EXAMPLES=$run")
-    cmd.env = .Some(env)
+    cmd.env = .Some(suite_env(.Some(run.clone())))
     cmd.stdout = .Inherit
     cmd.stderr = .Inherit
     cmd

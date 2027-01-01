@@ -193,7 +193,12 @@ test "a PostgreSQL reader follows another process through rollback, outage, rapi
         defer temp.close_quiet()
         let bin = temp.join("journal")?
         let cmd = std.sys.command("blood")
-        cmd.args = ["build", "journal.main", "--slot", "journal-events", "-o", bin.clone()]
+        cmd.args = ["build", "journal.main", "--frozen", "--slot", "journal-events", "-o", bin.clone()]
+        let env: Vec<str> = ["BLOOD_TOOLCHAIN=0.0.24", "BLOOD_TOOLCHAIN_AUTO=0"]
+        for (key, value) in std.sys.Env.vars() {
+            if key != "BLOOD_TOOLCHAIN" && key != "BLOOD_TOOLCHAIN_AUTO" { env.push("$key=$value") }
+        }
+        cmd.env = .Some(env)
         cmd.timeout_ns = 600_000_000_000
         let build = std.sys.Process.run_status(cmd)?
         std.r#test.assert_eq(build.stderr, build.status, .Code(0))

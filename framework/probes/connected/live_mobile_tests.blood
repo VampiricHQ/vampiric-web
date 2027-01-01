@@ -259,6 +259,11 @@ test "two mobile readers and optional Chromium recover together over the same li
             let compile = std.sys.command("blood")
             compile.args = ["build", "story_browser.bw_open_entry", "--slot", "r04-wasm", "--frozen",
                 "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--opt", "z", "--lto", "full", "-o", module.clone()]
+            let env: Vec<str> = ["BLOOD_TOOLCHAIN=0.0.24", "BLOOD_TOOLCHAIN_AUTO=0"]
+            for (key, value) in std.sys.Env.vars() {
+                if key != "BLOOD_TOOLCHAIN" && key != "BLOOD_TOOLCHAIN_AUTO" { env.push("$key=$value") }
+            }
+            compile.env = .Some(env)
             compile.timeout_ns = 150_000_000_000
             let built = std.sys.Process.run_status(compile)?
             std.r#test.assert_eq(built.stderr, built.status, .Code(0))

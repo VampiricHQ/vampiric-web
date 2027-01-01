@@ -25,12 +25,21 @@ priv fn stage(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     }
 }
 
-priv fn compile(root: str, args: [str]) -> bool needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn extension_build(root: str, args: [str]) -> std.sys.Command needs { std.sys.Env } {
     let cmd = std.sys.command("blood")
     cmd.cwd = root.clone()
     cmd.args = args.to_vec()
     cmd.timeout_ns = 90_000_000_000
-    let out = std.sys.Process.run_status(cmd)?
+    let env: Vec<str> = ["BLOOD_TOOLCHAIN=0.0.24", "BLOOD_TOOLCHAIN_AUTO=0"]
+    for (key, value) in std.sys.Env.vars() {
+        if key != "BLOOD_TOOLCHAIN" && key != "BLOOD_TOOLCHAIN_AUTO" { env.push("$key=$value") }
+    }
+    cmd.env = .Some(env)
+    cmd
+}
+
+priv fn compile(root: str, args: [str]) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let out = std.sys.Process.run_status(extension_build(root, args))?
     if out.status == .Code(0) { return true }
     std.sys.Stdio.write_err_bytes_no_sigpipe("${out.stdout}${out.stderr}")?
     false

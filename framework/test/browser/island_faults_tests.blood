@@ -3,7 +3,7 @@ namespace vamp_test
 // A separate disposable preview intentionally ships a failing entry point.
 // Never change an approved manifest, either release or the app's sources.
 priv fn prepare_island_fault(app: str, root: str)
-    needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
     let fixture = "$root/prefix"
     let dist = "$fixture/dist"
     std.sys.Fs.make_dir_all("$dist/assets")?
@@ -26,8 +26,8 @@ pub fn bw_open_entry(entry: [u8], state: [u8]) -> u64 {
     entry[state.len()].to_u64()
 }
 "#)?
-    let _ = scaffold_ok("blood", fixture, ["pkg", "lock", "--offline"])?
-    let _ = scaffold_ok("blood", fixture, ["build", "failure.bw_open_entry", "--frozen", "--target",
+    let _ = compiler_ok(fixture, ["pkg", "lock", "--offline"])?
+    let _ = compiler_ok(fixture, ["build", "failure.bw_open_entry", "--frozen", "--target",
         "wasm32-unknown", "--emit", "cdylib", "--opt", "z", "-o", "$dist/failure.wasm"])?
     let _ = scaffold_ok("wasm-validate", fixture, ["$dist/failure.wasm"])?
     let fault = r#"<section data-bw-island="failure/demo (app/interactions/failure.blood)"
@@ -42,7 +42,7 @@ pub fn bw_open_entry(entry: [u8], state: [u8]) -> u64 {
 }
 
 priv fn mounted_island_fault(cli: str, app: str, root: str, browser: str, driver_path: str)
-    needs { std.r#test.Asserts, std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client }
+    needs { std.sys.Env, std.r#test.Asserts, std.sys.Fs, std.sys.Process, std.sys.Clock, http.Client }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, vamp_browser.BrowserError, http.ClientError } {
     prepare_island_fault(app, root)?
     let preview = std.sys.command(cli)

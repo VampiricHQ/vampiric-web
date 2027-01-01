@@ -30,7 +30,7 @@ test "generated mobile surfaces read public GETs over loopback and reject stale 
         assert plan.contains("clients/ios/view.blood") && plan.contains("clients/android/view.blood")
         assert plan.contains("clients/mobile_http/client.blood")
         assert plan == scaffold_ok(bin, root, ["generate", "mobile", "Post", "--json"])?
-        let _ = scaffold_ok("blood", root, ["pkg", "lock"])?
+        let _ = compiler_ok(root, ["pkg", "lock"])?
         let hints = scaffold_ok(bin, root, ["context", "Post", "--json"])?
         assert hints.contains("shared/public.blood") && hints.contains("clients/desktop/view.blood")
         assert hints.contains("clients/ios/view.blood") && hints.contains("clients/android/view.blood")
@@ -45,9 +45,9 @@ test "generated mobile surfaces read public GETs over loopback and reject stale 
         assert scaffold_ok(bin, root, ["generate", "client", "desktop", "Post", "--json"])?.contains("unchanged")
         assert scaffold_ok(bin, root, ["generate", "mobile", "Post", "--json"])?.contains("unchanged")
         assert std.sys.Fs.read_text(rules)? == edited
-        let _ = scaffold_ok("blood", root, ["check"])?
-        let _ = scaffold_ok("blood", root, ["lint"])?
-        let _ = scaffold_ok("blood", root, ["test", "--engine", "native", "shared/mobile_tests.blood",
+        let _ = compiler_ok(root, ["check"])?
+        let _ = compiler_ok(root, ["lint"])?
+        let _ = compiler_ok(root, ["test", "--engine", "native", "shared/mobile_tests.blood",
             "clients/ios/view_tests.blood", "clients/android/view_tests.blood", "clients/mobile_http/client_tests.blood"])?
 
         // Only the disposable app opts in to publishing. The separate reader
@@ -62,9 +62,9 @@ test "generated mobile surfaces read public GETs over loopback and reject stale 
         std.sys.write_text("$probe/package.blood", scaffold_fixture("mobile_probe_package")?)?
         std.sys.write_text("$probe/main.blood", scaffold_fixture("mobile_probe")?)?
         let executable = temp.join("reader")?
-        let _ = scaffold_ok("blood", root, ["pkg", "lock", "--offline"])?
+        let _ = compiler_ok(root, ["pkg", "lock", "--offline"])?
         let start = std.sys.Clock.now()
-        let _ = scaffold_ok("blood", root, ["build", "--dev", "--frozen", "mobile_probe.main", "-o", executable.clone()])?
+        let _ = compiler_ok(root, ["build", "--dev", "--frozen", "mobile_probe.main", "-o", executable.clone()])?
         std.sys.Stdio.eprintln("mobile_probe build_ns=${std.sys.Clock.now() - start} context_bytes=${hints.len()} rule_bytes=${original.len()}")
         let _ = scaffold_ok(bin, root, ["db", "prepare"])?
         let _ = scaffold_ok(bin, root, ["assets", "build"])?

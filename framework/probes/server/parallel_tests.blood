@@ -165,7 +165,33 @@ test "CPU work checks the answer and keeps cancellation distinct from expiry" {
     }
 }
 
-@timeout(ms: 300_000)
+// Native test binaries can run with a different default compiler on PATH.
+priv fn worker_build(binary: str) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = std.sys.command("blood")
+    cmd.args = ["build", "server_probe.main", "--frozen", "--slot", "probe-cpu-child", "--release", "-o", binary.clone()]
+    let env: Vec<str> = ["BLOOD_TOOLCHAIN=0.0.24", "BLOOD_TOOLCHAIN_AUTO=0"]
+    for (key, value) in std.sys.Env.vars() {
+        if key != "BLOOD_TOOLCHAIN" && key != "BLOOD_TOOLCHAIN_AUTO" { env.push("$key=$value") }
+    }
+    cmd.env = .Some(env)
+    // Allow a cold release compile on a shared CI worker. The measured
+    // requests below keep their own independent deadlines.
+    cmd.timeout_ns = 600_000_000_000
+    cmd
+}
+
+test "the worker build keeps the workspace pin and lock under a conflicting shell default" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "local")
+        std.sys.Env.Test.set("BLOOD_TOOLCHAIN_AUTO", "1")
+        std.sys.Env.Test.set("BLOOD_JOBS", "1")
+        let cmd = worker_build("worker")
+        assert cmd.args.contains("--frozen")
+        assert cmd.env == .Some(["BLOOD_TOOLCHAIN=0.0.24", "BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_JOBS=1"])
+    }
+}
+
+@timeout(ms: 720_000)
 test "one and two worker children answer the same checked CPU batches" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio,
               std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live,
@@ -174,10 +200,7 @@ test "one and two worker children answer the same checked CPU batches" {
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let binary = temp.join("server_probe")?
-        let build = std.sys.command("blood")
-        build.args = ["build", "server_probe.main", "--slot", "probe-cpu-child", "--release", "-o", binary.clone()]
-        build.timeout_ns = 200_000_000_000
-        let output = std.sys.Process.run_status(build)?
+        let output = std.sys.Process.run_status(worker_build(binary))?
         std.r#test.assert_eq(output.stderr, output.status, .Code(0))
         let capacity = http.WorkerPool.max_workers()
         assert capacity >= 2

@@ -1,5 +1,15 @@
 namespace vamp_webkit_build
 
+test "staged extension compilation uses the workspace compiler without installing tools" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("BLOOD_TOOLCHAIN", "latest")
+        std.sys.Env.Test.set("BLOOD_TOOLCHAIN_AUTO", "1")
+        let cmd = extension_build("/stage", ["check", "--frozen"])
+        assert cmd.env == .Some(["BLOOD_TOOLCHAIN=0.0.24", "BLOOD_TOOLCHAIN_AUTO=0"])
+        assert cmd.cwd == "/stage" && cmd.args == ["check", "--frozen"]
+    }
+}
+
 test "only declared portable policies enter the private native extension" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let temp = std.r#test.TempDir.new()?
@@ -28,7 +38,7 @@ test "type check, lint and run the staged extension tests" {
         defer temp.close_quiet()
         stage(temp.path())?
         assert compile(temp.path(), ["check", "--frozen"])?
-        assert compile(temp.path(), ["lint"])?
-        assert compile(temp.path(), ["test", "--engine", "native"])?
+        assert compile(temp.path(), ["lint", "--frozen"])?
+        assert compile(temp.path(), ["test", "--frozen", "--engine", "native"])?
     }
 }
