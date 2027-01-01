@@ -1,6 +1,8 @@
 # Subscription history for a sandbox order
 
-Use this local Blood package to compare an independently fetched subscription with a server-owned order. The [membership example](../../examples/memberships/billing/reconcile.blood) supplies the checkout reader and the access rule. The package has no payment client or credential handling. It rejects live snapshots.
+[Install `vamp_billing` v0.0.1](https://vampiric.dev/ecosystem/billing/) with `vamp add billing` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
+
+Use this Blood package to compare an independently fetched subscription with a server-owned order. The [membership example](../../examples/memberships/billing/reconcile.blood) supplies the checkout reader and the access rule. The package has no payment client or credential handling. It rejects live snapshots.
 
 ## Record and reconcile
 

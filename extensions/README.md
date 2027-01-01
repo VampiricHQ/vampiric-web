@@ -13,6 +13,54 @@ Run `vamp docs extensions` to see the reviewed names. `vamp add stripe` and `vam
 
 For a manual install without a starter, `vamp docs stripe` shows the exact command and grants. For example, use `blood pkg add github:VampiricHQ/vamp_stripe@v0.0.1 --caps Clock,Fs,Net,Process,Random,Scheduler`. Review native code separately before accepting `--allow-ffi`. Use `blood pkg remove vamp_stripe` after removing its call sites. Keep applied migrations intact.
 
+## Build a documentation site
+
+[Vampiric Docs](https://vampiric.dev/ecosystem/docs/) adds grouped navigation, an outline, Markdown, callouts, steps, code tabs, cards and previous and next links. Use [Markdown alone](https://github.com/VampiricHQ/vamp_markdown/tree/v0.0.1) for a fragment inside your existing layout. Docs supplies the whole reading experience, including an optional search form for a server route.
+
+Use [Vamp CLI 0.0.23](https://github.com/VampiricHQ/cli/releases/tag/v0.0.23) and Blood 0.0.30 to install the [tagged package](https://github.com/VampiricHQ/vamp_docs/tree/v0.0.1) in an HTML app. The starter needs no host grants, FFI, setup prompt or browser JavaScript.
+
+```sh
+vamp new guide --static --no-seo --no-wasm
+cd guide
+vamp docs docs
+vamp add docs --dry-run --json
+vamp add docs
+blood pkg why vamp_docs
+```
+
+The CLI creates `app/pages/vamp_docs.blood` and leaves your routes alone. Running `vamp add vamp_docs` selects the same package and preserves edits to an installed starter. In this fresh app, replace the sample in `app/pages/pages.blood` with the following code. In an existing project, adapt the calls to your namespace and routes.
+
+```blood
+namespace guide
+
+pub fn site_pages() -> Vec<vamp_docs.Page> {
+    extension_docs_pages()
+}
+
+pub fn render_site_page(page: vamp_docs.Page, stylesheet: str) -> html.Html
+    fails { vamp_docs.Error } {
+    extension_docs(page.path, stylesheet)?
+}
+```
+
+For an older CLI, install the package with `blood pkg add github:VampiricHQ/vamp_docs@v0.0.1` and use the [complete Field Notes example](https://github.com/VampiricHQ/vamp_docs/blob/v0.0.1/examples/pages.blood.in) as `app/pages/pages.blood`. It includes the page list and renderer.
+
+Save the [app tests](https://github.com/VampiricHQ/vamp_docs/blob/v0.0.1/examples/docs_tests.blood.in) as `test/docs_tests.blood`. Run `vamp check`, `vamp lint`, `vamp test`, `vamp build --release` and `vamp preview`. The preview should open to **Quickstart** with a link to **Trail signs**.
+
+### Documentation best practices
+
+- Order pages by the reader's next task. Group related pages together. Supply this one ordered list to the live routes, static exporter and renderer.
+- Use durable section IDs. Link to a typed section with a card when a broken destination should stop publication. Check ordinary Markdown links separately.
+- Use steps for a sequence and code tabs for alternatives. Include an expected result for each command. Keep essential instructions visible outside expandable answers.
+- Apply access rules before creating a site. An excluded page must also be absent from navigation, search and exported files. Leave `search_path` empty on static hosts. The [guide](https://vampiric.dev/ecosystem/docs/#guide) shows how to handle search on a server.
+- Check both a wide viewport and the mobile menu. With scripts disabled, navigate from Quickstart to Pack a bag, switch between JSON and CSV with the keyboard, and follow Blue markers to its heading. Rename the destination without updating its card and check for `.MissingTarget`.
+
+To repeat the [browser trial](../framework/test/browser/docs_tests.blood) on Linux, keep the built app and its `dist` together. With Chromium, ChromeDriver and Vamp CLI on PATH, run this from `framework/` using the absolute path to that app's export.
+
+```sh
+VAMP_DOCS_DIST=/absolute/path/to/guide/dist blood test --frozen --engine native test/browser/docs_tests.blood
+```
+
 ## Local setup
 
 Check `vamp help add` for `--setup`. In a build with this option, try `vamp add image --dry-run` in an HTML app to see what will change. Run `vamp add image` to download, check and install the package and starter. At the setup prompt, press **Enter** or type `y` to create `app/images/` for public originals, `tmp/bin/` for the worker and `storage/` for private files. Type `n` to skip. ImageMagick and worker builds remain separate steps.
@@ -46,11 +94,13 @@ The removal preview builds a private copy with the changed package graph. Inspec
 
 ## Local source packages
 
+The following 25 packages have [tagged releases](#extension-catalog) for Vamp CLI 0.0.22. This checkout keeps the sources and tests used by Web’s integration fixtures. Use one copy per app. A generated app with a tagged dependency can skip the steps for copying that package into its workspace.
+
 The [organization sign-in adapter](vamp_signin/README.md) links a verified issuer and subject to an explicitly confirmed local account. The optional browser probe covers authenticator availability and removal only.
 
 The [OpenAPI exporter](vamp_openapi/README.md) reads the compiled version 1 API contract and an explicit publication list. It builds an offline reference and checks for changes to client-visible fields.
 
-The [Markdown importer](vamp_content/README.md), [CMS adapter](vamp_cms/README.md), [feeds](vamp_feeds/README.md) and [search](vamp_search/README.md) live in this checkout. Each has its own manifest, lock and tests. They are awaiting separate releases and CLI review.
+The [Markdown importer](vamp_content/README.md), [CMS adapter](vamp_cms/README.md), [feeds](vamp_feeds/README.md) and [search](vamp_search/README.md) each have their own manifest, lock and tests.
 
 Other local packages cover [feature flags](vamp_flags/README.md), [consent-based analytics](vamp_analytics/README.md), [document retrieval](vamp_retrieval/README.md) and [map directories](vamp_maps/README.md). The examples use in-process state, recorded responses or fictional data. See each package for its limits.
 
@@ -78,7 +128,41 @@ Run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen` and `bl
 
 ## Extension catalog
 
-Looking for a package to build? The [extension roadmap](../roadmap/17-extensions.md) lists proposed integrations, changes to existing packages and the app trials that need them.
+[Vamp CLI 0.0.23](https://github.com/VampiricHQ/cli/releases/tag/v0.0.23) adds the [Docs starter](#build-a-documentation-site). Run `vamp docs docs` for the offline guide. The [public directory](https://vampiric.dev/ecosystem/) lists all 49 starters.
+
+[Vamp CLI 0.0.22](https://github.com/VampiricHQ/cli/releases/tag/v0.0.22) adds these 25 packages to the 23 existing CLI starters. Update the installed CLI with `vamp update --cli-only`. In an older app, review `vamp web update --dry-run` before running `vamp web update`. In a matching app, preview an install with `vamp add cart --dry-run --json`, then run `vamp add cart` and `vamp check`. The [extension roadmap](../roadmap/17-extensions.md) describes the application trials.
+
+Use an HTML app for Theme and Job Dashboard. Sign-in needs Botan 3 and Recurrence uses system time zone data. Preview changes to `workspace.blood` for Content, Media, Redis, Retrieval, Sign-in and Webhooks. Commit the workspace grants with the manifest, lock and starter. Installing the package leaves route registration, migration numbers and live services to the app.
+
+| Release | Web trial guide | Install |
+| --- | --- | --- |
+| [vamp_theme](https://github.com/VampiricHQ/vamp_theme/tree/v0.0.1) | [Site themes](vamp_theme/README.md) | `vamp add theme` |
+| [vamp_content](https://github.com/VampiricHQ/vamp_content/tree/v0.0.1) | [Markdown collections](vamp_content/README.md) | `vamp add content` |
+| [vamp_cms](https://github.com/VampiricHQ/vamp_cms/tree/v0.0.1) | [Headless CMS sync](vamp_cms/README.md) | `vamp add cms` |
+| [vamp_feeds](https://github.com/VampiricHQ/vamp_feeds/tree/v0.0.1) | [Feeds and sitemaps](vamp_feeds/README.md) | `vamp add feeds` |
+| [vamp_search](https://github.com/VampiricHQ/vamp_search/tree/v0.0.1) | [Site search](vamp_search/README.md) | `vamp add search` |
+| [vamp_signin](https://github.com/VampiricHQ/vamp_signin/tree/v0.0.1) | [Linked sign-in](vamp_signin/README.md) | `vamp add signin` |
+| [vamp_audit](https://github.com/VampiricHQ/vamp_audit/tree/v0.0.1) | [Admin audit history](vamp_audit/README.md) | `vamp add audit` |
+| [vamp_presence](https://github.com/VampiricHQ/vamp_presence/tree/v0.0.1) | [Live presence](vamp_presence/README.md) | `vamp add presence` |
+| [vamp_notifications](https://github.com/VampiricHQ/vamp_notifications/tree/v0.0.1) | [Notifications](vamp_notifications/README.md) | `vamp add notifications` |
+| [vamp_mail_ingress](https://github.com/VampiricHQ/vamp_mail_ingress/tree/v0.0.1) | [Incoming mail](vamp_mail_ingress/README.md) | `vamp add mail_ingress` |
+| [vamp_billing](https://github.com/VampiricHQ/vamp_billing/tree/v0.0.1) | [Subscription billing](vamp_billing/README.md) | `vamp add billing` |
+| [vamp_cart](https://github.com/VampiricHQ/vamp_cart/tree/v0.0.1) | [Shopping cart](vamp_cart/README.md) | `vamp add cart` |
+| [vamp_recurrence](https://github.com/VampiricHQ/vamp_recurrence/tree/v0.0.1) | [Recurring events](vamp_recurrence/README.md) | `vamp add recurrence` |
+| [vamp_maps](https://github.com/VampiricHQ/vamp_maps/tree/v0.0.1) | [Map directories](vamp_maps/README.md) | `vamp add maps` |
+| [vamp_reports](https://github.com/VampiricHQ/vamp_reports/tree/v0.0.1) | [Imports and reports](vamp_reports/README.md) | `vamp add reports` |
+| [vamp_openapi](https://github.com/VampiricHQ/vamp_openapi/tree/v0.0.1) | [OpenAPI contracts](vamp_openapi/README.md) | `vamp add openapi` |
+| [vamp_graphql](https://github.com/VampiricHQ/vamp_graphql/tree/v0.0.1) | [GraphQL reads](vamp_graphql/README.md) | `vamp add graphql` |
+| [vamp_webhooks](https://github.com/VampiricHQ/vamp_webhooks/tree/v0.0.1) | [Webhooks](vamp_webhooks/README.md) | `vamp add webhooks` |
+| [vamp_media](https://github.com/VampiricHQ/vamp_media/tree/v0.0.1) | [Private media](vamp_media/README.md) | `vamp add media` |
+| [vamp_retrieval](https://github.com/VampiricHQ/vamp_retrieval/tree/v0.0.1) | [Answers with citations](vamp_retrieval/README.md) | `vamp add retrieval` |
+| [vamp_flags](https://github.com/VampiricHQ/vamp_flags/tree/v0.0.1) | [Feature flags](vamp_flags/README.md) | `vamp add flags` |
+| [vamp_analytics](https://github.com/VampiricHQ/vamp_analytics/tree/v0.0.1) | [Usage analytics](vamp_analytics/README.md) | `vamp add analytics` |
+| [vamp_redis](https://github.com/VampiricHQ/vamp_redis/tree/v0.0.1) | [Shared Redis state](vamp_redis/README.md) | `vamp add redis` |
+| [vamp_otel](https://github.com/VampiricHQ/vamp_otel/tree/v0.0.1) | [OpenTelemetry export](vamp_otel/README.md) | `vamp add otel` |
+| [vamp_job_dashboard](https://github.com/VampiricHQ/vamp_job_dashboard/tree/v0.0.1) | [Job dashboard](vamp_job_dashboard/README.md) | `vamp add job_dashboard` |
+
+### Existing packages
 
 Use `vamp docs NAME` to check the exact package version your CLI installs. The same local setup applies across the versions below.
 
@@ -107,6 +191,7 @@ Use `vamp docs NAME` to check the exact package version your CLI installs. The s
 | [vamp_icons](https://github.com/VampiricHQ/vamp_icons/tree/v0.0.1) | Vampiric Icons as embedded SVG images with optional motion | With a CLI listing `icons`, run `vamp add icons`. Use `extension_icon("bat")` beside text or `extension_icon("night-search", alt: "Search", size: 18)` in a view. |
 | [vamp_image](https://github.com/VampiricHQ/vamp_image/tree/v0.0.7) | Responsive images and private variants | Run `vamp add image` and accept [local setup](#local-setup). Put public originals in `app/images/` and pass the active manifest to `extension_image`. The [v0.0.4 starter](https://github.com/VampiricHQ/vamp_image/tree/v0.0.4) handles JPEG, PNG and WebP. For AVIF use v0.0.7 with the matching CLI and libavif tools. |
 | [vamp_markdown](https://github.com/VampiricHQ/vamp_markdown/tree/v0.0.1) | Markdown guides, tables, headings, lists and restricted links | Render to typed HTML in a view. Raw markup becomes escaped text and images retain only their labels. |
+| [vamp_docs](https://github.com/VampiricHQ/vamp_docs/tree/v0.0.1) | Documentation sites with navigation, section links and code tabs | Run `vamp add docs` in an HTML app and [connect the starter](#build-a-documentation-site) to the page list and renderer. |
 | [vamp_seo](https://github.com/VampiricHQ/vamp_seo/tree/v0.0.1) | Canonical links, social previews, XML sitemaps and robots.txt | [Set page metadata and audit the result](../framework/web/SEO.md). HTML starters with `--no-seo` support include the adapter by default. Existing apps can run `vamp add seo`. |
 | [vamp_llm](https://github.com/VampiricHQ/vamp_llm/tree/v0.0.2) | Text chat with OpenAI Chat Completions, Anthropic Messages, compatible gateways or local Ollama | [Try the generated service offline](#try-chat-offline). Keep endpoints, models and credentials under server control. |
 

@@ -1,17 +1,19 @@
 # Reviewed bulk changes
 
+[Install `vamp_audit` v0.0.1](https://vampiric.dev/ecosystem/audit/) with `vamp add audit` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
+
 The [staff fixture](../../framework/test/fixtures/audit/consumer_tests.blood.in)
 publishes draft events. It renders the saved selection with `vamp_admin`,
 checks `vamp_permissions` at each use, and commits a Web queue checkpoint,
 the event updates and the history in one SQLite transaction.
 
-This is a local Blood 0.0.30 package. Copy `audit.blood` and `package.blood`
+This is a Blood 0.0.30 package. Copy `audit.blood` and `package.blood`
 into a workspace member such as `vendor/vamp_audit`. Add
 `Dep { name: "vamp_audit", caps: [.Clock, .Fs, .Stdio] }` to the app,
 use the [workspace grants](workspace.blood) for SQLite, and run
 `blood pkg lock`. Blood checks the package capability ceiling against
 SQLite's test dependencies. The production code uses SQL transactions
-supplied by the app. There are no setup actions or published installer.
+supplied by the app. There are no setup actions.
 
 ## Define a staff action
 

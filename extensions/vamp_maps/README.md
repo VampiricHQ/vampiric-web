@@ -1,6 +1,8 @@
 # Nearby listings
 
-`vamp_maps` builds a server-rendered directory and optional SVG map from one authorized page of venues. It works with Blood 0.0.30, ordinary links and an application-supplied gazetteer. A search needs no device position, map service, JavaScript, runtime capability grants or setup actions. The package is a local candidate for the extension catalog.
+[Install `vamp_maps` v0.0.1](https://vampiric.dev/ecosystem/maps/) with `vamp add maps` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
+
+`vamp_maps` builds a server-rendered directory and optional SVG map from one authorized page of venues. It works with Blood 0.0.30, ordinary links and an application-supplied gazetteer. A search needs no device position, map service, JavaScript, runtime capability grants or setup actions.
 
 ## Run the checks
 

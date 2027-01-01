@@ -1,6 +1,8 @@
 # Review a failed job in a private operator view
 
-This local Blood 0.0.1 package uses the pinned `vamp_admin` renderer. It
+[Install `vamp_job_dashboard` v0.0.1](https://vampiric.dev/ecosystem/job_dashboard/) with `vamp add job_dashboard` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
+
+This Blood package uses the pinned `vamp_admin` renderer. It
 registers no routes. The default `Queue.Closed` binding refuses every read
 and retry. The [consumer](../../framework/test/fixtures/job_dashboard/consumer_tests.blood.in)
 shows a private GET and POST under an application-owned route. It works

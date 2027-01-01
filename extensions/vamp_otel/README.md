@@ -1,6 +1,8 @@
 # Export a bounded service event stream
 
-This local package uses Blood 0.0.30 to create OTLP JSON for traces, logs and gauges.
+[Install `vamp_otel` v0.0.1](https://vampiric.dev/ecosystem/otel/) with `vamp add otel` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
+
+This package uses Blood 0.0.30 to create OTLP JSON for traces, logs and gauges.
 It has no network capability, configured destination or background sender.
 The app selects a collector explicitly. See the
 [isolated consumer](../../framework/test/fixtures/telemetry/consumer_tests.blood.in)

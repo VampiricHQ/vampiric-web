@@ -1,5 +1,7 @@
 # Weekly appointments in a venue time zone
 
+[Install `vamp_recurrence` v0.0.1](https://vampiric.dev/ecosystem/recurrence/) with `vamp add recurrence` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
+
 This local companion to [vamp_calendar](https://github.com/VampiricHQ/vamp_calendar) expands weekly local appointments into standalone calendar events and UTC reminder slots. Use Blood 0.0.30 and a system with current IANA time-zone data, including `America/Toronto` for the tests. The application must authorize the series before export.
 
 ## Supported rules

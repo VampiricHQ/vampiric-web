@@ -1,6 +1,8 @@
 # Local publication search and private directories
 
-This is a source package for Blood 0.0.30. The package has no runtime capability grants or setup steps. Its pinned dependencies are Blood HTML, Vampiric Filters and Vampiric Pagination. It is not a released CLI preset.
+[Install `vamp_search` v0.0.1](https://vampiric.dev/ecosystem/search/) with `vamp add search` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
+
+This is a source package for Blood 0.0.30. The package has no runtime capability grants or setup steps. Its pinned dependencies are Blood HTML, Vampiric Filters and Vampiric Pagination.
 
 From this directory run the standalone examples and tests.
 

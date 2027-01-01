@@ -1,5 +1,7 @@
 # Shared public fragments and request budgets
 
+[Install `vamp_redis` v0.0.1](https://vampiric.dev/ecosystem/redis/) with `vamp add redis` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
+
 This optional Blood 0.0.30 package speaks a small subset of RESP2 to
 a loopback Redis server. It needs no setup action. No generated app
 connects to Redis by default. Applications can continue using
@@ -10,8 +12,7 @@ member such as `vendor/vamp_redis`. Add
 `Dep { name: "vamp_redis", caps: [.Clock, .Fs, .Net, .Stdio] }` to the
 app, include the [transitive SQL grant](workspace.blood) for the pinned
 throttle adapter and run `blood pkg lock`. The SQLite grant applies to
-the test driver. Runtime calls use the clock and network. There is no
-published installer.
+the test driver. Runtime calls use the clock and network.
 
 ## Choose each binding explicitly
 

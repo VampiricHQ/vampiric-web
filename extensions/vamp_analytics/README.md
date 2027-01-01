@@ -1,11 +1,13 @@
 # Opt-in usage counts
 
-A bounded, local Blood 0.0.30 counter for fictional app trials. The
+[Install `vamp_analytics` v0.0.1](https://vampiric.dev/ecosystem/analytics/) with `vamp add analytics` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
+
+A bounded, Blood 0.0.30 counter for fictional app trials. The
 package takes no runtime grants and has no setup actions. To use a local
 copy, put `analytics.blood` and `package.blood` in `vendor/vamp_analytics/`.
 Add that path to the workspace members and declare
 `Dep { name: "vamp_analytics", caps: [] }` in the app. Refresh the app lock
-with `blood pkg lock`. This candidate has no published CLI installer.
+with `blood pkg lock`.
 
 ## Count a voluntary event
 

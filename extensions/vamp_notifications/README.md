@@ -1,17 +1,19 @@
 # Notification inbox
 
+[Install `vamp_notifications` v0.0.1](https://vampiric.dev/ecosystem/notifications/) with `vamp add notifications` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
+
 Each committed event has one audience. Each member gets at most one
 inbox entry and one email delivery key. Opening an item on a second device
 reads the same database row. Email retries never reset its read state.
 
-This local Blood 0.0.30 package has no setup steps. Copy
+This Blood 0.0.30 package has no setup steps. Copy
 `notifications.blood` and `package.blood` into a new workspace member
 such as `vendor/vamp_notifications`. Add
 `Dep { name: "vamp_notifications", caps: [.Clock, .Fs, .Stdio] }` to the
 app, include the [SQLite test grant](workspace.blood) when using SQLite
 and run `blood pkg lock`. Blood checks the package ceiling against the
 test driver. Production calls borrow an application SQL transaction.
-The inbox package has no network dependency or published installer.
+The inbox package has no network dependency.
 
 ## Commit an event
 

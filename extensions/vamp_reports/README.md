@@ -1,9 +1,10 @@
 # Reviewed CSV imports and private reports
 
-This local Blood 0.0.30 package maps a bounded UTF-8 CSV to declared
+[Install `vamp_reports` v0.0.1](https://vampiric.dev/ecosystem/reports/) with `vamp add reports` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
+
+This Blood 0.0.30 package maps a bounded UTF-8 CSV to declared
 fields. It also writes quoted CSV and packages small exports with the
-pinned `vamp_archive` adapter. It has no runtime capabilities, install
-actions or published installer.
+pinned `vamp_archive` adapter. It has no runtime capabilities or setup actions.
 
 Copy `reports.blood` and `package.blood` into a workspace member such as
 `vendor/vamp_reports`, add `Dep { name: "vamp_reports", caps: [] }` to

@@ -1,6 +1,8 @@
 # Durable webhooks
 
-This local Blood package accepts signed test events and records deliveries. The [Web consumer](../../framework/test/fixtures/webhooks/consumer_tests.blood.in) is an executable example. The package has no CLI registry entry or live HTTP transport.
+[Install `vamp_webhooks` v0.0.1](https://vampiric.dev/ecosystem/webhooks/) with `vamp add webhooks` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
+
+This Blood package accepts signed test events and records deliveries. The [Web consumer](../../framework/test/fixtures/webhooks/consumer_tests.blood.in) is an executable example. The package has no live HTTP transport.
 
 ## Receive an event
 
