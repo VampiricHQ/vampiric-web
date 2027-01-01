@@ -165,6 +165,8 @@ For browser trials install matching Chromium and ChromeDriver binaries. For W09 
 
 ## B13 Control queue priorities and concurrent work
 
+- [x] [Queue controls](../framework/web/JOBS.md#queue-control) passed [SQLite and PostgreSQL trials](../framework/test/queue_control_tests.blood) and paired development CLI checks. The durable eight-claim cycle reserves two ordinary turns and one for each intermediate priority.
+
 **Requires** B04 A02
 
 **Files** `framework/web/jobs.blood`, `framework/server/{jobs,job_worker,checkpoints}.blood`, new `framework/test/queue_control_tests.blood`, CLI job commands.
@@ -173,7 +175,7 @@ For browser trials install matching Chromium and ChromeDriver binaries. For W09 
 2. Expose redacted queue depth, oldest wait and blocked counts. Authorize and audit pause, resume, retry and cancellation. Check cancellation at safe batch boundaries.
 3. Flood one account with urgent exports, leave ordinary work queued for another and interrupt a lease holder.
 
-**Verify** Run `blood test --engine native test/queue_control_tests.blood`. Confirm one active lease per account, bounded wait for ordinary work, no claims while paused and recovery after expiry. Denied operator actions leave queue state unchanged.
+**Verify** Run `VAMP_TEST_PG=1 blood test --engine native test/queue_control_tests.blood` with the [PostgreSQL fixture tools](../framework/README.md#database-adapter-checks) on PATH. Confirm one active lease per account, bounded wait for ordinary work, no claims while paused and recovery after expiry. Denied operator actions leave queue state unchanged.
 
 **Stop** Preserve at-least-once delivery. Reject stale completions. Cancellation cannot undo committed effects.
 

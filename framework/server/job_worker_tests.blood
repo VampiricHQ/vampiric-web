@@ -1,5 +1,11 @@
 namespace vamp_server
 
+priv layer RetryOperator: vamp_web.QueueOperator {
+    fn authorized(queue: str, op: vamp_web.QueueAction) -> Option<i64> {
+        if queue == "default" && op == .Retry { .Some(1) } else { .None }
+    }
+}
+
 priv fn race_claim(path: str) -> Option<JobLease> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     provide { sql.sqlite.Open(path, busy_ms: 5000) } {
         claim_job("default", 100)?
@@ -41,7 +47,7 @@ test "two SQLite workers race on disk, an expired lease is replaced and late com
 }
 
 test "due times, retry, exhaustion and manual retry preserve ID and dedup identity" {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled, RetryOperator } {
         install_test_jobs()?
         let id = enqueue(test_job_kinds(), test_job())?
         assert claim_job("default", 99)? is .None
@@ -99,7 +105,7 @@ test "queue lists cap history at fifty newest metadata rows and omit all argumen
 }
 
 test "lowering a worker's budget parks a retry that would otherwise remain ready forever" {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled, RetryOperator } {
         install_test_jobs()?
         let id = enqueue(test_job_kinds(), test_job())?
         let first = claim_job("default", 100)? ?? fail sql.Error.NotFound

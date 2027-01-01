@@ -1,5 +1,11 @@
 namespace trial
 
+priv layer ReviewOperator: vamp_web.QueueOperator {
+    fn authorized(queue: str, action: vamp_web.QueueAction) -> Option<i64> {
+        if queue == "default" && action == .Retry { .Some(9) } else { .None }
+    }
+}
+
 test "generated queues recover pending schedules, lease expiry and completed effects" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live,
               std.sys.Clock.Live, std.sys.Random.Live, vamp_web.Events.Disabled } {
@@ -26,7 +32,10 @@ test "generated queues recover pending schedules, lease expiry and completed eff
             assert vamp_server.claim_job("default", 160, attempts: 1)? is .None
             let parked = vamp_server.list_jobs("default")?
             assert parked.len() == 1 && parked[0].last_error_code == .Some("lease_expired")
-            assert vamp_server.retry_job(lease.id, 161)?
+            provide { ReviewOperator } {
+                assert vamp_server.retry_job(lease.id, 161)?
+                assert sql"SELECT COUNT(*) FROM vamp_queue_audit WHERE operator_id=9".scalar<i64>()? == 1
+            }
         }
         provide { vamp_hemocortex.Open(path), ApplicationDatabase } {
             assert vamp_server.tick_jobs(app_jobs(), app_schedules(), 101)?.enqueued == 0

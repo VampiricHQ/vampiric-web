@@ -38,9 +38,20 @@ pub fn claim_job(queue: str, now: i64, policy: vamp_web.WorkerPolicy = .{}) -> O
     let expiry = now + policy.lease_seconds
     let limit = policy.attempts
     let claimed = sql.tx_write(|mut tx: sql.Tx| -> Option<ClaimedJob> {
+        lock_scheduler(tx)?
+        if queue_paused(tx, queue)? { return .None }
         // Hemocortex has no subqueries. Bound the cleanup and recheck every candidate at write time.
-        let spent = sql"queue = $queue AND attempts >= $limit"
+        let spent = sql"queue = $queue AND attempts >= $limit AND cancel_requested=0"
         let expired = sql"state = 'running' AND lease_expires_at <= $now"
+        let cancelled = tx.query_as<QueueId>(sql"SELECT id FROM vamp_jobs WHERE queue=$queue
+            AND cancel_requested=1 AND $expired ORDER BY id LIMIT 64")?
+        if !cancelled.is_empty() {
+            let ids: Vec<i64> = []
+            for row in cancelled { ids.push(row.id) }
+            let batch = sql.in_list(sql.ident("id"), ids)
+            let _ = tx.exec(sql"UPDATE vamp_jobs SET state='parked', last_error_code='cancelled',
+                lease_token=NULL, lease_expires_at=NULL WHERE $batch AND cancel_requested=1 AND $expired")?
+        }
         let exhausted = tx.query_as<QueueId>(sql"SELECT id FROM vamp_jobs WHERE $spent
             AND (state = 'ready' OR ($expired)) ORDER BY id LIMIT 64")?
         if !exhausted.is_empty() {
@@ -52,9 +63,10 @@ pub fn claim_job(queue: str, now: i64, policy: vamp_web.WorkerPolicy = .{}) -> O
             let _ = tx.exec(sql"UPDATE vamp_jobs SET state = 'parked', last_error_code = 'attempts_exhausted',
                 lease_token = NULL, lease_expires_at = NULL WHERE $batch AND $spent AND state = 'ready'")?
         }
-        let available = sql"queue = $queue AND attempts < $limit AND ((state = 'ready' AND due_at <= $now) OR ($expired))"
-        let candidate = tx.scalar_opt<i64>(sql"SELECT id FROM vamp_jobs WHERE $available ORDER BY due_at, id LIMIT 1")?
-        let id = candidate ?? return .None
+        let available = sql"queue=$queue AND cancel_requested=0 AND attempts < $limit AND
+            ((state='ready' AND due_at <= $now) OR ($expired))"
+        let candidate = queue_choice(tx, queue, limit, now)? ?? return .None
+        let id = candidate.id
         tx.returning_opt<ClaimedJob>(sql"UPDATE vamp_jobs SET state = 'running', attempts = attempts + 1,
             lease_token = $token, lease_expires_at = $expiry
             WHERE id = $id AND $available
@@ -68,14 +80,18 @@ pub fn claim_job(queue: str, now: i64, policy: vamp_web.WorkerPolicy = .{}) -> O
 pub fn renew_job(lease: JobLease, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
     checked_time(now)?
     let expiry = now + lease.policy.lease_seconds
-    sql"UPDATE vamp_jobs SET lease_expires_at = $expiry WHERE id = ${lease.id} AND state = 'running'
-        AND lease_token = ${lease.token} AND lease_expires_at > $now AND lease_expires_at <= $expiry".exec()? == 1
+    sql.tx_write(|mut tx: sql.Tx| -> bool {
+        lock_scheduler(tx)?
+        tx.exec(sql"UPDATE vamp_jobs SET lease_expires_at=$expiry WHERE id=${lease.id} AND state='running'
+            AND cancel_requested=0 AND lease_token=${lease.token} AND lease_expires_at > $now
+            AND lease_expires_at <= $expiry")? == 1
+    })?
 }
 
 /// Check ownership while holding the row for a local batch or handler transaction.
 pub fn owns_job(tx: sql.Tx, lease: JobLease, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
     checked_time(now)?
-    tx.exec(sql"UPDATE vamp_jobs SET attempts = attempts WHERE id = ${lease.id} AND state = 'running'
+    tx.exec(sql"UPDATE vamp_jobs SET attempts = attempts WHERE id = ${lease.id} AND state = 'running' AND cancel_requested=0
         AND lease_token = ${lease.token} AND lease_expires_at > $now")? == 1
 }
 
@@ -84,9 +100,15 @@ pub fn finish_job(lease: JobLease, result: vamp_web.JobResult, now: i64) -> bool
     let state = vamp_web.next_job_state(result, lease.attempts, lease.policy.attempts)
     let code = vamp_web.job_error_code(result)
     let due = if state == "ready" { now + vamp_web.retry_delay(lease.attempts) } else { now }
-    sql"UPDATE vamp_jobs SET state = $state, due_at = $due, last_error_code = $code,
+    let changed = sql"UPDATE vamp_jobs SET state = $state, due_at = $due, last_error_code = $code,
         lease_token = NULL, lease_expires_at = NULL
-        WHERE id = ${lease.id} AND state = 'running' AND lease_token = ${lease.token} AND lease_expires_at > $now".exec()? == 1
+        WHERE id = ${lease.id} AND state = 'running' AND cancel_requested=0
+        AND lease_token = ${lease.token} AND lease_expires_at > $now".exec()?
+    if changed == 1 { return true }
+    let _ = sql"UPDATE vamp_jobs SET state='parked', last_error_code='cancelled',
+        lease_token=NULL, lease_expires_at=NULL WHERE id=${lease.id} AND state='running' AND cancel_requested=1
+        AND lease_token=${lease.token} AND lease_expires_at > $now".exec()?
+    false
 }
 
 /// Observe an attempt only after ownership and the state transition have
@@ -104,12 +126,6 @@ pub fn finish_traced(lease: JobLease, result: vamp_web.JobResult, now: i64, star
         trace.report(.Perform, if retrying { .Warning } else { .Error }, retrying, source)
     }
     true
-}
-
-pub fn retry_job(id: i64, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
-    checked_time(now)?
-    sql"UPDATE vamp_jobs SET state = 'ready', due_at = $now, attempts = 0,
-        lease_token = NULL, lease_expires_at = NULL, last_error_code = NULL WHERE id = $id AND state = 'parked'".exec()? == 1
 }
 
 @derive(sql.Row)

@@ -1,0 +1,68 @@
+namespace vamp_job_dashboard
+
+/// Only the count and numeric identifiers leave the scoped queue lookup.
+/// No job arguments, error messages or credentials cross this boundary.
+@derive(Copy)
+pub struct Review {
+    pub request: i64
+    pub job: i64
+    pub attempts: i64
+    pub retries: i64
+    pub depth: i64
+    pub blocked: i64
+    pub paused: bool
+}
+
+/// Bind on a request with a verified identity. Inspect only a parked,
+/// uncancelled job linked to this request and within the operator's scope.
+/// Reauthorize in retry and compare the review version on the queue transaction.
+pub service Queue default Queue.Closed {
+    fn inspect(request: i64, job: i64) -> Option<Review>
+    fn retry(review: Review) -> bool
+}
+
+pub layer Queue.Closed: Queue {
+    fn inspect(_request: i64, _job: i64) -> Option<Review> { .None }
+    fn retry(_review: Review) -> bool { false }
+}
+
+priv fn reviewed(request: i64, job: i64) -> Option<Review> needs { Queue } {
+    if request < 1 || job < 1 { return .None }
+    let row = Queue.inspect(request, job) ?? return .None
+    if row.request != request || row.job != job || row.attempts < 1 || row.attempts > 100 ||
+        row.retries < 0 || row.retries == std.i64.MAX || row.blocked < 0 || row.blocked > row.depth {
+        return .None
+    }
+    .Some(row)
+}
+
+/// The form submits to the current private URL. The host validates the
+/// session, form token, origin and strictly allowlisted fields before confirm.
+pub fn preview(request: i64, job: i64, token: str) -> Option<html.Html> needs { Queue } {
+    if token.is_empty() { return .None }
+    let row = reviewed(request, job) ?? return .None
+    let list = vamp_admin.Resource {
+        key: "jobs", label: "Retry a parked job", visible: true,
+        fields: [.{ key: "request", label: "Request" }, .{ key: "job", label: "Job" },
+                 .{ key: "attempts", label: "Attempts" }, .{ key: "retries", label: "Prior retries" }],
+    }
+    let version = row.retries + 1
+    let item = vamp_admin.Row { id: "$job", version, readable: true,
+        values: [("request", "$request"), ("job", "$job"), ("attempts", "${row.attempts}"), ("retries", "${row.retries}")] }
+    let table = vamp_admin.index(list, [item]) ?? return .None
+    let state = if row.paused { "paused" } else { "active" }
+    .Some(html"<main>$table
+        <p>Queue $state. ${row.depth} waiting, ${row.blocked} blocked.</p>
+        <p>Retry returns this job to its original queue and resets its attempt count.</p>
+        <form method=\"post\">
+            <input type=\"hidden\" name=\"token\" value=\"$token\">
+            <input type=\"hidden\" name=\"revision\" value=\"$version\">
+            <button type=\"submit\">Retry job $job</button>
+        </form></main>")
+}
+
+pub fn confirm(request: i64, job: i64, revision: i64) -> bool needs { Queue } {
+    let row = reviewed(request, job) ?? return false
+    if revision != row.retries + 1 { return false }
+    Queue.retry(row)
+}

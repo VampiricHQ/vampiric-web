@@ -309,6 +309,8 @@ Browser trials need matching Chromium and ChromeDriver binaries. For X06 and X18
 
 ## X20 Export service telemetry and inspect queued work
 
+- [x] The local [OTLP exporter](../extensions/vamp_otel/README.md) and [private dashboard](../extensions/vamp_job_dashboard/README.md) passed [independent Web trials](../framework/test/operations_tests.blood) with collector loss, access revocation and a repeated retry.
+
 **Requires** P09 B13
 
 **Files** New `vamp_otel` and `vamp_job_dashboard`, existing `vamp_admin`, `framework/web/instrumentation.blood`, new `framework/test/operations_tests.blood`.

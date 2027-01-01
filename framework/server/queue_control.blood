@@ -1,0 +1,175 @@
+namespace vamp_server
+
+// All queues share account capacity. This row serializes only the short
+// scheduling transaction, never a handler. '*' cannot be an application queue.
+priv fn lock_scheduler(tx: sql.Tx) needs { sql.Db } fails { sql.Error } {
+    if tx.exec(sql"UPDATE vamp_queue_controls SET paused=paused WHERE queue='*'")? != 1 { fail sql.Error.Transaction }
+}
+
+priv fn queue_paused(tx: sql.Tx, queue: str) -> bool needs { sql.Db } fails { sql.Error } {
+    (tx.scalar_opt<i64>(sql"SELECT paused FROM vamp_queue_controls WHERE queue=$queue")? ?? 0) != 0
+}
+
+@derive(sql.Row, Copy)
+priv struct BusyAccount { account_id: i64 }
+
+priv fn busy_accounts(tx: sql.Tx, now: i64) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let rows = tx.query_as<BusyAccount>(sql"SELECT account_id FROM vamp_jobs
+        WHERE state='running' AND lease_expires_at > $now AND account_id > 0")?
+    let busy: Vec<i64> = []
+    for row in rows { busy.push(row.account_id) }
+    busy
+}
+
+@derive(sql.Row, Copy)
+priv struct JobChoice { id: i64, account_id: i64 }
+
+/// Repeat 3,3,3,0,3,2,1,0 across successful claims. When the designated
+/// tier is empty, take the highest eligible priority. Within a priority,
+/// earliest due time and then the durable ID decide.
+priv fn queue_choice(tx: sql.Tx, queue: str, limit: i64, now: i64) -> Option<JobChoice>
+    needs { sql.Db } fails { sql.Error } {
+    let turn = tx.scalar_opt<i64>(sql"SELECT streak FROM vamp_queue_controls WHERE queue=$queue")? ?? 0
+    let free = sql"account_id >= 0"
+    let busy = busy_accounts(tx, now)?
+    if !busy.is_empty() {
+        let denied = sql.in_list(sql.ident("account_id"), busy)
+        free = sql"NOT ($denied)"
+    }
+    let eligible = sql"queue=$queue AND attempts < $limit AND cancel_requested=0 AND ($free)
+        AND ((state='ready' AND due_at <= $now) OR (state='running' AND lease_expires_at <= $now))"
+    let preferred: i64 = match turn { 3 | 7 => 0, 5 => 2, 6 => 1, _ => 3 }
+    let chosen: Option<JobChoice> = .None
+    if preferred != 3 {
+        chosen = tx.query_opt<JobChoice>(sql"SELECT id, account_id FROM vamp_jobs
+            WHERE $eligible AND priority=$preferred ORDER BY due_at, id LIMIT 1")?
+    }
+    if chosen is .None {
+        chosen = tx.query_opt<JobChoice>(sql"SELECT id, account_id FROM vamp_jobs WHERE $eligible
+            ORDER BY priority DESC, due_at, id LIMIT 1")?
+    }
+    let row = chosen ?? return .None
+    if row.account_id > 0 {
+        // A replacement can be a different job on another queue. Fence all
+        // older tokens for this account before releasing the scheduling lock.
+        let _ = tx.exec(sql"UPDATE vamp_jobs SET state='ready', lease_token=NULL, lease_expires_at=NULL
+            WHERE account_id=${row.account_id} AND id <> ${row.id} AND state='running'
+            AND lease_expires_at <= $now AND cancel_requested=0")?
+    }
+    let next = (turn + 1) % 8
+    let _ = tx.exec(sql"INSERT INTO vamp_queue_controls (queue, streak) VALUES ($queue, $next)
+        ON CONFLICT(queue) DO UPDATE SET streak=excluded.streak")?
+    .Some(row)
+}
+
+pub fn queue_stats(queue: str, now: i64, policy: vamp_web.WorkerPolicy = .{}) -> vamp_web.QueueStats
+    needs { sql.Db } fails { sql.Error } {
+    checked_time(now)?
+    if !vamp_web.job_name(queue) || !policy.valid() { fail .Usage }
+    let budget = policy.attempts
+    sql.tx(|mut tx: sql.Tx| -> vamp_web.QueueStats {
+        let paused = queue_paused(tx, queue)?
+        let pending = sql"queue=$queue AND cancel_requested=0 AND attempts < $budget AND ((state='ready' AND due_at <= $now)
+            OR (state='running' AND lease_expires_at <= $now))"
+        let depth = tx.scalar<i64>(sql"SELECT COUNT(*) FROM vamp_jobs WHERE $pending")?
+        let running = tx.scalar<i64>(sql"SELECT COUNT(*) FROM vamp_jobs
+            WHERE queue=$queue AND state='running' AND lease_expires_at > $now")?
+        let blocked = if paused { depth } else { 0i64 }
+        if !paused && depth > 0 {
+            let busy = busy_accounts(tx, now)?
+            if !busy.is_empty() {
+                let ids = sql.in_list(sql.ident("account_id"), busy)
+                blocked = tx.scalar<i64>(sql"SELECT COUNT(*) FROM vamp_jobs WHERE $pending AND $ids")?
+            }
+        }
+        let ready = tx.scalar_opt<i64>(sql"SELECT due_at FROM vamp_jobs
+            WHERE $pending AND state='ready' AND due_at > 0 ORDER BY due_at LIMIT 1")? ?? now
+        let expired = tx.scalar_opt<i64>(sql"SELECT lease_expires_at FROM vamp_jobs
+            WHERE $pending AND state='running' ORDER BY lease_expires_at LIMIT 1")? ?? now
+        vamp_web.QueueStats { paused, depth, running, blocked, oldest_wait: now - std.num.min<i64>(ready, expired) }
+    })?
+}
+
+priv fn audit_queue(tx: sql.Tx, operator: i64, queue: str, action: str, id: Option<i64>, now: i64)
+    needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"INSERT INTO vamp_queue_audit (operator_id, action, queue, job_id, changed_at)
+        VALUES ($operator, $action, $queue, $id, $now)")?
+}
+
+priv fn change_queue(queue: str, paused: bool, now: i64) -> bool
+    needs { sql.Db, vamp_web.QueueOperator } fails { sql.Error } {
+    checked_time(now)?
+    if !vamp_web.job_name(queue) { fail .Usage }
+    let action: vamp_web.QueueAction = if paused { .Pause } else { .Resume }
+    let operator = vamp_web.QueueOperator.authorized(queue, action) ?? return false
+    if operator <= 0 { return false }
+    sql.tx_write(|mut tx: sql.Tx| -> bool {
+        lock_scheduler(tx)?
+        if queue_paused(tx, queue)? == paused { return false }
+        let flag = if paused { 1i64 } else { 0i64 }
+        let _ = tx.exec(sql"INSERT INTO vamp_queue_controls (queue, paused) VALUES ($queue, $flag)
+            ON CONFLICT(queue) DO UPDATE SET paused=excluded.paused")?
+        audit_queue(tx, operator, queue, if paused { "pause" } else { "resume" }, .None, now)?
+        true
+    })?
+}
+
+pub fn pause_queue(queue: str, now: i64) -> bool needs { sql.Db, vamp_web.QueueOperator } fails { sql.Error } {
+    change_queue(queue, true, now)?
+}
+
+pub fn resume_queue(queue: str, now: i64) -> bool needs { sql.Db, vamp_web.QueueOperator } fails { sql.Error } {
+    change_queue(queue, false, now)?
+}
+
+priv fn change_job(id: i64, action: vamp_web.QueueAction, now: i64, reviewed_retries: Option<i64> = .None) -> bool
+    needs { sql.Db, vamp_web.QueueOperator } fails { sql.Error } {
+    checked_time(now)?
+    if id <= 0 { return false }
+    let queue = sql"SELECT queue FROM vamp_jobs WHERE id=$id".scalar_opt<str>()? ?? return false
+    if !vamp_web.job_name(queue) { fail .Usage }
+    let operator = vamp_web.QueueOperator.authorized(queue, action) ?? return false
+    if operator <= 0 { return false }
+    sql.tx_write(|mut tx: sql.Tx| -> bool {
+        lock_scheduler(tx)?
+        let target = sql"id=$id AND queue=$queue AND cancel_requested=0"
+        if action == .Retry {
+            if reviewed_retries is .Some(expected) {
+                let retries = tx.scalar<i64>(sql"SELECT COUNT(*) FROM vamp_queue_audit
+                    WHERE job_id=$id AND action='retry'")?
+                if retries != expected { return false }
+            }
+            if tx.exec(sql"UPDATE vamp_jobs SET state='ready', due_at=$now, attempts=0,
+                lease_token=NULL, lease_expires_at=NULL, last_error_code=NULL
+                WHERE $target AND state='parked'")? != 1 { return false }
+            audit_queue(tx, operator, queue, "retry", .Some(id), now)?
+        } else {
+            // A running worker retains capacity until a safe batch boundary,
+            // acknowledgement or expiry. Idle jobs can be retired immediately.
+            let flagged = tx.exec(sql"UPDATE vamp_jobs SET cancel_requested=1
+                WHERE $target AND state='running' AND lease_expires_at > $now")?
+            if flagged == 0 && tx.exec(sql"UPDATE vamp_jobs SET state='parked', cancel_requested=1,
+                last_error_code='cancelled', lease_token=NULL, lease_expires_at=NULL
+                WHERE $target AND (state='ready' OR state='parked' OR
+                    (state='running' AND lease_expires_at <= $now))")? != 1 { return false }
+            audit_queue(tx, operator, queue, "cancel", .Some(id), now)?
+        }
+        true
+    })?
+}
+
+pub fn retry_job(id: i64, now: i64) -> bool needs { sql.Db, vamp_web.QueueOperator } fails { sql.Error } {
+    change_job(id, .Retry, now)?
+}
+
+/// A confirmation form includes the number of prior manual retries shown
+/// at review time. Replaying it after a second failure cannot retry again.
+pub fn retry_reviewed_job(id: i64, now: i64, prior_retries: i64) -> bool
+    needs { sql.Db, vamp_web.QueueOperator } fails { sql.Error } {
+    if prior_retries < 0 { return false }
+    change_job(id, .Retry, now, .Some(prior_retries))?
+}
+
+pub fn cancel_job(id: i64, now: i64) -> bool needs { sql.Db, vamp_web.QueueOperator } fails { sql.Error } {
+    change_job(id, .Cancel, now)?
+}

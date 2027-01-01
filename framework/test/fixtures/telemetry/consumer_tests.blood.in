@@ -1,0 +1,104 @@
+namespace telemetry
+
+// In-process collector. A full inbox acts like a disconnected collector.
+// No handler on the request or worker thread waits for a send.
+priv layer Collector(sink: std.sync.Channel<str>): vamp_otel.Collector {
+    fn post(path: str, json: str) -> bool { sink.try_send("$path $json") is .Ok }
+}
+
+priv fn operation(kind: vamp_web.ServiceOperation) -> vamp_otel.Operation {
+    match kind {
+        .Cache => .Cache, .Query => .Query, .Enqueue => .Enqueue,
+        .Perform => .Perform, .Storage => .Storage, .Mail => .Mail,
+    }
+}
+
+priv fn drain(mut sink: vamp_otel.Exporter, spans: std.sync.Channel<vamp_web.ServiceEvent>,
+              failures: std.sync.Channel<vamp_web.ServiceFailure>) needs { vamp_otel.Collector } {
+    // A fixed observation timestamp makes the collector fixture reproducible.
+    let now = 1_800_000_000_000_000_000u64
+    while spans.try_recv() is .Ok(event) {
+        let outcome: vamp_otel.Result = match event.result {
+            .Hit => .Hit, .Miss => .Miss, .Succeeded => .Succeeded, .Suppressed => .Suppressed, .Failed => .Failed,
+        }
+        sink.span(event.trace.request_id, operation(event.operation), outcome, now, event.elapsed_ns)
+    }
+    while failures.try_recv() is .Ok(failure) {
+        let level: vamp_otel.Severity = match failure.severity {
+            .Warning => .Warning, .Error => .Error, .Fatal => .Fatal,
+        }
+        sink.failure(failure.trace.request_id, operation(failure.operation), level, failure.handled, now)
+    }
+}
+
+priv layer Service: http.App needs { vamp_web.ServiceEvents } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } { router.add(.Get, "/alive", 1)? }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(response) { return response }
+        let trace = vamp_web.ServiceTrace { request_id: 9 }
+        trace.span(.Query, .Succeeded, 15, 17)
+        http.Response.status(204)
+    }
+}
+
+test "a local exporter reports a failed job and drops overload without interrupting requests or workers" {
+    let spans = std.sync.Channel.new<vamp_web.ServiceEvent>(8)
+    defer spans.release()
+    let failures = std.sync.Channel.new<vamp_web.ServiceFailure>(2)
+    defer failures.release()
+    let records = std.sync.Channel.new<str>(4)
+    defer records.release()
+    let sink = vamp_otel.Exporter.new(12) ?? fail std.NotFound {}
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled,
+              vamp_web.ServiceEvents.Recording(spans, failures), Service } {
+        let _ = sql.migrate([
+            sql.Migration { version: 1, name: "queue", up: vamp_web.job_schema(false) },
+            sql.Migration { version: 2, name: "trace", up: vamp_server.job_trace_schema() },
+        ])?
+        let trace = vamp_web.ServiceTrace { request_id: 57 }
+        let job = vamp_web.record_job("Export", 911, key: .Some("private-delivery-credential"))
+        let id = vamp_server.enqueue_traced([.{ name: "Export" }], job, trace)?
+        let first = vamp_server.claim_job("default", 100)? ?? fail sql.Error.NotFound
+        assert first.id == id
+        assert vamp_server.finish_traced(first, .Retry, 101, std.sys.Clock.now(), "app/jobs/private.blood")?
+        provide { Collector(records) } {
+            drain(mut sink, spans, failures)
+            let stats = vamp_server.queue_stats("default", 106)?
+            sink.queue(.{ depth: stats.depth, running: stats.running, blocked: stats.blocked,
+                          oldest_wait: stats.oldest_wait, paused: stats.paused }, 1_800_000_000_000_000_000)
+        }
+        assert sink.accepted == 4 && sink.dropped == 0
+        for path in ["traces", "traces", "logs", "metrics"] {
+            let .Ok(line) = records.try_recv() else { fail std.NotFound {} }
+            assert line.starts_with("/v1/$path ")
+            let item = line.split_once(" ") ?? fail std.NotFound {}
+            let _ = std.json.decode<std.json.Value>(item.after)?
+            assert line.count("\"key\"") <= vamp_otel.LABEL_LIMIT
+            for secret in ["private", "credential", "record_id", "default", "app/", "Export", "SELECT"] {
+                assert !line.contains(secret)
+            }
+            if path == "metrics" {
+                assert line.contains("vamp.queue.depth") && line.contains("\"asInt\":\"1\"")
+            } else {
+                assert line.contains("000000000000000c0000000000000039")
+            }
+        }
+        provide { vamp_otel.Collector.Offline } {
+            for _ in 0..256 { assert http.call(.Get, "/alive").status == 204 }
+            assert vamp_web.ServiceEvents.dropped() == 248
+            drain(mut sink, spans, failures)
+            assert sink.dropped == 8
+            let next = vamp_server.claim_job("default", 106)? ?? fail sql.Error.NotFound
+            assert next.id == id && next.attempts == 2
+            assert vamp_server.finish_traced(next, .Complete, 107, std.sys.Clock.now(), "app/jobs/private.blood")?
+            drain(mut sink, spans, failures)
+            assert sink.dropped == 9 && vamp_server.claim_job("default", 108)? is .None
+        }
+        provide { Collector(records) } {
+            assert http.call(.Get, "/alive").status == 204
+            drain(mut sink, spans, failures)
+            assert sink.accepted == 5 && sink.dropped == 9 && records.try_recv() is .Ok
+        }
+    }
+}

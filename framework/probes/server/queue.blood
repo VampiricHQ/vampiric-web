@@ -1,0 +1,18 @@
+namespace server_probe.queue
+
+// Claim and report only an ID. The parent kills the successful process
+// between the durable claim and any effect to exercise real lease expiry.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, sql.Error } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        if !std.sys.Fs.exists(args[0])? { return 2 }
+        let claimed = provide { sql.sqlite.Open(args[0], busy_ms: 5000) } {
+            vamp_server.claim_job("exports", 100, lease_seconds: 20)?
+        }
+        let id = if claimed is .Some(lease) { lease.id } else { 0i64 }
+        std.sys.Stdio.write_out_no_sigpipe("$id\n")?
+        if id != 0 { std.sys.Clock.sleep(std.time.millis(25000)) }
+    }
+    0
+}

@@ -39,7 +39,7 @@ A missed notification leaves the row eligible.
 
 A key is unique within its kind for the row's lifetime. An identical
 request returns the same ID without a second wake. Changing the original
-schedule, queue, version or payload cannot replace the existing job.
+schedule, queue, priority, account, version or payload cannot replace the existing job.
 The initial schedule is stored independently from the mutable retry time.
 Each enqueue with no key inserts a distinct row.
 
@@ -161,7 +161,8 @@ The first retry follows a five-second delay. Later delays double up to
 one hour. Five attempts exhaust the default budget. A crash after the
 last claim parks the row on the next poll after expiry. Permanent
 failures, missing records and unconfigured handlers also park immediately.
-After inspecting and correcting the cause, run `vamp jobs retry ID`.
+After inspecting and correcting the cause, an authorized operator can
+run `vamp jobs retry ID`.
 This resets the attempt budget for a parked row and retains both ID
 and deduplication key.
 
@@ -172,6 +173,79 @@ PublishPost test demonstrates replay across an expired lease.
 For external delivery, pass the same idempotency key on each attempt
 if the provider supports one. Network delivery can still occur twice.
 Avoid holding a local write transaction during any external operation.
+
+## Queue control
+
+These additions require the paired development builds of Web and Vamp CLI.
+New queues include the control tables. For an existing SQLite or PostgreSQL
+queue, stop old workers and freeze the SQL from
+[`queue_control_upgrade`](jobs.blood) in a new numbered migration.
+Preserve the original migration's checksum. Back up and rehearse the change
+before switching all processes together.
+
+```blood
+let job = vamp_web.record_job("Export", request_id,
+    account: account_id, queue: "exports", priority: 3, due_at: now)
+let id = vamp_server.enqueue_in(tx, app_jobs(), job, mut pending)?
+```
+
+Use an application-owned positive account ID to limit the account to one
+active lease across all queues. Zero preserves unscoped scheduling.
+The scheduler locks one shared row for short claim and renewal transactions.
+It releases the lock before execution. Completion, a committed intermediate
+checkpoint and expiry release capacity. The account controls scheduling
+only. The handler must still reauthorize the request.
+
+Priorities run from 0 (ordinary) through 3 (urgent). Successful claims
+repeat the order `3, 3, 3, 0, 3, 2, 1, 0`. An empty turn goes to the highest
+eligible tier. When all four have ready work, ordinary work gets a turn
+every four claims. Each middle tier gets one every eight. These are bounds
+on eligible tiers. An individual job may have to wait for its account
+or earlier jobs at the same priority. The earliest due job wins within a
+tier, with ties resolved by ID. Each queue keeps its own turn counter
+across processes and restarts. A deduplication key cannot change the
+original account or priority.
+
+The generated `AppQueueOperator` in `config/jobs.blood` denies mutations
+until the application authenticates a local operator and grants a specific
+operation on that queue. Return a positive, stable operator ID for a grant.
+Each successful change writes one `vamp_queue_audit` row in its transaction
+with operator ID, action, queue, optional job ID and UTC time.
+For a web confirmation, use `retry_reviewed_job` with the count of prior
+manual retries from the preview. A stale submission cannot retry the same
+job a second time even after another failure. Keep the audit rows until
+the job is retired.
+
+```text
+vamp jobs status --queue exports --json
+vamp jobs pause --queue exports
+vamp jobs resume --queue exports
+vamp jobs retry 17
+vamp jobs cancel 18
+```
+
+Status reports due and reclaimable depth, running leases, blocked count
+and the oldest known wait in seconds. Expired leases that have exhausted
+their attempts are excluded even before cleanup. Pass the worker's policy
+to `queue_stats` if it differs from the default. A paused queue blocks its entire
+depth. Otherwise only occupied accounts count as blocked. Use a positive
+UTC due time for wait measurements. The immediate sentinel zero has no
+timestamp and contributes no measured age. Status omits accounts, job
+arguments, tokens and keys.
+
+Pausing leaves active leases alone. Cancellation immediately retires
+waiting work. A running cancellation retains capacity until the next
+safe batch boundary, acknowledgement or expiry. The job stays parked
+with the code `cancelled`. It cannot be retried. Cancellation preserves
+committed checkpoints and cannot undo an external effect.
+
+Run the [queue tests](../test/queue_control_tests.blood) with
+`blood test --engine native test/queue_control_tests.blood`. The process
+case interrupts one holder in a disposable SQLite database.
+With the [PostgreSQL fixture tools](../README.md#database-adapter-checks)
+on PATH, run `VAMP_TEST_PG=1 blood test --engine native test/queue_control_tests.blood`
+to include lease exclusion and transactional audit rollback in an isolated
+local cluster.
 
 ## Schedule recurring work
 

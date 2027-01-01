@@ -1,0 +1,27 @@
+namespace vamp_job_dashboard
+
+priv layer Staff: Queue {
+    fn inspect(request: i64, _job: i64) -> Option<Review> {
+        .Some(.{ request, job: 97, attempts: 3, retries: 1, depth: 5, blocked: 2, paused: false })
+    }
+    fn retry(review: Review) -> bool { review.job == 97 && review.request == 54 }
+}
+
+test "the default dashboard neither reveals a job nor accepts retries" {
+    provide { Queue.Closed } {
+        assert preview(54, 97, "form") is .None
+        assert !confirm(54, 97, 2)
+    }
+}
+
+test "reviews reject mismatched jobs and stale versions and escape the supplied token" {
+    provide { Staff } {
+        assert preview(54, 96, "form") is .None
+        assert preview(54, 97, "") is .None
+        let body = preview(54, 97, "form<value>") ?? fail std.NotFound {}
+        assert body.as_str().contains("form&lt;value&gt;")
+        assert body.as_str().contains("Retry job 97") && body.as_str().contains("Attempts")
+        assert !confirm(54, 97, 1) && !confirm(54, 96, 2)
+        assert confirm(54, 97, 2)
+    }
+}

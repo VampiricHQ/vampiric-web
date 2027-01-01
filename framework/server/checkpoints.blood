@@ -14,6 +14,10 @@ priv struct WorkflowRow {
 /// A stale worker cannot load, mutate or park a replacement's workflow.
 pub fn begin_batch(tx: sql.Tx, lease: JobLease, flow: vamp_web.Workflow, now: i64) -> BatchAccess
     needs { sql.Db } fails { sql.Error } {
+    checked_time(now)?
+    if tx.exec(sql"UPDATE vamp_jobs SET state='parked', last_error_code='cancelled', lease_token=NULL,
+        lease_expires_at=NULL WHERE id=${lease.id} AND state='running' AND cancel_requested=1
+        AND lease_token=${lease.token} AND lease_expires_at > $now")? == 1 { return .Parked }
     if !owns_job(tx, lease, now)? { fail sql.Error.Transaction }
     let row = tx.query_opt<WorkflowRow>(sql"SELECT workflow_version, step_position, step_name, cursor, complete
         FROM vamp_checkpoints WHERE job_id = ${lease.id}")?

@@ -1,0 +1,311 @@
+namespace vamp_test
+
+priv layer ExportOperators: vamp_web.QueueOperator {
+    fn authorized(queue: str, _operation: vamp_web.QueueAction) -> Option<i64> {
+        if queue == "exports" { .Some(41) } else { .None }
+    }
+}
+
+priv fn export_queue() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([
+        .{ version: 1, name: "queue", up: vamp_web.job_schema(false) },
+        .{ version: 2, name: "checkpoints", up: vamp_web.checkpoint_schema() },
+    ])?
+}
+
+priv fn queue_export(record: i64, account: i64, priority: i64, queue: str = "exports") -> i64
+    needs { sql.Db, vamp_web.Events } fails { sql.Error, vamp_web.JobIssue } {
+    vamp_server.enqueue([.{ name: "Export" }], vamp_web.record_job("Export", record,
+        due_at: 100, queue: queue.clone(), account: account, priority: priority, key: .Some("private-$record")))?
+}
+
+priv fn rejected_export(record: i64, account: i64, priority: i64, expected: vamp_web.JobIssue) -> bool
+    needs { sql.Db, vamp_web.Events } fails { sql.Error, vamp_web.JobIssue } {
+    try {
+        let _ = queue_export(record, account, priority)?
+        false
+    } catch {
+        vamp_web.JobIssue.Queue => expected == .Queue,
+        vamp_web.JobIssue.Conflict => expected == .Conflict,
+        _ => ?,
+    }
+}
+
+test "urgent exports cannot starve ordinary work, bypass account capacity or expose payloads in metrics" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+        export_queue()?
+        assert rejected_export(1, 101, 4, .Queue)?
+        assert rejected_export(1, -5, 1, .Queue)?
+        let ordinary = queue_export(701, 202, 0)?
+        for i in 0..80i64 { let _ = queue_export(9000 + i, 101, 3)? }
+        assert rejected_export(701, 202, 1, .Conflict)?
+        assert rejected_export(701, 101, 0, .Conflict)?
+        for _ in 0..3 {
+            let urgent = vamp_server.claim_job("exports", 120)? ?? fail sql.Error.NotFound
+            assert urgent.id != ordinary
+            assert vamp_server.finish_job(urgent, .Complete, 120)?
+        }
+        let granted = vamp_server.claim_job("exports", 120)? ?? fail sql.Error.NotFound
+        assert granted.id == ordinary
+        let first = vamp_server.claim_job("exports", 120)? ?? fail sql.Error.NotFound
+        assert vamp_server.claim_job("exports", 120)? is .None
+        let stats = vamp_server.queue_stats("exports", 120)?
+        assert stats.depth == 76 && stats.blocked == 76 && stats.oldest_wait == 20 && stats.running == 2
+        let json = std.json.encode(stats)
+        for value in ["private", "101", "202", "lease", "payload", "Export", "record"] { assert !json.contains(value) }
+        assert vamp_server.finish_job(first, .Complete, 121)?
+        assert vamp_server.claim_job("exports", 121)? is .Some
+    }
+}
+
+test "all four continuously eligible priorities get a bounded turn even after the queue is reopened" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Fixed, std.sys.Random.Live, vamp_web.Events.Disabled } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let db = temp.join("priority.sqlite")?
+        provide { sql.sqlite.Open(db, busy_ms: 5000) } {
+            export_queue()?
+            for tier in 0..4i64 {
+                for i in 0..12i64 { let _ = queue_export(100 * (tier + 1) + i, tier + 1, tier)? }
+            }
+        }
+        let turns: Vec<i64> = [3, 3, 3, 0, 3, 2, 1, 0]
+        let next: Vec<i64> = [100, 200, 300, 400]
+        for _ in 0..2 {
+            for tier in turns {
+                // Reopen for each claim to exclude a worker-local turn counter.
+                provide { sql.sqlite.Open(db, busy_ms: 5000) } {
+                    let lease = vamp_server.claim_job("exports", 105)? ?? fail sql.Error.NotFound
+                    let item = lease.record([.{ name: "Export" }])?
+                    assert item.record_id == next[tier.to_u64()]
+                    next[tier.to_u64()] += 1
+                    assert vamp_server.finish_job(lease, .Complete, 105)?
+                }
+            }
+        }
+        assert next == [104, 202, 302, 408]
+    }
+}
+
+test "expired final attempts are excluded before the cleanup poll using the worker budget" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled } {
+        export_queue()?
+        let id = queue_export(9000, 152, 0)?
+        let lease = vamp_server.claim_job("exports", 100, attempts: 1)? ?? fail sql.Error.NotFound
+        assert lease.id == id && vamp_server.queue_stats("exports", 159, attempts: 1)?.running == 1
+        assert vamp_server.queue_stats("exports", 160)?.depth == 1
+        let spent = vamp_server.queue_stats("exports", 160, attempts: 1)?
+        assert spent.depth == 0 && spent.running == 0 && spent.blocked == 0 && spent.oldest_wait == 0
+        assert vamp_server.claim_job("exports", 160, attempts: 1)? is .None
+        assert sql"SELECT state FROM vamp_jobs WHERE id=$id".scalar<str>()? == "parked"
+    }
+}
+
+test "only authorized operators can change a queue and every committed action has one redacted audit row" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled, vamp_web.QueueOperator.Deny } {
+        export_queue()?
+        let id = queue_export(9001, 105, 3)?
+        let original = vamp_server.queue_stats("exports", 105)?
+        assert !vamp_server.pause_queue("exports", 105)?
+        assert !vamp_server.cancel_job(id, 105)?
+        assert original == vamp_server.queue_stats("exports", 105)?
+        provide { ExportOperators } {
+            assert vamp_server.pause_queue("exports", 105)?
+            assert !vamp_server.pause_queue("exports", 105)?
+            assert !vamp_server.pause_queue("mail", 105)?
+        }
+        assert !vamp_server.resume_queue("exports", 106)?
+        assert vamp_server.claim_job("exports", 106)? is .None
+        let paused = vamp_server.queue_stats("exports", 106)?
+        assert paused.paused && paused.depth == 1 && paused.blocked == 1
+        provide { ExportOperators } { assert vamp_server.resume_queue("exports", 107)? }
+        let lease = vamp_server.claim_job("exports", 107)? ?? fail sql.Error.NotFound
+        assert vamp_server.finish_job(lease, .Unconfigured, 108)?
+        assert !vamp_server.retry_job(id, 109)?
+        provide { ExportOperators } {
+            assert vamp_server.retry_job(id, 109)?
+            assert vamp_server.cancel_job(id, 110)?
+            assert !vamp_server.cancel_job(id, 111)?
+            assert !vamp_server.retry_job(id, 111)?
+        }
+        assert vamp_server.claim_job("exports", 120)? is .None
+        assert sql"SELECT COUNT(*) FROM vamp_queue_audit".scalar<i64>()? == 4
+        assert sql"SELECT COUNT(*) FROM vamp_queue_audit WHERE operator_id=41 AND queue='exports'".scalar<i64>()? == 4
+        assert sql"SELECT COUNT(*) FROM vamp_queue_audit WHERE action='cancel' AND job_id=$id".scalar<i64>()? == 1
+    }
+}
+
+test "cancellation stops the next export batch without undoing the committed cursor or local effect" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled, ExportOperators } {
+        export_queue()?
+        let id = queue_export(9010, 100, 2)?
+        let flow = vamp_web.Workflow { version: 1, steps: [.{ name: "export", batch_size: 1 }] }
+        let first = vamp_server.claim_job("exports", 110)? ?? fail sql.Error.NotFound
+        sql.tx_write(|mut tx: sql.Tx| {
+            let .Ready(batch) = vamp_server.begin_batch(tx, first, flow, 110)? else { fail sql.Error.Transaction }
+            let _ = tx.exec(sql"INSERT INTO vamp_job_effects VALUES ($id, 9010)")?
+            if vamp_server.finish_batch(tx, first, flow, batch, 1, false, 110)? { fail sql.Error.Transaction }
+        })?
+        let next = vamp_server.claim_job("exports", 111)? ?? fail sql.Error.NotFound
+        assert next.id == id && vamp_server.cancel_job(id, 112)?
+        let parked = sql.tx_write(|mut tx: sql.Tx| -> bool {
+            vamp_server.begin_batch(tx, next, flow, 113)? is .Parked
+        })?
+        assert parked && !vamp_server.renew_job(next, 113)?
+        assert !vamp_server.finish_job(next, .Complete, 114)?
+        assert sql"SELECT COUNT(*) FROM vamp_job_effects".scalar<i64>()? == 1
+        assert sql"SELECT cursor FROM vamp_checkpoints WHERE job_id=$id".scalar<i64>()? == 1
+        assert vamp_server.claim_job("exports", 200)? is .None
+    }
+}
+
+test "lost holders cannot renew or complete after capacity returns across queues" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled, ExportOperators } {
+        export_queue()?
+        let first = queue_export(1001, 44, 1)?
+        let other = queue_export(1002, 44, 1, "archive")?
+        let blocked = queue_export(1003, 44, 0)?
+        let held = vamp_server.claim_job("exports", 105, lease_seconds: 5)? ?? fail sql.Error.NotFound
+        assert held.id == first && vamp_server.renew_job(held, 109)?
+        assert vamp_server.claim_job("archive", 110)? is .None
+        assert vamp_server.claim_job("exports", 113)? is .None
+        let stolen = vamp_server.claim_job("archive", 114)? ?? fail sql.Error.NotFound
+        assert stolen.id == other
+        assert !vamp_server.renew_job(held, 115)? && !vamp_server.finish_job(held, .Complete, 115)?
+        assert vamp_server.claim_job("exports", 115)? is .None
+        assert vamp_server.finish_job(stolen, .Complete, 116)?
+        let reclaimed = vamp_server.claim_job("exports", 116)? ?? fail sql.Error.NotFound
+        assert reclaimed.id == first && reclaimed.attempts == 2
+        assert vamp_server.cancel_job(first, 117)?
+        assert !vamp_server.renew_job(reclaimed, 117)?
+        // The interrupted worker never observed cancellation. Expiry must
+        // retire its lease before allowing another export for the account.
+        assert vamp_server.claim_job("exports", 118)? is .None
+        let final_lease = vamp_server.claim_job("exports", 176)? ?? fail sql.Error.NotFound
+        assert final_lease.id == blocked && !vamp_server.finish_job(reclaimed, .Complete, 177)?
+    }
+}
+
+test "upgrading a populated queue preserves work and rejects stale reviews after an intervening retry" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory, ExportOperators } {
+        let previous = "CREATE TABLE vamp_jobs (
+            id INTEGER PRIMARY KEY, kind TEXT, version BIGINT, payload TEXT, queue TEXT,
+            scheduled_at BIGINT, due_at BIGINT, state TEXT, attempts BIGINT,
+            lease_token TEXT, lease_expires_at BIGINT, last_error_code TEXT, dedup_key TEXT)"
+        let base = sql.Migration { version: 1, name: "queue", up: previous }
+        let _ = sql.migrate([base.clone()])?
+        let input = std.json.encode(vamp_web.RecordJob { record_id: 18 })
+        let _ = sql"INSERT INTO vamp_jobs (kind, version, payload, queue, scheduled_at, due_at, state, attempts)
+            VALUES ('Export', 1, $input, 'exports', 30, 30, 'ready', 0)".exec()?
+        let _ = sql.migrate([base, .{ version: 2, name: "control", up: vamp_web.queue_control_upgrade(false) }])?
+        let first = vamp_server.claim_job("exports", 35)? ?? fail sql.Error.NotFound
+        assert first.id == 1 && first.record([.{ name: "Export" }])?.record_id == 18
+        assert vamp_server.finish_job(first, .Unconfigured, 36)?
+        assert vamp_server.retry_reviewed_job(1, 37, 0)?
+        let next = vamp_server.claim_job("exports", 37)? ?? fail sql.Error.NotFound
+        assert vamp_server.finish_job(next, .Unconfigured, 38)?
+        assert !vamp_server.retry_reviewed_job(1, 39, 0)?
+        assert sql"SELECT COUNT(*) FROM vamp_queue_audit".scalar<i64>()? == 1
+        assert vamp_server.retry_reviewed_job(1, 39, 1)?
+    }
+}
+
+priv fn claim_process(bin: str, db: str) -> std.sys.IoChild
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(bin)
+    cmd.args = [db.clone()]
+    cmd.timeout_ns = 30_000_000_000
+    std.sys.spawn_io(cmd, stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true)?
+}
+
+priv fn holder_id(mut child: std.sys.IoChild) -> i64 fails { std.sys.IoError } {
+    let output = std.bytes.Bytes.new()
+    while output.len() < 24 {
+        if child.read_stdout_within(mut output, 10_000_000_000)? == 0 { break }
+        if output.view_of()[output.len() - 1] == 10 {
+            return (output.to_str() ?? "").trim().parse_i64() ?? fail std.sys.io(.Invalid, "lease report")
+        }
+    }
+    fail std.sys.io(.Invalid, "worker exited before claim")
+}
+
+@timeout(ms: 1_200_000)
+test "two worker processes contend for one account and a killed holder releases capacity at expiry" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live,
+              std.sys.Random.Live, vamp_web.Events.Disabled } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let bin = temp.join("claim")?
+        let db = temp.join("jobs.sqlite3")?
+        let _ = compiler_ok(".", ["build", "server_probe.queue.main", "--slot", "b13-worker",
+            "--dev", "--opt", "0", "--frozen", "-o", bin.clone()])?
+        provide { sql.sqlite.Open(db, busy_ms: 5000) } {
+            export_queue()?
+            let _ = queue_export(90, 8, 2)?
+            let _ = queue_export(91, 8, 2)?
+        }
+        let left = claim_process(bin, db)?
+        defer left.abort()
+        let right = claim_process(bin, db)?
+        defer right.abort()
+        let a = holder_id(mut left)?
+        let b = holder_id(mut right)?
+        assert (a == 1 && b == 0) || (a == 0 && b == 1)
+        let pid = if a == 1 { left.pid() } else { right.pid() }
+        std.sys.Process.kill(pid.to_u64(), std.sys.SIGKILL)?
+        assert left.wait_within(5_000_000_000)? is .Some
+        assert right.wait_within(5_000_000_000)? is .Some
+        provide { sql.sqlite.Open(db, busy_ms: 5000) } {
+            let stats = vamp_server.queue_stats("exports", 119)?
+            assert stats.running == 1 && stats.depth == 1 && stats.blocked == 1
+            assert vamp_server.claim_job("exports", 119)? is .None
+            let retry = vamp_server.claim_job("exports", 120)? ?? fail sql.Error.NotFound
+            assert retry.id == 1 && retry.attempts == 2
+            assert vamp_server.finish_job(retry, .Complete, 121)?
+            let next = vamp_server.claim_job("exports", 122)? ?? fail sql.Error.NotFound
+            assert next.id == 2
+        }
+    }
+}
+
+@timeout(ms: 180_000)
+test "PostgreSQL queue controls fence account claims and roll an action back when its audit write fails" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemFs, std.sys.Net.Live, std.sys.Clock.Live,
+              std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Random.Live, std.sys.TlsRoots.Live,
+              std.tasks.PoolTasks, vamp_web.Events.Disabled, ExportOperators } {
+        if std.sys.Env.var("VAMP_TEST_PG") != .Some("1") {
+            std.r#test.skip("set VAMP_TEST_PG=1 with initdb, pg_ctl and createdb on PATH")
+        }
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let pg = start_pg(temp.join("pg")?)?
+        defer pg.stop_quiet()
+        let config = vamp_web.local_postgres(std.sys.Fs.read_text(pg.config_path)?)?
+        let pool = sql.pg.PoolConfig {
+            pg: .{ host: "127.0.0.1", port: config.port, user: config.user.clone(), password: config.password.clone(),
+                   database: config.database.clone(), sslmode: .Disable, connect_timeout_ms: 3000 },
+            max_size: 1, acquire_timeout_ms: 5000,
+        }
+        provide { sql.pg.Open(pool) } {
+            let _ = sql.migrate([sql.Migration { version: 1, name: "jobs", up: vamp_web.job_schema(true) }])?
+            let one = queue_export(9, 33, 3)?
+            let two = queue_export(10, 33, 2)?
+            let first = vamp_server.claim_job("exports", 101)? ?? fail sql.Error.NotFound
+            assert first.id == one && vamp_server.claim_job("exports", 102)? is .None
+            assert vamp_server.queue_stats("exports", 102)?.blocked == 1
+            assert vamp_server.finish_job(first, .Complete, 103)?
+            let last = vamp_server.claim_job("exports", 104)? ?? fail sql.Error.NotFound
+            assert last.id == two
+            assert vamp_server.finish_job(last, .Missing, 105)?
+            assert vamp_server.retry_job(last.id, 106)?
+            assert vamp_server.pause_queue("exports", 107)?
+            assert vamp_server.claim_job("exports", 108)? is .None
+            assert sql"SELECT COUNT(*) FROM vamp_queue_audit".scalar<i64>()? == 2
+            let _ = sql"DROP TABLE vamp_queue_audit".exec()?
+            assert (try vamp_server.resume_queue("exports", 109)) is .Err(_)
+            assert vamp_server.queue_stats("exports", 110)?.paused
+        }
+        pg.stop()?
+        assert !pg.running()
+    }
+}

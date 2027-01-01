@@ -68,6 +68,8 @@ The [calendar companion](vamp_recurrence/README.md) follows weekly venue times a
 
 Use [presence](vamp_presence/README.md) for short-lived workspace rosters and [Redis](vamp_redis/README.md) for a shared public cache and request limits across servers.
 
+The [OTLP exporter](vamp_otel/README.md) maps bounded service events and queue measurements to an explicitly selected collector. The [private job dashboard](vamp_job_dashboard/README.md) lets an authorized operator inspect a failed delivery and confirm a retry. The [Web trial](../framework/test/operations_tests.blood) runs each package in its own application.
+
 The [media companion](vamp_media/README.md) resumes private uploads and serves approved responsive images. Its local trial combines a disk store, a bounded variant worker and two browser widths.
 
 Use [themes](vamp_theme/README.md) for shared layouts with editable overrides, [reports](vamp_reports/README.md) for resumable CSV imports and expiring downloads, and the [GraphQL reader](vamp_graphql/README.md) for bounded, read-only queries. Each package documents its supported subset.

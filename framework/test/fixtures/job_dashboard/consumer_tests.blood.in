@@ -1,0 +1,140 @@
+namespace job_dashboard
+
+priv layer TestTokens: vamp_web.SessionTokens, vamp_web.SessionClock {
+    let next: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(1)
+    fn now_ms() -> u64 { 1_000 }
+    fn issue() -> str fails { vamp_web.SessionError } {
+        let id = next.fetch_add(1, .AcqRel)
+        "dashboard_fixture_00000000000000000000000_$id"
+    }
+    fn matches(stored: str, supplied: str) -> bool { stored == supplied }
+}
+
+priv layer Staff(actor: u64): vamp_web.QueueOperator needs { sql.Db } {
+    fn authorized(queue: str, action: vamp_web.QueueAction) -> Option<i64> {
+        if actor != 41 || queue != "exports" || action != .Retry { return .None }
+        let enabled = sql"SELECT active FROM staff WHERE id=41".scalar<i64>() ?? return .None
+        if enabled == 1 { .Some(41) } else { .None }
+    }
+}
+
+@derive(sql.Row, Copy)
+priv struct Cycle { attempts: i64, retries: i64 }
+
+priv layer Exports: vamp_job_dashboard.Queue needs { sql.Db, vamp_web.QueueOperator } {
+    fn inspect(request: i64, job: i64) -> Option<vamp_job_dashboard.Review> {
+        if vamp_web.QueueOperator.authorized("exports", .Retry) is .None { return .None }
+        // An intervening retry must never stamp an older attempt count
+        // with the next cycle's confirmation revision.
+        let cycles = sql"SELECT j.attempts, COUNT(a.id) AS retries
+            FROM vamp_jobs j JOIN vamp_job_traces t ON t.job_id=j.id
+            LEFT JOIN vamp_queue_audit a ON a.job_id=j.id AND a.action='retry'
+            WHERE t.request_id=$request AND j.id=$job AND j.queue='exports' AND j.state='parked'
+            AND j.cancel_requested=0 GROUP BY j.id, j.attempts".query_as<Cycle>() ?? return .None
+        if cycles.len() != 1 { return .None }
+        let Cycle { attempts, retries } = cycles[0]
+        let stats = vamp_server.queue_stats("exports", 110) ?? return .None
+        .Some(.{ request, job, attempts, retries, depth: stats.depth, blocked: stats.blocked, paused: stats.paused })
+    }
+
+    fn retry(review: vamp_job_dashboard.Review) -> bool {
+        vamp_server.retry_reviewed_job(review.job, 110, review.retries) ?? false
+    }
+}
+
+priv fn private_status(code: u16) -> http.Response {
+    http.Response.status(code).with_header("Cache-Control", "private, no-store")
+}
+
+priv layer Operators: http.App needs { sql.Db, vamp_web.Sessions } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Get, "/operations/requests/{request}/jobs/{job}", 1)?
+        router.add(.Post, "/operations/requests/{request}/jobs/{job}", 2)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(response) { return response }
+        let request = vamp_web.positive_id(req.param(0) ?? "") ?? return private_status(404)
+        let job = vamp_web.positive_id(req.param(1) ?? "") ?? return private_status(404)
+        if req.route_id == 1 {
+            let visit = vamp_web.session_request(.{ method: "GET", site: "https://desk.test",
+                cookie: req.header("Cookie") ?? "" }) ?? return private_status(404)
+            let actor = visit.actor ?? return private_status(404)
+            provide { Staff(actor), Exports } {
+                let body = vamp_job_dashboard.preview(request, job, visit.form_token) ?? return private_status(404)
+                return http.Response.text(200, body.as_str().to_owned()).with_header("Content-Type", vamp_web.HTML_CONTENT_TYPE)
+                    .with_header("Cache-Control", "private, no-store")
+            }
+        }
+        let input = vamp_server.mutation_input(req, "desk.test", true, .Form) ?? return private_status(403)
+        let verified = vamp_web.mutation_session(input, false) ?? return private_status(403)
+        let actor = verified.visit.actor ?? return private_status(404)
+        let text = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? return private_status(400)
+        let pairs = http.parse_query_pairs(text) ?? return private_status(400)
+        let form = vamp_web.mutation_form(pairs, .Create, ["revision"]) ?? return private_status(400)
+        let revision = vamp_web.positive_id(form.values[0]) ?? return private_status(400)
+        provide { Staff(actor), Exports } {
+            if !vamp_job_dashboard.confirm(request, job, revision) { return private_status(404) }
+            private_status(204)
+        }
+    }
+}
+
+priv fn headers(visit: vamp_web.SessionVisit) -> str {
+    "Host: desk.test\r\nOrigin: https://desk.test\r\nCookie: vamp_session=${visit.handle}\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+}
+
+test "staff can review and retry a failed request once and losing access invalidates the preview" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, vamp_web.Events.Disabled,
+              vamp_web.ServiceEvents.Silent, TestTokens, vamp_web.Sessions.Memory(.{}), Operators } {
+        let _ = sql.migrate([
+            sql.Migration { version: 1, name: "jobs", up: vamp_web.job_schema(false) },
+            sql.Migration { version: 2, name: "links", up: vamp_server.job_trace_schema() },
+        ])?
+        let _ = sql"CREATE TABLE staff (id INTEGER PRIMARY KEY, active INTEGER)".exec()?
+        let _ = sql"INSERT INTO staff VALUES (41, 1)".exec()?
+        let job = vamp_web.record_job("PrivateExport", 74983, queue: "exports", key: .Some("private-secret"))
+        let id = vamp_server.enqueue_traced([.{ name: "PrivateExport" }], job, .{ request_id: 57 })?
+        let first = vamp_server.claim_job("exports", 100)? ?? fail sql.Error.NotFound
+        assert vamp_server.finish_traced(first, .Retry, 100, 0, "app/jobs/private.blood")?
+        let second = vamp_server.claim_job("exports", 105)? ?? fail sql.Error.NotFound
+        assert second.attempts == 2 && second.service_trace().request_id == 57
+        assert vamp_server.finish_traced(second, .Unconfigured, 106, 0, "app/jobs/private.blood")?
+        let staff = vamp_web.Sessions.rotate(vamp_web.Sessions.create()?.handle, .Some(41))?
+        let user = vamp_web.Sessions.rotate(vamp_web.Sessions.create()?.handle, .Some(12))?
+        let site = "/operations/requests/57/jobs/$id"
+        let fields = "token=${staff.form_token}&revision=1"
+        let ordinary = "token=${user.form_token}&revision=1"
+        assert http.call(.Get, site, "").status == 404
+        assert http.call(.Get, site, headers(user)).status == 404
+        assert http.call(.Post, site, headers(user), ordinary).status == 404
+        assert http.call(.Get, "/operations/requests/58/jobs/$id", headers(staff)).status == 404
+        let preview = http.call(.Get, site, headers(staff))
+        assert preview.status == 200 && preview.header("Cache-Control") == .Some("private, no-store")
+        let page = std.bytes.to_str(preview.body.as_bytes())?
+        assert page.contains("Retry job $id") && page.contains("57") && page.contains(">2<")
+        for secret in ["PrivateExport", "74983", "private-secret", "lease_token", "record_id", "app/jobs"] {
+            assert !page.contains(secret)
+        }
+        assert http.call(.Post, site, headers(staff), ordinary).status == 403
+        assert http.call(.Post, site, headers(staff), "$fields&operator_id=2").status == 400
+        assert http.call(.Post, site, headers(staff), "$fields&revision=1").status == 400
+        assert http.call(.Post, site, headers(staff).replace("https://desk.test", "https://other.test"), fields).status == 403
+        let _ = sql"UPDATE staff SET active=0".exec()?
+        assert http.call(.Post, site, headers(staff), fields).status == 404
+        assert sql"SELECT COUNT(*) FROM vamp_queue_audit".scalar<i64>()? == 0
+        let _ = sql"UPDATE staff SET active=1".exec()?
+        assert http.call(.Post, site, headers(staff), fields).status == 204
+        assert http.call(.Post, site, headers(staff), fields).status == 404
+        let again = vamp_server.claim_job("exports", 111)? ?? fail sql.Error.NotFound
+        assert again.id == id && again.attempts == 1
+        assert vamp_server.finish_job(again, .Unconfigured, 112)?
+        let revised = http.call(.Get, site, headers(staff))
+        assert revised.status == 200
+        let latest = std.bytes.to_str(revised.body.as_bytes())?
+        assert latest.contains("name=\"revision\" value=\"2\"") && !page.contains("name=\"revision\" value=\"2\"")
+        assert http.call(.Post, site, headers(staff), fields).status == 404
+        assert sql"SELECT COUNT(*) FROM vamp_queue_audit".scalar<i64>()? == 1
+        assert sql"SELECT operator_id FROM vamp_queue_audit WHERE action='retry' AND job_id=$id".scalar<i64>()? == 41
+    }
+}

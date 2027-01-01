@@ -10,6 +10,8 @@ priv struct ExistingJob {
     payload: str
     queue: str
     scheduled_at: i64
+    account_id: i64
+    priority: i64
 }
 
 /// Borrow the caller's linear transaction. The caller dispatches its pending changes only after commit.
@@ -17,18 +19,20 @@ pub fn enqueue_in(tx: sql.Tx, kinds: [vamp_web.JobKind], job: vamp_web.Job, mut 
     -> i64 needs { sql.Db } fails { sql.Error, vamp_web.JobIssue } {
     let payload = std.json.encode(vamp_web.validate_job(kinds, job)?)
     let created = tx.returning_opt<QueueId>(sql"INSERT INTO vamp_jobs
-        (kind, version, payload, queue, scheduled_at, due_at, dedup_key)
-        VALUES (${job.kind}, ${job.version}, $payload, ${job.queue}, ${job.due_at}, ${job.due_at}, ${job.key})
+        (kind, version, payload, queue, scheduled_at, due_at, dedup_key, account_id, priority)
+        VALUES (${job.kind}, ${job.version}, $payload, ${job.queue}, ${job.due_at}, ${job.due_at},
+                ${job.key}, ${job.account}, ${job.priority})
         ON CONFLICT (kind, dedup_key) DO NOTHING RETURNING id")?
     if created is .Some(row) {
         pending.record("jobs:${job.queue}")
         return row.id
     }
     let key = job.key ?? fail sql.Error.Usage
-    let original = tx.query_one<ExistingJob>(sql"SELECT id, version, payload, queue, scheduled_at
+    let original = tx.query_one<ExistingJob>(sql"SELECT id, version, payload, queue, scheduled_at, account_id, priority
         FROM vamp_jobs WHERE kind = ${job.kind} AND dedup_key = $key")?
     if original.version != job.version || original.payload != payload || original.queue != job.queue ||
-        original.scheduled_at != job.due_at { fail vamp_web.JobIssue.Conflict }
+        original.scheduled_at != job.due_at || original.account_id != job.account ||
+        original.priority != job.priority { fail vamp_web.JobIssue.Conflict }
     original.id
 }
 

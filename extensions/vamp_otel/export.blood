@@ -1,0 +1,166 @@
+namespace vamp_otel
+
+/// Call on a dedicated consumer of Web's bounded channels. No collector is
+/// selected or contacted by importing this package.
+pub service Collector default Collector.Offline {
+    fn post(path: str, json: str) -> bool
+}
+
+pub layer Collector.Offline: Collector {
+    fn post(_path: str, _json: str) -> bool { false }
+}
+
+@derive(Copy, Eq)
+pub enum Operation { Query, Cache, Enqueue, Perform, Mail, Storage }
+
+@derive(Copy, Eq)
+pub enum Result { Hit, Miss, Succeeded, Suppressed, Failed }
+
+@derive(Copy, Eq)
+pub enum Severity { Warning, Error, Fatal }
+
+/// Never use identifiers, queue names, source paths or exception text as
+/// labels. Only bounded enum values and the handled flag reach attributes.
+pub const LABEL_LIMIT: u64 = 2
+
+@derive(Copy)
+pub struct Queue {
+    pub depth: i64
+    pub running: i64
+    pub blocked: i64
+    pub oldest_wait: i64
+    pub paused: bool
+}
+
+@derive(Copy)
+pub struct Exporter {
+    priv process: u64
+    priv sequence: u64 = 0
+    pub accepted: u64 = 0
+    pub dropped: u64 = 0
+}
+
+/// Assign a unique nonzero prefix to each producer at startup. Trace IDs
+/// correlate the request and its events within that producer.
+pub fn Exporter.new(process: u64) -> Option<Exporter> {
+    if process == 0 { return .None }
+    .Some(Exporter { process })
+}
+
+priv fn hex_id(number: u64) -> str {
+    let bytes = [0u8; 8]
+    std.bytes.store_u64_be_slice(mut bytes, 0, number)
+    std.enc.hex_str(bytes)
+}
+
+priv fn operation_name(operation: Operation) -> str {
+    match operation {
+        .Query => "query", .Cache => "cache", .Enqueue => "enqueue", .Perform => "perform",
+        .Mail => "mail", .Storage => "storage",
+    }
+}
+
+priv fn result_name(outcome: Result) -> str {
+    match outcome {
+        .Hit => "hit", .Miss => "miss", .Succeeded => "succeeded", .Suppressed => "suppressed", .Failed => "failed",
+    }
+}
+
+priv fn Exporter.send(mut exporter: Exporter, path: str, json: str) needs { Collector } {
+    if Collector.post(path, json) { exporter.accepted += 1 } else { exporter.dropped += 1 }
+}
+
+@derive(std.Json, Copy)
+priv struct Status { code: i64 }
+
+@derive(std.Json)
+priv struct LabelValue { @std.Json(rename: "stringValue") value: str }
+
+@derive(std.Json)
+priv struct Label { key: str, value: LabelValue }
+
+priv fn label(name: str, text: str) -> Label {
+    Label { key: name.clone(), value: .{ value: text.clone() } }
+}
+
+@derive(std.Json)
+priv struct Span {
+    @std.Json(rename: "traceId") trace: str
+    @std.Json(rename: "spanId") id: str
+    name: str
+    @std.Json(rename: "startTimeUnixNano") start: str
+    @std.Json(rename: "endTimeUnixNano") end: str
+    attributes: Vec<Label>
+    status: Status
+}
+
+pub fn Exporter.span(mut exporter: Exporter, request: u64, operation: Operation, result: Result, end_ns: u64, elapsed_ns: u64)
+    needs { Collector } {
+    if request == 0 || end_ns == 0 || elapsed_ns > end_ns || exporter.sequence == 18446744073709551615 {
+        exporter.dropped += 1
+        return
+    }
+    exporter.sequence += 1
+    let span = Span {
+        trace: "${hex_id(exporter.process)}${hex_id(request)}", id: hex_id(exporter.sequence),
+        name: operation_name(operation), start: "${end_ns - elapsed_ns}", end: "$end_ns",
+        attributes: [label("vamp.result", result_name(result))],
+        status: .{ code: if result == .Failed { 2 } else { 1 } },
+    }
+    exporter.send("/v1/traces", "{\"resourceSpans\":[{\"scopeSpans\":[{\"spans\":[${std.json.encode(span)}]}]}]}")
+}
+
+@derive(std.Json)
+priv struct Failure {
+    @std.Json(rename: "timeUnixNano") time: str
+    @std.Json(rename: "traceId") trace: str
+    @std.Json(rename: "severityNumber") severity: i64
+    attributes: Vec<Label>
+    body: LabelValue
+}
+
+pub fn Exporter.failure(mut exporter: Exporter, request: u64, operation: Operation, severity: Severity,
+                        handled: bool, time_ns: u64) needs { Collector } {
+    if request == 0 || time_ns == 0 {
+        exporter.dropped += 1
+        return
+    }
+    let report = Failure {
+        time: "$time_ns", trace: "${hex_id(exporter.process)}${hex_id(request)}",
+        severity: match severity { .Warning => 13, .Error => 17, .Fatal => 21 },
+        attributes: [label("vamp.operation", operation_name(operation)), label("vamp.handled", if handled { "yes" } else { "no" })],
+        body: .{ value: "Service failure" },
+    }
+    exporter.send("/v1/logs", "{\"resourceLogs\":[{\"scopeLogs\":[{\"logRecords\":[${std.json.encode(report)}]}]}]}")
+}
+
+@derive(std.Json)
+priv struct Point {
+    @std.Json(rename: "timeUnixNano") time: str
+    @std.Json(rename: "asInt") value: str
+}
+
+@derive(std.Json)
+priv struct Gauge { @std.Json(rename: "dataPoints") points: Vec<Point> }
+
+@derive(std.Json)
+priv struct Measurement { name: str, unit: str, gauge: Gauge }
+
+priv fn gauge(name: str, value: i64, now: u64, unit: str = "1") -> Measurement {
+    Measurement { name: "vamp.queue.$name", unit: unit.clone(), gauge: .{ points: [.{ time: "$now", value: "$value" }] } }
+}
+
+pub fn Exporter.queue(mut exporter: Exporter, stats: Queue, time_ns: u64) needs { Collector } {
+    if time_ns == 0 || stats.depth < 0 || stats.running < 0 || stats.blocked < 0 ||
+       stats.blocked > stats.depth || stats.oldest_wait < 0 ||
+       (stats.paused && stats.blocked != stats.depth) || (stats.depth == 0 && stats.oldest_wait != 0) {
+        exporter.dropped += 1
+        return
+    }
+    let measurements: Vec<Measurement> = [
+        gauge("depth", stats.depth, time_ns), gauge("running", stats.running, time_ns),
+        gauge("blocked", stats.blocked, time_ns), gauge("oldest_wait", stats.oldest_wait, time_ns, "s"),
+        gauge("paused", if stats.paused { 1 } else { 0 }, time_ns),
+    ]
+    exporter.send("/v1/metrics", "{\"resourceMetrics\":[{\"scopeMetrics\":[{\"metrics\":${std.json.encode(measurements)}}]}]}")
+}

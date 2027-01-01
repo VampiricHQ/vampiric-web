@@ -1,0 +1,135 @@
+namespace vamp_otel
+
+@derive(Copy, Eq)
+priv enum Sample { Failed, Next, Failure, Warning, Fatal, Queue }
+
+priv fn example(sample: Sample) -> (str, str) {
+    let trace = """
+        {"resourceSpans":[{"scopeSpans":[{"spans":[{
+          "traceId":"0000000000000009000000000000000f","spanId":"0000000000000001",
+          "name":"cache","startTimeUnixNano":"960","endTimeUnixNano":"1000",
+          "attributes":[{"key":"vamp.result","value":{"stringValue":"failed"}}],
+          "status":{"code":2}
+        }]}]}]}
+        """
+    if sample == .Failed { return ("/v1/traces", trace) }
+    if sample == .Next {
+        let next = trace.replace("0000000000000001", "0000000000000002")
+            .replace("cache", "mail").replace("failed", "succeeded").replace("\"code\":2", "\"code\":1")
+        return ("/v1/traces", next)
+    }
+    let failure = """
+        {"resourceLogs":[{"scopeLogs":[{"logRecords":[{
+          "timeUnixNano":"1010","traceId":"0000000000000009000000000000000f","severityNumber":17,
+          "attributes":[{"key":"vamp.operation","value":{"stringValue":"storage"}},
+                        {"key":"vamp.handled","value":{"stringValue":"no"}}],
+          "body":{"stringValue":"Service failure"}
+        }]}]}]}
+        """
+    if sample == .Failure { return ("/v1/logs", failure) }
+    if sample == .Warning || sample == .Fatal {
+        let level = if sample == .Warning { "13" } else { "21" }
+        return ("/v1/logs", failure.replace("17", level).replace("\"no\"", "\"yes\""))
+    }
+    let metrics = """
+        {"resourceMetrics":[{"scopeMetrics":[{"metrics":[
+          {"name":"vamp.queue.depth","unit":"1","gauge":{"dataPoints":[{"timeUnixNano":"1020","asInt":"4"}]}},
+          {"name":"vamp.queue.running","unit":"1","gauge":{"dataPoints":[{"timeUnixNano":"1020","asInt":"7"}]}},
+          {"name":"vamp.queue.blocked","unit":"1","gauge":{"dataPoints":[{"timeUnixNano":"1020","asInt":"2"}]}},
+          {"name":"vamp.queue.oldest_wait","unit":"s","gauge":{"dataPoints":[{"timeUnixNano":"1020","asInt":"36"}]}},
+          {"name":"vamp.queue.paused","unit":"1","gauge":{"dataPoints":[{"timeUnixNano":"1020","asInt":"0"}]}}
+        ]}]}]}
+        """
+    ("/v1/metrics", metrics)
+}
+
+// Accept only the exact OTLP document. Extra fields, including inadvertent
+// identifiers or labels, must fail even when all expected fields are present.
+priv layer Expected(sample: Sample): Collector {
+    fn post(path: str, json: str) -> bool {
+        let (endpoint, expected) = example(sample)
+        if path != endpoint || json.count("\"key\"") > LABEL_LIMIT { return false }
+        let actual = std.json.Value.parse(json) ?? return false
+        let fixture = std.json.Value.parse(expected) ?? return false
+        actual == fixture
+    }
+}
+
+priv layer Available: Collector {
+    fn post(_path: str, _json: str) -> bool { true }
+}
+
+test "OTLP spans and failures share a trace without exporting source or job details" {
+    assert Exporter.new(0) is .None && LABEL_LIMIT == 2
+    let sink = Exporter.new(9) ?? fail std.NotFound {}
+    provide { Expected(.Failed) } {
+        sink.span(15, .Cache, .Failed, 1000, 40)
+    }
+    assert sink.accepted == 1 && sink.dropped == 0
+    provide { Expected(.Failure) } {
+        sink.failure(15, .Storage, .Error, false, 1010)
+    }
+    assert sink.accepted == 2 && sink.dropped == 0
+    provide { Expected(.Next) } {
+        sink.span(15, .Mail, .Succeeded, 1000, 40)
+    }
+    assert sink.accepted == 3 && sink.dropped == 0
+    provide { Expected(.Warning) } {
+        sink.failure(15, .Storage, .Warning, true, 1010)
+    }
+    provide { Expected(.Fatal) } {
+        sink.failure(15, .Storage, .Fatal, true, 1010)
+    }
+    assert sink.accepted == 5 && sink.dropped == 0
+}
+
+test "the span sequence never wraps to a zero or reused identifier" {
+    let sink = Exporter.new(1) ?? fail std.NotFound {}
+    assert hex_id(0x0123456789abcdef) == "0123456789abcdef"
+    sink.sequence = 18446744073709551614
+    provide { Available } {
+        sink.span(1, .Query, .Hit, 10, 0)
+        sink.span(1, .Query, .Miss, 11, 1)
+    }
+    assert hex_id(sink.sequence) == "ffffffffffffffff"
+    assert sink.accepted == 1 && sink.dropped == 1
+}
+
+test "five gauges preserve decimal values and wait units without queue or trace labels" {
+    let sink = Exporter.new(9) ?? fail std.NotFound {}
+    provide { Expected(.Queue) } {
+        sink.queue(.{ depth: 4, running: 7, blocked: 2, oldest_wait: 36, paused: false }, 1020)
+    }
+    assert sink.accepted == 1 && sink.dropped == 0
+}
+
+test "invalid observations never reach a willing collector" {
+    let sink = Exporter.new(17) ?? fail std.NotFound {}
+    provide { Available } {
+        sink.span(1, .Mail, .Hit, 3, 30)
+        sink.span(0, .Query, .Succeeded, 3, 1)
+        sink.span(1, .Storage, .Succeeded, 0, 0)
+        sink.failure(0, .Query, .Warning, true, 100)
+        sink.failure(1, .Query, .Fatal, true, 0)
+        sink.queue(.{ depth: 1, running: 1, blocked: 2, oldest_wait: 3, paused: false }, 100)
+        sink.queue(.{ depth: 0, running: 0, blocked: 0, oldest_wait: 1, paused: false }, 100)
+        sink.queue(.{ depth: 1, running: 1, blocked: 0, oldest_wait: 3, paused: true }, 100)
+        sink.queue(.{ depth: 1, running: -1, blocked: 0, oldest_wait: 3, paused: false }, 100)
+        sink.queue(.{ depth: 1, running: 1, blocked: 0, oldest_wait: 3, paused: false }, 0)
+    }
+    assert sink.accepted == 0 && sink.dropped == 10 && sink.sequence == 0
+}
+
+test "an unavailable collector drops once per document and a replacement receives only new work" {
+    let sink = Exporter.new(17) ?? fail std.NotFound {}
+    provide { Collector.Offline } {
+        for _ in 0..256 { sink.span(1, .Cache, .Hit, 30, 3) }
+        sink.failure(1, .Perform, .Fatal, true, 100)
+    }
+    assert sink.accepted == 0 && sink.dropped == 257
+    provide { Available } {
+        sink.queue(.{ depth: 1, running: 0, blocked: 1, oldest_wait: 10, paused: true }, 100)
+        sink.span(1, .Enqueue, .Succeeded, 101, 1)
+    }
+    assert sink.accepted == 2 && sink.dropped == 257
+}
