@@ -46,9 +46,9 @@ test "a reviewed offline Image upgrade and removal preserve the app and its shar
         let _ = scaffold_ok(cli, temp.path(), ["new", "garden", "--local", web])?
         let baseline = image_inputs(app)?
         assert baseline[2].contains("name: \"vamp_seo\"") && baseline[2].count("name: \"html\"") == 1
-        // Resolve both reviewed tags once in a disposable project. Everything
-        // after this point uses cached inputs and a frozen staged check.
-        for pin in ["v0.0.7", "v0.0.6"] {
+        // Resolve the predecessor and reviewed target tags once in a disposable project.
+        // Everything after this point uses cached inputs and a frozen staged check.
+        for pin in ["v0.0.8", "v0.0.7", "v0.0.6"] {
             let _ = compiler_ok(app, ["pkg", "add", "github:VampiricHQ/vamp_image@$pin", "--caps", "Fs,Process"])?
         }
         let legacy = image_inputs(app)?
@@ -56,10 +56,10 @@ test "a reviewed offline Image upgrade and removal preserve the app and its shar
         assert !pending.is_empty() && image_inputs(app)? == legacy
         assert lifecycle(cli, app, "upgrade", false)? == pending
         let upgraded = image_inputs(app)?
-        assert upgraded[4].contains("v0.0.7") && upgraded[4].contains("0.0.30")
+        assert upgraded[4].contains("v0.0.8")
         assert upgraded[0] == baseline[0] && upgraded[3] == baseline[3]
         assert upgraded[2].contains("name: \"vamp_image\"") && upgraded[2].count("name: \"html\"") == 1
-        assert upgraded[2].contains("name: \"vamp_seo\"") && upgraded[2].contains("32e47f9978097df45434ccab5a16849ffda48d57")
+        assert upgraded[2].contains("name: \"vamp_seo\"") && upgraded[2].contains("675bbef1e124b600665cf23a7ec1fb128d704e22")
         assert lifecycle(cli, app, "upgrade", true)?.is_empty()
         let starter = "$app/app/pages/vamp_image.blood"
         let custom = "${upgraded[5]}\n// The app keeps this heading.\n"
@@ -68,7 +68,8 @@ test "a reviewed offline Image upgrade and removal preserve the app and its shar
         assert std.sys.Fs.exists("$app/app/images")?
         std.sys.write_text("$app/storage/keep.txt", "original")?
         let manifest = "$app/package.blood"
-        std.sys.write_text(manifest, upgraded[1].replace("v0.0.7", "v0.0.6"))?
+        assert upgraded[1].contains("v0.0.8")
+        std.sys.write_text(manifest, upgraded[1].replace("v0.0.8", "v0.0.5"))?
         let conflict = image_inputs(app)?
         let denied = app_invoke(cli, app, ["extension", "remove", "image", "--offline", "--json"])?
         assert denied.status != .Code(0) && denied.stdout.contains("package.blood") && image_inputs(app)? == conflict
