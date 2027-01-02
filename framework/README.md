@@ -4,7 +4,7 @@
 
 Use Blood 0.0.30 and Clang 16 or later. Work from this directory. You can [build Night Journal](#build-night-journal) directly with Blood. The workspace pin and package lock travel with the checkout.
 
-Use [Vamp CLI 0.0.19](https://vampiric.dev/cli/#install) with this checkout. For integration tests, set `VAMP_CLI` to the absolute path of a matching [local build](https://github.com/VampiricHQ/cli#build-from-source). Verify it with `"$VAMP_CLI" version`. See the [ownership guide](../roadmap/ARCHITECTURE.md) for cross-repository checks.
+Use [Vamp CLI 0.0.25](https://vampiric.dev/cli/#install) with this checkout. For integration tests, set `VAMP_CLI` to the absolute path of a matching [local build](https://github.com/VampiricHQ/cli#build-from-source). Verify it with `"$VAMP_CLI" version`. See the [ownership guide](../roadmap/ARCHITECTURE.md) for cross-repository checks.
 
 Coming from Rails? Start with `vamp docs rails` and the generated app's README.
 Use `vamp add permissions --dry-run` to preview an extension. See the
