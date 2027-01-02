@@ -13,6 +13,32 @@ Run `vamp docs extensions` to see the reviewed names. `vamp add stripe` and `vam
 
 For a manual install without a starter, `vamp docs stripe` shows the exact command and grants. For example, use `blood pkg add github:VampiricHQ/vamp_stripe@v0.0.1 --caps Clock,Fs,Net,Process,Random,Scheduler`. Review native code separately before accepting `--allow-ffi`. Use `blood pkg remove vamp_stripe` after removing its call sites. Keep applied migrations intact.
 
+## Animate page navigation
+
+[vamp_transitions v0.0.1](https://github.com/VampiricHQ/vamp_transitions/tree/v0.0.1)
+uses native cross-document transitions. Pages keep ordinary links and browser
+history. Browsers without support still navigate normally.
+
+With [Vamp CLI 0.0.24](https://github.com/VampiricHQ/cli/releases/tag/v0.0.24),
+run `vamp docs transitions` for the offline guide. In an HTML app, preview
+`vamp add transitions --dry-run --json`, then run `vamp add transitions`.
+This creates the helper in `app/pages/vamp_transitions.blood`.
+
+If you are using Vamp CLI 0.0.23, install the package manually with
+`blood pkg add github:VampiricHQ/vamp_transitions@v0.0.1`. Add this helper to
+the page namespace in `app/pages/`.
+
+```blood
+pub fn page_transitions() -> html.Html {
+    vamp_transitions.head(.{}) ?? html.Html.empty()
+}
+```
+
+Insert `${page_transitions()}` once after the charset declaration in the
+shared `<head>`. Run `vamp build --release` and `vamp preview`. Follow a link
+to a second page, go Back and repeat with reduced motion enabled. To animate
+one illustration across both pages, use the [matching artwork example](https://github.com/VampiricHQ/vamp_transitions/blob/v0.0.1/README.md#carry-matching-artwork).
+
 ## Build a documentation site
 
 [Vampiric Docs](https://vampiric.dev/ecosystem/docs/) adds grouped navigation, an outline, Markdown, callouts, steps, code tabs, cards and previous and next links. Use [Markdown alone](https://github.com/VampiricHQ/vamp_markdown/tree/v0.0.1) for a fragment inside your existing layout. Docs supplies the whole reading experience, including an optional search form for a server route.
@@ -128,7 +154,9 @@ Run `blood check --frozen`, `blood lint --frozen`, `blood test --frozen` and `bl
 
 ## Extension catalog
 
-[Vamp CLI 0.0.23](https://github.com/VampiricHQ/cli/releases/tag/v0.0.23) adds the [Docs starter](#build-a-documentation-site). Run `vamp docs docs` for the offline guide. The [public directory](https://vampiric.dev/ecosystem/) lists all 49 starters.
+[Vamp CLI 0.0.24](https://github.com/VampiricHQ/cli/releases/tag/v0.0.24) adds the [page transitions starter](#animate-page-navigation). Explore the [two-page example](https://vampiric.dev/ecosystem/transitions/) and all 50 starters in the [public directory](https://vampiric.dev/ecosystem/).
+
+[Vamp CLI 0.0.23](https://github.com/VampiricHQ/cli/releases/tag/v0.0.23) adds the [Docs starter](#build-a-documentation-site). Run `vamp docs docs` for the offline guide.
 
 [Vamp CLI 0.0.22](https://github.com/VampiricHQ/cli/releases/tag/v0.0.22) adds these 25 packages to the 23 existing CLI starters. Update the installed CLI with `vamp update --cli-only`. In an older app, review `vamp web update --dry-run` before running `vamp web update`. In a matching app, preview an install with `vamp add cart --dry-run --json`, then run `vamp add cart` and `vamp check`. The [extension roadmap](../roadmap/17-extensions.md) describes the application trials.
 

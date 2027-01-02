@@ -8,9 +8,13 @@
 
 **Plan a new app** — [Choose an application](#choose-an-application) · [Full-stack features](roadmap/15-full-stack.md) · [Rendering and navigation](roadmap/16-modern-web.md) · [Extension roadmap](roadmap/17-extensions.md)
 
-**Extension release** — [Vamp CLI 0.0.23](https://github.com/VampiricHQ/cli/releases/tag/v0.0.23) adds Docs to the [extension catalog](extensions/README.md#extension-catalog). Run `vamp docs extensions` for all 49 names. Preview the starter in an HTML app with `vamp add docs --dry-run --json` before installing it with `vamp add docs`.
+**Extension release** · [Vamp CLI 0.0.24](https://github.com/VampiricHQ/cli/releases/tag/v0.0.24) adds Transitions to the [extension catalog](extensions/README.md#extension-catalog). Run `vamp docs extensions` for all 50 starters. In an HTML app, preview `vamp add transitions --dry-run --json` and install with `vamp add transitions`.
 
 **Documentation sites** — The [Vampiric Docs extension](extensions/README.md#build-a-documentation-site) uses the page list from a generated static app for a linked guide and reference. See the [desktop and mobile trial](framework/test/browser/docs_tests.blood) and [release notes](roadmap/PROGRESS.md#january-1-2027--vampiric-docs).
+
+**Page transitions** · [vamp_transitions v0.0.1](extensions/README.md#animate-page-navigation) adds native page changes and shared artwork to ordinary links. Follow the [published guide](https://vampiric.dev/ecosystem/transitions/) or run `vamp docs transitions`.
+
+The [1 January handoff](roadmap/PROGRESS.md#january-1-2027--page-transitions) records the published starter, website checks and CLI verification.
 
 ## Web and CLI 0.0.19 release
 
