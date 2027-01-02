@@ -1,5 +1,18 @@
 namespace vamp_test
 
+@derive(std.Json)
+priv struct LintData {
+    count: u64
+    child_status: u64
+    summary: str
+}
+
+@derive(std.Json)
+priv struct LintEnvelope {
+    ok: bool
+    data: LintData
+}
+
 priv fn scaffold_fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     std.sys.Fs.read_text("test/fixtures/scaffold/$name.blood.in")?
 }
@@ -7,6 +20,27 @@ priv fn scaffold_fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.
 priv fn scaffold_ok(bin: str, root: str, args: [str]) -> str
     needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
     checked_fixture(app_invoke(bin, root, args)?, args)
+}
+
+// Blood 0.0.30 reports non-blocking unused_needs advice while lint exits 0.
+// Accept zero findings or only that advice; every other lint rule still fails.
+priv fn assert_clean_lint(out: str) needs { std.r#test.Asserts } {
+    let env = try { std.json.decode<LintEnvelope>(out)? } catch {
+        std.json.Bad { .. } => {
+            assert false
+            return
+        }
+    }
+    assert env.ok && env.data.child_status == 0
+    if env.data.count == 0 { return }
+    let lines = env.data.summary.split("\n")
+    let seen = 0u64
+    for i in 1..lines.len() {
+        if lines[i].is_empty() { continue }
+        assert lines[i].contains("  unused_needs  ")
+        seen += 1
+    }
+    assert seen == env.data.count
 }
 
 priv fn compiler_ok(root: str, args: [str]) -> str

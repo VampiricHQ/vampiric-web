@@ -10,6 +10,8 @@
 
 **Extension release** · [Vamp CLI 0.0.24](https://github.com/VampiricHQ/cli/releases/tag/v0.0.24) adds Transitions to the [extension catalog](extensions/README.md#extension-catalog). Run `vamp docs extensions` for all 50 starters. In an HTML app, preview `vamp add transitions --dry-run --json` and install with `vamp add transitions`.
 
+**Vamp CLI 0.0.25** · [Vamp CLI 0.0.25](https://github.com/VampiricHQ/cli/releases/tag/v0.0.25) adds one local inbox for running apps and workers plus `vamp mail rehearse` and pairs with Blood `0.0.30` and Web `0.0.25`. See the [release notes](roadmap/PROGRESS.md#january-2-2027--vamp-cli-0025-and-web-0025).
+
 **Documentation sites** — The [Vampiric Docs extension](extensions/README.md#build-a-documentation-site) uses the page list from a generated static app for a linked guide and reference. See the [desktop and mobile trial](framework/test/browser/docs_tests.blood) and [release notes](roadmap/PROGRESS.md#january-1-2027--vampiric-docs).
 
 **Page transitions** · [vamp_transitions v0.0.1](extensions/README.md#animate-page-navigation) adds native page changes and shared artwork to ordinary links. Follow the [published guide](https://vampiric.dev/ecosystem/transitions/) or run `vamp docs transitions`.
