@@ -13,7 +13,7 @@ test "generated queues recover pending schedules, lease expiry and completed eff
         defer temp.close_quiet()
         let path = temp.join("queue.hcx")?
         assert database_action(.Prepare, path)?.applied == 3
-        provide { vamp_hemocortex.Open(path), ApplicationDatabase } {
+        provide { vamp_hemocortex.Open(path), ApplicationDatabase, LocalMailSpool } {
             let changes = sql.tx_write(|mut tx: sql.Tx| -> vamp_web.PendingChanges {
                 let pending = vamp_web.PendingChanges {}
                 let _ = tx.exec(sql"INSERT INTO posts(id,title,body,published) VALUES (1,'First','Ready',FALSE)")?
@@ -37,13 +37,13 @@ test "generated queues recover pending schedules, lease expiry and completed eff
                 assert sql"SELECT COUNT(*) FROM vamp_queue_audit WHERE operator_id=9".scalar<i64>()? == 1
             }
         }
-        provide { vamp_hemocortex.Open(path), ApplicationDatabase } {
+        provide { vamp_hemocortex.Open(path), ApplicationDatabase, LocalMailSpool } {
             assert vamp_server.tick_jobs(app_jobs(), app_schedules(), 101)?.enqueued == 0
             assert work_once("scheduled")? && work_once("default")?
             assert !work_once("default")? && !work_once("scheduled")?
             assert work_once("other")? && work_once("other")? && !work_once("other")?
         }
-        provide { vamp_hemocortex.Open(path), ApplicationDatabase } {
+        provide { vamp_hemocortex.Open(path), ApplicationDatabase, LocalMailSpool } {
             assert sql"SELECT COUNT(*) FROM vamp_jobs WHERE state = 'done'".scalar<i64>()? == 4
             assert sql"SELECT COUNT(*) FROM vamp_job_effects WHERE record_id = 1".scalar<i64>()? == 4
         }
