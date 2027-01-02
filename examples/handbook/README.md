@@ -8,8 +8,10 @@ runs in the reader’s browser against the headings already in the HTML.
 
 ## Prepare a project
 
-Use Blood 0.0.30, the matching Vamp CLI 0.0.19 development build and the
+Use Blood 0.0.30, a development Vamp CLI build pinned to Blood 0.0.30 (built from
+[VampiricHQ/cli](https://github.com/VampiricHQ/cli#build-from-source) `main`) and the
 [Blood Web host pinned by Web](../../framework/web/ISLANDS.md#build-the-island-examples).
+Published Vamp CLI 0.0.19 targets Blood 0.0.24 and cannot scaffold this Blood 0.0.30 checkout.
 Set `VAMP_CLI` to the executable and `VAMP_BLOOD_WEB` to the absolute path
 of the Blood Web directory containing `LICENSE` and `js/blood-dom.min.js`.
 The setup tool verifies the host digest and copies the license. The first

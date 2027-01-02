@@ -10,7 +10,9 @@ select Wetlands again.
 
 ## Create a clean project
 
-Use Blood 0.0.30, Vamp CLI 0.0.19 and the
+Use Blood 0.0.30 and a development Vamp CLI build pinned to Blood 0.0.30 (built from
+[VampiricHQ/cli](https://github.com/VampiricHQ/cli#build-from-source) `main`; published CLI 0.0.19
+targets Blood 0.0.24 and cannot scaffold this checkout) with the
 [pinned Blood Web host](../../framework/web/ISLANDS.md#build-the-island-examples).
 Set `VAMP_CLI` to the absolute path of the CLI executable. Set
 `VAMP_BLOOD_WEB` to the directory with `LICENSE` and `js/blood-dom.min.js`.
