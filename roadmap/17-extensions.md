@@ -82,7 +82,7 @@ Browser trials need matching Chromium and ChromeDriver binaries. For X06 and X18
 
 **Verify** Run `VAMP_TEST_HEMOCORTEX_EMBEDDED=1 blood test --engine native test/cms_source_tests.blood` with Vamp CLI 0.0.19. Repeat a page, interrupt a sync and remove a linked author. Require no partial promotion, identical clean output after recovery and no private bytes in the export.
 
-**Stop** Cloud owns hosted CMS operations. Record each external provider separately.
+**Stop** Keep the adapter independent of hosting. Each consuming CMS owns its editorial approvals and publication. Record each external provider separately.
 
 ## X05 Publish feeds and localized discovery files
 
