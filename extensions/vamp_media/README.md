@@ -3,7 +3,7 @@
 [Install `vamp_media` v0.0.1](https://vampiric.dev/ecosystem/media/) with `vamp add media` in a matching Vamp CLI 0.0.22 project. The Web trials use the copy in this directory.
 
 This Blood 0.0.30 companion uses `vamp_s3` v0.0.1 for conditional
-object writes and `vamp_image` v0.0.7 for private responsive markup. It
+object writes and `vamp_image` v0.0.8 for private responsive markup. It
 has no setup actions. The [Web consumer](../../framework/test/fixtures/media/consumer_tests.blood.in)
 shows how to use the existing upload, attachment and variant APIs with
 a disposable private disk store.
